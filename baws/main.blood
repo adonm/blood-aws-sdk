@@ -207,18 +207,18 @@ priv fn list_note(project: Project) -> str {
 }
 
 /// The line that installs this very version: the bootstrap of its release, told its tag.
-priv fn install_line() -> str {
-    if std.os.windows() {
+priv fn install_line(m: Machine) -> str {
+    if m.system == .Windows {
         return "irm ${RAW}/v${aws.VERSION}/scripts/install-baws.ps1 -OutFile install-baws.ps1; ./install-baws.ps1 -Version v${aws.VERSION}"
     }
     "curl -fsSL ${RAW}/v${aws.VERSION}/scripts/install-baws.sh | sh -s -- --version v${aws.VERSION}"
 }
 
-priv fn version_text() -> str {
-    "baws ${aws.VERSION}\nwritten for Blood ${BLOOD}\nmodels: https://github.com/aws/api-models-aws at commit ${aws.codegen.models_commit()}\ninstall this version:\n    ${install_line()}\n"
+priv fn version_text(m: Machine) -> str {
+    "baws ${aws.VERSION}\nwritten for Blood ${BLOOD}\nmodels: https://github.com/aws/api-models-aws at commit ${aws.codegen.models_commit()}\ninstall this version:\n    ${install_line(m)}\n"
 }
 
-priv fn run_version(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
+priv fn run_version(args: Vec<str>) -> u8 needs { std.sys.Stdio, Tools } {
     for a in args {
         if a == "--help" || a == "-h" { return print_usage() }
     }
@@ -226,7 +226,7 @@ priv fn run_version(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
         std.sys.Stdio.eprintln("baws: `version` takes no argument\n${USAGE}")
         return EXIT_USAGE
     }
-    let printed = try std.sys.Stdio.write_out(version_text())
+    let printed = try std.sys.Stdio.write_out(version_text(Tools.machine()))
     if printed.is_ok() { EXIT_OK } else { EXIT_FAILED }
 }
 
@@ -268,7 +268,8 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Pro
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } {
-    provide { LiveTools } {
+    let machine = this_machine()
+    provide { LiveTools(machine) } {
         run(std.os.args())
     }
 }

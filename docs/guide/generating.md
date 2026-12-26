@@ -198,8 +198,9 @@ So do `-h` and `--help`, after `add` and `list` as well.
 named: the id of its service shape is compared with the catalog's.
 
 With `--model`, with `--models` and with a `--models-commit` that is not the pinned one, the size
-and the SHA-256 of the model are not checked. A line on standard error says so, before anything is
-made of the model:
+and the SHA-256 of the model are not checked. The client says so too, in
+[the generator's line](/reference/generated-packages#generator-line) of its `service.blood`. A line
+on standard error says so, before anything is made of the model:
 
 ```text
 aws.codegen: kms-2014-11-01.json was not checked against the catalog: the size and the SHA-256 it has are those of the models at commit b62fee37db08daa9e8155b8217b59c755bf40ea0

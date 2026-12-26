@@ -45,6 +45,57 @@ priv fn header(p: Plan) -> str {
     "${GENERATED_MARK}${one_line(p.source)}. Do not edit.\n"
 }
 
+/// What the line that records the generator starts with. One file of a client has it,
+/// `service.blood`, as its third line, after the line of the model and the namespace:
+///
+///     // Generator: aws.codegen 1.1.0. Models: aws/api-models-aws at <commit>.
+///     // Generator: aws.codegen 1.1.0. Models: a model that was not checked.
+///
+/// The namespace stays the second line: the generator of 1.0.0 reads there, as this one does, which
+/// client a file is of (`owner_of`, cli.blood), and would not write over a file that had
+/// another line in that place.
+priv const GENERATOR_MARK: str = "// Generator: aws.codegen "
+
+/// What the line says of a model nothing held against the catalog.
+priv const UNCHECKED_MODEL: str = "a model that was not checked"
+
+/// What the line says before the commit of the models a model was held against.
+priv const CHECKED_MODEL: str = "aws/api-models-aws at "
+
+/// The file of a client that records its generator, and the one `baws doctor` reads.
+priv const STAMPED_FILE: str = "service.blood"
+
+/// The line that records this generator and what vouches for the model: `held` is the
+/// commit of the models repository whose catalog the model's size and SHA-256 were held
+/// against, or empty for a model that was not held against any.
+priv fn generator_line(held: str) -> str {
+    let models = if held.is_empty() { UNCHECKED_MODEL } else { "${CHECKED_MODEL}${held}" }
+    "${GENERATOR_MARK}${aws.VERSION}. Models: ${models}.\n"
+}
+
+/// `files` with the generator's line in `service.blood`, after the namespace. It is a
+/// comment: no declaration of the client is another for it. The other files say nothing of
+/// the generator, so that a release whose generator writes the same client changes one file.
+priv fn stamped(files: Vec<OutFile>, held: str) -> Vec<OutFile> {
+    let out: Vec<OutFile> = []
+    for f in files {
+        let text = f.text.clone()
+        if f.name == STAMPED_FILE {
+            let first = (try std.text.find(text, "\n")).ok() ?? text.len()
+            if first < text.len() {
+                let rest: str = text[first + 1..].clone()
+                let second = (try std.text.find(rest, "\n")).ok() ?? rest.len()
+                if rest.starts_with("namespace ") && second < rest.len() {
+                    let at = first + 1 + second + 1
+                    text = "${text[0..at].clone()}${generator_line(held)}${text[at..].clone()}"
+                }
+            }
+        }
+        out.push(OutFile { name: f.name.clone(), text })
+    }
+    out
+}
+
 /// The capabilities `aws/package.blood` declares: the clock for signing and retries, the
 /// environment for the region and the credentials, randomness for idempotency tokens. A
 /// package that depends on the runtime has to be allowed them and to hand them on, or a

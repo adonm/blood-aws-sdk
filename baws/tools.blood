@@ -30,8 +30,38 @@ priv fn passed(ran: ToolRan) -> bool {
     ran.missing.is_empty() && ran.code == 0
 }
 
+/// The systems `baws` tells apart.
+@derive(Copy, Eq)
+priv enum System {
+    Linux
+    Macos
+    Windows
+}
+
+/// The machine `baws` runs on, as far as anything it does depends on it: which commands it
+/// names, where the CRT is looked for, how a program it builds is called. It is asked of
+/// `Tools`, and nothing reads `std.os` for it, so that what `baws` does on each system is
+/// tested on every system.
+priv struct Machine {
+    priv system: System
+    /// The processor as an archive of the CRT names it: `x86_64`, `arm64`, or `unknown`.
+    priv processor: str
+}
+
+/// This machine as an archive of the CRT names it: `linux-x86_64`, `macos-arm64`.
+priv fn platform_of(m: Machine) -> str {
+    let system = match m.system {
+        .Linux => "linux",
+        .Macos => "macos",
+        .Windows => "windows",
+    }
+    "${system}-${m.processor}"
+}
+
 priv service Tools {
     fn run(call: ToolCall) -> ToolRan
+    /// The machine these programs are on.
+    fn machine() -> Machine
 }
 
 /// The most a tool's output is read: what `blood` says of a build that fails is far below.
@@ -55,8 +85,20 @@ priv fn exit_code(status: std.sys.Exit) -> u8 {
     }
 }
 
-/// The programs of this machine, found on its `PATH`.
-priv layer LiveTools: Tools needs { std.sys.Process, std.sys.Env } {
+/// The machine this program runs on.
+priv fn this_machine() -> Machine needs { std.sys.Env } {
+    let system: System = if std.os.windows() { .Windows } else if std.os.macos() { .Macos } else { .Linux }
+    let processor = match std.os.host_arch() {
+        .Some(.X86_64) => "x86_64",
+        .Some(.Aarch64) => "arm64",
+        .None => "unknown",
+    }
+    Machine { system, processor }
+}
+
+/// The programs of this machine, found on its `PATH`. `on` is the machine, which `main`
+/// reads once (`this_machine`): what tells the processor is not for a layer to call.
+priv layer LiveTools(on: Machine): Tools needs { std.sys.Process, std.sys.Env } {
     fn run(call: ToolCall) -> ToolRan {
         let cmd = std.sys.command(call.program)
         for a in call.args {
@@ -85,5 +127,9 @@ priv layer LiveTools: Tools needs { std.sys.Process, std.sys.Env } {
             },
             .Err(e) => ToolRan { missing: e.kind.message() },
         }
+    }
+
+    fn machine() -> Machine {
+        Machine { system: on.system, processor: on.processor.clone() }
     }
 }

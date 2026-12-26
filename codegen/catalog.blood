@@ -489,3 +489,61 @@ pub fn client_note(text: str) -> Option<ClientNote> {
     let .Some(e) = best else { return .None }
     .Some(ClientNote { dir: e.dir.clone(), model, pinned: model_file(e), package: "aws.${segment_of(e)}", checked_in: is_checked_in(e.dir) })
 }
+
+/// What the generator's own line of a generated `service.blood` records: what
+/// `generator_note` gives.
+pub struct GeneratorNote {
+    /// The release of the generator that wrote the client: `1.1.0`.
+    pub version: str
+    /// The commit of https://github.com/aws/api-models-aws whose catalog the model was held
+    /// against, by its size and its SHA-256. Empty for a model that was not held against any:
+    /// one named with `--model` or `--models`, or fetched at another commit than the pinned.
+    pub models: str
+}
+
+/// Whether `text` is a version as a release has one: digits and dots, with a digit first.
+priv fn is_release_text(text: str) -> bool {
+    if text.is_empty() || text.len() > 32 { return false }
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if !((c >= '0' && c <= '9') || (c == '.' && i > 0)) { return false }
+        i += 1
+    }
+    true
+}
+
+/// Reads the line of `text`, a `service.blood` the generator wrote, that records the
+/// generator (`generator_line`, render.blood): the third line. None when the text does not
+/// start with the generator's first line, or has no such third line: the generators before
+/// 1.1.0 wrote none.
+pub fn generator_note(text: str) -> Option<GeneratorNote> {
+    if !text.starts_with(GENERATED_MARK) { return .None }
+    let lines = std.text.lines(text)
+    if lines.len() < 3 || !lines[1].starts_with("namespace ") || !lines[2].starts_with(GENERATOR_MARK) { return .None }
+    let rest: str = lines[2][GENERATOR_MARK.len()..].clone()
+    let between = ". Models: "
+    let .Some(at) = (try std.text.find(rest, between)).ok() else { return .None }
+    let version: str = rest[0..at].clone()
+    let said: str = rest[at + between.len()..].clone()
+    if !is_release_text(version) || !said.ends_with(".") { return .None }
+    let models: str = said[0..said.len() - 1].clone()
+    if models == UNCHECKED_MODEL { return .Some(GeneratorNote { version, models: "" }) }
+    if !models.starts_with(CHECKED_MODEL) { return .None }
+    let commit: str = models[CHECKED_MODEL.len()..].clone()
+    if !is_commit_id(commit) { return .None }
+    .Some(GeneratorNote { version, models: commit })
+}
+
+/// The pinned commit when the model file called `name` with the bytes `bytes` is the one
+/// the catalog has under that name, by its size and its SHA-256; else empty. This is how
+/// the form `<model.json> <out-dir>` knows what it was handed: scripts/generate.sh runs it on
+/// the files of a checkout, which nothing else vouches for.
+priv fn held_against(name: str, bytes: [u8]) -> str {
+    let entries = (try catalog()).ok() ?? []
+    for e in entries {
+        if model_file(e) != name { continue }
+        if bytes.len() == e.bytes && sha256_hex(bytes) == e.sha256 { return MODELS_COMMIT }
+    }
+    ""
+}

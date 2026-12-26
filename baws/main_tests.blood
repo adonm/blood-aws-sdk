@@ -120,8 +120,18 @@ test "version says which baws this is, its Blood, its models, and how this very 
     assert is_commit(aws.codegen.models_commit())
     assert lines[3] == "install this version:"
     // The tag twice: the bootstrap of that release, told to install that release.
-    assert std.text.contains(lines[4], "/v${aws.VERSION}/scripts/install-baws.") && lines[4].ends_with("v${aws.VERSION}")
+    assert lines[4] == "    curl -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v${aws.VERSION}/scripts/install-baws.sh | sh -s -- --version v${aws.VERSION}"
     assert ran(["--version"]).out == got.out
+    // On macOS the same line; on Windows the bootstrap for PowerShell.
+    assert version_text(macos_machine()) == got.out
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeToolsOn(windows_machine(), []) } {
+        let there = run_captured(["version"])
+        assert there.code == 0 && there.err == ""
+        let said = std.text.lines(there.out)
+        assert said.len() == 5 && said[0] == lines[0] && said[1] == lines[1] && said[2] == lines[2] && said[3] == lines[3]
+        assert said[4] == "    irm https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v${aws.VERSION}/scripts/install-baws.ps1 -OutFile install-baws.ps1; ./install-baws.ps1 -Version v${aws.VERSION}"
+        ()
+    }
 }
 
 test "list prints the catalog this baws carries" {
@@ -205,16 +215,46 @@ test "a project on a branch gets the generator of its commit: built with blood i
         assert calls.len() == 6
         assert calls[0].starts_with("blood new generator (in ") && std.text.contains(calls[0], "aws-baws.")
         let work: str = calls[0][24..calls[0].len() - 1].clone()
-        let home = "${work}/generator"
+        // The scratch directory is the system's, and its paths are joined as the system
+        // the tests run on joins them: what is held here is what is in them.
+        let home = std.path.join(work, "generator")
+        let program = std.path.join(work, "aws-codegen")
         // The Blood the project pins builds it, from the address and the commit of its lock file.
         assert calls[1] == "blood toolchain use 0.0.23 (in ${home})"
         assert calls[2] == "blood pkg add https://github.com/guizmaii-opensource/blood-aws.git --rev ${COMMIT} --path aws --caps Clock,Env,Random (in ${home})"
         assert calls[3] == "blood pkg add https://github.com/guizmaii-opensource/blood-aws.git --rev ${COMMIT} --path codegen --name aws.codegen --caps Clock,Env,Random,Fs,Stdio,Process (in ${home})"
-        assert calls[4] == "blood build generator.main -o ${work}/aws-codegen (in ${home})"
+        assert calls[4] == "blood build generator.main -o ${program} (in ${home})"
         // Everything but `--build-generator` goes to it, and what it prints is its own.
-        assert calls[5] == "${work}/aws-codegen add kinesis --project /p --out src/kinesis (shown)"
+        assert calls[5] == "${program} add kinesis --project /p --out src/kinesis (shown)"
         // Nothing of the scratch directory stays.
         assert !std.sys.Fs.exists(work)?
+        ()
+    }
+}
+
+test "on Windows the generator that is built and run is aws-codegen.exe" {
+    let rules: Vec<ToolRule> = [answers("blood", "", "ok\n"), ToolRule { program: "*aws-codegen.exe", ran: ToolRan { code: 5 } }]
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeToolsOn(windows_machine(), rules) } {
+        lay_out(lock_text(aws.VERSION, "      ref: \"refs/heads/main\"\n", COMMIT))?
+        let got = run_captured(["add", "kinesis", "--project", "/p"])
+        assert got.code == 5
+        assert got.out == ""
+        let calls = ToolLog.calls()
+        assert calls.len() == 6
+        let work: str = calls[0][24..calls[0].len() - 1].clone()
+        let program = std.path.join(work, "aws-codegen.exe")
+        assert calls[4] == "blood build generator.main -o ${program} (in ${std.path.join(work, "generator")})"
+        assert calls[5] == "${program} add kinesis --project /p (shown)"
+        assert !std.sys.Fs.exists(work)?
+        ()
+    }
+    // A program of that name without `.exe` is not what is started there: with only such a
+    // one to answer, the run says that the generator could not be run, and ends with 1.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeToolsOn(windows_machine(), building(0)) } {
+        lay_out(lock_text(aws.VERSION, "      ref: \"refs/heads/main\"\n", COMMIT))?
+        let got = run_captured(["add", "kinesis", "--project", "/p"])
+        assert got.code == 1
+        assert std.text.contains(got.err, "baws: the generator was built and could not be run (`") && std.text.contains(got.err, "aws-codegen.exe`): No such file or directory\n")
         ()
     }
 }
@@ -226,7 +266,9 @@ test "--build-generator builds the generator of a project that the carried one w
         assert got.code == 0
         assert got.err.starts_with("baws: `--build-generator` was given: building the generator of the project's runtime")
         let calls = ToolLog.calls()
-        assert calls.len() == 6 && calls[5].ends_with("/aws-codegen add kinesis --project=/p (shown)")
+        assert calls.len() == 6
+        let work: str = calls[0][24..calls[0].len() - 1].clone()
+        assert calls[5] == "${std.path.join(work, "aws-codegen")} add kinesis --project=/p (shown)"
         ()
     }
 }

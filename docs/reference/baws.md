@@ -136,25 +136,57 @@ What it looks at, in this order:
 1. **Blood.** That `blood` is on the `PATH`; that it is the version the project pins, in the
    `toolchain` of the workspace above it or of its `package.blood`; that the project pins one; and
    that the pin is not older than the Blood this `baws` is written for. A later pin is a note.
-2. **What fetches.** That `curl` runs, which `add` downloads a model with; that `gh` runs and that
-   `gh auth status` passes, without which the provenance of a release's CRT archive is not checked.
+2. **What fetches.** That `curl` runs, which `add` downloads a model with: a finding when it does
+   not. That `gh` runs and that `gh auth status` passes: where it does not, a note says that build
+   provenance cannot be checked on this machine. A project builds and runs without `gh`, and the
+   SHA-256 of a release's archive is checked without it, so it is nothing to mend and does not
+   change the exit status.
 3. **The CRT.** That `/usr/local/include/blood-aws-crt` and `/usr/local/lib/blood-aws-crt` are
    there. Where a release's archive was installed, its `MANIFEST.txt` is read: it has to be for
    this system, and every file it lists has to be there with the SHA-256 it lists. A CRT built on
    the machine has no manifest, which is a note. The owners and the modes of the two places and
    of the directories they are in are read with `ls -ldn`, for the warnings. In a clone it looks
-   for `aws/crt/vendor` instead, and on Windows, where a program outside a clone does not link, for
-   nothing.
+   for `aws/crt/vendor` instead. [On Windows](#windows) outside a clone it looks for nothing.
 4. **The project.** That it has a `package.blood`; that its `package.lock` has `aws` and
-   `aws.crt`; that the two are at one commit; and that the installed CRT is that of the binding's
-   release. A runtime of another release than this `baws` is a note, which says what `add` will do.
+   `aws.crt`; that the two are at one commit; and that the installed CRT is the one the binding is
+   built on. A manifest that names the binding's release settles it. One that names another
+   release is held against what identifies a CRT: the libraries with their tags and commits, and
+   the patches with their SHA-256, as the manifest lists them and as this release builds them
+   (<SourceLink path="baws/crt_pins.blood" />, the table of `build-crt.sh`). The same CRT under
+   another release's number is a note; another CRT is a finding that names the first thing that
+   differs. `baws` knows the table of its own release: for a binding of another release, and for
+   a manifest that names no library, the other number stays a finding, and the line says why. A
+   runtime of another release than this `baws` is a note, which says what `add` will do.
 5. **Generated clients.** Every directory of the project, five levels down and hidden ones left
-   out, that holds a `service.blood` the generator wrote. A finding for a client of a service the
-   release has as a package, with the `blood pkg add` line, and for a client written from another
-   model file than the one the catalog has for the service, with the `baws add` line.
+   out, that holds a `service.blood` the generator wrote. Each is read for its model and for
+   [the generator's line](/reference/generated-packages#generator-line):
 
-What it does not find: a file the manifest does not list, and a client written by an earlier
-generator from the same model file. A generated file names its model and not its generator.
+   | The client | It is |
+   |---|---|
+   | Of a service the release has as a package | A finding, with the `blood pkg add` line |
+   | Written by an earlier generator than the runtime the project has | A finding, with the `baws add` line |
+   | Written by a later generator than that runtime | A finding, with the same line: `add` writes with [the generator of the project's runtime](#version-rule) |
+   | Written from another model file than the catalog has for the service | A finding, with the `baws add` line |
+   | Held against the models of another commit than this `baws` pins, or against none | A note, with the `baws add` line |
+   | Without the generator's line: written before 1.1.0 | A note, with the `baws add` line, or without it where the project's runtime is before 1.1.0 itself |
+   | Of a model the catalog does not have | A note, which also says when its generator is not that of the project's runtime |
+
+What it does not find: a file under `/usr/local` that the manifest does not list, and a client
+written by another build of the same release's generator.
+
+### On Windows {#windows}
+
+A program outside a clone of this repository [does not link there](/project/limits#platform),
+wherever the CRT is put. So outside a clone `doctor` looks for no CRT, asks `ls` nothing, and
+says so in a note: there is no command that mends it. Everything else is looked at as on Linux and
+macOS, and in a clone `aws/crt/vendor` is looked for as anywhere. The commands a finding ends with
+are those of Windows: Blood's installer for PowerShell, `winget` for `curl`, and
+`sh scripts/build-crt.sh` for the clone's CRT, which runs in Git Bash. A `blood` that is installed
+and not on the `PATH` is looked for under `~/.blood/bin` on Linux and macOS only. A generator that
+`add` builds from source is `aws-codegen.exe` there.
+
+Which system this is, `baws` reads once, and its tests hand it each of the three: what is
+described here is tested on every system the tests run on. It has not been run on Windows by hand.
 
 ## `baws version` and `baws help` {#version}
 
@@ -171,7 +203,10 @@ and until then it is [`install-crt.sh`](/reference/scripts#install-crt).
 
 - The tests of the package, `blood test baws`: the arguments and the statuses, which generator a
   lock file leads to, and every finding of `doctor`, present and absent, on a disk and with
-  programs that are part of the test.
+  programs that are part of the test. The system is part of the test too: what `baws` does on
+  Linux, on macOS and on Windows is tested on each of them.
+- [`scripts/crt-pins.sh --check`](/reference/scripts#crt-pins) holds the table of the CRT that
+  `doctor` carries against `build-crt.sh` and the patches; `check-add-client.sh` runs it.
 - [`scripts/check-add-client.sh --baws PROGRAM`](/reference/scripts#check-add-client) runs the
   suite of `add-client.sh` with a built `baws` in its place, in CI on Linux and macOS.
 - CI builds it on the four systems and runs `version` and `list sqs` in an empty directory with an

@@ -31,9 +31,12 @@ priv fn finding(mut r: Report, text: str, mend: str) {
 priv const CRT_INCLUDE: str = "/usr/local/include/blood-aws-crt"
 priv const CRT_LIB: str = "/usr/local/lib/blood-aws-crt"
 
-/// The command that installs Blood `version` on this system.
-priv fn blood_install_line(version: str) -> str {
-    if std.os.windows() {
+/// Where the documentation says what does not work on which system.
+priv const LIMITS: str = "https://guizmaii-opensource.github.io/blood-aws/project/limits#platform"
+
+/// The command that installs Blood `version` on the machine `m`.
+priv fn blood_install_line(m: Machine, version: str) -> str {
+    if m.system == .Windows {
         return "irm https://raw.githubusercontent.com/anomalyco/blood/v${version}/tools/install/install.ps1 -OutFile install.ps1; ./install.ps1 -Version ${version}"
     }
     "curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v${version}/tools/install/install.sh | sh -s -- --version ${version}"
@@ -44,11 +47,13 @@ priv fn crt_install_line(release: str) -> str {
     "curl -fsSLO ${RAW}/v${release}/scripts/install-crt.sh && sh install-crt.sh --prebuilt --version v${release}"
 }
 
-/// The command that installs the program `name` on this system.
-priv fn tool_install_line(name: str) -> str {
-    if std.os.windows() { return if name == "gh" { "winget install GitHub.cli" } else { "winget install cURL.cURL" } }
-    if std.os.macos() { return "brew install ${name}" }
-    "sudo apt-get install -y ${name}"
+/// The command that installs the program `name` on the machine `m`.
+priv fn tool_install_line(m: Machine, name: str) -> str {
+    match m.system {
+        .Windows => if name == "gh" { "winget install GitHub.cli" } else { "winget install cURL.cURL" },
+        .Macos => "brew install ${name}",
+        .Linux => "sudo apt-get install -y ${name}",
+    }
 }
 
 /// The version `blood --version` prints: the second word of `blood 0.0.23 (...)`.
@@ -86,21 +91,23 @@ priv fn older_blood(a: str, b: str) -> bool {
 }
 
 /// 1. `blood`: on the `PATH`, the one the project pins, and the one this `baws` is written for.
-priv fn check_blood(mut r: Report, project: Project) needs { Tools, std.sys.Fs, std.sys.Env } {
+priv fn check_blood(mut r: Report, m: Machine, project: Project) needs { Tools, std.sys.Fs, std.sys.Env } {
     let ran = Tools.run(ToolCall { program: "blood", args: ["--version"], cwd: project.dir.clone() })
     if !ran.missing.is_empty() {
-        let home = std.sys.Env.var("HOME") ?? ""
+        // Where Blood's installer for Linux and macOS puts it. On Windows the installer is
+        // told where (`-InstallRoot`), and nothing is guessed: the line that installs it is given.
+        let home = if m.system == .Windows { "" } else { std.sys.Env.var("HOME") ?? "" }
         let installed = !home.is_empty() && ((try std.sys.Fs.exists("${home}/.blood/bin/blood")).ok() ?? false)
         if installed {
             finding(mut r, "no `blood` on the PATH, and there is one in `${home}/.blood/bin`", "export PATH=\"$$HOME/.blood/bin:$$PATH\"")
         } else {
-            finding(mut r, "no `blood` on the PATH (${ran.missing})", blood_install_line(BLOOD))
+            finding(mut r, "no `blood` on the PATH (${ran.missing})", blood_install_line(m, BLOOD))
         }
         return
     }
     let has = blood_version_of(ran.out)
     if ran.code != 0 || has.is_empty() {
-        finding(mut r, "`blood --version` does not say which Blood it is in `${project.dir}` (${first_line("${ran.err}${ran.out}")})", blood_install_line(BLOOD))
+        finding(mut r, "`blood --version` does not say which Blood it is in `${project.dir}` (${first_line("${ran.err}${ran.out}")})", blood_install_line(m, BLOOD))
         return
     }
     if project.pin.is_empty() {
@@ -127,35 +134,26 @@ priv fn check_blood(mut r: Report, project: Project) needs { Tools, std.sys.Fs, 
 }
 
 /// 2. What fetches: `curl` for the models, `gh` for the provenance of a release's archives.
-priv fn check_fetchers(mut r: Report) needs { Tools } {
+/// A project builds and runs without `gh`: where it is missing or not logged in, a note says
+/// that the provenance of a build cannot be checked on this machine, and nothing is to mend.
+priv fn check_fetchers(mut r: Report, m: Machine) needs { Tools } {
     let curl = Tools.run(ToolCall { program: "curl", args: ["--version"] })
     if passed(curl) {
         good(mut r, "curl, which `baws add` downloads a model with")
     } else {
-        finding(mut r, "no `curl` that runs, and `baws add` downloads a model with it (${if curl.missing.is_empty() { first_line(curl.err) } else { curl.missing }})", tool_install_line("curl"))
+        finding(mut r, "no `curl` that runs, and `baws add` downloads a model with it (${if curl.missing.is_empty() { first_line(curl.err) } else { curl.missing }})", tool_install_line(m, "curl"))
     }
     let gh = Tools.run(ToolCall { program: "gh", args: ["--version"] })
     if !passed(gh) {
-        finding(mut r, "no `gh` that runs, and the provenance of a release's CRT archive is checked with it, `gh attestation verify` (${if gh.missing.is_empty() { first_line(gh.err) } else { gh.missing }})", tool_install_line("gh"))
+        note(mut r, "no `gh` that runs (${if gh.missing.is_empty() { first_line(gh.err) } else { gh.missing }}): build provenance cannot be checked on this machine. The SHA-256 of a release's CRT archive is checked without it; who built the archive, `gh attestation verify`, is not. To have it: ${tool_install_line(m, "gh")}")
         return
     }
     let auth = Tools.run(ToolCall { program: "gh", args: ["auth", "status"] })
     if passed(auth) {
         good(mut r, "gh, logged in: the provenance of a release's CRT archive can be checked")
     } else {
-        finding(mut r, "`gh auth status` fails, and without a login `gh attestation verify` checks nothing (${said("${auth.err}${auth.out}")})", "gh auth login")
+        note(mut r, "`gh` is not logged in (${said("${auth.err}${auth.out}")}): build provenance cannot be checked on this machine. The SHA-256 of a release's CRT archive is checked without it; who built the archive, `gh attestation verify`, is not. To log in: gh auth login")
     }
-}
-
-/// This system as an archive of the CRT names it: `linux-x86_64`, `macos-arm64`.
-priv fn platform() -> str needs { std.sys.Env } {
-    let system = if std.os.windows() { "windows" } else if std.os.macos() { "macos" } else { "linux" }
-    let machine = match std.os.host_arch() {
-        .Some(.X86_64) => "x86_64",
-        .Some(.Aarch64) => "arm64",
-        .None => "unknown",
-    }
-    "${system}-${machine}"
 }
 
 /// What a line `key: value` of a manifest gives `key`; the first such line.
@@ -263,28 +261,94 @@ priv fn check_crt_owners(mut r: Report) needs { Tools } {
     }
 }
 
-/// 3. The CRT. In a clone, `aws/crt/vendor`. Elsewhere the two places under `/usr/local`:
-/// that they are there, and where a release's archive was installed, that its manifest is
-/// of this system and that every file is the one the manifest lists. Gives the version the
-/// manifest names (`v1.0.0`), or nothing. `release` is the one whose CRT a finding installs.
-priv fn check_crt(mut r: Report, project: Project, release: str) -> str needs { Tools, std.sys.Fs, std.sys.Env } {
+/// What `check_crt` found installed: the release its manifest names (`v1.0.0`) and the
+/// manifest; both empty where no manifest was read and held.
+priv struct Installed {
+    priv version: str = ""
+    priv manifest: str = ""
+}
+
+/// How the CRT a manifest describes stands to the one this release builds.
+priv enum Against {
+    /// The same libraries at the same commits, with the same patches.
+    Same
+    /// Another: `why` names the first thing that differs.
+    Other { why: str }
+    /// The manifest names no library: nothing to hold against.
+    Unknown
+}
+
+/// Holds the `library:` and `patch:` lines of `manifest` against the table of this release
+/// (`CRT_LIBRARIES`, `CRT_PATCHES`: crt_pins.blood). An archive holds the libraries its
+/// system needs, so one of the table that the manifest lacks decides nothing; every library
+/// the manifest names has to be the table's, and its patches the table's for it.
+priv fn against_pins(manifest: str) -> Against {
+    let named: Vec<str> = []
+    let patches: Vec<str> = []
+    for line in std.text.lines(manifest) {
+        if line.starts_with("patch: ") { patches.push(line[7..].clone()) }
+        if !line.starts_with("library: ") { continue }
+        let words = std.text.split(line[9..].clone(), " ")
+        if words.len() < 3 { return .Unknown }
+        let pinned = false
+        for pin in CRT_LIBRARIES {
+            if pin.0 != words[0] { continue }
+            pinned = true
+            if pin.1 != words[1] || pin.2 != words[2] {
+                return .Other { why: "${shown(words[0])} is ${shown(words[1])} (${shown(words[2])}) there, and ${pin.1} (${pin.2}) in this release" }
+            }
+        }
+        if !pinned { return .Other { why: "it has ${shown(words[0])}, which this release does not build" } }
+        named.push(words[0].clone())
+    }
+    if named.is_empty() { return .Unknown }
+    // The patches of the libraries it names: each of the table's there, and no other.
+    let wanted: u64 = 0
+    for patch in CRT_PATCHES {
+        let of_named = false
+        for name in named {
+            if patch.1.starts_with("aws/crt/patches/${name}/") { of_named = true }
+        }
+        if !of_named { continue }
+        wanted += 1
+        let line = "${patch.0}  ${patch.1}"
+        let there = false
+        for p in patches {
+            if p == line { there = true }
+        }
+        if !there { return .Other { why: "it was built without the patch `${patch.1}` as this release has it" } }
+    }
+    if patches.len() != wanted { return .Other { why: "it was built with ${patches.len()} patches where this release applies ${wanted} to those libraries" } }
+    .Same
+}
+
+/// 3. The CRT. In a clone, `aws/crt/vendor`. On Windows outside a clone, nothing: a program
+/// does not link there. Elsewhere the two places under `/usr/local`: that they are there, and
+/// where a release's archive was installed, that its manifest is of this system and that
+/// every file is the one the manifest lists. Gives the manifest and the version it names,
+/// or neither. `release` is the one whose CRT a finding installs.
+priv fn check_crt(mut r: Report, m: Machine, project: Project, release: str) -> Installed needs { Tools, std.sys.Fs } {
+    let none = Installed {}
     if project.clone {
         let vendor = std.path.join(project.dir, "aws/crt/vendor")
         if is_dir(std.path.join(vendor, "lib")) && is_dir(std.path.join(vendor, "include")) {
             good(mut r, "the CRT of this clone, in `${vendor}`")
         } else {
-            finding(mut r, "`${vendor}` holds no CRT, and the clone builds against it", "scripts/build-crt.sh")
+            // On Windows the script runs in Git Bash, as every script of the clone does.
+            finding(mut r, "`${vendor}` holds no CRT, and the clone builds against it", if m.system == .Windows { "sh scripts/build-crt.sh" } else { "scripts/build-crt.sh" })
         }
-        return ""
+        return none
     }
-    if std.os.windows() {
-        note(mut r, "on Windows a program outside a clone does not link the CRT, which waits on Blood: nothing is looked for under /usr/local")
-        return ""
+    if m.system == .Windows {
+        // No place is one a fetched package may name there, so nothing is looked for, and no
+        // command mends it: a note, whatever the disk holds.
+        note(mut r, "on Windows a program outside a clone of blood-aws does not link the CRT, wherever it is installed: Blood lets a fetched package name no directory there (${LIMITS}). No CRT is looked for; a package inside a clone links the one in `aws/crt/vendor`")
+        return none
     }
     for place in [CRT_INCLUDE, CRT_LIB] {
         if !is_dir(place) {
             finding(mut r, "no CRT where a fetched `aws.crt` looks for it: `${place}` is missing", crt_install_line(release))
-            return ""
+            return none
         }
     }
     let read = try text_or_empty("${CRT_LIB}/MANIFEST.txt")
@@ -292,29 +356,29 @@ priv fn check_crt(mut r: Report, project: Project, release: str) -> str needs { 
         .Ok(text) => text,
         .Err(e) => {
             finding(mut r, "the manifest of the CRT cannot be read (${e.message})", crt_install_line(release))
-            return ""
+            return none
         },
     }
     if manifest.is_empty() {
         note(mut r, "the CRT under /usr/local has no MANIFEST.txt: it was built on this machine (scripts/build-crt.sh), and there is nothing to hold its files against")
         check_crt_owners(mut r)
-        return ""
+        return none
     }
     let version = manifest_value(manifest, "version")
     let files = listed_files(manifest)
     let .Some(listed) = files else {
         finding(mut r, "the manifest of the CRT under /usr/local has a line for a file that this baws does not read", crt_install_line(release))
-        return ""
+        return none
     }
     if manifest_value(manifest, "blood-aws-crt-manifest") != "1" || listed.is_empty() {
         finding(mut r, "`${CRT_LIB}/MANIFEST.txt` is no manifest this baws reads", crt_install_line(release))
-        return ""
+        return none
     }
-    let here = platform()
+    let here = platform_of(m)
     let theirs = manifest_value(manifest, "platform")
     if theirs != here {
         finding(mut r, "the CRT under /usr/local is built for ${shown(theirs)}, and this system is ${here}", crt_install_line(release))
-        return ""
+        return none
     }
     let wrong: u64 = 0
     let first = ""
@@ -336,7 +400,7 @@ priv fn check_crt(mut r: Report, project: Project, release: str) -> str needs { 
         good(mut r, "the CRT of ${shown(version)} for ${here} under /usr/local: ${listed.len()} files, each as its manifest lists it")
     }
     check_crt_owners(mut r)
-    version
+    Installed { version, manifest }
 }
 
 /// How `blood pkg add` names what `dep` is pinned to: the tag, the branch, or the commit.
@@ -349,8 +413,8 @@ priv fn pin_words(dep: Locked) -> str {
 }
 
 /// 4. The project: a package, the runtime and the binding in its `package.lock` at one
-/// commit, and the CRT of that release, whose manifest names `crt_version` (empty for none).
-priv fn check_project(mut r: Report, project: Project, crt_version: str) {
+/// commit, and the CRT of that release: `crt` is what is installed.
+priv fn check_project(mut r: Report, project: Project, crt: Installed) {
     if project.clone {
         good(mut r, "`${project.dir}` is a clone of blood-aws: the runtime and the binding are members of its workspace")
         return
@@ -375,8 +439,18 @@ priv fn check_project(mut r: Report, project: Project, crt_version: str) {
     } else {
         good(mut r, "`aws` and `aws.crt` ${shown(runtime.version)}, at one commit (${shown(runtime.commit)})")
     }
-    if !crt_version.is_empty() && crt_version != "v${binding.version}" {
-        finding(mut r, "the CRT under /usr/local is that of ${shown(crt_version)}, and the project has the binding of ${shown(binding.version)}", crt_install_line(binding.version))
+    if !crt.version.is_empty() && crt.version != "v${binding.version}" {
+        // Another release's number is no fault when the CRT is the same one. Which CRT a
+        // release builds, this baws knows of its own release.
+        let stands: Against = if binding.version == aws.VERSION { against_pins(crt.manifest) } else { .Unknown }
+        match stands {
+            .Same => note(mut r, "the CRT under /usr/local was installed from the archive of ${shown(crt.version)}, and the project has the binding of ${shown(binding.version)}, which is built on the same CRT: its manifest names the libraries of ${binding.version} at the same commits, with the same patches"),
+            .Other { why } => finding(mut r, "the CRT under /usr/local is that of ${shown(crt.version)}, and the project has the binding of ${shown(binding.version)}, whose CRT is another: ${why}", crt_install_line(binding.version)),
+            .Unknown => {
+                let why = if binding.version == aws.VERSION { "its manifest names no library to hold against those of ${binding.version}" } else { "this is the baws of ${aws.VERSION}, which knows the CRT of its own release and cannot tell whether those two are one" }
+                finding(mut r, "the CRT under /usr/local is that of ${shown(crt.version)}, and the project has the binding of ${shown(binding.version)}; ${why}", crt_install_line(binding.version))
+            },
+        }
     }
     if runtime.version != aws.VERSION || runtime.git_ref != "refs/tags/v${aws.VERSION}" {
         match route_of(aws.VERSION, false, .Some(runtime), false) {
@@ -406,8 +480,16 @@ priv fn client_dirs(dir: str, below: str, depth: u64, mut out: Vec<str>) needs {
     }
 }
 
-/// 5. The clients the generator wrote into the project: one the release now has as a
-/// package, and one written from another model than the catalog of this `baws` has.
+/// The first release whose generator records itself in the client it writes
+/// (`aws.codegen.generator_note`). A client without the line is of a generator before it.
+priv const FIRST_RECORDED: str = "1.1.0"
+
+/// 5. The clients the generator wrote into the project, each by its `service.blood`: one the
+/// release now has as a package, one written by another generator than that of the runtime
+/// the project has, and one written from another model than the catalog of this `baws` has.
+/// What is worth knowing and asks nothing is a note: a client of a generator that did not
+/// record itself, and one whose model was held against other models than this `baws` pins,
+/// or against none.
 priv fn check_clients(mut r: Report, project: Project) needs { std.sys.Fs } {
     if project.clone || project.manifest.is_empty() { return }
     let release = match locked(project.lock, "aws") {
@@ -421,35 +503,72 @@ priv fn check_clients(mut r: Report, project: Project) needs { std.sys.Fs } {
         let read = try text_or_empty(std.path.join(std.path.join(project.dir, rel), "service.blood"))
         let text = read.ok() ?? ""
         if !text.starts_with("// Generated by aws.codegen from ") { continue }
+        let recorded = aws.codegen.generator_note(text)
         let .Some(client) = aws.codegen.client_note(text) else {
-            note(mut r, "`${rel}` holds a generated client of a model the catalog of this baws does not have (${first_line(text)})")
+            // No service of the catalog: `baws add` takes its model as a file, which only the
+            // project knows. So what is said of its generator is said in the note.
+            let by = match recorded {
+                .Some(g) => if g.version == release { "" } else { ", written by the generator of ${shown(g.version)} where the project has the runtime of ${release}: generate it again from its model file, `baws add --model FILE`" },
+                .None => "",
+            }
+            note(mut r, "`${rel}` holds a generated client of a model the catalog of this baws does not have (${first_line(text)})${by}")
             continue
         }
         let segment: str = client.package[4..].clone()
+        let out = if rel == "aws/${segment}" { "" } else { " --out ${quoted(rel)}" }
+        let at = if project.dir == "." { "" } else { " --project ${quoted(project.dir)}" }
+        let again = "baws add ${client.dir}${at}${out}"
         if client.checked_in {
             finding(mut r, "`${rel}` holds a generated client of `${client.dir}`, which release ${aws.VERSION} has as the package `${client.package}`: depend on it, and remove `${rel}`", "blood pkg add ${REPOSITORY}@v${release} --path aws/${segment} --name ${client.package} --caps ${CAPS}")
-        } else if client.model != client.pinned {
-            let out = if rel == "aws/${segment}" { "" } else { " --out ${quoted(rel)}" }
-            let at = if project.dir == "." { "" } else { " --project ${quoted(project.dir)}" }
-            finding(mut r, "`${rel}` was generated from ${shown(client.model)}, and the models this baws pins have ${client.pinned} for the service", "baws add ${client.dir}${at}${out}")
+            continue
+        }
+        // `baws add` writes with the generator of the runtime the project has (`route_of`),
+        // so the one command mends a client of an earlier generator and of a later one.
+        if recorded is .Some(g) {
+            if earlier(g.version, release) {
+                finding(mut r, "`${rel}` was written by the generator of ${shown(g.version)}, and the project has the runtime of ${release} since: generate it again", again)
+                continue
+            }
+            if earlier(release, g.version) {
+                finding(mut r, "`${rel}` was written by the generator of ${shown(g.version)}, a later one than the runtime the project has, ${release}: it may name what that runtime does not have. Generate it again, with the generator of the project's runtime", again)
+                continue
+            }
+        }
+        if client.model != client.pinned {
+            finding(mut r, "`${rel}` was generated from ${shown(client.model)}, and the models this baws pins have ${client.pinned} for the service", again)
+            continue
+        }
+        let .Some(g) = recorded else {
+            if earlier(release, FIRST_RECORDED) {
+                note(mut r, "`${rel}` does not say which generator wrote it: the generators before ${FIRST_RECORDED} record nothing of themselves in a client, and the project has the runtime of ${release}")
+            } else {
+                note(mut r, "`${rel}` does not say which generator wrote it: it was written before ${FIRST_RECORDED}, by a generator that records nothing of itself, and the project has the runtime of ${release}. This writes it again, with the generator of that runtime: ${again}")
+            }
+            continue
+        }
+        if g.models.is_empty() {
+            note(mut r, "`${rel}` was generated from a model that was not held against the catalog: a file named with `--model` or `--models`, or one fetched at another commit than the pinned. This writes it from the model this baws pins: ${again}")
+        } else if g.models != aws.codegen.models_commit() {
+            note(mut r, "`${rel}` was generated from the models at commit ${shown(g.models)}, and this baws, of release ${aws.VERSION}, pins those at ${aws.codegen.models_commit()}; the model file of the service has the same name in both. This writes it from the models this baws pins: ${again}")
         } else {
             current.push("`${rel}`")
         }
     }
-    if !current.is_empty() { good(mut r, "${std.text.join(current, ", ")}: generated from the model this baws pins") }
+    if !current.is_empty() { good(mut r, "${std.text.join(current, ", ")}: written by the generator of ${release}, from the model this baws pins") }
 }
 
 /// Looks at the project, and gives the report.
 priv fn examine(project: Project) -> Report needs { Tools, std.sys.Fs, std.sys.Env } {
     let r = Report {}
-    check_blood(mut r, project)
-    check_fetchers(mut r)
+    let m = Tools.machine()
+    check_blood(mut r, m, project)
+    check_fetchers(mut r, m)
     let release = match locked(project.lock, "aws.crt") {
         .Some(dep) => if release_numbers(dep.version).is_some() { dep.version.clone() } else { aws.VERSION },
         .None => aws.VERSION,
     }
-    let crt_version = check_crt(mut r, project, release)
-    check_project(mut r, project, crt_version)
+    let crt = check_crt(mut r, m, project, release)
+    check_project(mut r, project, crt)
     check_clients(mut r, project)
     r
 }

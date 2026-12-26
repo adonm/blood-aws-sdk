@@ -1007,6 +1007,12 @@ priv fn add(o: AddOptions, front: Front) -> Added needs { std.sys.Stdio, std.sys
         // A namespace of the project's package has no manifest of its own.
         if member || f.name != "package.blood" { files.push(OutFile { name: f.name.clone(), text: f.text.clone() }) }
     }
+    // Only a model fetched at the pinned commit was held against the catalog (`fetch`).
+    let held = match source {
+        .Url { exact, .. } => if exact { MODELS_COMMIT } else { "" },
+        _ => "",
+    }
+    let files = stamped(files, held)
 
     let relative = if o.out.is_empty() { std.path.join("aws", segment) } else { o.out.clone() }
     let dir = under(o.project, relative)
@@ -1117,7 +1123,8 @@ priv fn run_plain(front: Front, model: str, out: str) -> u8 needs { std.sys.Stdi
             return EXIT_REFUSED
         }
     }
-    let written = try write_package(out, done.files)
+    // The file is held against the catalog here, for the line that says what the client is of.
+    let written = try write_package(out, stamped(done.files, held_against(base_name(model), std.bytes.of_str(text))))
     if written is .Err(e) {
         std.sys.Stdio.eprintln("${front.program}: ${e.message}")
         return EXIT_FAILED

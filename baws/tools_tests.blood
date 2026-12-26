@@ -56,6 +56,37 @@ priv layer FakeTools(rules: Vec<ToolRule>): Tools, ToolLog {
     fn calls() -> Vec<str> {
         tape.with { mut t => t.calls.clone() }
     }
+
+    // Whatever the tests run on: what `baws` does on Linux is tested on every system.
+    fn machine() -> Machine {
+        Machine { system: .Linux, processor: "x86_64" }
+    }
+}
+
+/// `FakeTools` on the machine `machine`: what `baws` does on macOS and on Windows is tested
+/// with it, on every system the tests run on.
+priv layer FakeToolsOn(machine: Machine, rules: Vec<ToolRule>): Tools, ToolLog {
+    let tape: std.sync.Mutex<ToolTape> = new_tool_tape(rules)
+
+    fn run(call: ToolCall) -> ToolRan {
+        tape.with { mut t => tape_answer(mut t, call) }
+    }
+
+    fn calls() -> Vec<str> {
+        tape.with { mut t => t.calls.clone() }
+    }
+
+    fn machine() -> Machine {
+        Machine { system: machine.system, processor: machine.processor.clone() }
+    }
+}
+
+priv fn windows_machine() -> Machine {
+    Machine { system: .Windows, processor: "x86_64" }
+}
+
+priv fn macos_machine() -> Machine {
+    Machine { system: .Macos, processor: "arm64" }
 }
 
 /// A rule for a program that ends with 0 and prints `out`.
@@ -90,6 +121,24 @@ test "the fake tools answer from their rules, write every call down, and have no
         assert Tools.run(ToolCall { program: "blood", args: ["--version"] }).missing == "No such file or directory"
         ()
     }
+}
+
+test "the machine is what the tools say it is, whatever the tests run on" {
+    provide { FakeTools([]) } {
+        assert Tools.machine().system == .Linux && platform_of(Tools.machine()) == "linux-x86_64"
+        ()
+    }
+    provide { FakeToolsOn(windows_machine(), [answers("gh", "", "gh version 2.0.0\n")]) } {
+        assert Tools.machine().system == .Windows && platform_of(Tools.machine()) == "windows-x86_64"
+        assert Tools.run(ToolCall { program: "gh", args: ["--version"] }).out == "gh version 2.0.0\n"
+        assert ToolLog.calls() == ["gh --version"]
+        ()
+    }
+    provide { FakeToolsOn(macos_machine(), []) } {
+        assert platform_of(Tools.machine()) == "macos-arm64"
+        ()
+    }
+    assert platform_of(Machine { system: .Linux, processor: "unknown" }) == "linux-unknown"
 }
 
 test "a tool is started without the mark of the blood that ran baws" {

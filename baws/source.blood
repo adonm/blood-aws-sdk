@@ -59,7 +59,8 @@ priv fn blood_step(cwd: str, args: Vec<str>) needs { Tools } fails { Halt } {
 /// Blood the project pins, and gives the path of the program.
 priv fn build_generator(dep: Locked, pin: str, work: str) -> str needs { Tools, std.sys.Fs } fails { Halt } {
     let home = std.path.join(work, "generator")
-    let program = std.path.join(work, if std.os.windows() { "aws-codegen.exe" } else { "aws-codegen" })
+    // What Blood builds on Windows is started by its whole name.
+    let program = std.path.join(work, if Tools.machine().system == .Windows { "aws-codegen.exe" } else { "aws-codegen" })
     blood_step(work, ["new", "generator"])?
     if is_toolchain(pin) { blood_step(home, ["toolchain", "use", pin.clone()])? }
     blood_step(home, ["pkg", "add", dep.url.clone(), "--rev", dep.commit.clone(), "--path", "aws", "--caps", CAPS])?

@@ -470,6 +470,11 @@ whatever state the generated packages are in. The sources of
 the runtime are copied with them, because the generator reads the paths of the waiters with the
 runtime's JMESPath. That workspace and the one at `OUT_DIR` pin the Blood that `workspace.blood` pins.
 
+*New in 1.1.0.* Each `service.blood` it writes records the generator and what vouches for the model,
+in [the generator's line](/reference/generated-packages#generator-line). The generator holds each
+model file against its catalog by name, size and SHA-256, so the packages of a checkout at the pinned
+commit name that commit, and those of any other checkout say that the model was not checked.
+
 ## `check-clients.sh` {#check-clients}
 
 ```sh
@@ -712,6 +717,10 @@ project adds the runtime and the binding from there. Then:
 It also compares the commit of the catalog with `COMMIT` of `fetch-models.sh`, and the checked-in
 services of the catalog with the list of `generate.sh`.
 
+*New in 1.1.0.* The client it generates has to record its generator and the pinned commit in the
+third line of `service.blood`, [the generator's line](/reference/generated-packages#generator-line),
+and in no other file; and [`crt-pins.sh --check`](#crt-pins) has to pass.
+
 *New in 1.1.0.* With `--baws PROGRAM`, a [`baws`](/reference/baws) built from the checkout, every
 step that runs `add-client.sh` or the generator of the clone on the project runs `PROGRAM` in their
 place and has to come to the same. The scratch repository is then tagged as the release the checkout
@@ -732,7 +741,8 @@ more refusals are checked, each with status 1: a download with one byte changed,
 service, and a file that is not JSON. A hostile model is refused with status 3: a copy of the
 Kinesis model in which the name of a shape holds a carriage return and a function. A model read with
 `--models` or `--model` has to be said to be unchecked, and the one fetched at the pinned commit
-must not be. A directory outside the project has to be written and said not to be checked. Without
+must not be; the client written from it has to say the same in the generator's line, which is the
+one line a run over the fetched client changes. A directory outside the project has to be written and said not to be checked. Without
 `MODELS_DIR` the model comes from `raw.githubusercontent.com` at the pinned commit, and all of these
 are left out.
 
@@ -992,6 +1002,24 @@ tags: the script fetches each listed tag it does not find, alone, from `origin`.
 When step 4 fails, a change to the runtime broke generated code that users have. The fix is to
 bring back what that code calls, where an old function can stay beside the new one, or to keep the
 change for the next major version.
+
+## `crt-pins.sh` {#crt-pins}
+
+*New in 1.1.0.*
+
+```sh
+scripts/crt-pins.sh           # write baws/crt_pins.blood again
+scripts/crt-pins.sh --check   # fail when it is not what this would write
+```
+
+Writes <SourceLink path="baws/crt_pins.blood" />: the libraries of the table of
+[`build-crt.sh`](#build-crt), each with its tag and its commit, and the SHA-256 of every patch under
+`aws/crt/patches`. Those are what the manifest of an archive says the archive was built from, in
+its `library:` and `patch:` lines, and [`baws doctor`](/reference/baws#doctor) holds the manifest
+of an installed CRT against them to tell the same CRT under another release's number from another
+CRT. A program runs no script, so `baws` carries the table as a constant; this script keeps the
+two one. Run it after a pin or a patch changes. `check-add-client.sh` runs it with `--check`, and
+ends with status 1 and the difference when the file is stale.
 
 ## `blood_decls.py` {#blood-decls}
 

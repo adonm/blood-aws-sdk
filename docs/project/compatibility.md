@@ -395,7 +395,7 @@ That is what one maintainer can keep.
 - **[`baws`](/reference/baws), the command-line tool.** It is new in 1.1.0 and experimental: its
   commands, options and exit statuses may change in a minor release until it has run on macOS and
   Windows. So may what `aws.codegen` declares for it: `run_as`, `Front`, `RuntimeCheck`,
-  `models_commit`, `client_note` and `ClientNote`. The scripts it stands beside are not affected:
+  `models_commit`, `client_note`, `ClientNote`, `generator_note` and `GeneratorNote`. The scripts it stands beside are not affected:
   `add-client.sh` and `install-crt.sh` are [covered](#covered) as before, and stay through 1.x.
 - **The examples, the tests and `aws.conformance`.** `examples.Traced` is a layer of the examples.
 - **The behaviours listed as [not specified](#unspecified).**
