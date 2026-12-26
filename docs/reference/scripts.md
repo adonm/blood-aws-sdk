@@ -968,11 +968,12 @@ one of them by none, naming it and a service that uses it. CI runs it in the job
 every client.
 
 <SourceLink path="api/generator-compat.txt" /> lists the tags, one a line, under the rule itself:
-what generated code uses of the runtime only grows within a major version. It holds no tag today:
-the list starts with the tag of 1.0.0, which is added in the change that follows that release. A
-list without a tag passes, and the script says that nothing was checked. So CI runs it twice on
-every push: for the list, and for the commit under test, which makes steps 1 to 5 run before
-there is a release to list.
+what generated code uses of the runtime only grows within a major version. It holds `v1.0.0`,
+the first release of the major, and the tag of each later minor is added in the change that
+follows its release. A list without a tag would pass, and the script would say that nothing was
+checked. CI runs it twice on every push: for the list, and for the commit under test, which makes
+steps 1 to 5 run for a generator before its release is listed. CI's checkout is shallow and has no
+tags: the script fetches each listed tag it does not find, alone, from `origin`.
 
 When step 4 fails, a change to the runtime broke generated code that users have. The fix is to
 bring back what that code calls, where an old function can stay beside the new one, or to keep the

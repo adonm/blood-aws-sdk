@@ -39,7 +39,7 @@ to come before one.
 - **Three checks that hold the library to it.** The covered declarations are written down in
   `api/surface.txt`, and CI fails when the sources and the file differ. CI type-checks clients
   written by the generators of earlier releases of the major against the runtime: the list of
-  those releases is empty until the tag of 1.0.0 is added to it. And a script says whether an
+  those releases holds `v1.0.0` since the change that followed the release. And a script says whether an
   update of the models only adds. [What is tested](/project/testing) has each.
 - **A reviewed public API.** What is covered and what is support is marked in the source. The
   names that were wrong are put right: `new` and `from_` for `of`, one retry layer under the short

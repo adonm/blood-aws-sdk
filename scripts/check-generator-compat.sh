@@ -24,11 +24,11 @@
 #      that changes or removes fails when this checkout has the minor version of the REF
 #      (`aws.VERSION`); when the minor differs it is printed, for the release notes.
 #
-# CI runs it for the list and, on every push, for the commit under test, so that steps 1 to
-# 5 run before there is a release to list: the generator of the tree itself has to write
-# what its own runtime compiles from a copy that holds nothing else.
+# CI runs it for the list, which holds v1.0.0, and on every push for the commit under test,
+# so that steps 1 to 5 run for a generator before its release is listed: the generator of the
+# tree itself has to write what its own runtime compiles from a copy that holds nothing else.
 #
-# A list without a tag passes, and says that nothing was checked. MODELS_DIR names a `models`
+# A list without a tag would pass, and say that nothing was checked. MODELS_DIR names a `models`
 # directory to generate from in place of step 3's fetch, for a machine without a network;
 # the models are then not the ones the REF pins, which does not matter to step 4.
 #

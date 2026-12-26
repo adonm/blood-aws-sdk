@@ -262,10 +262,12 @@ jobs:
     # `scripts/add-client.sh` writes generated code into a user's project, where it stays as
     # it was written when the user moves to a newer runtime. Within a major version the
     # runtime keeps compiling it, and the checked-in clients only grow within a minor.
-    # api/generator-compat.txt lists the releases this holds for: it is empty until v1.0.0 is
-    # out, and the first step then passes without checking anything. So the second step runs
-    # the same check on the commit under test, whose generator has to write what its own
-    # runtime compiles: every part of the check runs on every push, before a release needs it.
+    # api/generator-compat.txt lists the releases this holds for: v1.0.0 is the first. The
+    # checkout below is shallow and has no tags: the script fetches each listed tag it does
+    # not find (`git fetch --depth 1 origin refs/tags/TAG`), so no `fetch-depth` or
+    # `fetch-tags` is needed here. The second step runs the same check on the commit under
+    # test, whose generator has to write what its own runtime compiles: a generator is checked
+    # on every push, before its release is listed.
     name: Clients written by an earlier generator still build
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
     runs-on: ubuntu-24.04

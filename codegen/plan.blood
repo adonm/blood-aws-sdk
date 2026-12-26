@@ -2537,10 +2537,18 @@ priv fn plan_as(model: Model, source: str, name_space: str) -> Plan fails { Erro
     // named: `get_object_stream` is the form of `GetObject` that hands its payload over as it
     // arrives, whether or not the model has an operation `GetObjectStream`, and whichever
     // came first. The operation of the model is the one that takes a number behind its name
-    // (`get_object_stream_2`), so a model that gains such an operation renames nothing that
-    // was generated before. What decides is the model alone, not what the generator makes of
-    // it: a REST operation with a stream of bytes in its answer has its `_stream`, one with a
-    // stream of bytes in its input its `_upload`.
+    // (`get_object_stream_2`). What that keeps, and what it does not:
+    //
+    //   - a model that gains an operation named as a form is (`GetObjectStream`) does not
+    //     rename the form: the new operation is `get_object_stream_2` from its first day;
+    //   - an operation that exists (`GetThing`) and gains a stream of bytes in a later model
+    //     gets its form then (`get_thing_stream`), and an operation `GetThingStream` that the
+    //     model had all along, generated as `get_thing_stream` until then, becomes
+    //     `get_thing_stream_2`. That one is a rename of generated code.
+    //
+    // What decides is the model alone, not what the generator makes of it: a REST operation
+    // with a stream of bytes in its answer has its `_stream`, one with a stream of bytes in
+    // its input its `_upload`.
     let variant_names = reserved_variants(model, op_ats, rest)
     let error_ids: Set<str> = []
     let error_ats: Vec<u64> = []
