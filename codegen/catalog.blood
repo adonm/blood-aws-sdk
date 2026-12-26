@@ -446,3 +446,46 @@ priv fn catalog_lines(entries: Vec<Entry>, filter: str) -> Vec<str> {
     }
     out
 }
+
+/// What this generator's catalog says of the service a generated file was written for: what
+/// `client_note` gives.
+pub struct ClientNote {
+    /// The service's directory in the models repository: `kinesis`.
+    pub dir: str
+    /// The model file the client was generated from, as its first line names it.
+    pub model: str
+    /// The model file the catalog has for the service; another API version when it differs.
+    pub pinned: str
+    /// The package the generator writes for the service in a clone: `aws.kinesis`.
+    pub package: str
+    /// Whether that package is checked into this repository, to be depended on.
+    pub checked_in: bool
+}
+
+/// Reads the first line of `text`, a file the generator wrote, and finds the service of the
+/// model it names in the catalog. None when the text does not start with the generator's
+/// line, or names a model file no service of the catalog has.
+pub fn client_note(text: str) -> Option<ClientNote> {
+    if !text.starts_with(GENERATED_MARK) { return .None }
+    let rest: str = text[GENERATED_MARK.len()..].clone()
+    let line: str = match (try std.text.find(rest, "\n")).ok() {
+        .Some(end) => rest[0..end].clone(),
+        .None => rest.clone(),
+    }
+    let tail = ". Do not edit."
+    if !line.ends_with(tail) { return .None }
+    let model: str = line[0..line.len() - tail.len()].clone()
+    if !model.ends_with(".json") { return .None }
+    let entries = (try catalog()).ok() ?? []
+    // The longest directory the file's name starts with: `kinesis-video-...` is not `kinesis`.
+    let best: Option<Entry> = .None
+    for e in entries {
+        if !model.starts_with("${e.dir}-") { continue }
+        if best is .Some(b) {
+            if b.dir.len() >= e.dir.len() { continue }
+        }
+        best = .Some(e.clone())
+    }
+    let .Some(e) = best else { return .None }
+    .Some(ClientNote { dir: e.dir.clone(), model, pinned: model_file(e), package: "aws.${segment_of(e)}", checked_in: is_checked_in(e.dir) })
+}

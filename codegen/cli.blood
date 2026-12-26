@@ -3,6 +3,8 @@
 ///
 ///     aws.codegen.run(std.os.args())
 ///
+/// `run_as` is `run` for a program that has a name and a usage of its own, as `baws` has.
+///
 /// `add` generates the client of one service into a project: it finds the service in the
 /// catalog, fetches its model at the pinned commit, checks what it fetched, and writes the
 /// client where the project can use it.
@@ -18,6 +20,39 @@ priv const USAGE: str = "usage: aws.codegen add SERVICE [--project DIR] [--out D
            Generates the package of one model file into a directory, as it is.
        aws.codegen help
            This text; `-h` and `--help` say it too, after `add` and `list` as well."
+
+/// How `add` holds the runtime a project depends on against this generator, which writes a
+/// client for one release of the runtime.
+@derive(Copy, Eq)
+pub enum RuntimeCheck {
+    /// The project's `package.lock` records the runtime of this very release. What `run` asks.
+    Same
+    /// It records this release or a later one of the same major version, which still
+    /// compiles what this generator writes (`api/generator-compat.txt` has the rule).
+    SameOrLater
+}
+
+/// The program the generator runs as: what `run_as` takes.
+pub struct Front {
+    /// The name its messages start with, and that the generator's usage names.
+    pub program: str = "aws.codegen"
+    /// The usage that is printed; when empty, the generator's own under the name `program`.
+    pub usage: str = ""
+    pub runtime: RuntimeCheck = .Same
+}
+
+/// The usage `front` prints.
+priv fn usage_of(front: Front) -> str {
+    if !front.usage.is_empty() { return front.usage.clone() }
+    if front.program == "aws.codegen" { return USAGE }
+    std.text.replace(USAGE, "aws.codegen", front.program)
+}
+
+/// The commit of AWS's models repository this generator fetches a model at unless it is told
+/// another, and that its catalog describes: what `pin` prints.
+pub fn models_commit() -> str {
+    MODELS_COMMIT
+}
 
 /// The package was written.
 priv const EXIT_OK: u8 = 0
@@ -304,10 +339,49 @@ priv fn runtime_commands() -> str {
     "    blood pkg add ${REPOSITORY}@v${aws.VERSION} --path aws --caps Clock,Env,Random\n    blood pkg add ${REPOSITORY}@v${aws.VERSION} --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi"
 }
 
+/// A release as its three numbers, `1.2.3`; none for anything else.
+priv fn release_numbers(release: str) -> Option<(u64, u64, u64)> {
+    let parts = std.text.split(release, ".")
+    if parts.len() != 3 { return .None }
+    let numbers: Vec<u64> = []
+    for part in parts {
+        if part.is_empty() { return .None }
+        let i: u64 = 0
+        while i < part.len() {
+            if !is_digit(part.byte(i)) { return .None }
+            i += 1
+        }
+        let .Some(n) = (try std.text.parse_u64(part)).ok() else { return .None }
+        numbers.push(n)
+    }
+    .Some((numbers[0], numbers[1], numbers[2]))
+}
+
+/// Whether the release `locked` is `own` or a later release of the same major version.
+priv fn same_or_later(own: str, locked: str) -> bool {
+    let .Some(a) = release_numbers(own) else { return false }
+    let .Some(b) = release_numbers(locked) else { return false }
+    if a.0 != b.0 { return false }
+    if b.1 != a.1 { return b.1 > a.1 }
+    b.2 >= a.2
+}
+
+/// How the client is written, and the release of the runtime the commands a message
+/// suggests name: the one the project was found to have, else this generator's.
+priv struct Aim {
+    priv target: Target
+    priv release: str
+}
+
 /// Decides how the client is written into the project at `dir`, or says why it cannot be.
 priv fn target_of(dir: str, facts: ProjectFacts, runtime_checked: bool) -> Target fails { Stop } {
+    aim_of(dir, facts, runtime_checked, .Same)?.target
+}
+
+/// `target_of`, with the runtime the project has held against this generator as `check` says.
+priv fn aim_of(dir: str, facts: ProjectFacts, runtime_checked: bool, check: RuntimeCheck) -> Aim fails { Stop } {
     if facts.workspace && manifest_name(facts.runtime_manifest) is .Some(name) {
-        if name == "aws" { return .Member }
+        if name == "aws" { return Aim { target: .Member, release: aws.VERSION } }
     }
     if facts.manifest.is_empty() {
         let hint = if facts.workspace { "it is a workspace: name the member that will call the client" } else { "name the directory of your project's `package.blood`" }
@@ -316,14 +390,23 @@ priv fn target_of(dir: str, facts: ProjectFacts, runtime_checked: bool) -> Targe
     let .Some(package) = manifest_name(facts.manifest) else {
         fail stop(EXIT_USAGE, "`${std.path.join(dir, "package.blood")}` names no package: no `name: \"...\"` was found in its `Package`")
     }
-    if !runtime_checked { return .Module { package } }
+    if !runtime_checked { return Aim { target: .Module { package }, release: aws.VERSION } }
     let .Some(locked) = locked_version(facts.lock, "aws") else {
         fail stop(EXIT_USAGE, "the project at `${dir}` does not depend on the runtime yet: its `package.lock` has no package `aws`. The client needs the runtime of this release:\n${runtime_commands()}\n(`--skip-runtime-check` goes on without looking)")
     }
-    if locked != aws.VERSION {
-        fail stop(EXIT_USAGE, "this generator is of release ${aws.VERSION} and writes a client for the runtime of ${aws.VERSION}; the project at `${dir}` has the runtime of ${locked}. Move the project to v${aws.VERSION}, or run the generator of v${locked} (`--skip-runtime-check` goes on anyway)")
+    match check {
+        .Same => {
+            if locked != aws.VERSION {
+                fail stop(EXIT_USAGE, "this generator is of release ${aws.VERSION} and writes a client for the runtime of ${aws.VERSION}; the project at `${dir}` has the runtime of ${locked}. Move the project to v${aws.VERSION}, or run the generator of v${locked} (`--skip-runtime-check` goes on anyway)")
+            }
+        },
+        .SameOrLater => {
+            if !same_or_later(aws.VERSION, locked) {
+                fail stop(EXIT_USAGE, "this generator is of release ${aws.VERSION} and writes a client for the runtime of ${aws.VERSION} and of the later releases of its major version; the project at `${dir}` has the runtime of ${one_line(locked)}. Run the generator of that release (`--skip-runtime-check` goes on anyway)")
+            }
+        },
     }
-    .Module { package }
+    Aim { target: .Module { package }, release: locked }
 }
 
 /// Whether `name` can be the namespace of the generated files: words of letters, digits and
@@ -831,10 +914,10 @@ priv struct Added {
     priv outside: str = ""
 }
 
-/// What a project that fetches the runtime is told when it asks for a service whose package,
-/// `aws.<segment>`, is checked in.
-priv fn checked_in_message(segment: str) -> str {
-    "`aws.${segment}` is a package of this library already, and nothing was written. Depend on it:\n    blood pkg add ${REPOSITORY}@v${aws.VERSION} --path aws/${segment} --name aws.${segment} --caps Clock,Env,Random"
+/// What a project that fetches the runtime at `release` is told when it asks for a service
+/// whose package, `aws.<segment>`, is checked in.
+priv fn checked_in_message(segment: str, release: str) -> str {
+    "`aws.${segment}` is a package of this library already, and nothing was written. Depend on it:\n    blood pkg add ${REPOSITORY}@v${release} --path aws/${segment} --name aws.${segment} --caps Clock,Env,Random"
 }
 
 /// The catalog's service with the service shape `shape`.
@@ -845,7 +928,7 @@ priv fn entry_of_shape(entries: Vec<Entry>, shape: str) -> Option<Entry> {
     .None
 }
 
-priv fn add(o: AddOptions) -> Added needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } fails { Stop } {
+priv fn add(o: AddOptions, front: Front) -> Added needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } fails { Stop } {
     let entries = try { catalog()? } catch {
         Error { message } => fail stop(EXIT_FAILED, message),
     }
@@ -861,11 +944,12 @@ priv fn add(o: AddOptions) -> Added needs { std.sys.Stdio, std.sys.Fs, std.sys.P
         }
     }
     let facts = read_facts(o.project)?
-    let target = target_of(o.project, facts, o.runtime_checked)?
+    let aim = aim_of(o.project, facts, o.runtime_checked, front.runtime)?
+    let target = aim.target
     // Before anything is fetched: a package of this library is depended on, not generated.
     if target is .Module { .. } {
         if entry is .Some(e) {
-            if is_checked_in(e.dir) { fail stop(EXIT_CHECKED_IN, checked_in_message(segment_of(e))) }
+            if is_checked_in(e.dir) { fail stop(EXIT_CHECKED_IN, checked_in_message(segment_of(e), aim.release)) }
         }
     }
     let source = source_of(o, entry)?
@@ -873,7 +957,7 @@ priv fn add(o: AddOptions) -> Added needs { std.sys.Stdio, std.sys.Fs, std.sys.P
     let fetched = fetch(source, entry)?
     // Said before anything is made of it: nothing vouches for this model but its origin.
     let note = unverified_note(source, fetched.origin)
-    if !note.is_empty() { std.sys.Stdio.eprintln("aws.codegen: ${note}") }
+    if !note.is_empty() { std.sys.Stdio.eprintln("${front.program}: ${note}") }
     let text = try { std.text.from_utf8(fetched.bytes)? } catch {
         std.Malformed { .. } => fail stop(EXIT_FAILED, "${fetched.origin} is not UTF-8 text: not a model"),
     }
@@ -907,7 +991,7 @@ priv fn add(o: AddOptions) -> Added needs { std.sys.Stdio, std.sys.Fs, std.sys.P
         .Module { package: own } => {
             // A model file named without a service is known by its service shape.
             if entry_of_shape(entries, shape) is .Some(e) {
-                if is_checked_in(e.dir) { fail stop(EXIT_CHECKED_IN, checked_in_message(segment)) }
+                if is_checked_in(e.dir) { fail stop(EXIT_CHECKED_IN, checked_in_message(segment, aim.release)) }
             }
             chosen = client_namespace(own, model.service.sdk_id, o.name_space)?
         },
@@ -956,21 +1040,21 @@ priv fn closing(done: Added) -> str {
     }
 }
 
-priv fn run_add(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
+priv fn run_add(front: Front, args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
     let parsed = try parse_add(args)
     let o = match parsed {
         .Ok(o) => o,
         .Err(e) => {
-            std.sys.Stdio.eprintln("aws.codegen: ${e.message}\n${USAGE}")
+            std.sys.Stdio.eprintln("${front.program}: ${e.message}\n${usage_of(front)}")
             return e.code
         },
     }
     if o.help {
-        let printed = try std.sys.Stdio.write_out("${USAGE}\n")
+        let printed = try std.sys.Stdio.write_out("${usage_of(front)}\n")
         return if printed.is_ok() { EXIT_OK } else { EXIT_FAILED }
     }
     let check = o.check
-    let added = try add(o)
+    let added = try add(o, front)
     match added {
         .Ok(done) => {
             // What `add` said before the check is not said twice.
@@ -979,34 +1063,34 @@ priv fn run_add(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
             if printed.is_ok() { EXIT_OK } else { EXIT_FAILED }
         },
         .Err(e) => {
-            std.sys.Stdio.eprintln("aws.codegen: ${e.message}")
+            std.sys.Stdio.eprintln("${front.program}: ${e.message}")
             e.code
         },
     }
 }
 
-priv fn run_list(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
+priv fn run_list(front: Front, args: Vec<str>) -> u8 needs { std.sys.Stdio } {
     for arg in args {
         if arg == "--help" || arg == "-h" {
-            let printed = try std.sys.Stdio.write_out("${USAGE}\n")
+            let printed = try std.sys.Stdio.write_out("${usage_of(front)}\n")
             return if printed.is_ok() { EXIT_OK } else { EXIT_FAILED }
         }
     }
     if args.len() > 1 || (args.len() == 1 && args[0].starts_with("-")) {
-        std.sys.Stdio.eprintln(USAGE)
+        std.sys.Stdio.eprintln(usage_of(front))
         return EXIT_USAGE
     }
     let read = try catalog()
     let entries = match read {
         .Ok(entries) => entries,
         .Err(e) => {
-            std.sys.Stdio.eprintln("aws.codegen: ${e.message}")
+            std.sys.Stdio.eprintln("${front.program}: ${e.message}")
             return EXIT_FAILED
         },
     }
     let lines = catalog_lines(entries, if args.len() == 1 { args[0] } else { "" })
     if lines.is_empty() {
-        std.sys.Stdio.eprintln("aws.codegen: no service of the catalog has `${args[0]}` in its name")
+        std.sys.Stdio.eprintln("${front.program}: no service of the catalog has `${args[0]}` in its name")
         return EXIT_USAGE
     }
     let out = "${std.text.join(lines, "\n")}\n"
@@ -1016,12 +1100,12 @@ priv fn run_list(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
 
 /// `<model.json> <out-dir>`: the package of one model file, written as it is. This is what
 /// `scripts/generate.sh` runs.
-priv fn run_plain(model: str, out: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+priv fn run_plain(front: Front, model: str, out: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let read = try read_model(model)
     let text = match read {
         .Ok(text) => text,
         .Err(e) => {
-            std.sys.Stdio.eprintln("aws.codegen: ${model}: ${e.message}")
+            std.sys.Stdio.eprintln("${front.program}: ${model}: ${e.message}")
             return EXIT_FAILED
         }
     }
@@ -1029,13 +1113,13 @@ priv fn run_plain(model: str, out: str) -> u8 needs { std.sys.Stdio, std.sys.Fs 
     let done = match made {
         .Ok(done) => done,
         .Err(e) => {
-            std.sys.Stdio.eprintln("aws.codegen: ${model}: ${one_line(e.message)}")
+            std.sys.Stdio.eprintln("${front.program}: ${model}: ${one_line(e.message)}")
             return EXIT_REFUSED
         }
     }
     let written = try write_package(out, done.files)
     if written is .Err(e) {
-        std.sys.Stdio.eprintln("aws.codegen: ${e.message}")
+        std.sys.Stdio.eprintln("${front.program}: ${e.message}")
         return EXIT_FAILED
     }
     let printed = try std.sys.Stdio.write_out("${done.summary}\n")
@@ -1059,8 +1143,17 @@ priv fn run_plain(model: str, out: str) -> u8 needs { std.sys.Stdio, std.sys.Fs 
 /// `help`, `-h` and `--help` print the usage on standard output and end with 0. A command
 /// that is not `add`, `list` or one of those is the older form, `<model.json> <out-dir>`.
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    run_as(Front {}, args)
+}
+
+/// `run` for a program that has the generator as a command under a name of its own: the
+/// messages start with `front.program`, the usage is `front.usage`, and `add` holds the
+/// project's runtime against this generator as `front.runtime` says. `run_as(Front {}, args)`
+/// is `run(args)`. Where the project's `package.lock` was read and its runtime accepted, the
+/// commands a message suggests name that release of the runtime.
+pub fn run_as(front: Front, args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
     if args.is_empty() {
-        std.sys.Stdio.eprintln(USAGE)
+        std.sys.Stdio.eprintln(usage_of(front))
         return EXIT_USAGE
     }
     let rest: Vec<str> = []
@@ -1070,12 +1163,12 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Proc
         i += 1
     }
     if asks_help(args[0]) {
-        let printed = try std.sys.Stdio.write_out("${USAGE}\n")
+        let printed = try std.sys.Stdio.write_out("${usage_of(front)}\n")
         return if printed.is_ok() { EXIT_OK } else { EXIT_FAILED }
     }
     match args[0] {
-        "add" => run_add(rest),
-        "list" => run_list(rest),
+        "add" => run_add(front, rest),
+        "list" => run_list(front, rest),
         "index" => run_index(rest),
         "pin" => {
             let printed = try std.sys.Stdio.write_out("${MODELS_COMMIT}\n")
@@ -1083,10 +1176,10 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Proc
         },
         _ => {
             if args.len() != 2 || args[0].starts_with("-") {
-                std.sys.Stdio.eprintln(USAGE)
+                std.sys.Stdio.eprintln(usage_of(front))
                 return EXIT_USAGE
             }
-            run_plain(args[0], args[1])
+            run_plain(front, args[0], args[1])
         },
     }
 }

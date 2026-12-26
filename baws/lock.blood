@@ -1,0 +1,237 @@
+/// What `baws` reads of a project before it decides anything: the packages its `package.lock`
+/// records, the Blood it pins, and from the two which generator writes its clients.
+namespace baws
+
+/// One `LockedDep` of a `package.lock`. A field the entry does not have is empty.
+priv struct Locked {
+    priv name: str = ""
+    priv url: str = ""
+    priv version: str = ""
+    /// `ref`: `refs/tags/v1.0.0`, `refs/heads/main`, or nothing for a commit named with `--rev`.
+    priv git_ref: str = ""
+    priv commit: str = ""
+}
+
+priv fn is_word_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+/// The fields `key: "value"` of a manifest or a lock file that stand directly inside a
+/// `<opener> { ... }`, one list for each such block, in their order. Comments are passed
+/// over, and nothing is evaluated: enough to find a field by its name.
+priv fn blocks_of(text: str, opener: str) -> Vec<Vec<(str, str)>> {
+    let out: Vec<Vec<(str, str)>> = []
+    let fields: Vec<(str, str)> = []
+    let n = text.len()
+    let depth: u64 = 0
+    // The depth of the fields of the block being read; 0 outside one.
+    let inside: u64 = 0
+    let word = ""
+    // The word before the last `:`, while a value may follow it.
+    let key = ""
+    let i: u64 = 0
+    while i < n {
+        let c = text.byte(i)
+        if c == '/' && i + 1 < n && text.byte(i + 1) == '/' {
+            while i < n && text.byte(i) != '\n' { i += 1 }
+            continue
+        }
+        if c == '"' {
+            let start = i + 1
+            i = start
+            while i < n && text.byte(i) != '"' {
+                if text.byte(i) == '\\' { i += 1 }
+                i += 1
+            }
+            let end = if i < n { i } else { n }
+            if inside != 0 && depth == inside && !key.is_empty() { fields.push((key.clone(), text[start..end].clone())) }
+            key = ""
+            word = ""
+            i += 1
+            continue
+        }
+        if is_word_byte(c) {
+            let start = i
+            while i < n && is_word_byte(text.byte(i)) { i += 1 }
+            word = text[start..i].clone()
+            key = ""
+            continue
+        }
+        if c == ':' {
+            key = word.clone()
+        } else if c == '{' || c == '[' || c == '(' {
+            depth += 1
+            if c == '{' && inside == 0 && word == opener {
+                inside = depth
+                fields = []
+            }
+            key = ""
+        } else if c == '}' || c == ']' || c == ')' {
+            if inside != 0 && depth == inside {
+                out.push(std.mem.take(mut fields))
+                inside = 0
+            }
+            if depth > 0 { depth -= 1 }
+            key = ""
+        } else if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
+            key = ""
+        }
+        if c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != ':' { word = "" }
+        i += 1
+    }
+    out
+}
+
+/// The packages a `package.lock` records.
+priv fn locked_deps(lock: str) -> Vec<Locked> {
+    let out: Vec<Locked> = []
+    for fields in blocks_of(lock, "LockedDep") {
+        let dep = Locked {}
+        for pair in fields {
+            match pair.0 {
+                "name" => dep.name = pair.1.clone(),
+                "url" => dep.url = pair.1.clone(),
+                "version" => dep.version = pair.1.clone(),
+                "ref" => dep.git_ref = pair.1.clone(),
+                "commit" => dep.commit = pair.1.clone(),
+                _ => {},
+            }
+        }
+        out.push(dep)
+    }
+    out
+}
+
+/// The entry of the package `name` in `lock`.
+priv fn locked(lock: str, name: str) -> Option<Locked> {
+    for dep in locked_deps(lock) {
+        if dep.name == name { return .Some(dep.clone()) }
+    }
+    .None
+}
+
+/// What the block `opener { ... }` of the manifest `text` gives the field `key`: the `name`
+/// of a `Package`, the `toolchain` of a `Package` or a `Workspace`.
+priv fn manifest_field(text: str, opener: str, key: str) -> Option<str> {
+    for fields in blocks_of(text, opener) {
+        for pair in fields {
+            if pair.0 == key { return .Some(pair.1.clone()) }
+        }
+    }
+    .None
+}
+
+/// A release as its three numbers, `1.2.3`; none for anything else.
+priv fn release_numbers(release: str) -> Option<(u64, u64, u64)> {
+    let parts = std.text.split(release, ".")
+    if parts.len() != 3 { return .None }
+    let numbers: Vec<u64> = []
+    for part in parts {
+        if part.is_empty() || part.len() > 9 { return .None }
+        let i: u64 = 0
+        while i < part.len() {
+            if part.byte(i) < '0' || part.byte(i) > '9' { return .None }
+            i += 1
+        }
+        let .Some(n) = (try std.text.parse_u64(part)).ok() else { return .None }
+        numbers.push(n)
+    }
+    .Some((numbers[0], numbers[1], numbers[2]))
+}
+
+/// Whether the release `a` is earlier than `b`; false when either is no release.
+priv fn earlier(a: str, b: str) -> bool {
+    let .Some(x) = release_numbers(a) else { return false }
+    let .Some(y) = release_numbers(b) else { return false }
+    if x.0 != y.0 { return x.0 < y.0 }
+    if x.1 != y.1 { return x.1 < y.1 }
+    x.2 < y.2
+}
+
+/// Which generator writes a client into a project.
+priv enum Route {
+    /// The one this `baws` carries, without a word: the project has the runtime of its release.
+    Embedded
+    /// The one this `baws` carries, for a project that has the runtime of the later release
+    /// `release` of the same major version, which compiles what it writes. One line says so.
+    EmbeddedFor { release: str }
+    /// The generator of the commit the project has the runtime at, built from source as
+    /// `scripts/add-client.sh` builds it. `why` starts the line that says so.
+    Source { why: str }
+    /// The project is a clone of this repository: the generator is run from its sources.
+    Clone
+}
+
+/// Decides which generator writes a client: `own` is the release of this `baws`, `clone`
+/// whether the project is a workspace that holds the runtime itself, `runtime` the entry of
+/// `aws` in the project's `package.lock`, and `forced` whether `--build-generator` was given.
+///
+/// The generator this `baws` carries writes for the runtime of its own release, and a later
+/// runtime of the same major version still compiles that. So it is used when the project is
+/// pinned to the tag of such a release, `refs/tags/v<version>`. Anything else is a commit
+/// whose generator may differ from this one, by being earlier, of another major version, or
+/// between two releases (a branch, a commit named with `--rev`, a tag that is not that of
+/// its version): there the generator of that very commit is built. A project that does not
+/// depend on the runtime yet goes to the generator carried here, which says what to do.
+priv fn route_of(own: str, clone: bool, runtime: Option<Locked>, forced: bool) -> Route {
+    if clone { return .Clone }
+    if forced { return .Source { why: "`--build-generator` was given" } }
+    let .Some(dep) = runtime else { return .Embedded }
+    let has = "the project has the runtime of ${shown(dep.version)}"
+    if dep.git_ref.is_empty() { return .Source { why: "${has} at a commit that no tag names in its `package.lock`" } }
+    if dep.git_ref.starts_with("refs/heads/") { return .Source { why: "${has} from the branch `${shown(dep.git_ref[11..].clone())}`" } }
+    if dep.git_ref != "refs/tags/v${dep.version}" { return .Source { why: "${has} from `${shown(dep.git_ref)}`, which is not the tag of that release" } }
+    if dep.version == own { return .Embedded }
+    let .Some(theirs) = release_numbers(dep.version) else { return .Source { why: "${has}, which is no release this baws knows how to read" } }
+    let .Some(ours) = release_numbers(own) else { return .Source { why: "${has}, and this baws is of ${own}" } }
+    if theirs.0 != ours.0 { return .Source { why: "${has}, another major version than this baws (${own})" } }
+    if earlier(dep.version, own) { return .Source { why: "${has}, an earlier release than this baws (${own})" } }
+    .EmbeddedFor { release: dep.version.clone() }
+}
+
+/// `text` as a message shows what a file of the project says: its printable ASCII, and `?`
+/// for anything else, 80 bytes at most.
+priv fn shown(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < text.len() && i < 80 {
+        let c = text.byte(i)
+        if c >= ' ' && c < 127 { out.push(text[i..i + 1].clone()) } else { out.push("?") }
+        i += 1
+    }
+    if text.len() > 80 { out.push("...") }
+    out
+}
+
+/// Whether `commit` is the full id of a Git commit: forty lower-case hexadecimal digits.
+priv fn is_commit(commit: str) -> bool {
+    if commit.len() != 40 { return false }
+    let i: u64 = 0
+    while i < 40 {
+        let c = commit.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+        i += 1
+    }
+    true
+}
+
+/// Why `url`, which a lock file gives a package, cannot go to a command; empty when it can.
+/// It has to be one of the addresses Blood writes there, none of which can be taken for an
+/// option: `https://`, `ssh://`, `file:///` or `git@host:path`.
+priv fn address_fault(url: str) -> str {
+    let i: u64 = 0
+    while i < url.len() {
+        let c = url.byte(i)
+        if c <= ' ' || c == 127 { return "an address that is none: \"${shown(url)}\"" }
+        i += 1
+    }
+    if url.starts_with("-") { return "an address that is none: \"${shown(url)}\"" }
+    let known = (url.starts_with("https://") && url.len() > 8) || (url.starts_with("ssh://") && url.len() > 6) || (url.starts_with("file:///") && url.len() > 8)
+    if known { return "" }
+    if url.starts_with("git@") && url.len() > 4 {
+        if (try std.text.find(url, ":")).ok() is .Some(at) {
+            if at > 4 && at + 1 < url.len() { return "" }
+        }
+    }
+    "the address \"${shown(url)}\": an https://, ssh://, git@host:path or file:/// address is expected, as Blood writes them"
+}

@@ -5,6 +5,7 @@
 #   scripts/build-crt.sh && sudo scripts/install-crt.sh   # once
 #   scripts/check-add-client.sh MODELS_DIR                # the models from a checkout
 #   scripts/check-add-client.sh                           # the models from GitHub, as a user gets them
+#   scripts/check-add-client.sh --baws PROGRAM [MODELS_DIR]   # the same, for a built `baws`
 #
 # The repository the project depends on is a copy of this checkout, committed and tagged in a
 # scratch directory and named by a file:// URL, as in scripts/check-consumer.sh. The project
@@ -35,13 +36,33 @@
 # scripts/fetch-models.sh without scripts/index-models.sh fails here. Without MODELS_DIR,
 # the models come from raw.githubusercontent.com at the pinned commit; the steps that need a
 # model file of this machine are left out, and the script says so.
+#
+# With --baws PROGRAM, a `baws` built from this checkout (`blood build baws.main -o PROGRAM`),
+# every step that runs scripts/add-client.sh or the generator of the clone on the project
+# runs PROGRAM in their place, and has to come to the same. The scratch repository is then
+# tagged as the release this checkout is (v<aws.VERSION>), so that the project is pinned as
+# a user's is and `baws` writes with the generator it carries; one step has it build the
+# generator from source (--build-generator), which must write the same bytes. What differs,
+# and is checked as such: a project without a lock file and one whose lock file is not to be
+# trusted are refused by the generator's words, not the script's, and in a clone `baws add`
+# names the command to run and ends with 2. `baws version`, `baws list` and `baws doctor`
+# are held against the checkout too.
 set -eu
 
+baws=''
+if [ "${1:-}" = --baws ]; then
+  if [ "$#" -lt 2 ]; then
+    echo "usage: check-add-client.sh [--baws PROGRAM] [MODELS_DIR]" >&2
+    exit 2
+  fi
+  baws=$2
+  shift 2
+fi
 case $# in
   0) models='' ;;
   1) models=$1 ;;
   *)
-    echo "usage: check-add-client.sh [MODELS_DIR]" >&2
+    echo "usage: check-add-client.sh [--baws PROGRAM] [MODELS_DIR]" >&2
     exit 2
     ;;
 esac
@@ -67,6 +88,21 @@ if [ -n "$models" ]; then
     exit 2
   fi
   models=$(CDPATH='' cd -- "$models" && pwd -P)
+fi
+# The tag the scratch repository gets: none of a release, unless `baws` is what is checked.
+tag=v0.0.0
+if [ -n "$baws" ]; then
+  if [ ! -f "$baws" ] || [ ! -x "$baws" ]; then
+    echo "check-add-client.sh: no program at $baws: blood build baws.main --release -o $baws" >&2
+    exit 2
+  fi
+  baws=$(CDPATH='' cd -- "$(dirname -- "$baws")" && pwd -P)/$(basename -- "$baws")
+  release=$(sed -n 's/^pub const VERSION: str = "\([0-9][0-9.]*\)".*/\1/p' "$ROOT/aws/aws.blood")
+  if [ -z "$release" ]; then
+    echo "check-add-client.sh: aws/aws.blood states no VERSION" >&2
+    exit 1
+  fi
+  tag=v$release
 fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/aws-add-client-check.XXXXXX")
@@ -105,20 +141,37 @@ git -C "$work/repo" init -q --object-format=sha1 -b main
 git -C "$work/repo" add -A
 git -C "$work/repo" -c user.name=check -c user.email=check@example.invalid \
   -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m "The checkout"
-git -C "$work/repo" -c tag.gpgsign=false tag v0.0.0
+git -C "$work/repo" -c tag.gpgsign=false tag "$tag"
 BLOOD_PKG_ALLOW_LOCAL=1
 export BLOOD_PKG_ALLOW_LOCAL
 
 # The generator as someone with a clone runs it.
-generator() { (cd "$work/repo" && blood run aws.codegen.main -- "$@"); }
+clone_generator() { (cd "$work/repo" && blood run aws.codegen.main -- "$@"); }
+
+# What is checked. `generator` is how a client is generated into the project from outside
+# it, and `no_clone` how someone without a clone does it, from inside the project.
+if [ -n "$baws" ]; then
+  how=baws
+  generator() { "$baws" "$@"; }
+  no_clone() {
+    case $1 in
+      list | --help) "$baws" "$@" ;;
+      *) "$baws" add "$@" ;;
+    esac
+  }
+else
+  how=scripts/add-client.sh
+  generator() { clone_generator "$@"; }
+  no_clone() { sh "$ROOT/scripts/add-client.sh" "$@"; }
+fi
 
 say "the catalog agrees with the scripts"
 pinned=$(sed -n 's/^COMMIT=\([0-9a-f]\{40\}\)$/\1/p' "$ROOT/scripts/fetch-models.sh")
-commit=$(generator pin | grep -v ignoring)
+commit=$(clone_generator pin | grep -v ignoring)
 if [ -z "$pinned" ] || [ "$commit" != "$pinned" ]; then
   fail "scripts/fetch-models.sh pins the models at ${pinned:-nothing} and codegen/index.blood at $commit: run scripts/index-models.sh"
 fi
-generator list | grep -v ignoring >"$work/list"
+clone_generator list | grep -v ignoring >"$work/list"
 sed -n 's/^generate \([^ ]*\) aws\/.*/\1/p' "$ROOT/scripts/generate.sh" | sort >"$work/generated"
 awk -F '\t' '$5 == "checked in" { print $1 }' "$work/list" | sort >"$work/checked-in"
 if ! cmp -s "$work/generated" "$work/checked-in"; then
@@ -128,7 +181,7 @@ fi
 if [ -n "$models" ]; then
   head=$(git -C "$models" rev-parse -q --verify HEAD 2>/dev/null || true)
   [ "$head" = "$commit" ] || fail "$models is at commit ${head:-none}, not at the pinned $commit: run scripts/fetch-models.sh"
-  generator index "$models" "$commit" | grep -v ignoring >"$work/index.blood"
+  clone_generator index "$models" "$commit" | grep -v ignoring >"$work/index.blood"
   cmp -s "$work/index.blood" "$ROOT/codegen/index.blood" ||
     fail "codegen/index.blood is not what $models gives: run scripts/index-models.sh"
   # The checkout, served as raw.githubusercontent.com serves the repository: <commit>/models/...
@@ -142,18 +195,33 @@ else
 fi
 # From here on "$@" says where the models come from.
 
+if [ -n "$baws" ]; then
+  say "baws is of this checkout: its version, the Blood it is written for, its models and its catalog"
+  # Run where there is no project: nothing but the program speaks.
+  mkdir "$work/nowhere"
+  (cd "$work/nowhere" && "$baws" version) >"$work/version"
+  cat "$work/version"
+  grep -q -x "baws $release" "$work/version" || fail "\`baws version\` does not say $release, the VERSION of aws/aws.blood"
+  grep -q -x "written for Blood $version" "$work/version" ||
+    fail "\`baws version\` does not say Blood $version, which workspace.blood pins: BLOOD in baws/main.blood"
+  grep -q -F "at commit $commit" "$work/version" || fail "\`baws version\` does not name the models commit $commit"
+  grep -q -F "/$tag/scripts/install-baws." "$work/version" || fail "\`baws version\` does not say how $tag is installed"
+  (cd "$work/nowhere" && "$baws" list) >"$work/baws-list"
+  cmp -s "$work/baws-list" "$work/list" || fail "\`baws list\` is not the catalog of this checkout: build baws again"
+fi
+
 say "a program of its own, on Blood $version, that depends on the runtime"
 (cd "$work" && blood new app >/dev/null)
 cd "$work/app"
 blood toolchain use "$version" >/dev/null
-blood pkg add "file://$work/repo" --tag v0.0.0 --path aws --caps "$CAPS"
-blood pkg add "file://$work/repo" --tag v0.0.0 --path aws/crt --name aws.crt --caps "$CAPS" --allow-ffi
+blood pkg add "file://$work/repo" --tag "$tag" --path aws --caps "$CAPS"
+blood pkg add "file://$work/repo" --tag "$tag" --path aws/crt --name aws.crt --caps "$CAPS" --allow-ffi
 # Kept aside, and not in a directory above the project, where Blood would read them.
 mkdir "$work/before"
 cp package.blood package.lock "$work/before/"
 
-say "scripts/add-client.sh kinesis: without a clone"
-expect 0 "app.aws.kinesis: service Kinesis" sh "$ROOT/scripts/add-client.sh" kinesis "$@"
+say "$how kinesis: without a clone"
+expect 0 "app.aws.kinesis: service Kinesis" no_clone kinesis "$@"
 cat "$work/said"
 grep -q -F "aws/kinesis: 7 files written" "$work/said" || fail "the run did not say what it wrote"
 grep -q -F "ok: check" "$work/said" || fail "the run did not check what it wrote"
@@ -167,6 +235,31 @@ done
 grep -q '^namespace app\.aws\.kinesis$' aws/kinesis/service.blood || fail "the client is not the namespace app.aws.kinesis"
 cmp -s package.blood "$work/before/package.blood" || fail "the project's package.blood was changed"
 cmp -s package.lock "$work/before/package.lock" || fail "the project's package.lock was changed"
+if [ -n "$baws" ]; then
+  # The project is at the tag of the release baws is of: nothing was built, and nothing said of it.
+  ! grep -q -F "building the generator" "$work/said" || fail "baws built a generator for a project at the tag of its own release"
+
+  say "baws add --build-generator: the generator of the project's commit, built from source, writes the same bytes"
+  expect 0 "aws/kinesis: up to date, 7 files unchanged" generator add kinesis --project "$work/app" --build-generator --no-check "$@"
+  grep -q -F "\`--build-generator\` was given: building the generator of the project's runtime" "$work/said" ||
+    fail "baws did not say that it builds a generator"
+
+  say "baws doctor: the project is in order, whatever this machine lacks beside it"
+  set +e
+  "$baws" doctor >"$work/doctor" 2>&1
+  got=$?
+  set -e
+  cat "$work/doctor"
+  [ "$got" -le 1 ] || fail "\`baws doctor\` ended with $got"
+  grep -q -F "ok: blood $version, which the project pins and this baws is written for" "$work/doctor" ||
+    fail "\`baws doctor\` does not find the Blood the project pins"
+  grep -q "^ok: \`aws\` and \`aws.crt\` $release, at one commit" "$work/doctor" ||
+    fail "\`baws doctor\` does not find the runtime and the binding at one commit"
+  grep -q -F "ok: \`aws/kinesis\`: generated from the model this baws pins" "$work/doctor" ||
+    fail "\`baws doctor\` does not find the client that was just generated"
+  ! grep -E -q '^finding: .*(package\.blood|package\.lock|aws\.crt|was generated from|holds a generated client)' "$work/doctor" ||
+    fail "\`baws doctor\` finds something to mend in a project that is in order"
+fi
 
 say "again: nothing changes"
 expect 0 "aws/kinesis: up to date, 7 files unchanged" generator add kinesis --project "$work/app" "$@"
@@ -250,18 +343,31 @@ expect 2 "it carries a user name or a password" \
 expect 2 "it is that of your package itself" \
   generator add kinesis --project "$work/app" --namespace app "$@"
 
-say "through scripts/add-client.sh: the refusals and their statuses are the generator's"
-expect 2 "no service \`kinesiss\` in the catalog" sh "$ROOT/scripts/add-client.sh" kinesiss "$@"
-expect 5 "--path aws/sqs --name aws.sqs --caps $CAPS" sh "$ROOT/scripts/add-client.sh" sqs "$@"
-expect 4 "holds another generated client (" sh "$ROOT/scripts/add-client.sh" firehose --out aws/kinesis "$@"
-expect 0 "kinesis-video-media" sh "$ROOT/scripts/add-client.sh" list kinesis
-expect 0 "usage: add-client.sh SERVICE [OPTIONS]" sh "$ROOT/scripts/add-client.sh" --help
-# And its own, before anything is built: no lock file, and a lock file whose address would
-# be read as an option by the command it goes to.
-expect 2 "no package.lock in" sh "$ROOT/scripts/add-client.sh" kinesis --project "$work/bare"
+say "through $how: the refusals and their statuses are the generator's"
+expect 2 "no service \`kinesiss\` in the catalog" no_clone kinesiss "$@"
+expect 5 "--path aws/sqs --name aws.sqs --caps $CAPS" no_clone sqs "$@"
+grep -q -F "blood-aws@$tag --path aws/sqs" "$work/said" || [ -z "$baws" ] ||
+  fail "the package to depend on was not named at the release the project has"
+expect 4 "holds another generated client (" no_clone firehose --out aws/kinesis "$@"
+expect 0 "kinesis-video-media" no_clone list kinesis
 mkdir "$work/odd"
 sed 's|url: "file://[^"]*"|url: "--upload-pack=true"|' package.lock >"$work/odd/package.lock"
-expect 2 "an address that is none" sh "$ROOT/scripts/add-client.sh" kinesis --project "$work/odd"
+if [ -n "$baws" ]; then
+  expect 0 "usage: baws add SERVICE" no_clone --help
+  # A project without a lock file is the generator's to refuse. A lock file whose address
+  # would be read as an option goes to no command: where a generator would be built from
+  # it, nothing is.
+  expect 2 "does not depend on the runtime yet" no_clone kinesis --project "$work/bare"
+  expect 2 "no package.lock in" no_clone kinesis --project "$work/bare" --build-generator
+  expect 2 "an address that is none" no_clone kinesis --project "$work/odd" --build-generator
+  expect 2 "\`crt\` comes in a later release" generator crt install
+else
+  expect 0 "usage: add-client.sh SERVICE [OPTIONS]" no_clone --help
+  # And its own, before anything is built: no lock file, and a lock file whose address would
+  # be read as an option by the command it goes to.
+  expect 2 "no package.lock in" no_clone kinesis --project "$work/bare"
+  expect 2 "an address that is none" no_clone kinesis --project "$work/odd"
+fi
 
 if [ -n "$models" ]; then
   say "refusals: a download that is not the pinned model (1), the model of another service (1)"
@@ -351,6 +457,14 @@ set -e
 printf '%s\n' "$out"
 if [ "$code" -ne 1 ] || ! printf '%s' "$out" | grep -q "ConnectionError"; then
   fail "expected exit 1 with a ConnectionError, got exit $code"
+fi
+
+if [ -n "$baws" ]; then
+  say "in the clone itself: baws names the command that runs the generator of its sources (2)"
+  expect 2 "blood run aws.codegen.main -- add kms" generator add kms --project "$work/repo" "$@"
+  [ ! -e "$work/repo/aws/kms" ] || fail "baws wrote a client into a clone"
+  say "ok: baws generates a client that is not checked in into a project of its own, which checks, builds and runs"
+  exit 0
 fi
 
 say "in the clone itself: the client is a package of the workspace"

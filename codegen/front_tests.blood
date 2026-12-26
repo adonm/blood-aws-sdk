@@ -1,0 +1,119 @@
+/// The generator under the name and the usage of another program, as `baws` has it, and what
+/// it tells such a program of the clients it wrote.
+namespace aws.codegen
+
+/// `run_as` for `front` on `args` in the project at `/p` laid out with the lock file `lock`.
+priv fn fronted(front: Front, lock: str, args: Vec<str>) -> (u8, str, str) {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty } {
+        let laid = try lay_out("")
+        if laid.is_err() { return (255, "", "the project could not be laid out") }
+        if !lock.is_empty() {
+            let locked = try std.sys.Fs.write_atomic("/p/package.lock", lock)
+            if locked.is_err() { return (255, "", "the lock file could not be written") }
+        }
+        let code = run_as(front, args)
+        let out = (try std.sys.Stdio.CaptureControl.stdout_text()).ok() ?? "not text"
+        let err = (try std.sys.Stdio.CaptureControl.stderr_text()).ok() ?? "not text"
+        (code, out, err)
+    }
+}
+
+/// The release after this one in the same major version.
+priv fn later_minor() -> str {
+    let n = release_numbers(aws.VERSION) ?? (1, 0, 0)
+    "${n.0}.${n.1 + 1}.0"
+}
+
+test "run is run_as with the generator's own name, usage and check" {
+    let args: Vec<Vec<str>> = [[], ["help"], ["add", "--no-check=1"], ["list", "sqs"], ["pin"], ["--force"], ["add", "kinesis", "--project", "/nowhere"], ["plain.json", "/out"]]
+    for a in args {
+        let (code, out, err) = ran(a)
+        let (code2, out2, err2) = fronted(Front {}, "", a)
+        assert code == code2 && out == out2 && err == err2
+    }
+    let own = Front {}
+    assert own.program == "aws.codegen" && own.usage == "" && own.runtime == .Same
+    assert usage_of(own) == USAGE
+}
+
+test "a program that has the generator as a command gives it its name and its usage" {
+    let tool = Front { program: "tool", usage: "usage: tool add SERVICE" }
+    let (code, out, err) = fronted(tool, "", ["add", "--no-check=1"])
+    assert code == 2 && out == ""
+    assert err == "tool: `--no-check` takes no value: write it without `=1`\nusage: tool add SERVICE\n"
+    let (code2, out2, err2) = fronted(tool, "", ["help"])
+    assert code2 == 0 && out2 == "usage: tool add SERVICE\n" && err2 == ""
+    let (code3, _, err3) = fronted(tool, "", ["list", "no-such-service-anywhere"])
+    assert code3 == 2 && err3 == "tool: no service of the catalog has `no-such-service-anywhere` in its name\n"
+    // A model nothing vouches for is said to be unchecked under that name too.
+    let (code4, _, err4) = fronted(tool, lock_at(aws.VERSION), ["add", "--project", "/p", "--no-check", "--model", "/m/plain.json"])
+    assert code4 == 0 && err4 == "tool: /m/plain.json ${UNCHECKED}"
+    // Without a usage of its own, the generator's under its name.
+    let named = usage_of(Front { program: "tool" })
+    assert named.starts_with("usage: tool add SERVICE [--project DIR]") && !std.text.contains(named, "aws.codegen")
+}
+
+test "the runtime a project has is held against the generator as the program asks" {
+    let later = later_minor()
+    assert same_or_later("1.2.3", "1.2.3") && same_or_later("1.2.3", "1.2.4") && same_or_later("1.2.3", "1.3.0")
+    assert !same_or_later("1.2.3", "1.2.2") && !same_or_later("1.2.3", "1.1.9") && !same_or_later("1.2.3", "2.0.0") && !same_or_later("1.2.3", "0.9.0")
+    assert !same_or_later("1.2.3", "main") && !same_or_later("1.2.3", "1.2") && !same_or_later("1.2.3", "") && !same_or_later("1.2.3", "1.2.3-rc.1")
+    let exact = Front { program: "tool", usage: "u" }
+    let forward = Front { program: "tool", usage: "u", runtime: .SameOrLater }
+    let args: Vec<str> = ["add", "--project", "/p", "--no-check", "--model", "/m/plain.json"]
+    // A later release of the same major: refused by default, taken when the program says so.
+    let (code, _, err) = fronted(exact, lock_at(later), args)
+    assert code == 2 && err.starts_with("tool: this generator is of release ${aws.VERSION} and writes a client for the runtime of ${aws.VERSION}; the project at `/p` has the runtime of ${later}.")
+    let (code2, out2, _) = fronted(forward, lock_at(later), args)
+    assert code2 == 0 && std.text.contains(out2, "\naws/plain: 4 files written\n")
+    assert fronted(forward, lock_at(aws.VERSION), args).0 == 0
+    // An earlier one, another major and what is no release are refused either way.
+    for locked in ["0.1.0", "99.0.0", "main"] {
+        let (code3, _, err3) = fronted(forward, lock_at(locked), args)
+        assert code3 == 2
+        assert err3 == "tool: this generator is of release ${aws.VERSION} and writes a client for the runtime of ${aws.VERSION} and of the later releases of its major version; the project at `/p` has the runtime of ${locked}. Run the generator of that release (`--skip-runtime-check` goes on anyway)\n"
+    }
+}
+
+test "the commands a refusal suggests name the release of the runtime the project was found to have" {
+    let later = later_minor()
+    let forward = Front { program: "tool", usage: "u", runtime: .SameOrLater }
+    let (code, _, err) = fronted(forward, lock_at(later), ["add", "sqs", "--project", "/p"])
+    assert code == 5
+    assert err == "tool: `aws.sqs` is a package of this library already, and nothing was written. Depend on it:\n    blood pkg add github:guizmaii-opensource/blood-aws@v${later} --path aws/sqs --name aws.sqs --caps Clock,Env,Random\n"
+    // Where nothing looked at the lock file, the release of this generator, as before.
+    let (code2, _, err2) = fronted(forward, lock_at(later), ["add", "sqs", "--project", "/p", "--skip-runtime-check"])
+    assert code2 == 5 && std.text.contains(err2, "blood-aws@v${aws.VERSION} --path aws/sqs")
+    let (code3, _, err3) = ran(["add", "sqs", "--project", "/p"])
+    assert code3 == 2 && std.text.contains(err3, "no project at `/p`")
+}
+
+test "the models commit is the pinned one, and a generated file is traced to its service in the catalog" {
+    assert models_commit() == MODELS_COMMIT
+    let .Some(kinesis) = client_note("${GENERATED_MARK}kinesis-2013-12-02.json. Do not edit.\nnamespace app.aws.kinesis\n") else {
+        assert false
+        return
+    }
+    assert kinesis.dir == "kinesis" && kinesis.model == "kinesis-2013-12-02.json" && kinesis.pinned == "kinesis-2013-12-02.json"
+    assert kinesis.package == "aws.kinesis" && !kinesis.checked_in
+    // Another version of the model, the longest directory that fits, and a checked-in package.
+    let .Some(older) = client_note("${GENERATED_MARK}kinesis-2012-01-01.json. Do not edit.") else {
+        assert false
+        return
+    }
+    assert older.dir == "kinesis" && older.model != older.pinned
+    let .Some(video) = client_note("${GENERATED_MARK}kinesis-video-2017-09-30.json. Do not edit.\n") else {
+        assert false
+        return
+    }
+    assert video.dir == "kinesis-video" && video.package == "aws.kinesisvideo"
+    let .Some(control) = client_note("${GENERATED_MARK}s3-control-2018-08-20.json. Do not edit.\n") else {
+        assert false
+        return
+    }
+    assert control.dir == "s3-control" && control.package == "aws.s3control" && control.checked_in
+    assert client_note("${GENERATED_MARK}plain.json. Do not edit.\n") is .None
+    assert client_note("namespace app\n") is .None
+    assert client_note("${GENERATED_MARK}kinesis-2013-12-02.json and edited\n") is .None
+    assert client_note("") is .None
+}

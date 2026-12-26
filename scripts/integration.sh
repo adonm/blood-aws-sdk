@@ -37,7 +37,7 @@
 #     $BLOOD_AWS_LOAD_TASKS (default 64) how many tasks there are; examples/load.blood names
 #     the other variables, which pass through.
 #   - kinesis is no checked-in example: its client is not checked in. The script copies the
-#     workspace (workspace.blood, aws, codegen, conformance, examples) into its temporary
+#     workspace (workspace.blood, aws, codegen, conformance, examples, baws) into its temporary
 #     directory, generates the client there the way from a clone, `blood run aws.codegen.main
 #     -- add kinesis`, which downloads one model from GitHub, puts scripts/emulator/kinesis.blood
 #     among the examples of the copy and runs it. It is a copy, not the clone with a clean-up
@@ -229,7 +229,7 @@ run_generated() {
   copy=$LOGS/clone
   rm -rf "$copy"
   mkdir "$copy"
-  for part in workspace.blood aws codegen conformance examples; do
+  for part in workspace.blood aws codegen conformance examples baws; do
     cp -R "$ROOT/$part" "$copy/"
   done
   # A client or an example of that name in the clone is somebody's own: here the script's are used.

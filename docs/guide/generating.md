@@ -107,6 +107,8 @@ Some directories are refused, with status 4, and nothing is written then:
 
 [In a project of your own](/guide/your-project#any-service) has the same command for a program
 outside this repository, where the client is written as a namespace of the program's own package.
+From 1.1.0 on there is also [`baws`](/reference/baws), one program that carries the generator:
+`baws add kms --project ../app`. It is experimental.
 
 ### The services {#list}
 

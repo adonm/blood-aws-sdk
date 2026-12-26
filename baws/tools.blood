@@ -1,0 +1,89 @@
+/// The programs of the machine that `baws` runs: `blood`, `curl`, `gh`, `ls`, and a generator
+/// it has built. They are reached through one small service, so that everything around them
+/// is tested with a layer that answers from a script (`FakeTools`, tools_tests.blood).
+namespace baws
+
+/// One run of a program.
+priv struct ToolCall {
+    priv program: str
+    priv args: Vec<str> = []
+    /// The directory it is started in; empty for the one `baws` is in.
+    priv cwd: str = ""
+    /// Whether what it prints goes straight to the output of `baws` (the run of a generator)
+    /// or is kept for `baws` to read.
+    priv shown: bool = false
+}
+
+/// What a run came to.
+priv struct ToolRan {
+    /// Why the program could not be started, `No such file or directory` when there is none
+    /// of that name; empty when it was started.
+    priv missing: str = ""
+    /// Its exit status; 255 when a signal ended it.
+    priv code: u8 = 0
+    priv out: str = ""
+    priv err: str = ""
+}
+
+/// Whether the program ran and ended with 0.
+priv fn passed(ran: ToolRan) -> bool {
+    ran.missing.is_empty() && ran.code == 0
+}
+
+priv service Tools {
+    fn run(call: ToolCall) -> ToolRan
+}
+
+/// The most a tool's output is read: what `blood` says of a build that fails is far below.
+priv const TOOL_OUTPUT_LIMIT: u64 = 4_194_304
+
+/// The environment a tool is started with: this one, without `BLOOD_TOOLCHAIN_ACTIVE`.
+/// `blood run` sets it for the program it starts, and a `blood` that finds it set does not
+/// look at a project's pin.
+priv fn tool_environment(vars: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = []
+    for pair in vars {
+        if pair.0 != "BLOOD_TOOLCHAIN_ACTIVE" { out.push("${pair.0}=${pair.1}") }
+    }
+    out
+}
+
+priv fn exit_code(status: std.sys.Exit) -> u8 {
+    match status {
+        .Code { code } => code,
+        _ => 255,
+    }
+}
+
+/// The programs of this machine, found on its `PATH`.
+priv layer LiveTools: Tools needs { std.sys.Process, std.sys.Env } {
+    fn run(call: ToolCall) -> ToolRan {
+        let cmd = std.sys.command(call.program)
+        for a in call.args {
+            std.sys.arg(mut cmd, a)
+        }
+        if !call.cwd.is_empty() { std.sys.in_dir(mut cmd, call.cwd) }
+        cmd.env = .Some(tool_environment(std.sys.Env.vars()))
+        if call.shown {
+            cmd.stdout = .Inherit
+            cmd.stderr = .Inherit
+            let ran = try std.sys.Process.run_status(cmd)
+            return match ran {
+                .Ok(out) => ToolRan { code: exit_code(out.status) },
+                .Err(e) => ToolRan { missing: e.kind.message() },
+            }
+        }
+        let ran = try std.sys.run_bytes(cmd, TOOL_OUTPUT_LIMIT)
+        match ran {
+            .Ok(got) => {
+                if got.spawn is .Some(e) { return ToolRan { missing: e.kind.message() } }
+                ToolRan {
+                    code: if got.timed_out { 255 } else { exit_code(got.status) },
+                    out: std.text.from_utf8_lossy(got.stdout.view_of()),
+                    err: std.text.from_utf8_lossy(got.stderr.view_of()),
+                }
+            },
+            .Err(e) => ToolRan { missing: e.kind.message() },
+        }
+    }
+}

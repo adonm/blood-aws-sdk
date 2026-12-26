@@ -1,0 +1,345 @@
+namespace baws
+
+/// A small model, of a service the catalog does not have.
+priv const PLAIN_MODEL: str = r#"{
+    "smithy": "2.0",
+    "shapes": {
+        "com.example#Plain": {
+            "type": "service",
+            "version": "2020-01-01",
+            "operations": [{"target": "com.example#GetThing"}],
+            "traits": {
+                "smithy.api#title": "Plain Service",
+                "aws.api#service": {"sdkId": "Plain"},
+                "aws.auth#sigv4": {"name": "plain"},
+                "aws.protocols#awsJson1_0": {}
+            }
+        },
+        "com.example#GetThing": {
+            "type": "operation",
+            "input": {"target": "com.example#GetThingInput"},
+            "output": {"target": "com.example#GetThingOutput"}
+        },
+        "com.example#GetThingInput": {"type": "structure", "members": {"Name": {"target": "smithy.api#String"}}},
+        "com.example#GetThingOutput": {"type": "structure", "members": {"Size": {"target": "smithy.api#Integer"}}}
+    }
+}"#
+
+priv const APP_MANIFEST: str = "Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.23\"\n}\n"
+
+/// A project at `/p` whose package is `app`, with the lock file `lock` when it is not
+/// empty, and the plain model at `/m/plain.json`.
+priv fn lay_out(lock: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/p")?
+    std.sys.Fs.make_dir_all("/m")?
+    std.sys.Fs.write_atomic("/p/package.blood", APP_MANIFEST)?
+    if !lock.is_empty() { std.sys.Fs.write_atomic("/p/package.lock", lock)? }
+    std.sys.Fs.write_atomic("/m/plain.json", PLAIN_MODEL)?
+}
+
+/// What a run ends with and leaves on standard output and on standard error.
+priv struct Ran {
+    priv code: u8
+    priv out: str
+    priv err: str
+}
+
+/// Runs `baws` on `args`, and takes what it said.
+priv fn run_captured(args: Vec<str>) -> Ran needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, Tools } {
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    std.sys.Stdio.CaptureControl.clear_stderr()
+    let code = run(args)
+    Ran {
+        code,
+        out: (try std.sys.Stdio.CaptureControl.stdout_text()).ok() ?? "not text",
+        err: (try std.sys.Stdio.CaptureControl.stderr_text()).ok() ?? "not text",
+    }
+}
+
+/// `baws` on `args` on an empty disk, with no program to run.
+priv fn ran(args: Vec<str>) -> Ran {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools([]) } {
+        run_captured(args)
+    }
+}
+
+/// A `blood` that does every step of a build, and a built generator that ends with `code`.
+priv fn building(code: u8) -> Vec<ToolRule> {
+    [answers("blood", "", "ok\n"), ToolRule { program: "*aws-codegen", ran: ToolRan { code } }]
+}
+
+test "help, -h and --help print the usage on standard output and end with 0, after a command too" {
+    let usage = "${USAGE}\n"
+    let asked: Vec<Vec<str>> = [["help"], ["-h"], ["--help"], ["add", "-h"], ["add", "kinesis", "--help"], ["list", "--help"], ["doctor", "-h"], ["version", "--help"]]
+    for args in asked {
+        let got = ran(args)
+        assert got.code == 0
+        assert got.out == usage
+        assert got.err == ""
+    }
+    assert std.text.contains(USAGE, "baws add SERVICE") && std.text.contains(USAGE, "[--build-generator]") && std.text.contains(USAGE, "baws doctor [--project DIR]")
+}
+
+test "arguments baws cannot follow get the usage on standard error and the status 2" {
+    let usage = "${USAGE}\n"
+    let none = ran([])
+    assert none.code == 2 && none.out == "" && none.err == usage
+    let unknown = ran(["remove", "kinesis"])
+    assert unknown.code == 2 && unknown.out == "" && unknown.err == "baws: no command `remove`\n${usage}"
+    let glued = ran(["add", "kinesis", "--build-generator=yes"])
+    assert glued.code == 2 && glued.err == "baws: `--build-generator` takes no value: write it without `=yes`\n${usage}"
+    // What the generator refuses is refused under the name of this program, with its usage.
+    let flag = ran(["add", "kinesis", "--no-check=1"])
+    assert flag.code == 2 && flag.err == "baws: `--no-check` takes no value: write it without `=1`\n${usage}"
+    let nothing = ran(["add"])
+    assert nothing.code == 2 && nothing.err == "baws: no service was named\n${usage}"
+    let version = ran(["version", "now"])
+    assert version.code == 2 && version.err == "baws: `version` takes no argument\n${usage}"
+    let doctor = ran(["doctor", "kinesis"])
+    assert doctor.code == 2 && doctor.err == "baws: `doctor` takes no argument but `--project DIR`; `kinesis` was given\n${usage}"
+    assert ran(["doctor", "--fix"]).err == "baws: unknown option `--fix`\n${usage}"
+    assert ran(["doctor", "--project"]).err == "baws: `--project` takes a value\n${usage}"
+    let nowhere = ran(["doctor", "--project", "/nowhere"])
+    assert nowhere.code == 2 && nowhere.out == "" && nowhere.err.starts_with("baws: no project at `/nowhere`: ")
+}
+
+test "the crt commands are named, and come in a later release" {
+    let got = ran(["crt", "install", "--version", "v1.1.0"])
+    assert got.code == 2 && got.out == ""
+    assert got.err.starts_with("baws: `crt` comes in a later release. Until then scripts/install-crt.sh installs the CRT: ")
+}
+
+test "version says which baws this is, its Blood, its models, and how this very version is installed" {
+    let got = ran(["version"])
+    assert got.code == 0 && got.err == ""
+    let lines = std.text.lines(got.out)
+    assert lines.len() == 5
+    assert lines[0] == "baws ${aws.VERSION}"
+    assert lines[1] == "written for Blood ${BLOOD}"
+    assert lines[2] == "models: https://github.com/aws/api-models-aws at commit ${aws.codegen.models_commit()}"
+    assert is_commit(aws.codegen.models_commit())
+    assert lines[3] == "install this version:"
+    // The tag twice: the bootstrap of that release, told to install that release.
+    assert std.text.contains(lines[4], "/v${aws.VERSION}/scripts/install-baws.") && lines[4].ends_with("v${aws.VERSION}")
+    assert ran(["--version"]).out == got.out
+}
+
+test "list prints the catalog this baws carries" {
+    let got = ran(["list", "sqs"])
+    assert got.code == 0 && got.err == ""
+    assert got.out == "sqs\taws.sqs\tSQS\tAmazon Simple Queue Service\tchecked in\n"
+    let none = ran(["list", "no-such-service-anywhere"])
+    assert none.code == 2 && none.err == "baws: no service of the catalog has `no-such-service-anywhere` in its name\n"
+    assert ran(["list", "a", "b"]).code == 2
+}
+
+test "list says when the project it is run in has the runtime of another release" {
+    assert list_note(Project { dir: "." }) == ""
+    assert list_note(Project { dir: ".", lock: lock_at_tag(aws.VERSION) }) == ""
+    assert list_note(Project { dir: ".", lock: lock_at_tag(next_minor()) }) == "these are the services of release ${aws.VERSION}, whose catalog this baws carries; the project here has the runtime of ${next_minor()}"
+    assert list_note(Project { dir: ".", clone: true, lock: lock_at_tag(next_minor()) }) == ""
+}
+
+/// What `baws` reads of `args` for `add`, on one line, or `<status>: <message>`.
+priv fn plan_text(args: Vec<str>) -> str {
+    try {
+        let p = plan_add(args)?
+        "project=${p.project} forced=${p.forced} unchecked=${p.unchecked} help=${p.help} rest=${std.text.join(p.rest, " ")}"
+    } catch {
+        Halt { code, message } => "${code}: ${message}",
+    }
+}
+
+test "add reads the project and its own option, and hands the generator everything else" {
+    assert plan_text(["kinesis"]) == "project=. forced=false unchecked=false help=false rest=kinesis"
+    assert plan_text(["kinesis", "--project", "../app", "--build-generator", "--no-check"]) == "project=../app forced=true unchecked=false help=false rest=kinesis --project ../app --no-check"
+    assert plan_text(["--project=/srv/app", "kinesis", "--skip-runtime-check"]) == "project=/srv/app forced=false unchecked=true help=false rest=--project=/srv/app kinesis --skip-runtime-check"
+    // The value of an option is a value, whatever it looks like.
+    assert plan_text(["kinesis", "--out", "--build-generator"]) == "project=. forced=false unchecked=false help=false rest=kinesis --out --build-generator"
+    assert plan_text(["kinesis", "--namespace", "--project", "--project", "x"]) == "project=x forced=false unchecked=false help=false rest=kinesis --namespace --project --project x"
+    assert plan_text(["kinesis", "--project"]) == "project=. forced=false unchecked=false help=false rest=kinesis --project"
+    assert plan_text(["--force", "-h"]).starts_with("project=. forced=false unchecked=false help=true")
+    assert plan_text(["kinesis", "--build-generator="]) == "2: `--build-generator` takes no value: write it without `=`"
+}
+
+test "a project at the tag of this release gets its client from the generator baws carries, and nothing is built" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(building(0)) } {
+        lay_out(lock_at_tag(aws.VERSION))?
+        let got = run_captured(["add", "--project", "/p", "--no-check", "--model", "/m/plain.json"])
+        assert got.code == 0
+        assert std.text.contains(got.out, "\naws/plain: 4 files written\n")
+        assert std.text.contains(got.out, "The client is `app.aws.plain.Plain`")
+        // The one line it says is the generator's, of a model nothing vouches for, under the name of this program.
+        assert got.err.starts_with("baws: /m/plain.json was not checked against the catalog") && std.text.lines(got.err).len() == 1
+        assert std.sys.Fs.read_text("/p/aws/plain/service.blood")?.starts_with("// Generated by aws.codegen from plain.json. Do not edit.\nnamespace app.aws.plain\n")
+        assert ToolLog.calls().is_empty()
+        ()
+    }
+}
+
+test "a project at the tag of a later release of the same major gets the same generator, and one line says so" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(building(0)) } {
+        lay_out(lock_at_tag(next_minor()))?
+        let got = run_captured(["add", "--project", "/p", "--no-check", "--model", "/m/plain.json"])
+        assert got.code == 0
+        assert std.text.contains(got.out, "\naws/plain: 4 files written\n")
+        assert got.err.starts_with("baws: the client is written by the generator of ${aws.VERSION}, the one this baws carries, for a project that has the runtime of ${next_minor()}, which compiles it. The baws of v${next_minor()} reads later models")
+        assert std.text.lines(got.err).len() == 2
+        assert ToolLog.calls().is_empty()
+        // A service the release has as a package is named at the release the project has.
+        let sqs = run_captured(["add", "sqs", "--project", "/p"])
+        assert sqs.code == 5
+        assert std.text.contains(sqs.err, "blood pkg add github:guizmaii-opensource/blood-aws@v${next_minor()} --path aws/sqs --name aws.sqs --caps Clock,Env,Random")
+        ()
+    }
+}
+
+test "a project on a branch gets the generator of its commit: built with blood in a scratch directory, run, and its status passed on" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(building(5)) } {
+        lay_out(lock_text(aws.VERSION, "      ref: \"refs/heads/main\"\n", COMMIT))?
+        let got = run_captured(["add", "kinesis", "--project", "/p", "--out", "src/kinesis"])
+        assert got.code == 5
+        assert got.out == ""
+        assert got.err == "baws: the project has the runtime of ${aws.VERSION} from the branch `main`: building the generator of the project's runtime with `blood`, as scripts/add-client.sh does (https://github.com/guizmaii-opensource/blood-aws.git at ${COMMIT})\n"
+        let calls = ToolLog.calls()
+        assert calls.len() == 6
+        assert calls[0].starts_with("blood new generator (in ") && std.text.contains(calls[0], "aws-baws.")
+        let work: str = calls[0][24..calls[0].len() - 1].clone()
+        let home = "${work}/generator"
+        // The Blood the project pins builds it, from the address and the commit of its lock file.
+        assert calls[1] == "blood toolchain use 0.0.23 (in ${home})"
+        assert calls[2] == "blood pkg add https://github.com/guizmaii-opensource/blood-aws.git --rev ${COMMIT} --path aws --caps Clock,Env,Random (in ${home})"
+        assert calls[3] == "blood pkg add https://github.com/guizmaii-opensource/blood-aws.git --rev ${COMMIT} --path codegen --name aws.codegen --caps Clock,Env,Random,Fs,Stdio,Process (in ${home})"
+        assert calls[4] == "blood build generator.main -o ${work}/aws-codegen (in ${home})"
+        // Everything but `--build-generator` goes to it, and what it prints is its own.
+        assert calls[5] == "${work}/aws-codegen add kinesis --project /p --out src/kinesis (shown)"
+        // Nothing of the scratch directory stays.
+        assert !std.sys.Fs.exists(work)?
+        ()
+    }
+}
+
+test "--build-generator builds the generator of a project that the carried one would serve" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(building(0)) } {
+        lay_out(lock_at_tag(aws.VERSION))?
+        let got = run_captured(["add", "kinesis", "--build-generator", "--project=/p"])
+        assert got.code == 0
+        assert got.err.starts_with("baws: `--build-generator` was given: building the generator of the project's runtime")
+        let calls = ToolLog.calls()
+        assert calls.len() == 6 && calls[5].ends_with("/aws-codegen add kinesis --project=/p (shown)")
+        ()
+    }
+}
+
+test "a generator that does not build ends with 1 and Blood's own words, and one that has no add is named" {
+    let rules: Vec<ToolRule> = [fails_with("blood", "build", 1, "[check] rejected unbound_name: aws.codegen.run\n"), answers("blood", "", "ok\n")]
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(rules) } {
+        lay_out(lock_text("0.1.0", "", COMMIT))?
+        let got = run_captured(["add", "kinesis", "--project", "/p"])
+        assert got.code == 1 && got.out == ""
+        let lines = std.text.lines(got.err)
+        assert lines.len() == 4
+        assert lines[0].starts_with("baws: the project has the runtime of 0.1.0 at a commit that no tag names in its `package.lock`: building")
+        assert lines[1] == "[check] rejected unbound_name: aws.codegen.run"
+        assert lines[2] == "baws: could not build the generator of https://github.com/guizmaii-opensource/blood-aws.git at ${COMMIT}: Blood's own words are above"
+        assert lines[3].starts_with("baws: the project has the runtime at 0.1.0, a release whose generator has no `add` yet")
+        // The generator was not run, and the scratch directory is gone.
+        let calls = ToolLog.calls()
+        assert calls.len() == 5
+        assert !std.sys.Fs.exists(calls[0][24..calls[0].len() - 1].clone())?
+        ()
+    }
+}
+
+test "without blood no generator is built, and a lock file that names no address builds none" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools([]) } {
+        lay_out(lock_text(aws.VERSION, "", COMMIT))?
+        let got = run_captured(["add", "kinesis", "--project", "/p"])
+        assert got.code == 2
+        assert std.text.contains(got.err, "baws: cannot run `blood` (No such file or directory): install Blood first, see https://github.com/anomalyco/blood\n")
+        // What the lock file says goes to no command before it is looked at.
+        std.sys.Fs.write_atomic("/p/package.lock", std.text.replace(lock_text(aws.VERSION, "", COMMIT), "https://github.com/guizmaii-opensource/blood-aws.git", "--upload-pack=true"))?
+        let odd = run_captured(["add", "kinesis", "--project", "/p"])
+        assert odd.code == 2
+        assert odd.err == "baws: `/p/package.lock` gives the package `aws` an address that is none: \"--upload-pack=true\"\n"
+        std.sys.Fs.write_atomic("/p/package.lock", lock_text(aws.VERSION, "", "85dbec3"))?
+        let short = run_captured(["add", "kinesis", "--project", "/p"])
+        assert short.code == 2 && short.err == "baws: `/p/package.lock` gives the package `aws` the commit \"85dbec3\", which is no full commit id\n"
+        assert ToolLog.calls().len() == 1
+        // Asked to build for a project that has no runtime at all.
+        std.sys.Fs.remove("/p/package.lock")?
+        let bare = run_captured(["add", "kinesis", "--project", "/p", "--build-generator"])
+        assert bare.code == 2 && bare.err.starts_with("baws: no package.lock in `/p` or above it: the project has to depend on the runtime first")
+        ()
+    }
+}
+
+test "a project that does not depend on the runtime is told how to, and one told not to look gets its client" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools([]) } {
+        lay_out("")?
+        let got = run_captured(["add", "--project", "/p", "--no-check", "--model", "/m/plain.json"])
+        assert got.code == 2
+        assert got.err.starts_with("baws: the project at `/p` does not depend on the runtime yet")
+        assert std.text.contains(got.err, "blood pkg add github:guizmaii-opensource/blood-aws@v${aws.VERSION} --path aws --caps Clock,Env,Random\n")
+        // A lock on a branch would build a generator; `--skip-runtime-check` looks at none.
+        std.sys.Fs.write_atomic("/p/package.lock", lock_text("0.1.0", "      ref: \"refs/heads/main\"\n", COMMIT))?
+        let skipped = run_captured(["add", "--project", "/p", "--no-check", "--skip-runtime-check", "--model", "/m/plain.json"])
+        assert skipped.code == 0
+        assert std.text.contains(skipped.out, "\naws/plain: 4 files written\n")
+        assert ToolLog.calls().is_empty()
+        ()
+    }
+}
+
+test "in a clone of the repository add names the command that runs the generator of its sources, and ends with 2" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(building(0)) } {
+        std.sys.Fs.make_dir_all("/c/aws")?
+        std.sys.Fs.write_atomic("/c/workspace.blood", "Workspace { members: [\"aws\", \"aws/*\"], toolchain: \"0.0.23\" }\n")?
+        std.sys.Fs.write_atomic("/c/aws/package.blood", "Package {\n    name: \"aws\"\n    version: \"${aws.VERSION}\"\n}\n")?
+        let got = run_captured(["add", "Amazon Kinesis", "--project", "/c", "--build-generator"])
+        assert got.code == 2 && got.out == ""
+        assert got.err == "baws: `/c` is a clone of blood-aws, a workspace that holds the runtime itself: the generator that writes its clients is the one of its sources. Run it there:\n    cd /c && blood run aws.codegen.main -- add 'Amazon Kinesis' --project /c\n"
+        assert ToolLog.calls().is_empty()
+        // A workspace whose `aws` is something else is a project like any other.
+        std.sys.Fs.write_atomic("/c/aws/package.blood", "Package { name: \"aws.mine\" }\n")?
+        assert !read_project("/c")?.clone
+        ()
+    }
+}
+
+test "a project is read with the lock file and the pin of the workspace above it" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/ws/tools/app")?
+        std.sys.Fs.write_atomic("/ws/workspace.blood", "Workspace { members: [\"tools/*\"], toolchain: \"0.0.22\" }\n")?
+        std.sys.Fs.write_atomic("/ws/package.lock", lock_at_tag("1.0.0"))?
+        std.sys.Fs.write_atomic("/ws/tools/app/package.blood", APP_MANIFEST)?
+        let app = read_project("/ws/tools/app")?
+        assert !app.clone && app.lock_dir == "/ws" && app.lock == lock_at_tag("1.0.0")
+        // The workspace's pin is the one Blood follows, whatever the package says.
+        assert app.pin == "0.0.22" && app.manifest == APP_MANIFEST
+        std.sys.Fs.make_dir_all("/alone")?
+        std.sys.Fs.write_atomic("/alone/package.blood", APP_MANIFEST)?
+        let alone = read_project("/alone")?
+        assert alone.pin == "0.0.23" && alone.lock == "" && alone.lock_dir == ""
+        let missing = try read_project("/nowhere")
+        let .Err(e) = missing else {
+            assert false
+            return
+        }
+        assert e.code == 2 && e.message.starts_with("no project at `/nowhere`: ")
+        let file = try read_project("/alone/package.blood")
+        let .Err(not_dir) = file else {
+            assert false
+            return
+        }
+        assert not_dir.code == 2 && not_dir.message == "no project at `/alone/package.blood`: it is not a directory"
+        ()
+    }
+}
+
+test "an argument is written as a shell takes it for one word" {
+    assert quoted("kinesis") == "kinesis" && quoted("--out=src/kinesis") == "--out=src/kinesis"
+    assert quoted("Amazon Kinesis") == "'Amazon Kinesis'"
+    assert quoted("it's") == "'it'\\''s'"
+    assert quoted("") == "''" && quoted("$$HOME") == "'$$HOME'"
+}

@@ -84,6 +84,19 @@ jobs:
         run: scripts/fetch-models.sh "$RUNNER_TEMP/api-models-aws"
       - name: The client of any service is generated into a program outside the workspace
         run: scripts/check-add-client.sh "$RUNNER_TEMP/api-models-aws/models"
+      # `baws`, the command-line tool (baws/): built as one static file, twice, and run where
+      # there is nothing (./.github/actions/baws says what is checked). Then the steps above
+      # once more, with `baws add` where they run scripts/add-client.sh and the generator of
+      # the clone, and with `baws version`, `list` and `doctor` held against the checkout.
+      - name: Build baws, and run it where there is nothing
+        id: baws
+        uses: ./.github/actions/baws
+        with:
+          out: ${{ runner.temp }}/baws
+      - name: baws generates the client of any service into a program outside the workspace
+        env:
+          BAWS: ${{ steps.baws.outputs.program }}
+        run: scripts/check-add-client.sh --baws "$BAWS" "$RUNNER_TEMP/api-models-aws/models"
 
   # The other platforms this is built for. The jobs above run on Linux x86-64.
   platforms:
@@ -139,6 +152,20 @@ jobs:
       - name: The client of any service is generated into a program outside the workspace
         if: runner.os != 'Windows'
         run: scripts/check-add-client.sh
+      # `baws`, the command-line tool, built for this system and run where there is nothing:
+      # static and built twice on Linux, looked at with codesign on macOS and with dumpbin on
+      # Windows, neither of which decides anything (./.github/actions/baws). It links no CRT.
+      # Then, where a program outside a clone links, the steps of the script above with baws.
+      - name: Build baws, and run it where there is nothing
+        id: baws
+        uses: ./.github/actions/baws
+        with:
+          out: ${{ runner.temp }}/baws
+      - name: baws generates the client of any service into a program outside the workspace
+        if: runner.os != 'Windows'
+        env:
+          BAWS: ${{ steps.baws.outputs.program }}
+        run: scripts/check-add-client.sh --baws "$BAWS"
       # The archive of the CRT a release carries, for macOS: built and packed as a release
       # does it, then installed in place of the copy above (--install; the copy is put back
       # afterwards), and the same program links against it. The other systems have a job for

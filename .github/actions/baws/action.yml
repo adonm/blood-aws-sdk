@@ -1,0 +1,144 @@
+name: Build baws
+description: >-
+  Builds baws, the command-line tool (baws/), for this runner, and runs it where there is
+  nothing: an empty directory, an empty home and a bare environment. On Linux it is one
+  static file, linked against musl; it is built a second time from an empty cache, and the
+  two builds have to be the same bytes. Needs Blood on the PATH (./.github/actions/setup,
+  which may leave the CRT out) and nothing else: baws links no CRT.
+inputs:
+  out:
+    description: The directory the program is written into, as baws (baws.exe on Windows). An absolute path.
+    required: true
+outputs:
+  program:
+    description: The path of the program that was built.
+    value: ${{ steps.build.outputs.program }}
+runs:
+  using: composite
+  steps:
+    # The C library a static program is linked against; glibc's cannot be, for what baws does.
+    - name: Install musl
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -y -q --no-install-recommends musl-dev
+
+    - name: Build baws
+      id: build
+      shell: bash
+      env:
+        OUT: ${{ inputs.out }}
+      run: |
+        mkdir -p "$OUT"
+        case "$RUNNER_OS $RUNNER_ARCH" in
+          "Linux X64") target=x86_64-unknown-linux-musl ;;
+          "Linux ARM64") target=aarch64-unknown-linux-musl ;;
+          *) target= ;;
+        esac
+        program=$OUT/baws
+        if [ "$RUNNER_OS" = Windows ]; then program=$OUT/baws.exe; fi
+        blood build baws.main --release -o "$program" ${target:+--target "$target"}
+        ls -l "$program"
+        {
+          echo "program=$program"
+          echo "target=$target"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: baws is one static file, and a build from an empty cache gives the same bytes
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        PROGRAM: ${{ steps.build.outputs.program }}
+        TARGET: ${{ steps.build.outputs.target }}
+      run: |
+        # ldd ends with 1 on a program that is not dynamic, and says so.
+        said=$(ldd "$PROGRAM" 2>&1 || true)
+        echo "ldd: $said"
+        case $said in
+          *"not a dynamic executable"* | *"statically linked"*) ;;
+          *)
+            echo "::error::baws is not a static program: it would need the libraries of the machine it was built on"
+            exit 1
+            ;;
+        esac
+        if readelf -l "$PROGRAM" | grep -q -E 'INTERP|DYNAMIC'; then
+          echo "::error::baws asks for a loader or has a dynamic section"
+          exit 1
+        fi
+        # A cache of its own, so that the second build compiles everything again.
+        cache=$RUNNER_TEMP/baws-second-cache
+        rm -rf "$cache"
+        mkdir "$cache"
+        BLOOD_CACHE_DIR=$cache blood build baws.main --release -o "$RUNNER_TEMP/baws-second" --target "$TARGET"
+        rm -rf "$cache"
+        sha256sum "$PROGRAM" "$RUNNER_TEMP/baws-second"
+        if ! cmp -s "$PROGRAM" "$RUNNER_TEMP/baws-second"; then
+          echo "::error::two builds of baws from the same sources are not the same bytes"
+          exit 1
+        fi
+
+    # Said, not required: nothing signs baws yet, and macOS runs an unsigned program that
+    # was built on the machine, or downloaded without a browser's quarantine mark.
+    - name: Whether baws is signed (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      env:
+        PROGRAM: ${{ steps.build.outputs.program }}
+      run: |
+        file "$PROGRAM"
+        otool -L "$PROGRAM"
+        if codesign -v --verbose=2 "$PROGRAM"; then
+          codesign -d --verbose=2 "$PROGRAM" 2>&1 | sed -n '1,12p'
+        else
+          echo "::notice::codesign -v does not accept baws as built on this runner (see the lines above): the job goes on"
+        fi
+
+    - name: What baws needs of Windows
+      if: runner.os == 'Windows'
+      shell: bash
+      env:
+        PROGRAM: ${{ steps.build.outputs.program }}
+      run: |
+        # dumpbin is on no PATH outside a developer prompt: Visual Studio's own tool finds it.
+        dumpbin=$(command -v dumpbin || true)
+        vswhere="/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe"
+        if [ -z "$dumpbin" ] && [ -x "$vswhere" ]; then
+          dumpbin=$("$vswhere" -latest -products '*' -find 'VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe' | head -n 1 | tr -d '\r')
+        fi
+        if [ -n "$dumpbin" ]; then
+          # A dash where Windows writes a slash: Git Bash would read /dependents as a path.
+          "$dumpbin" -dependents "$PROGRAM"
+        else
+          echo "::notice::no dumpbin on this runner: what baws.exe depends on was not printed"
+        fi
+
+    - name: baws runs in an empty directory, with an empty home and a bare environment
+      shell: bash
+      env:
+        PROGRAM: ${{ steps.build.outputs.program }}
+      run: |
+        blood_version=$(sed -n 's/.*toolchain: *"\([0-9][0-9.]*\)".*/\1/p' workspace.blood)
+        release=$(sed -n 's/^pub const VERSION: str = "\([0-9][0-9.]*\)".*/\1/p' aws/aws.blood)
+        bare=$RUNNER_TEMP/baws-bare
+        rm -rf "$bare"
+        mkdir -p "$bare/home" "$bare/here"
+        cd "$bare/here"
+        # Nothing of the runner's environment: no Blood on the PATH, no toolchain in the home.
+        # Windows starts no program without the directory of the system.
+        run_bare() {
+          env -i HOME="$bare/home" PATH=/usr/bin:/bin ${SYSTEMROOT:+SYSTEMROOT="$SYSTEMROOT"} "$PROGRAM" "$@"
+        }
+        run_bare version | tr -d '\r' > ../version
+        cat ../version
+        grep -q -x "baws $release" ../version
+        grep -q -x "written for Blood $blood_version" ../version
+        run_bare list sqs | tr -d '\r' > ../list
+        cat ../list
+        grep -q "^sqs	aws\.sqs	SQS	" ../list
+        # And it left nothing behind.
+        if [ -n "$(find "$bare/home" "$bare/here" -mindepth 1 | head -n 1)" ]; then
+          echo "::error::baws wrote into the directory it ran in, or into the home"
+          ls -lA "$bare/home" "$bare/here"
+          exit 1
+        fi

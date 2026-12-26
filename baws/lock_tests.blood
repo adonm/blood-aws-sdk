@@ -1,0 +1,121 @@
+namespace baws
+
+/// A `package.lock` as Blood writes it, with the runtime and the binding at `pin`, the lines
+/// between `version` and `commit` (`      ref: "refs/tags/v1.0.0"\n`, or nothing for `--rev`).
+priv fn lock_text(version: str, pin: str, commit: str) -> str {
+    "Lock {\n  deps: [\n    LockedDep {\n      name: \"aws.crt\"\n      url: \"https://github.com/guizmaii-opensource/blood-aws.git\"\n      version: \"${version}\"\n${pin}      commit: \"${commit}\"\n      hash: \"blake3:7423a22d1ff829815c2a3f18a368f2bf81dd74dff46a00b5fc1884e2a6c50f21\"\n      path: \"aws/crt\"\n      caps: [.Clock, .Env, .Random]\n    }\n    LockedDep {\n      name: \"aws\"\n      url: \"https://github.com/guizmaii-opensource/blood-aws.git\"\n      version: \"${version}\"\n${pin}      commit: \"${commit}\"\n      hash: \"blake3:7423a22d1ff829815c2a3f18a368f2bf81dd74dff46a00b5fc1884e2a6c50f21\"\n      path: \"aws\"\n      caps: [.Clock, .Env, .Random]\n    }\n  ]\n}\n"
+}
+
+priv const COMMIT: str = "85dbec34b7a5b6dae474a131cae3ff406459f467"
+
+/// The lock of a project pinned to the tag of the release `version`.
+priv fn lock_at_tag(version: str) -> str {
+    lock_text(version, "      ref: \"refs/tags/v${version}\"\n", COMMIT)
+}
+
+/// The release after this one in the same major version, and the one of the next major.
+priv fn next_minor() -> str {
+    let n = release_numbers(aws.VERSION) ?? (1, 0, 0)
+    "${n.0}.${n.1 + 1}.0"
+}
+
+priv fn next_major() -> str {
+    let n = release_numbers(aws.VERSION) ?? (1, 0, 0)
+    "${n.0 + 1}.0.0"
+}
+
+test "a lock file gives each package its address, version, ref and commit" {
+    let deps = locked_deps(lock_at_tag("1.0.0"))
+    assert deps.len() == 2
+    assert deps[0].name == "aws.crt" && deps[1].name == "aws"
+    let dep = locked(lock_at_tag("1.0.0"), "aws") ?? Locked {}
+    assert dep.url == "https://github.com/guizmaii-opensource/blood-aws.git"
+    assert dep.version == "1.0.0" && dep.git_ref == "refs/tags/v1.0.0" && dep.commit == COMMIT
+    // A commit named with `--rev` has no ref, and a branch has its own.
+    let at_rev = locked(lock_text("1.0.0", "", COMMIT), "aws") ?? Locked {}
+    assert at_rev.git_ref == "" && at_rev.commit == COMMIT
+    let on_branch = locked(lock_text("1.0.0", "      ref: \"refs/heads/main\"\n", COMMIT), "aws") ?? Locked {}
+    assert on_branch.git_ref == "refs/heads/main"
+    assert locked(lock_at_tag("1.0.0"), "aws.sqs") is .None
+    assert locked_deps("").is_empty() && locked_deps("Lock { deps: [] }").is_empty()
+    // On one line, with a comment that looks like a field, and a field of something inside.
+    let tight = locked("Lock{deps:[LockedDep{name:\"aws\" // name: \"no\"\n caps:[Cap{name:\"nor this\"}] version:\"2.1.0\"}]}", "aws") ?? Locked {}
+    assert tight.version == "2.1.0" && tight.url == ""
+    // A value that is cut short gives what is there, and no more.
+    assert locked_deps("Lock { deps: [LockedDep { name: \"aws").is_empty()
+}
+
+test "a manifest gives the name of its package and the Blood it pins, not those of a dependency" {
+    let manifest = "Package {\n    deps: [Dep { name: \"aws\", source: .Git { url: \"u\", tag: \"v1.0.0\" } }]\n    name: \"app\"\n    toolchain: \"0.0.23\"\n}\n"
+    assert manifest_field(manifest, "Package", "name") == .Some("app")
+    assert manifest_field(manifest, "Package", "toolchain") == .Some("0.0.23")
+    assert manifest_field(manifest, "Workspace", "toolchain") is .None
+    assert manifest_field("Workspace { members: [\"aws\"], toolchain: \"0.0.22\" }", "Workspace", "toolchain") == .Some("0.0.22")
+    assert manifest_field("", "Package", "name") is .None
+}
+
+test "releases are compared by their three numbers" {
+    assert release_numbers("1.2.3") == .Some((1, 2, 3))
+    assert release_numbers("1.2") is .None && release_numbers("1.2.x") is .None && release_numbers("") is .None
+    assert release_numbers("1.0.0-rc.1") is .None && release_numbers("1..0") is .None
+    assert earlier("1.0.0", "1.0.1") && earlier("1.0.9", "1.1.0") && earlier("1.9.9", "2.0.0") && earlier("0.0.22", "0.0.23")
+    assert !earlier("1.0.0", "1.0.0") && !earlier("1.1.0", "1.0.9") && !earlier("main", "1.0.0")
+}
+
+/// How a client is written into a project with the lock `lock`: `embedded`,
+/// `embedded for <release>`, `source: <why>` or `clone`.
+priv fn route_text(lock: str, clone: bool, forced: bool) -> str {
+    match route_of(aws.VERSION, clone, locked(lock, "aws"), forced) {
+        .Embedded => "embedded",
+        .EmbeddedFor { release } => "embedded for ${release}",
+        .Source { why } => "source: ${why}",
+        .Clone => "clone",
+    }
+}
+
+test "a project at the tag of this release, or of a later one of its major version, gets the generator baws carries" {
+    assert route_text(lock_at_tag(aws.VERSION), false, false) == "embedded"
+    assert route_text(lock_at_tag(next_minor()), false, false) == "embedded for ${next_minor()}"
+    // A project that does not depend on the runtime yet is told so by that generator.
+    assert route_text("", false, false) == "embedded"
+    assert route_text("Lock { deps: [] }", false, false) == "embedded"
+}
+
+test "a project at any other commit gets the generator of that commit, built from source" {
+    let own = aws.VERSION
+    assert route_text(lock_at_tag(next_major()), false, false) == "source: the project has the runtime of ${next_major()}, another major version than this baws (${own})"
+    assert route_of("1.2.0", false, locked(lock_at_tag("1.1.4"), "aws"), false) is .Source { .. }
+    assert route_of("1.2.0", false, locked(lock_at_tag("0.7.0"), "aws"), false) is .Source { .. }
+    let older = route_of("1.2.0", false, locked(lock_at_tag("1.1.4"), "aws"), false)
+    if older is .Source { why } {
+        assert why == "the project has the runtime of 1.1.4, an earlier release than this baws (1.2.0)"
+    }
+    assert route_text(lock_text(own, "      ref: \"refs/heads/main\"\n", COMMIT), false, false) == "source: the project has the runtime of ${own} from the branch `main`"
+    assert route_text(lock_text(own, "", COMMIT), false, false) == "source: the project has the runtime of ${own} at a commit that no tag names in its `package.lock`"
+    // A tag that is not that of the version the commit states: a fork's, or one moved.
+    assert route_text(lock_text(own, "      ref: \"refs/tags/v0.0.0\"\n", COMMIT), false, false) == "source: the project has the runtime of ${own} from `refs/tags/v0.0.0`, which is not the tag of that release"
+    assert route_text(lock_text("next", "      ref: \"refs/tags/vnext\"\n", COMMIT), false, false) == "source: the project has the runtime of next, which is no release this baws knows how to read"
+    // Asked for, whatever the project has.
+    assert route_text(lock_at_tag(own), false, true) == "source: `--build-generator` was given"
+}
+
+test "a clone of the repository runs the generator of its own sources" {
+    assert route_text("", true, false) == "clone"
+    assert route_text(lock_at_tag(aws.VERSION), true, true) == "clone"
+}
+
+test "what a lock file gives a package goes to a command only when it is an address and a commit" {
+    assert address_fault("https://github.com/guizmaii-opensource/blood-aws.git") == ""
+    assert address_fault("ssh://git@example.com/blood-aws.git") == ""
+    assert address_fault("git@github.com:guizmaii-opensource/blood-aws.git") == ""
+    assert address_fault("file:///srv/blood-aws") == ""
+    assert address_fault("--upload-pack=true") == "an address that is none: \"--upload-pack=true\""
+    assert address_fault("https://example.com/a b") == "an address that is none: \"https://example.com/a b\""
+    assert address_fault("https://example.com/a\nb").starts_with("an address that is none: \"https://example.com/a?b\"")
+    assert address_fault("http://example.com/x").starts_with("the address \"http://example.com/x\": an https://")
+    assert address_fault("") != "" && address_fault("https://") != "" && address_fault("git@:x") != "" && address_fault("file://relative") != ""
+    assert is_commit(COMMIT)
+    assert !is_commit("85dbec3") && !is_commit("85DBEC34B7A5B6DAE474A131CAE3FF406459F467") && !is_commit("${COMMIT}0") && !is_commit("")
+    assert is_toolchain("0.0.23") && !is_toolchain("") && !is_toolchain("0.0.23; rm") && !is_toolchain("--help")
+    assert shown("a\tb\u{e9}") == "a?b??"
+}

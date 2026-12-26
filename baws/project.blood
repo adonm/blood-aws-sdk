@@ -1,0 +1,88 @@
+/// A project as `baws` finds it on the disk.
+namespace baws
+
+/// Why a command ends early: the exit status and what standard error gets.
+priv struct Halt {
+    priv code: u8
+    priv message: str
+}
+
+priv fn halt(code: u8, message: str) -> Halt {
+    Halt { code, message: message.clone() }
+}
+
+/// Where the guide says how a project comes to depend on the runtime.
+priv const GUIDE: str = "https://guizmaii-opensource.github.io/blood-aws/guide/your-project"
+
+/// Where the packages of this library are fetched from, as `blood pkg add` takes it.
+priv const REPOSITORY: str = "github:guizmaii-opensource/blood-aws"
+
+/// Where a file of a release of this library is downloaded from: `<RAW>/<tag>/<path>`.
+priv const RAW: str = "https://raw.githubusercontent.com/guizmaii-opensource/blood-aws"
+
+priv struct Project {
+    /// The directory as it was named.
+    priv dir: str
+    /// Whether it is a workspace that holds the runtime itself: a clone of this repository.
+    priv clone: bool = false
+    /// Its `package.blood`; empty when it has none.
+    priv manifest: str = ""
+    /// Its `package.lock`, or that of the nearest directory above it, where a workspace
+    /// keeps it, and the directory that one is in. Both empty when there is none.
+    priv lock: str = ""
+    priv lock_dir: str = ""
+    /// The Blood it pins: the `toolchain` of the nearest `workspace.blood`, or with no
+    /// workspace that of its `package.blood`. Empty when nothing pins one.
+    priv pin: str = ""
+}
+
+/// The text of the file at `path`; empty when there is no such file.
+priv fn text_or_empty(path: str) -> str needs { std.sys.Fs } fails { Halt } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound || kind == .NotDir { return "" }
+            fail halt(1, "cannot read `${path}`: ${kind.message()}")
+        },
+        std.Malformed { .. } => fail halt(1, "`${path}` is not UTF-8 text"),
+    }
+}
+
+/// Reads the project at `dir`, which has to be a directory.
+priv fn read_project(dir: str) -> Project needs { std.sys.Fs } fails { Halt } {
+    let kind = try { std.sys.Fs.stat(dir)?.kind } catch {
+        std.sys.IoError { kind, .. } => fail halt(2, "no project at `${dir}`: ${kind.message()}"),
+    }
+    if kind != .Dir { fail halt(2, "no project at `${dir}`: it is not a directory") }
+    let start = try { std.sys.Fs.resolve(dir)? } catch {
+        std.sys.IoError { kind, .. } => fail halt(2, "no project at `${dir}`: ${kind.message()}"),
+    }
+    let project = Project { dir: dir.clone(), manifest: text_or_empty(std.path.join(dir, "package.blood"))? }
+    let workspace = text_or_empty(std.path.join(dir, "workspace.blood"))?
+    if !workspace.is_empty() {
+        let runtime = text_or_empty(std.path.join(std.path.join(dir, "aws"), "package.blood"))?
+        project.clone = manifest_field(runtime, "Package", "name") == .Some("aws")
+    }
+    let pinned = false
+    let at = start
+    loop {
+        if project.lock_dir.is_empty() {
+            let lock = text_or_empty(std.path.join(at, "package.lock"))?
+            if !lock.is_empty() {
+                project.lock = lock
+                project.lock_dir = at.clone()
+            }
+        }
+        if !pinned {
+            let above = text_or_empty(std.path.join(at, "workspace.blood"))?
+            if !above.is_empty() {
+                project.pin = manifest_field(above, "Workspace", "toolchain") ?? ""
+                pinned = true
+            }
+        }
+        let .Some(parent) = (try std.path.parent(at)).ok() else { break }
+        if parent == at || parent.is_empty() { break }
+        at = parent
+    }
+    if !pinned { project.pin = manifest_field(project.manifest, "Package", "toolchain") ?? "" }
+    project
+}

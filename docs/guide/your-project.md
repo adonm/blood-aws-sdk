@@ -304,6 +304,10 @@ afterwards. The same in one line, for those who pipe a script into a shell:
 
 <div class="language-sh"><pre><code>curl -fsSL {{ $facts.repository.replace('github.com', 'raw.githubusercontent.com') }}/v{{ $facts.library_version }}/scripts/add-client.sh | sh -s -- kinesis</code></pre></div>
 
+**With `baws`**, from 1.1.0 on and experimental: one program that carries the generator of its
+release, so that nothing is built first. `baws add kinesis` in the project.
+[Its page](/reference/baws) says how to build it and which release of the runtime it writes for.
+
 **Without a shell**, with a small project of your own next to the program. This is what the script
 does, by hand. The generator is a package like the others, and `aws.codegen.run` is its command line:
 

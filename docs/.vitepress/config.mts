@@ -151,6 +151,7 @@ const reference = [
       { text: 'Generated packages', link: '/reference/generated-packages' },
       { text: 'Environment variables', link: '/reference/environment' },
       { text: 'Scripts', link: '/reference/scripts' },
+      { text: 'baws', link: '/reference/baws' },
       { text: 'The C shim', link: '/reference/shim' },
     ],
   },

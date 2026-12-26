@@ -682,6 +682,7 @@ what it fetched in its package cache.
 ```sh
 scripts/check-add-client.sh MODELS_DIR    # the models from a checkout
 scripts/check-add-client.sh               # the models from GitHub
+scripts/check-add-client.sh --baws PROGRAM [MODELS_DIR]   # the same, for a built baws
 ```
 
 Checks that the client of a service that is not checked in can be generated into a project outside
@@ -710,6 +711,19 @@ project adds the runtime and the binding from there. Then:
 
 It also compares the commit of the catalog with `COMMIT` of `fetch-models.sh`, and the checked-in
 services of the catalog with the list of `generate.sh`.
+
+*New in 1.1.0.* With `--baws PROGRAM`, a [`baws`](/reference/baws) built from the checkout, every
+step that runs `add-client.sh` or the generator of the clone on the project runs `PROGRAM` in their
+place and has to come to the same. The scratch repository is then tagged as the release the checkout
+is, `v<aws.VERSION>`, so that the project is pinned as a user's is and `baws` writes with the
+generator it carries. One step has it build the generator from source, `--build-generator`, which
+has to write the same bytes. Three things differ and are checked as such: a project without a lock
+file is refused in the generator's words, a lock file whose address would be read as an option is
+refused where a generator would be built from it, and in the copy of the checkout `baws add` names
+the command to run and ends with status 2. `baws version` has to name the `VERSION` of
+`aws/aws.blood`, the Blood `workspace.blood` pins and the commit of the catalog, `baws list` has to
+print the catalog of the checkout, and `baws doctor` has to find the project in order. CI runs the
+script both ways.
 
 With `MODELS_DIR`, a whole checkout from `fetch-models.sh`, nothing is fetched from GitHub: the
 models are served from the checkout through a `file://` address, which goes through the same download

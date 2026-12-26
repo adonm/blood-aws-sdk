@@ -1,0 +1,100 @@
+namespace baws
+
+/// What the fake answers a call with: the first rule whose program is the call's, or with a
+/// `*` in front ends its path, and whose `has` is in the call's arguments, joined by spaces.
+priv struct ToolRule {
+    priv program: str
+    priv has: str = ""
+    priv ran: ToolRan = ToolRan {}
+}
+
+priv struct ToolTape {
+    priv rules: Vec<ToolRule>
+    priv calls: Vec<str>
+}
+
+priv fn new_tool_tape(rules: Vec<ToolRule>) -> std.sync.Mutex<ToolTape> {
+    std.sync.Mutex.new(ToolTape { rules: rules.clone(), calls: [] })
+}
+
+/// A call on one line: the program, its arguments, and where it was started.
+priv fn call_line(call: ToolCall) -> str {
+    let line = call.program.clone()
+    for a in call.args {
+        line.push(" ")
+        line.push(a)
+    }
+    if !call.cwd.is_empty() { line.push(" (in ${call.cwd})") }
+    if call.shown { line.push(" (shown)") }
+    line
+}
+
+priv fn tape_answer(mut t: ToolTape, call: ToolCall) -> ToolRan {
+    t.calls.push(call_line(call))
+    let args = std.text.join(call.args, " ")
+    for rule in t.rules {
+        let named = if rule.program.starts_with("*") { call.program.ends_with(rule.program[1..].clone()) } else { rule.program == call.program }
+        if named && std.text.contains(args, rule.has) { return rule.ran.clone() }
+    }
+    ToolRan { missing: "No such file or directory" }
+}
+
+/// What the fake was asked to run, in order.
+priv service ToolLog {
+    fn calls() -> Vec<str>
+}
+
+/// Tools that run nothing: each call is written down and answered from `rules`, and a
+/// program no rule names is one the machine does not have.
+priv layer FakeTools(rules: Vec<ToolRule>): Tools, ToolLog {
+    let tape: std.sync.Mutex<ToolTape> = new_tool_tape(rules)
+
+    fn run(call: ToolCall) -> ToolRan {
+        tape.with { mut t => tape_answer(mut t, call) }
+    }
+
+    fn calls() -> Vec<str> {
+        tape.with { mut t => t.calls.clone() }
+    }
+}
+
+/// A rule for a program that ends with 0 and prints `out`.
+priv fn answers(program: str, has: str, out: str) -> ToolRule {
+    ToolRule { program: program.clone(), has: has.clone(), ran: ToolRan { out: out.clone() } }
+}
+
+/// A rule for a program the machine does not have.
+priv fn gone(program: str) -> ToolRule {
+    ToolRule { program: program.clone(), ran: ToolRan { missing: "No such file or directory" } }
+}
+
+/// A rule for a program that ends with `code` and says `err`.
+priv fn fails_with(program: str, has: str, code: u8, err: str) -> ToolRule {
+    ToolRule { program: program.clone(), has: has.clone(), ran: ToolRan { code, err: err.clone() } }
+}
+
+test "the fake tools answer from their rules, write every call down, and have no other program" {
+    provide { FakeTools([fails_with("gh", "auth status", 1, "not logged in"), answers("gh", "", "gh version 2.0.0\n")]) } {
+        let version = Tools.run(ToolCall { program: "gh", args: ["--version"] })
+        assert passed(version) && version.out == "gh version 2.0.0\n"
+        let auth = Tools.run(ToolCall { program: "gh", args: ["auth", "status"], cwd: "/p" })
+        assert !passed(auth) && auth.code == 1 && auth.err == "not logged in" && auth.missing == ""
+        let none = Tools.run(ToolCall { program: "curl", args: ["--version"], shown: true })
+        assert !passed(none) && none.missing == "No such file or directory"
+        assert ToolLog.calls() == ["gh --version", "gh auth status (in /p)", "curl --version (shown)"]
+        ()
+    }
+    // A rule with a star names a program by the end of its path; one for a program that is gone.
+    provide { FakeTools([gone("blood"), answers("*/aws-codegen", "add", "written\n")]) } {
+        assert Tools.run(ToolCall { program: "/tmp/x/aws-codegen", args: ["add", "kms"] }).out == "written\n"
+        assert Tools.run(ToolCall { program: "blood", args: ["--version"] }).missing == "No such file or directory"
+        ()
+    }
+}
+
+test "a tool is started without the mark of the blood that ran baws" {
+    let vars: Vec<(str, str)> = [("PATH", "/usr/bin"), ("BLOOD_TOOLCHAIN_ACTIVE", "1"), ("BLOOD_PKG_ALLOW_LOCAL", "1")]
+    assert tool_environment(vars) == ["PATH=/usr/bin", "BLOOD_PKG_ALLOW_LOCAL=1"]
+    assert exit_code(.Code { code: 6 }) == 6
+    assert exit_code(.Signal { number: 9 }) == 255
+}

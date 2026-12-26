@@ -14,6 +14,7 @@ description: The tests behind blood-aws - unit tests, SigV4 test vectors, fuzzin
 | `aws.s3transfer` (the transfer manager) | {{ $n($facts.tests['aws.s3transfer']) }} |
 | `aws.codegen` (the generator, and the generated clients) | {{ $n($facts.tests['aws.codegen']) }} |
 | `examples` (the snippets of this site) | {{ $n($facts.tests.examples) }} |
+| `baws` (the command-line tool) | {{ $n($facts.tests.baws) }} |
 
 0.5.0 had 856 tests and eleven checked-in clients. `aws.s3transfer` and `aws.s3control`, the
 twelfth client, are new in 0.6.0, which had 1,062 tests. What 0.7.0 adds is in the tests of the

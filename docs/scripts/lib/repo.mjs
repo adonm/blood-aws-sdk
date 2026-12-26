@@ -180,6 +180,7 @@ export function repoFacts() {
   const codegenAll = files('codegen', isBlood)
   const conformanceAll = exists('conformance/package.blood') ? files('conformance', isBlood) : []
   const examplesAll = files('examples', isBlood)
+  const bawsAll = exists('baws/package.blood') ? files('baws', isBlood) : []
   const runtime = awsAll.filter((p) => !isTest(p) && !p.endsWith('/package.blood'))
   const codegen = codegenAll.filter((p) => !isTest(p) && !p.endsWith('/package.blood'))
   const generated = clients()
@@ -191,6 +192,7 @@ export function repoFacts() {
     'aws.s3transfer': testsIn(transferAll),
     'aws.codegen': testsIn(codegenAll),
     examples: testsIn(examplesAll),
+    baws: testsIn(bawsAll),
   }
 
   const crt = []

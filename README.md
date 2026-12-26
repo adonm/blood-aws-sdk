@@ -217,7 +217,7 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   against the runtime. A timestamp is Blood's own `std.time.Timestamp`. The names that 0.7.0
   got wrong are put right, `etag` for `e_tag` among them. Code written for 0.7.0 needs changes:
   [Upgrading from 0.7 to 1.0][site-upgrading] lists them.
-- **Tested.** 1,220 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
+- **Tested.** 1,265 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
   tests of AWS's models, 28 fuzz targets for everything that reads what a service sends, the C
   code under sanitizers, and seventeen example programs against AWS Emulator on every push, one of
   them a run under load.
@@ -453,6 +453,7 @@ writes every one. A fake in a test writes those it needs.
 | `aws/s3/`, `aws/sqs/`, ... | `aws.s3`, `aws.sqs`, ... | The twelve checked-in clients. Generated: do not edit. `aws/s3control/` is new in 0.6.0 |
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out |
 | `conformance/` | `aws.conformance` | Runs the endpoint tests AWS's models carry |
+| `baws/` | `baws` | The command-line tool: `baws add kinesis` in a project, `list`, `doctor`. New in 1.1.0 and experimental |
 | `examples/` | `examples` | Seventeen runnable programs, and the snippets the website shows |
 | `scripts/` | | Building the CRT, generating, fuzzing, and the checks below |
 | `api/` | | The public declarations the compatibility promise covers, written down, and the releases whose generated code is kept compiling |

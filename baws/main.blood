@@ -1,0 +1,274 @@
+/// `baws`, the command-line tool of blood-aws.
+///
+///     baws add kinesis          the client of a service, into the project here
+///     baws list [TEXT]          the services of the catalog
+///     baws doctor               what a project needs on this machine, and how to mend it
+///     baws version
+///
+/// `add` and `list` are the generator's (`aws.codegen.run_as`, codegen/cli.blood): this
+/// program carries the generator of its own release, and `add` first reads which runtime the
+/// project has, to tell whether that generator is the one to run (`route_of`, lock.blood).
+namespace baws
+
+priv const USAGE: str = "usage: baws add SERVICE [--project DIR] [--out DIR] [--namespace NAME]
+                    [--models-commit COMMIT] [--models-url URL] [--models DIR] [--model FILE]
+                    [--skip-runtime-check] [--no-check] [--build-generator]
+           Generates the client of SERVICE into the project at DIR (default: the current directory).
+       baws list [TEXT]
+           The services of the catalog, or those whose name holds TEXT.
+       baws doctor [--project DIR]
+           Looks at what the project at DIR needs on this machine, and says how to mend what is missing.
+       baws version
+           This baws, the Blood it is written for, and the models it pins.
+       baws help
+           This text; `-h` and `--help` say it too, after a command as well."
+
+/// The Blood this release is written for: the `toolchain` of the repository's
+/// `workspace.blood`. `scripts/check-add-client.sh` holds the two together.
+priv const BLOOD: str = "0.0.23"
+
+priv const EXIT_OK: u8 = 0
+/// Something could not be read, built or run; for `doctor`, something is to be mended.
+priv const EXIT_FAILED: u8 = 1
+/// The arguments were wrong, or the project is not one the command is for.
+priv const EXIT_USAGE: u8 = 2
+
+/// The generator as this program runs it for a project whose runtime is checked as `runtime` says.
+priv fn front(runtime: aws.codegen.RuntimeCheck) -> aws.codegen.Front {
+    aws.codegen.Front { program: "baws", usage: USAGE, runtime }
+}
+
+priv fn print_usage() -> u8 needs { std.sys.Stdio } {
+    let printed = try std.sys.Stdio.write_out("${USAGE}\n")
+    if printed.is_ok() { EXIT_OK } else { EXIT_FAILED }
+}
+
+/// Whether `arg` asks for the usage.
+priv fn asks_help(arg: str) -> bool {
+    arg == "help" || arg == "--help" || arg == "-h"
+}
+
+/// The options of `add` that take a value, which is the next argument unless it follows `=`.
+priv const VALUE_OPTIONS: [str; 7] = ["--project", "--out", "--namespace", "--model", "--models", "--models-commit", "--models-url"]
+
+priv fn takes_value(name: str) -> bool {
+    for o in VALUE_OPTIONS {
+        if o == name { return true }
+    }
+    false
+}
+
+/// What `baws` itself reads of the arguments of `add`. The generator reads them all again.
+priv struct AddPlan {
+    priv project: str = "."
+    /// `--build-generator`: the generator of the project's runtime is built, whatever it is.
+    priv forced: bool = false
+    /// `--skip-runtime-check`: nothing looks at the runtime the project has.
+    priv unchecked: bool = false
+    priv help: bool = false
+    /// The arguments for the generator: all of them but `--build-generator`.
+    priv rest: Vec<str> = []
+}
+
+priv fn plan_add(args: Vec<str>) -> AddPlan fails { Halt } {
+    let plan = AddPlan {}
+    for arg in args {
+        if arg == "--help" || arg == "-h" {
+            plan.help = true
+            return plan
+        }
+    }
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "--build-generator" {
+            plan.forced = true
+            continue
+        }
+        if arg.starts_with("--build-generator=") { fail halt(EXIT_USAGE, "`--build-generator` takes no value: write it without `${arg[17..].clone()}`") }
+        if arg == "--skip-runtime-check" { plan.unchecked = true }
+        if arg.starts_with("--project=") { plan.project = arg[10..].clone() }
+        plan.rest.push(arg.clone())
+        // The value of an option is not read as an option, whatever it looks like.
+        if takes_value(arg) && i < args.len() {
+            if arg == "--project" { plan.project = args[i].clone() }
+            plan.rest.push(args[i].clone())
+            i += 1
+        }
+    }
+    if plan.project.is_empty() { plan.project = "." }
+    plan
+}
+
+/// `arg` as a shell takes it for one word.
+priv fn quoted(arg: str) -> str {
+    let plain = !arg.is_empty()
+    let i: u64 = 0
+    while i < arg.len() {
+        let c = arg.byte(i)
+        let safe = is_word_byte(c) || c == '.' || c == '/' || c == ':' || c == '=' || c == '-' || c == '@' || c == '+' || c == ','
+        if !safe { plain = false }
+        i += 1
+    }
+    if plain { return arg.clone() }
+    "'${std.text.replace(arg, "'", "'\\''")}'"
+}
+
+/// The generator's arguments for `add` with `rest`.
+priv fn add_args(rest: Vec<str>) -> Vec<str> {
+    let all: Vec<str> = ["add"]
+    for a in rest {
+        all.push(a.clone())
+    }
+    all
+}
+
+/// What a clone of this repository is told: its generator is run from its sources.
+priv fn clone_message(dir: str, rest: Vec<str>) -> str {
+    let words: Vec<str> = []
+    for a in rest {
+        words.push(quoted(a))
+    }
+    let from = if dir == "." { "" } else { "cd ${quoted(dir)} && " }
+    "`${dir}` is a clone of blood-aws, a workspace that holds the runtime itself: the generator that writes its clients is the one of its sources. Run it there:\n    ${from}blood run aws.codegen.main -- add ${std.text.join(words, " ")}"
+}
+
+priv fn add(plan: AddPlan) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, Tools } fails { Halt } {
+    // Told not to look, it does not: the generator carried here writes the client.
+    if plan.unchecked && !plan.forced { return aws.codegen.run_as(front(.Same), add_args(plan.rest)) }
+    let project = try read_project(plan.project)
+    let found = match project {
+        .Ok(found) => found,
+        // The generator says it of a project it cannot read, with its own hint.
+        .Err(e) => {
+            if plan.forced { fail e }
+            return aws.codegen.run_as(front(.Same), add_args(plan.rest))
+        },
+    }
+    match route_of(aws.VERSION, found.clone, locked(found.lock, "aws"), plan.forced) {
+        .Embedded => aws.codegen.run_as(front(.Same), add_args(plan.rest)),
+        .EmbeddedFor { release } => {
+            std.sys.Stdio.eprintln("baws: the client is written by the generator of ${aws.VERSION}, the one this baws carries, for a project that has the runtime of ${release}, which compiles it. The baws of v${release} reads later models (`--build-generator` builds its generator from source)")
+            aws.codegen.run_as(front(.SameOrLater), add_args(plan.rest))
+        },
+        .Source { why } => from_source(found, why, add_args(plan.rest))?,
+        .Clone => fail halt(EXIT_USAGE, clone_message(plan.project, plan.rest)),
+    }
+}
+
+priv fn run_add(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, Tools } {
+    let planned = try plan_add(args)
+    let plan = match planned {
+        .Ok(plan) => plan,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("baws: ${e.message}\n${USAGE}")
+            return e.code
+        },
+    }
+    if plan.help { return print_usage() }
+    let done = try add(plan)
+    match done {
+        .Ok(code) => code,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("baws: ${e.message}")
+            e.code
+        },
+    }
+}
+
+/// `list`: the catalog this `baws` carries, which is that of its release. Where the project
+/// here has the runtime of another, a line on standard error says so.
+priv fn run_list(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let all: Vec<str> = ["list"]
+    for a in args {
+        all.push(a.clone())
+    }
+    let code = aws.codegen.run_as(front(.Same), all)
+    if code != EXIT_OK { return code }
+    for a in args {
+        if a == "--help" || a == "-h" { return code }
+    }
+    let here = try read_project(".")
+    if here is .Ok(project) {
+        let said = list_note(project)
+        if !said.is_empty() { std.sys.Stdio.eprintln("baws: ${said}") }
+    }
+    code
+}
+
+/// What `list` adds for the project it is run in: a line when that project has the runtime
+/// of another release than the one whose catalog was printed, else nothing.
+priv fn list_note(project: Project) -> str {
+    if project.clone { return "" }
+    let .Some(dep) = locked(project.lock, "aws") else { return "" }
+    if dep.version == aws.VERSION { return "" }
+    "these are the services of release ${aws.VERSION}, whose catalog this baws carries; the project here has the runtime of ${shown(dep.version)}"
+}
+
+/// The line that installs this very version: the bootstrap of its release, told its tag.
+priv fn install_line() -> str {
+    if std.os.windows() {
+        return "irm ${RAW}/v${aws.VERSION}/scripts/install-baws.ps1 -OutFile install-baws.ps1; ./install-baws.ps1 -Version v${aws.VERSION}"
+    }
+    "curl -fsSL ${RAW}/v${aws.VERSION}/scripts/install-baws.sh | sh -s -- --version v${aws.VERSION}"
+}
+
+priv fn version_text() -> str {
+    "baws ${aws.VERSION}\nwritten for Blood ${BLOOD}\nmodels: https://github.com/aws/api-models-aws at commit ${aws.codegen.models_commit()}\ninstall this version:\n    ${install_line()}\n"
+}
+
+priv fn run_version(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    for a in args {
+        if a == "--help" || a == "-h" { return print_usage() }
+    }
+    if !args.is_empty() {
+        std.sys.Stdio.eprintln("baws: `version` takes no argument\n${USAGE}")
+        return EXIT_USAGE
+    }
+    let printed = try std.sys.Stdio.write_out(version_text())
+    if printed.is_ok() { EXIT_OK } else { EXIT_FAILED }
+}
+
+/// Runs `baws` on `args`, the arguments after the program's name, and gives the exit status:
+///
+///     add      the generator's: 0 written, 1 failed, 2 usage, 3 the model is refused,
+///              4 the directory is not the generator's, 5 the service is checked in,
+///              6 written and `blood check` did not pass (codegen/cli.blood)
+///     list     0, 1 the catalog could not be read, 2 usage or no service of that name
+///     doctor   0 nothing to mend, 1 something to mend, 2 usage
+///     version  0
+///     help     0; without a command, or with one that is none, the usage and 2
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, Tools } {
+    if args.is_empty() {
+        std.sys.Stdio.eprintln(USAGE)
+        return EXIT_USAGE
+    }
+    let rest: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        rest.push(args[i].clone())
+        i += 1
+    }
+    if asks_help(args[0]) { return print_usage() }
+    match args[0] {
+        "add" => run_add(rest),
+        "list" => run_list(rest),
+        "doctor" => run_doctor(rest),
+        "version" | "--version" => run_version(rest),
+        "crt" => {
+            std.sys.Stdio.eprintln("baws: `crt` comes in a later release. Until then scripts/install-crt.sh installs the CRT: ${GUIDE}")
+            EXIT_USAGE
+        },
+        _ => {
+            std.sys.Stdio.eprintln("baws: no command `${shown(args[0])}`\n${USAGE}")
+            EXIT_USAGE
+        },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } {
+    provide { LiveTools } {
+        run(std.os.args())
+    }
+}
