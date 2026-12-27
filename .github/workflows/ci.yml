@@ -389,6 +389,29 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           crt: "false"
+      # A listed release's generator is built with the Blood that release was written for,
+      # which may be an earlier one than workspace.blood pins. Its archive is held against
+      # the SHA-256 this commit has for it, and unpacked where `BLOOD_TOOLCHAIN` finds it.
+      - name: Install the Blood of each listed release
+        run: |
+          pins=.github/actions/setup/blood-toolchain.sha256
+          now=$(sed -n 's/.*toolchain: *"\([0-9][0-9.]*\)".*/\1/p' workspace.blood)
+          sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' api/generator-compat.txt | while read -r ref; do
+            git fetch -q --depth 1 origin "refs/tags/$ref:refs/tags/$ref"
+            then=$(git show "$ref:workspace.blood" | sed -n 's/.*toolchain: *"\([0-9][0-9.]*\)".*/\1/p')
+            [ -n "$then" ] || { echo "::error::the workspace.blood of $ref pins no toolchain"; exit 1; }
+            if [ "$then" = "$now" ] || [ -d "$HOME/.blood/toolchains/v$then" ]; then continue; fi
+            archive="blood-$then-linux-x86_64.tar.gz"
+            want=$(awk -v name="$archive" '$2 == name { print $1; n++ } END { if (n != 1) exit 1 }' "$pins") || {
+              echo "::error file=$pins::no line, or more than one, for $archive, which $ref is written for"; exit 1; }
+            curl -fsSL --retry 6 --retry-all-errors --connect-timeout 30 -o "$RUNNER_TEMP/$archive" \
+              "https://github.com/anomalyco/blood/releases/download/v$then/$archive"
+            got=$(sha256sum "$RUNNER_TEMP/$archive" | cut -d ' ' -f 1)
+            [ "$got" = "$want" ] || { echo "::error::$archive is not the file this commit pins: its SHA-256 is $got. Nothing of it was unpacked."; exit 1; }
+            mkdir -p "$HOME/.blood/toolchains/v$then"
+            tar -xzf "$RUNNER_TEMP/$archive" -C "$HOME/.blood/toolchains/v$then"
+            echo "installed Blood $then for $ref"
+          done
       - name: Each listed release's generator writes clients, and this runtime compiles them
         run: scripts/check-generator-compat.sh
       # A pull request's merge commit is in the checkout as well: `git archive` reads it there.

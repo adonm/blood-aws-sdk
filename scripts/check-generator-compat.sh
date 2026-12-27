@@ -197,7 +197,17 @@ for ref in $refs; do
             *) cp "$file" "$work/gen/$(basename "$(dirname "$file")")/" ;;
         esac
     done
-    (cd "$work/gen" && blood build aws.codegen.main --release -o "$work/aws-codegen" > /dev/null)
+    # A Blood refuses a workspace that pins an older one until BLOOD_TOOLCHAIN names that
+    # one, and it has to be installed: `blood toolchain install $then_blood`.
+    if [ "$then_blood" = "$blood_version" ]; then
+        (cd "$work/gen" && blood build aws.codegen.main --release -o "$work/aws-codegen" > /dev/null)
+    else
+        (cd "$work/gen" && BLOOD_TOOLCHAIN=$then_blood blood --version > /dev/null 2>&1) || {
+            echo "check-generator-compat.sh: $ref is written for Blood $then_blood, which is not installed here: blood toolchain install $then_blood" >&2
+            exit 1
+        }
+        (cd "$work/gen" && BLOOD_TOOLCHAIN=$then_blood blood build aws.codegen.main --release -o "$work/aws-codegen" > /dev/null)
+    fi
 
     if [ -n "${MODELS_DIR:-}" ]; then
         models=$MODELS_DIR
