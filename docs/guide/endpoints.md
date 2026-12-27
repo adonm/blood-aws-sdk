@@ -239,7 +239,7 @@ What a model fixes for an operation, whatever its input, travels in the rule set
 under `operationParams`: S3's `CreateBucket` sets `DisableAccessPoints` there, for one.
 
 A model can also name a part of the input by a path instead of marking one member
-(`smithy.rules#operationContextParams`). Five operations of the 459 models do, all of DynamoDB:
+(`smithy.rules#operationContextParams`). Five operations of the 457 models do, all of DynamoDB:
 `BatchGetItem`, `BatchWriteItem`, `ImportTable`, `TransactGetItems` and `TransactWriteItems`. Their
 paths are JMESPath, such as `keys(RequestItems)` and `TransactItems[*].Get.TableName`, and they find
 the tables a call names. The generated function of each evaluates its path with

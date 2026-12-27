@@ -1284,7 +1284,7 @@ every key of an `@aws....(...)` attribute, with its value where the value picks 
 runtime. The first ten are the clients people use most, one for each protocol and kind of code,
 and each of the others brings a name the first ten do not use. `--coverage OUT` checks the choice:
 it reads a workspace written by `generate.sh --all --test`, collects those names over every service
-and its test layer, 197 of them over the 459 models of today, 73 in `aws.internal`, and fails when the 26 clients reach
+and its test layer, 197 of them over the 457 models of today, 73 in `aws.internal`, and fails when the 26 clients reach
 one of them by none, naming it and a service that uses it. CI runs it in the job that generates
 every client.
 
