@@ -26,7 +26,10 @@ The same holds for [a Lambda function](/guide/lambda), new in 1.3.0: a function 
 publishes, and has never run on AWS Lambda. That Lambda takes the archive
 `baws lambda package` writes, starts the program in it and reads its answers is what AWS's
 documentation of a custom runtime says, and what the emulator does; no run on the service has
-shown it.
+shown it. AWS Emulator, which stands in for AWS for the clients, cannot stand in here: it runs
+functions of the Python and Node.js runtimes inside its own process, and answers the `Invoke` of
+a `provided.al2023` function with `InvalidRuntimeException` (read in its source at v1.0.1413,
+not run).
 
 [What is tested](/project/testing#emulator) lists what the emulator has answered, protocol by
 protocol, and [what it cannot serve](/project/testing#emulator-cannot): HTTP/2, bearer tokens,

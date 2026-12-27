@@ -140,7 +140,7 @@ of 1.0.0, and the checked-in clients declare what they declared.
   release of the generator and the commit of AWS's models its model was held against.
   `baws doctor` reads it.
 - **The generators of 1.0.0 and 1.1.0 are held against every later runtime.**
-  `api/generator-compat.txt` lists `v1.0.0`, `v1.1.0` and `v1.2.0`, and CI builds clients with the generator
+  `api/generator-compat.txt` lists `v1.0.0`, `v1.1.0`, `v1.2.0` and `v1.3.0`, and CI builds clients with the generator
   of each against the runtime of each push.
 
 What 1.1.0 left, for `baws`: the program for Windows was best effort in a release, no release
