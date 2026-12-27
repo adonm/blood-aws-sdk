@@ -16,7 +16,8 @@
 #     program names, 1.1.0;
 #   - what it has to refuse, and that it then prints nothing: sums without the line of one
 #     of the three programs (each in turn), with two lines for one, with a line that is no
-#     SHA-256; a version that is none; a file of sums that is not there;
+#     SHA-256; a version that is none; a file of sums that is not there; a repository
+#     that is none, `a/..` among them;
 #   - another repository (BAWS_REPOSITORY) is in every address;
 #   - when `ruby` is installed: the formula is valid Ruby (`ruby -c`), and, run against a
 #     stand-in for Homebrew's `Formula` that plays each system in turn, it gives each
@@ -143,9 +144,11 @@ say "versions that are none: status 2"
 status=0
 "$script" v1.1.0 "$work/not-there" >"$work/out" 2>"$work/err" || status=$?
 if [ "$status" -ne 2 ] || [ -s "$work/out" ]; then fail "a file of sums that is not there: status $status"; fi
-status=0
-BAWS_REPOSITORY='a/b"c' "$script" v1.1.0 "$work/SHA256SUMS" >"$work/out" 2>"$work/err" || status=$?
-if [ "$status" -ne 2 ] || [ -s "$work/out" ]; then fail "a repository that is none: status $status"; fi
+for repository in 'a/b"c' 'a/..' 'a/.' 'nobody'; do
+  status=0
+  BAWS_REPOSITORY=$repository "$script" v1.1.0 "$work/SHA256SUMS" >"$work/out" 2>"$work/err" || status=$?
+  if [ "$status" -ne 2 ] || [ -s "$work/out" ]; then fail "the repository '$repository', which is none: status $status"; fi
+done
 say "a file that is not there, a repository that is none: status 2"
 
 # 4. As Ruby.

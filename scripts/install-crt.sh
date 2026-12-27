@@ -90,7 +90,14 @@
 #      BUILD PROVENANCE: NOT CHECKED.
 #   3. The archive unpacks to at most 200 MiB in at most 2000 files, all of them plain
 #      files with plain names under the archive's own directory: no link, no device, no name
-#      that leads elsewhere.
+#      that leads elsewhere. It is what scripts/package-crt.sh writes and no more: one gzip
+#      member whose checksum holds, with nothing behind it, and a tar in the format a
+#      release is packed in (ustar) that ends where the entries tar lists end, with zeros
+#      and nothing else from there on. An archive that hides
+#      bytes from this script (a second member, entries behind the end, a stream cut short
+#      or changed) is refused as "not a gzipped tar archive", with status 1. (One thing is
+#      not told apart here: a member that unpacks to nothing, in front of the one that
+#      holds the archive. It adds no byte to what is read. `baws crt install` refuses it.)
 #   4. Its manifest names this version and this system, lists every file that was unpacked
 #      with its SHA-256, and each file is that. This system is not older than the one it
 #      was built for (glibc on Linux, the version of macOS).
@@ -629,6 +636,17 @@ prebuilt() {
   unpacked=$(gzip -dc <"$work/got/$archive" 2>/dev/null | head -c "$((MAX_UNPACKED + 1))" | wc -c | tr -d ' ')
   [ "$unpacked" -le "$MAX_UNPACKED" ] ||
     refuse "$archive unpacks to more than $MAX_UNPACKED bytes: not what a release holds"
+  # The stream is whole and its checksum holds, with nothing behind it: gzip -d alone gives
+  # what it could read of a stream that is cut short or changed, and says so on standard
+  # error only.
+  gzip -t <"$work/got/$archive" 2>/dev/null || refuse "$archive is not a gzipped tar archive"
+  # And it is one member, as scripts/package-crt.sh writes it: gzip reads several, one
+  # behind the other, as one stream, and tar stops at the end of the first archive in it.
+  # The last eight bytes of a member are the checksum and the length of what it holds; of
+  # one member they are those of all that is unpacked, which gzip writes again here.
+  trailer=$(tail -c 8 "$work/got/$archive" | od -An -tx1 | tr -d ' \n')
+  whole=$(gzip -dc <"$work/got/$archive" 2>/dev/null | gzip -c -1 | tail -c 8 | od -An -tx1 | tr -d ' \n')
+  if [ -z "$trailer" ] || [ "$trailer" != "$whole" ]; then refuse "$archive is not a gzipped tar archive"; fi
   gzip -dc <"$work/got/$archive" 2>/dev/null | tar -tf - >"$work/names" 2>/dev/null ||
     refuse "$archive is not a gzipped tar archive"
   [ -s "$work/names" ] || refuse "$archive is not a gzipped tar archive"
@@ -651,6 +669,18 @@ prebuilt() {
   [ "$claimed" != unread ] || refuse "the sizes in the listing of $archive cannot be read"
   [ "$claimed" -le "$MAX_UNPACKED" ] ||
     refuse "$archive says it unpacks to $claimed bytes, more than $MAX_UNPACKED: not what a release holds"
+  # What tar listed is all there is. Each entry is a block of 512 bytes and its bytes, to
+  # the next block; behind the last come the two blocks of zeros that end an archive, and
+  # zeros to the end. tar stops reading there, or where the stream ends: without this, an
+  # entry behind the end, or an archive without its end, would be read as a good one. It
+  # holds the archive to the format scripts/package-crt.sh packs, ustar: a header tar does
+  # not list (a long name of GNU tar, a pax header) is counted as what it is here, bytes
+  # that no listed entry accounts for.
+  listed_end=$(awk -v f="$size_field" '{ sum += 512 + int(($f + 511) / 512) * 512 } END { printf "%.0f\n", sum }' "$work/listing")
+  if [ "$((unpacked % 512))" -ne 0 ] || [ "$((unpacked - listed_end))" -lt 1024 ] ||
+    [ "$(gzip -dc <"$work/got/$archive" 2>/dev/null | tail -c "+$((listed_end + 1))" | tr -d '\000' | wc -c | tr -d ' ')" -ne 0 ]; then
+    refuse "$archive is not a gzipped tar archive"
+  fi
   if awk -v prefix="$base/" 'index($0, prefix) != 1 { found = 1 } END { exit !found }' "$work/names" ||
     grep -E -q '(^|/)\.\.(/|$)' "$work/names"; then
     refuse "$archive holds files outside $base/"

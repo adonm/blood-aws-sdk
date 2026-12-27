@@ -257,10 +257,18 @@ priv const BUILD_BAWS: str = "blood build baws.main --release -o baws"
 /// release (scripts/install-baws.sh, scripts/install-baws.ps1), told its tag. A release
 /// carries a `baws` for the systems it carries an archive of the CRT for; on another the
 /// line is the one that builds it. scripts/check-install-baws.sh runs the line.
+///
+/// The one of Windows is one line for Windows PowerShell 5.1 and for PowerShell 7. The
+/// script is fetched into a file of the user's temporary directory that is named after the
+/// release, and run from there by `powershell -ExecutionPolicy Bypass -File`: a `.ps1` in
+/// the current directory is not run under the policy Windows starts with (Restricted).
+/// Both are inside one `try`, so that a fetch that fails runs nothing, and never a file an
+/// earlier run left. scripts/check-install-baws-ps1.sh runs the line.
 priv fn install_line(m: Machine) -> str {
     if archive_platform(m).is_none() { return "${BUILD_BAWS}    (in a clone of v${aws.VERSION}: no release carries a baws for ${uname_of(m)} on ${m.processor})" }
     if m.system == .Windows {
-        return "irm ${RAW}/v${aws.VERSION}/scripts/install-baws.ps1 -OutFile install-baws.ps1; ./install-baws.ps1 -Version v${aws.VERSION}"
+        let tag = "v${aws.VERSION}"
+        return "$$f = Join-Path $$env:TEMP 'install-baws-${tag}.ps1'; try { irm ${RAW}/${tag}/scripts/install-baws.ps1 -OutFile $$f; powershell -NoProfile -ExecutionPolicy Bypass -File $$f -Version ${tag} } catch { throw }"
     }
     "curl --proto '=https' --tlsv1.2 -fsSL ${RAW}/v${aws.VERSION}/scripts/install-baws.sh | sh -s -- --version v${aws.VERSION}"
 }

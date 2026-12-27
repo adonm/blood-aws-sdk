@@ -53,7 +53,9 @@ of 1.0.0, and the checked-in clients declare what they declared.
 
 What 1.1.0 leaves, for `baws`: the program for Windows is best effort in a release, no release
 carries one for a Mac with an Intel processor, and it is experimental: a later minor release
-brings it under the promise. Everything under
+brings it under the promise. And the Blood that builds it is pinned by the SHA-256 of its
+archives, in the commit of the tag, and [not proven further](/reference/baws#install): Blood's
+releases carry no attestation to ask. Everything under
 [What remains](#what-remains) is as 1.0.0 left it.
 
 ## Released in 1.0.0 {#before-1-0-0}
@@ -497,7 +499,7 @@ the transfer manager does not do.
 
 ## The main risk
 
-Blood itself: pre-alpha, with an FFI and a capability model that may change. 1.0.0 is written for
+Blood itself: pre-alpha, with an FFI and a capability model that may change. 1.1.0 is written for
 Blood {{ $facts.blood_version }}, and [a minor version follows Blood](/project/compatibility#blood)
 when it refuses code it took, with what a program has to change. The split used here
 limits the exposure. The FFI surface is {{ $facts.native_functions }} C functions, the generated

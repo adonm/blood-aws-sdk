@@ -22,9 +22,11 @@
 #      (curl --proto '=https' --tlsv1.2, through the redirects too);
 #   3. refuses the program when SHA256SUMS has no line for it, more than one, or another
 #      SHA-256 than the file it fetched has;
-#   4. puts it in place in one step: the file is written beside its place, under a name
-#      nobody could tell, made 0755, and renamed. A `baws` that was there is replaced whole
-#      or not at all, and a run that is interrupted leaves nothing behind;
+#   4. puts it in place in one step: the file that was checked is written beside its place,
+#      under a name nobody could tell, made 0755, and renamed. A `baws` that was there is
+#      replaced whole or not at all, and a run that is interrupted leaves nothing behind.
+#      A run that is refused before that makes nothing where baws goes, not even the
+#      directory: that one is made once the program is the one SHA256SUMS lists;
 #   5. prints where it is, its SHA-256, and the command that asks GitHub who built it.
 #
 # The SHA-256 says that the file is the one the release holds; it does not say who put it
@@ -38,11 +40,11 @@
 #                      there. When it is not on your PATH, the last line says so.
 #   BAWS_REPOSITORY    OWNER/NAME of the repository whose release is taken. Default:
 #                      guizmaii-opensource/blood-aws.
-#   BAWS_RELEASE_BASE  FOR THE TESTS OF THIS SCRIPT ONLY (scripts/check-install-baws.sh): the
-#                      address that stands in for
-#                      https://github.com/OWNER/NAME/releases/download, as https://… or as
-#                      file:///DIR. Only with it is anything but GitHub's own address read,
-#                      and the run says so in its first line.
+#   BAWS_RELEASE_BASE  FOR THE TESTS OF THIS SCRIPT ONLY (scripts/check-install-baws.sh): a
+#                      directory of this machine, as file:///DIR, that stands in for
+#                      https://github.com/OWNER/NAME/releases/download. It takes no other
+#                      address: no variable sends an install to another host than GitHub.
+#                      The run says so in its first line.
 #
 # Status: 0 installed; 1 refused, or a step failed (nothing was installed); 2 usage;
 # 3 no release carries a baws for this system.
@@ -120,6 +122,13 @@ install_baws() {
     echo "$me: BAWS_REPOSITORY takes OWNER/NAME, as guizmaii-opensource/blood-aws: what it holds is none" >&2
     exit 2
   fi
+  # And no NAME that is `.` or `..`: it becomes part of an address.
+  case ${repository#*/} in
+    . | ..)
+      echo "$me: BAWS_REPOSITORY takes OWNER/NAME, as guizmaii-opensource/blood-aws: what it holds is none" >&2
+      exit 2
+      ;;
+  esac
 
   system=$(uname -s)
   processor=$(uname -m)
@@ -138,10 +147,11 @@ install_baws() {
 
   base=https://github.com/$repository/releases/download
   if [ -n "${BAWS_RELEASE_BASE:-}" ]; then
+    # A directory, and no address: the environment alone sends no install to another host.
     case $BAWS_RELEASE_BASE in
-      https://?* | file:///?*) base=${BAWS_RELEASE_BASE%/} ;;
+      file:///?*) base=${BAWS_RELEASE_BASE%/} ;;
       *)
-        echo "$me: BAWS_RELEASE_BASE, which is for the tests of this script, takes https://… or file:///DIR" >&2
+        echo "$me: BAWS_RELEASE_BASE, which is for the tests of this script, takes a directory of this machine as file:///DIR, and no other address" >&2
         exit 2
         ;;
     esac
@@ -208,25 +218,31 @@ install_baws() {
     { file = $2; sub(/^\*/, "", file) }
     NF == 2 && file == name { print $1 }' "$work/SHA256SUMS")
   case $(printf '%s\n' "$expected" | grep -c .) in
-    0) refuse "SHA256SUMS of $version has no line for $asset: there is nothing to hold the program against" ;;
+    0) refuse "SHA256SUMS of $version has no line for $asset: there is nothing to hold the program against" \
+      "    Releases before 1.1.0 carry no baws, and none is made for a system that is not listed in this script." ;;
     1) ;;
     *) refuse "SHA256SUMS of $version has more than one line for $asset" ;;
   esac
   printf '%s\n' "$expected" | grep -E -q -x '[0-9a-f]{64}' ||
     refuse "what SHA256SUMS of $version has for $asset is no SHA-256"
 
-  # A directory for programs is one others may look into, as $HOME/.local/bin is anywhere.
-  (umask 022 && mkdir -p "$dir") || refuse "could not make $dir"
-  # Beside its place, so that the rename is one step on one file system, and under a name
-  # that mktemp has just made, which fails rather than write through what is there.
-  new=$(mktemp "$dir/.baws.new.XXXXXXXX") || refuse "no file could be made in $dir: is it yours to write?"
-  get "$asset" "$new" 268435456
-  actual=$($sum "$new" | awk '{ print $1 }')
+  # Into the temporary directory first: a run that is refused makes nothing where baws goes.
+  get "$asset" "$work/$asset" 268435456
+  actual=$($sum "$work/$asset" | awk '{ print $1 }')
   if [ "$actual" != "$expected" ]; then
     refuse "$asset is not the file that was expected." \
       "    its SHA-256:  $actual" \
       "    SHA256SUMS:   $expected"
   fi
+
+  # A directory for programs is one others may look into, as $HOME/.local/bin is anywhere.
+  (umask 022 && mkdir -p "$dir") || refuse "could not make $dir"
+  # Beside its place, so that the rename is one step on one file system, and under a name
+  # that mktemp has just made, which fails rather than write through what is there.
+  new=$(mktemp "$dir/.baws.new.XXXXXXXX") || refuse "no file could be made in $dir: is it yours to write?"
+  cp "$work/$asset" "$new" || refuse "could not write $new"
+  # What is put in place is what was checked: the copy is summed again.
+  [ "$($sum "$new" | awk '{ print $1 }')" = "$expected" ] || refuse "the copy of $asset in $dir is not the file that was checked"
   chmod 755 "$new"
   mv -f "$new" "$target" || refuse "could not put $target in place"
   new=''

@@ -66,6 +66,13 @@ if [ "$(printf '%s\n' "$repository" | wc -l)" -ne 1 ] ||
   echo "$me: BAWS_REPOSITORY takes OWNER/NAME, as guizmaii-opensource/blood-aws: what it holds is none" >&2
   exit 2
 fi
+# And no NAME that is `.` or `..`, as scripts/install-baws.sh has it.
+case ${repository#*/} in
+  . | ..)
+    echo "$me: BAWS_REPOSITORY takes OWNER/NAME, as guizmaii-opensource/blood-aws: what it holds is none" >&2
+    exit 2
+    ;;
+esac
 version=${tag#v}
 # What `baws version` prints: the tag without the name of a pre-release.
 release=${version%%-*}

@@ -124,11 +124,12 @@ pre-release too, and for its tag. It can be started again by hand for a tag that
 
 | Job | What it does |
 |---|---|
-| The run is for a tag | The ref is a version tag in the form the installers of `baws` take, the version it names is `aws.VERSION` of its commit, and the tag has a release |
+| The run is for a tag | The ref is a version tag in the form the installers of `baws` take, the version it names is `aws.VERSION` of its commit, that commit is part of the default branch, and the tag has a release |
 | Archives | The four jobs of <SourceLink path=".github/workflows/crt-archives.yml" /> above, for the four systems, macOS included, without any cache: the Blood that builds `baws` is installed afresh. Each `baws` has to say the version of the tag |
 | Nothing that is published would be replaced | Before anything is signed: where the release already carries one of the files, or `SHA256SUMS`, this run has to have built that very file, and the release may carry no archive or `baws` this run did not build. It runs no code of the repository |
 | Sign where the archives and baws were built | Compares each file with the SHA-256 its build job gave, writes one `SHA256SUMS` for the archives and the programs, and stores a GitHub artifact attestation for each file. It runs no code of the repository |
-| Attach the archives and baws to the release | Asks about each archive what an install asks, with `scripts/install-crt.sh --provenance` and the commit of the tag, and about each `baws` with the `gh attestation verify` command its installer prints. It makes one whole `--prebuilt` install into a scratch directory with `--attestation require`, and one install of `baws` by `scripts/install-baws.sh`, which is then run. Then it attaches the eight files and `SHA256SUMS`. An asset that is already attached is left alone when it is the same file, and stops the run when it is another |
+| What is about to be attached installs as a user installs it | Asks about each archive what an install asks, with `scripts/install-crt.sh --provenance` and the commit of the tag, and about each `baws` with the `gh attestation verify` command its installer prints. It makes one whole `--prebuilt` install into a scratch directory with `--attestation require`, and one install of `baws` by `scripts/install-baws.sh`, which is then run. It runs scripts of the tag and a program the run built, and may write nothing |
+| Attach the archives and baws to the release | Once the job before has passed: compares each file with the SHA-256 its build job gave once more, and attaches the eight files and `SHA256SUMS`. An asset that is already attached is left alone when it is the same file, and stops the run when it is another. It alone may write to the release, and it checks out nothing: no script of the repository and no program that was built runs in it |
 
 What is strict and what is not:
 
@@ -149,7 +150,9 @@ comment at the top of the workflow says to rehearse on a pre-release such as `v0
 #### The rehearsal {#rehearsal}
 
 Before a release whose workflow or scripts changed since the last one, publish a pre-release from
-the commit that is to be released, with `aws.VERSION` already set to the new version. For 1.1.0:
+the commit that is to be released, with `aws.VERSION` already set to the new version. The commit
+has to be on the default branch already: the first job refuses a tag, a rehearsal's too, whose
+commit is not part of it. For 1.1.0:
 
 ```sh
 gh release create v1.1.0-rc.1 --repo guizmaii-opensource/blood-aws --target COMMIT --prerelease \
@@ -170,7 +173,8 @@ scripts/brew-formula.sh v1.1.0-rc.1 > /tmp/baws.rb && ruby -c /tmp/baws.rb
 
 and run the `gh attestation verify` line the installer printed. The list has nine names: four
 archives, four programs and `SHA256SUMS`; eight when the run warned that there is no `baws` for
-Windows. On Windows, `install-baws.ps1 -Version v1.1.0-rc.1`.
+Windows. On Windows, [the line for PowerShell](/reference/baws#install) with `v1.1.0-rc.1` in the
+three places it names the version.
 
 Afterwards delete the pre-release and its tag. The attestations stay, under the name of the
 rehearsal's tag, and cannot be deleted by the workflow:
@@ -183,7 +187,12 @@ How it is put together:
 
 - One composite action, <SourceLink path=".github/actions/setup/action.yml" />, installs the Blood
   version that `workspace.blood` pins and puts the CRT into `aws/crt/vendor`. Both are cached: the
-  toolchain by version, the CRT by the hash of `scripts/build-crt.sh`.
+  toolchain by version, the CRT by the hash of `scripts/build-crt.sh`. A toolchain that is
+  installed, and for a release it always is, is held against
+  <SourceLink path=".github/actions/setup/blood-toolchain.sha256" />: the SHA-256 of Blood's
+  archive for each system and of its two installers. When `workspace.blood` names another Blood,
+  that file takes the sums of its release (`SHA256SUMS.txt`, and `sha256sum` of
+  `tools/install/install.sh` and `install.ps1` at its tag); a test holds the two together.
 - The sanitized copies of the CRT are cached too, by the hash of the two scripts that build them.
 - The generated workspace is built once, packed, and handed to the {{ $word($facts.ci.shards) }} type-checking jobs as an
   artifact. The same job builds `aws.conformance.main` and runs it on the models and on that

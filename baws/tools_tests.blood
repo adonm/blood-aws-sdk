@@ -33,8 +33,9 @@ priv fn call_line(call: ToolCall) -> str {
 }
 
 priv fn tape_answer(mut t: ToolTape, call: ToolCall) -> ToolRan {
-    // As `Watched` has it: once a signal was seen, no further program is started.
-    if t.stopped != 0 { return ToolRan { missing: "interrupted" } }
+    // As `Watched` has it: once a signal was seen, no further program is started, but a
+    // read that closes work that is in place.
+    if t.stopped != 0 && !call.closing { return ToolRan { missing: "interrupted" } }
     t.calls.push(call_line(call))
     let args = std.text.join(call.args, " ")
     for rule in t.rules {

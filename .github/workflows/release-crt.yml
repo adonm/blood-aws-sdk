@@ -54,7 +54,9 @@ name: Release the CRT archives
 # archive for Windows, and everything for Linux and macOS, ends the run when it fails.
 #
 # What each job may do:
-#   tag       reads the tag, the release and aws/aws.blood of the checkout. It builds nothing.
+#   tag       reads the tag, the release, aws/aws.blood of the checkout and the history of
+#             the default branch, which the commit of the tag has to be part of: a tag on
+#             a commit that was never merged is refused. It builds nothing.
 #   archives  crt-archives.yml. Its build jobs make the archives from the pinned sources
 #             and nothing else, and give their SHA-256; its check jobs then run code from
 #             elsewhere (Blood) on copies of them. Its baws jobs build each program with
@@ -68,11 +70,17 @@ name: Release the CRT archives
 #   attest    signs, after it has seen that the files are the ones the build jobs made. It
 #             may ask GitHub for the identity of this run and store attestations. It runs
 #             no code of the repository.
-#   publish   attaches, after it has asked about each file what an install asks
-#             (scripts/install-crt.sh --provenance and one real --prebuilt install into a
-#             scratch directory; `gh attestation verify` as scripts/install-baws.sh prints
-#             it, and one real install of baws by that script, which is then run). It alone
-#             may write to the repository's releases.
+#   installs  asks about each file what an install asks (scripts/install-crt.sh
+#             --provenance and one real --prebuilt install into a scratch directory; `gh
+#             attestation verify` as scripts/install-baws.sh prints it, and one real install
+#             of baws by that script, which is then run). It runs scripts of the tag and a
+#             program this run built, so it may write nothing: it reads the repository and
+#             the attestations.
+#   publish   attaches, once installs has passed, the files the build jobs made: it holds
+#             them against the SHA-256 those jobs gave once more, and against what the
+#             release carries. It alone may write to the repository's releases, and it
+#             checks out nothing and runs nothing of the repository and nothing that was
+#             built: `gh`, and the tools of the runner.
 # No secret is used but the token GitHub gives each job. No job runs for a fork: neither
 # event exists there.
 on:
@@ -124,9 +132,12 @@ jobs:
           fi
       # Before the minutes of building: the version every package of the tag carries is the
       # one the tag names, which is what each baws will be asked to say.
+      # With the whole history and every branch: the step after the next asks whether the
+      # commit is part of the default branch.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: The tag names the version of its commit
         run: |
           release=$(sed -n 's/^pub const VERSION: str = "\([0-9][0-9.]*\)".*/\1/p' aws/aws.blood)
@@ -137,6 +148,27 @@ jobs:
             exit 1
           fi
           echo "the tag $GITHUB_REF_NAME names $named, which is aws.VERSION"
+      # A release is cut from what was merged: anyone who may push a tag could otherwise
+      # have this workflow sign, as the repository's, a commit no branch ever held. The
+      # tag of a rehearsal is held to the same.
+      - name: The commit of the tag is part of the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ -z "$DEFAULT_BRANCH" ]; then
+            echo "::error::this run does not say which branch is the default one. Nothing was built."
+            exit 1
+          fi
+          commit=$(git rev-parse --verify 'HEAD^{commit}')
+          if ! git rev-parse --verify --quiet "refs/remotes/origin/$DEFAULT_BRANCH^{commit}" > /dev/null; then
+            echo "::error::the checkout has no origin/$DEFAULT_BRANCH to hold the tag against. Nothing was built."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$commit" "refs/remotes/origin/$DEFAULT_BRANCH"; then
+            echo "::error::the tag $GITHUB_REF_NAME is at commit $commit, which is not part of origin/$DEFAULT_BRANCH. A release, and a rehearsal of one, is tagged on a commit of $DEFAULT_BRANCH: merge it first, then tag. Nothing was built."
+            exit 1
+          fi
+          echo "the tag $GITHUB_REF_NAME is at $commit, which is part of origin/$DEFAULT_BRANCH"
       # There has to be a release to attach to.
       - name: The tag has a release
         env:
@@ -191,7 +223,7 @@ jobs:
       BAWS_RAN_macos_arm64: ${{ needs.archives.outputs.baws_ran_macos_arm64 }}
       BAWS_RAN_windows_x86_64: ${{ needs.archives.outputs.baws_ran_windows_x86_64 }}
     steps:
-      # The same step, word for word, opens the three jobs that follow the building. It
+      # The same step, word for word, opens the four jobs that follow the building. It
       # writes $RUNNER_TEMP/built, which is SHA256SUMS as this run has to publish it: for
       # each system the archive, then the baws, each with the SHA-256 its build job gave. A
       # baws counts when it was built and ran on a second machine. The one for Windows may
@@ -347,14 +379,16 @@ jobs:
           # When this job is run again after it stored them once: the same text.
           overwrite: true
 
-  publish:
-    name: Attach the archives and baws to the release
+  # What a user's install does, done here first with the files that are about to be
+  # attached. This job runs scripts of the tag and a baws this run built: it may write
+  # nothing, and what attaches is another job, which runs neither.
+  installs:
+    name: What is about to be attached installs as a user installs it
     needs: [archives, attest]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
-      # To add assets to the release. Nothing else in this workflow may write.
-      contents: write
+      contents: read
       # To read the attestations the job before stored, as an installer's `gh` does.
       attestations: read
     env:
@@ -393,7 +427,8 @@ jobs:
           pattern: baws-*
           merge-multiple: true
           path: ${{ runner.temp }}/release
-      - name: The files are the ones the build jobs made, and the sums are theirs
+      - &theirs
+        name: The files are the ones the build jobs made, and the sums are theirs
         run: |
           cd "$RUNNER_TEMP/release"
           while read -r file; do
@@ -471,6 +506,47 @@ jobs:
           gh attestation verify "$installed" --repo "$GITHUB_REPOSITORY" \
             --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-crt.yml" \
             --source-ref "refs/tags/$GITHUB_REF_NAME" --deny-self-hosted-runners
+
+  # Only this job may write to the release, and all it does is attach: it checks out
+  # nothing, and runs no script of the repository and no program this run built. The
+  # artifacts are downloaded anew and held once more against what the build jobs gave.
+  publish:
+    name: Attach the archives and baws to the release
+    needs: [archives, attest, installs]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      # To add assets to the release. Nothing else in this workflow may write.
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILT_linux_x86_64: ${{ needs.archives.outputs.sha256_linux_x86_64 }}
+      BUILT_linux_arm64: ${{ needs.archives.outputs.sha256_linux_arm64 }}
+      BUILT_macos_arm64: ${{ needs.archives.outputs.sha256_macos_arm64 }}
+      BUILT_windows_x86_64: ${{ needs.archives.outputs.sha256_windows_x86_64 }}
+      BAWS_linux_x86_64: ${{ needs.archives.outputs.baws_sha256_linux_x86_64 }}
+      BAWS_linux_arm64: ${{ needs.archives.outputs.baws_sha256_linux_arm64 }}
+      BAWS_macos_arm64: ${{ needs.archives.outputs.baws_sha256_macos_arm64 }}
+      BAWS_windows_x86_64: ${{ needs.archives.outputs.baws_sha256_windows_x86_64 }}
+      BAWS_RAN_linux_x86_64: ${{ needs.archives.outputs.baws_ran_linux_x86_64 }}
+      BAWS_RAN_linux_arm64: ${{ needs.archives.outputs.baws_ran_linux_arm64 }}
+      BAWS_RAN_macos_arm64: ${{ needs.archives.outputs.baws_ran_macos_arm64 }}
+      BAWS_RAN_windows_x86_64: ${{ needs.archives.outputs.baws_ran_windows_x86_64 }}
+    steps:
+      - *built
+      # crt-* is the four archives and the sums the job before signed (crt-sums).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: crt-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: baws-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release
+      - *theirs
       # An asset of a release is what users have checked sums of. One that is there already
       # is left alone when it is the same file, and stops the run when it is another: a
       # second run does not build the same bytes on every system (see scripts/package-crt.sh),
@@ -543,7 +619,7 @@ jobs:
               echo
               echo "\`$(cat "$RUNNER_TEMP/left-out")\` could not be built, or did not run: it is not attached and \`SHA256SUMS\` does not name it. Everything else is attached. Add this to the release notes:"
               echo
-              echo "> This release carries no prebuilt \`baws\` for Windows: \`scripts/install-baws.ps1 -Version $GITHUB_REF_NAME\` finds none. On Windows, build it in a clone of the tag: \`blood build baws.main --release -o baws.exe\`."
+              echo "> This release carries no prebuilt \`baws\` for Windows: the bootstrap \`scripts/install-baws.ps1\` finds none for $GITHUB_REF_NAME. On Windows, build it in a clone of the tag: \`blood build baws.main --release -o baws.exe\`."
             } >> "$GITHUB_STEP_SUMMARY"
             echo "::warning title=No baws for Windows in $GITHUB_REF_NAME::$(cat "$RUNNER_TEMP/left-out") is not attached: the summary of this job has the sentence the release notes need."
           fi

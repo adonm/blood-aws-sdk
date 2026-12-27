@@ -28,8 +28,10 @@ priv const PLAIN_MODEL: str = r#"{
 priv const APP_MANIFEST: str = "Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.23\"\n}\n"
 
 /// A project at `/p` whose package is `app`, with the lock file `lock` when it is not
-/// empty, and the plain model at `/m/plain.json`.
+/// empty, and the plain model at `/m/plain.json`. The machine has its temporary directory,
+/// `/tmp`: baws makes none.
 priv fn lay_out(lock: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/tmp")?
     std.sys.Fs.make_dir_all("/p")?
     std.sys.Fs.make_dir_all("/m")?
     std.sys.Fs.write_atomic("/p/package.blood", APP_MANIFEST)?
@@ -123,7 +125,9 @@ test "version says which baws this is, its Blood, its models, and how this very 
         assert there.code == 0 && there.err == ""
         let said = std.text.lines(there.out)
         assert said.len() == 5 && said[0] == lines[0] && said[1] == lines[1] && said[2] == lines[2] && said[3] == lines[3]
-        assert said[4] == "    irm https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v${aws.VERSION}/scripts/install-baws.ps1 -OutFile install-baws.ps1; ./install-baws.ps1 -Version v${aws.VERSION}"
+        // One line for both PowerShells: the script goes into a file of the temporary
+        // directory, and is run with the policy that lets a script run, only when it was fetched.
+        assert said[4] == "    $$f = Join-Path $$env:TEMP 'install-baws-v${aws.VERSION}.ps1'; try { irm https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v${aws.VERSION}/scripts/install-baws.ps1 -OutFile $$f; powershell -NoProfile -ExecutionPolicy Bypass -File $$f -Version v${aws.VERSION} } catch { throw }"
         ()
     }
 }
@@ -230,6 +234,7 @@ test "on Windows the generator that is built and run is aws-codegen.exe" {
     let rules: Vec<ToolRule> = [answers("blood", "", "ok\n"), ToolRule { program: "*aws-codegen.exe", ran: ToolRan { code: 5 } }]
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeToolsOn(windows_machine(), rules) } {
         lay_out(lock_text(aws.VERSION, "      ref: \"refs/heads/main\"\n", COMMIT))?
+        std.sys.Fs.make_dir_all(temp_on(windows_machine()))?
         let got = run_captured(["add", "kinesis", "--project", "/p"])
         assert got.code == 5
         assert got.out == ""
@@ -246,6 +251,7 @@ test "on Windows the generator that is built and run is aws-codegen.exe" {
     // one to answer, the run says that the generator could not be run, and ends with 1.
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeToolsOn(windows_machine(), building(0)) } {
         lay_out(lock_text(aws.VERSION, "      ref: \"refs/heads/main\"\n", COMMIT))?
+        std.sys.Fs.make_dir_all(temp_on(windows_machine()))?
         let got = run_captured(["add", "kinesis", "--project", "/p"])
         assert got.code == 1
         assert std.text.contains(got.err, "baws: the generator was built and could not be run (`") && std.text.contains(got.err, "aws-codegen.exe`): No such file or directory\n")

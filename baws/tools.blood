@@ -14,6 +14,10 @@ priv struct ToolCall {
     priv shown: bool = false
     /// Variables it is started with beside those of `baws`, each as `NAME=value`.
     priv env: Vec<str> = []
+    /// A read that closes a command whose work is in place (who owns what was installed):
+    /// it is run although a signal asked `baws` to end, so that what is said of the work
+    /// is what is there (`Watched`).
+    priv closing: bool = false
 }
 
 /// What a run came to.
@@ -316,14 +320,19 @@ priv fn stop_of(watch: Option<std.sys.SignalWatcher>, seen: std.sync.Mutex<u8>) 
 /// directory behind, is held instead. The program `baws` waits for gets the same Ctrl-C
 /// from the terminal and ends, so the command fails where it stands and comes back the
 /// usual way, which removes what it made; `stopped` then gives the status to end with.
-/// Once a signal was seen no further program is started.
+/// Once a signal was seen no further program is started, but a read that closes work that
+/// is in place already (`ToolCall.closing`): that one changes nothing, and without it the
+/// last lines of an install that got through would say what was not read.
+///
+/// The signals are those `std.sys.Signals` watches for. A broken pipe is not among them:
+/// `baws crt install | head -1` is ended by the system where it writes, as any program is.
 priv layer Watched: Tools needs { Tools, std.sys.Signals } {
     let watch: Option<std.sys.SignalWatcher> = open_watch()
     defer close_watch(move watch)
     let seen: std.sync.Mutex<u8> = new_stop()
 
     fn run(call: ToolCall) -> ToolRan {
-        if stop_of(watch, seen) != 0 { return ToolRan { missing: "interrupted" } }
+        if stop_of(watch, seen) != 0 && !call.closing { return ToolRan { missing: "interrupted" } }
         Tools.run(call)
     }
 

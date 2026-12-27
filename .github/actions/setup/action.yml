@@ -2,6 +2,9 @@ name: Set up Blood
 description: >-
   Installs the Blood toolchain that workspace.blood pins and, unless told not to, puts the
   AWS Common Runtime into aws/crt/vendor. Both are cached, but for the toolchain on Windows.
+  A toolchain that is installed is the one blood-toolchain.sha256, beside this file, has the
+  SHA-256 of: its archive and the installer that unpacks it are both held against that file,
+  which is part of the commit, and not only against the sums their release carries.
 inputs:
   crt:
     description: Whether the job needs the AWS Common Runtime (anything that builds or runs aws.crt).
@@ -11,7 +14,7 @@ inputs:
       Whether the Blood toolchain may be restored from a cache of an earlier run, and saved
       for a later one. "false" for a job that builds what a release carries: a cache is
       written by any run of the repository, so the toolchain is then installed afresh, by its
-      own installer, which holds it against the SHA-256 sums of its release.
+      own installer, and both are held against the SHA-256 sums in blood-toolchain.sha256.
     default: "true"
 runs:
   using: composite
@@ -41,12 +44,44 @@ runs:
       env:
         BLOOD_VERSION: ${{ steps.blood.outputs.version }}
       run: |
-        # The installer of the same release; it verifies the archive against SHA256SUMS.txt.
+        # The installer of the same release, and the archive of this system, fetched here:
+        # a tag and a release can be moved, so each is held against the SHA-256 this commit
+        # has for it (blood-toolchain.sha256) before a byte of it is run or unpacked. The
+        # installer then takes the archive from the file, and holds it once more against
+        # the same sum: it is given the pinned line as its SHA256SUMS.txt.
         # raw.githubusercontent.com answers 503 at times, and for longer than a few seconds:
         # seven tries, after 1, 2, 4, 8, 16 and 32 seconds, whatever went wrong.
+        pins="$GITHUB_ACTION_PATH/blood-toolchain.sha256"
+        case "$(uname -sm)" in
+          "Linux x86_64") host=linux-x86_64 ;;
+          "Linux aarch64") host=linux-arm64 ;;
+          "Darwin arm64") host=macos-arm64 ;;
+          *) echo "::error::Blood publishes no toolchain for $(uname -sm)"; exit 1 ;;
+        esac
+        sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d ' ' -f 1; }
+        # pinned NAME FILE: FILE has the SHA-256 the one line for NAME has.
+        pinned() {
+          want=$(awk -v name="$1" '$2 == name { print $1; n++ } END { if (n != 1) exit 1 }' "$pins") || {
+            echo "::error file=.github/actions/setup/blood-toolchain.sha256::no line, or more than one, for $1: when workspace.blood names another Blood, this file takes the SHA-256 of its archives and of its two installers"
+            exit 1
+          }
+          got=$(sha256 "$2")
+          if [ "$got" != "$want" ]; then
+            echo "::error::$1 is not the file this commit pins: its SHA-256 is $got, and blood-toolchain.sha256 has $want. Nothing of it was run."
+            exit 1
+          fi
+        }
+        archive="blood-$BLOOD_VERSION-$host.tar.gz"
+        mkdir -p "$RUNNER_TEMP/blood-pinned"
         curl -fsSL --retry 6 --retry-all-errors --connect-timeout 30 -o "$RUNNER_TEMP/blood-install.sh" \
           "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh"
-        sh "$RUNNER_TEMP/blood-install.sh" --version "$BLOOD_VERSION"
+        pinned "blood-$BLOOD_VERSION-install.sh" "$RUNNER_TEMP/blood-install.sh"
+        curl -fsSL --retry 6 --retry-all-errors --connect-timeout 30 -o "$RUNNER_TEMP/blood-pinned/$archive" \
+          "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$archive"
+        pinned "$archive" "$RUNNER_TEMP/blood-pinned/$archive"
+        awk -v name="$archive" '$2 == name' "$pins" > "$RUNNER_TEMP/blood-pinned/SHA256SUMS.txt"
+        sh "$RUNNER_TEMP/blood-install.sh" --version "$BLOOD_VERSION" \
+          --archive "$RUNNER_TEMP/blood-pinned/$archive" --checksums "$RUNNER_TEMP/blood-pinned/SHA256SUMS.txt"
 
     - name: Put Blood on PATH
       if: runner.os != 'Windows'
@@ -61,8 +96,26 @@ runs:
         BLOOD_VERSION: ${{ steps.blood.outputs.version }}
       run: |
         # The installer of the same release; it verifies the archive against SHA256SUMS.txt.
+        # A tag and a release can be moved, so both are held against the SHA-256 this commit
+        # has for them (blood-toolchain.sha256): the installer before it is run, and the
+        # archive by the installer itself, which is told the sum to expect (-ExpectedSha256:
+        # it holds the sums of the release against it before it downloads, and the archive
+        # before it unpacks).
         # raw.githubusercontent.com answers 503 at times, and for longer than a few seconds:
         # six tries, after 5, 10, 20, 40 and 80 seconds, whatever went wrong.
+        $pins = @{}
+        foreach ($line in Get-Content -LiteralPath (Join-Path $env:GITHUB_ACTION_PATH 'blood-toolchain.sha256')) {
+          $words = -split $line
+          if ($words.Count -eq 2) {
+            if ($pins.ContainsKey($words[1])) { throw "blood-toolchain.sha256 has two lines for $($words[1])" }
+            $pins[$words[1]] = $words[0]
+          }
+        }
+        $archive = "blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+        $installerName = "blood-$env:BLOOD_VERSION-install.ps1"
+        foreach ($name in $archive, $installerName) {
+          if (-not $pins.ContainsKey($name)) { throw "blood-toolchain.sha256 has no line for ${name}: when workspace.blood names another Blood, that file takes the SHA-256 of its archives and of its two installers" }
+        }
         $installer = Join-Path $env:RUNNER_TEMP 'blood-install.ps1'
         $uri = "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1"
         for ($try = 1; ; $try++) {
@@ -76,8 +129,10 @@ runs:
             Start-Sleep -Seconds $wait
           }
         }
+        $got = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($got -ne $pins[$installerName]) { throw "$installerName is not the file this commit pins: its SHA-256 is $got, and blood-toolchain.sha256 has $($pins[$installerName]). Nothing of it was run." }
         $root = Join-Path $env:RUNNER_TEMP 'blood'
-        & pwsh -NoProfile -File $installer -Version $env:BLOOD_VERSION -InstallRoot $root -NoPathUpdate
+        & pwsh -NoProfile -File $installer -Version $env:BLOOD_VERSION -InstallRoot $root -NoPathUpdate -ExpectedSha256 $pins[$archive]
         if ($LASTEXITCODE -ne 0) { throw "the installer failed ($LASTEXITCODE)" }
         Join-Path $root 'bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 

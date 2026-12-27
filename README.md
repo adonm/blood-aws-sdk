@@ -225,7 +225,7 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   ([how to get it][site-baws]). It is experimental in 1.1.0, outside the compatibility promise.
   A generated client now records which generator wrote it. Nothing changes for a program on
   1.0.0.
-- **Tested.** 1,340 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
+- **Tested.** 1,344 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
   tests of AWS's models, 28 fuzz targets for everything that reads what a service sends, the C
   code under sanitizers, and seventeen example programs against AWS Emulator on every push, one of
   them a run under load.
@@ -384,8 +384,8 @@ brew install guizmaii-opensource/tap/baws
 blood build baws.main --release -o baws
 ```
 
-On Windows the bootstrap is `install-baws.ps1 -Version v1.1.0`. [`baws`][site-baws] has every
-command and what each way checks.
+On Windows the bootstrap is `install-baws.ps1`, and [`baws`][site-baws] has the line that
+fetches and runs it in PowerShell, every command and what each way checks.
 
 ## Every service
 

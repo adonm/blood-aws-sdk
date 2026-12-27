@@ -12,7 +12,7 @@ is missing, most important first. [Roadmap](/project/roadmap) says what each wou
 ## Not verified against AWS itself {#not-verified}
 
 No signed request has been accepted by AWS itself with real credentials: the project was built without
-any. That holds for 1.0.0. AWS Emulator, AWS's own local emulator, stands in for AWS: that is a
+any. That holds for 1.1.0 as it did for 1.0.0. AWS Emulator, AWS's own local emulator, stands in for AWS: that is a
 decision of the project, and not a proof that AWS answers the same.
 
 The signer is checked against AWS's published test vectors and against the emulator, which

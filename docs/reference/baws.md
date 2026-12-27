@@ -21,9 +21,10 @@ baws version
 ```
 
 ::: warning Experimental in 1.1.0
-`baws` is outside [the compatibility promise](/project/compatibility#not-covered) until it has run
-on macOS and Windows: its commands, its options, its exit statuses and what it prints may change in
-a minor release. It is built and run in CI on Linux x86-64 and arm64, macOS and Windows; the suite
+`baws` is experimental in 1.1.0, outside
+[the compatibility promise](/project/compatibility#not-covered): its commands, its options, its
+exit statuses and what it prints may change in a minor release. A later minor release brings it
+in. It is built and run in CI on Linux x86-64 and arm64, macOS and Windows; the suite
 that generates a client into a project runs on Linux and macOS. The scripts it stands beside are
 unchanged, and they are covered: `add-client.sh` and `install-crt.sh` stay through 1.x.
 :::
@@ -48,14 +49,23 @@ curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii
 On Windows, in PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.1.0/scripts/install-baws.ps1 -OutFile install-baws.ps1; ./install-baws.ps1 -Version v1.1.0
+$f = Join-Path $env:TEMP 'install-baws-v1.1.0.ps1'; try { irm https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.1.0/scripts/install-baws.ps1 -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f -Version v1.1.0 } catch { throw }
 ```
 
+The line saves the bootstrap under a name of its own in your temporary directory and runs that
+file in a PowerShell of its own, which is allowed to run it: a Windows as it is installed runs no
+script file (its execution policy is `Restricted`), and `-ExecutionPolicy Bypass` holds for that
+one process. A policy your administrator set through Group Policy still wins. When the download
+fails nothing is run: not a file of that name left by an earlier day either.
+
 [`install-baws.sh`](/reference/scripts#install-baws) fetches the program and `SHA256SUMS` over
-HTTPS alone, refuses a program whose SHA-256 is not the one the release lists, and puts it into
-`$HOME/.local/bin` (`BAWS_INSTALL_DIR` names another directory) in one step. It then prints the
-`gh attestation verify` command that asks GitHub who built the file: the SHA-256 says which file it
-is, not who made it. `install-baws.ps1` does the same into `%LOCALAPPDATA%\blood-aws\bin`.
+HTTPS alone, refuses a program whose SHA-256 is not the one the release lists, and only then
+puts it into `$HOME/.local/bin` (`BAWS_INSTALL_DIR` names another directory), by one rename over
+the program that was there. It then prints the `gh attestation verify` command that asks GitHub
+who built the file: the SHA-256 says which file it is, not who made it. `install-baws.ps1` does
+the same into `%LOCALAPPDATA%\blood-aws\bin`; over a `baws.exe` that is there it asks Windows
+to replace the file (`ReplaceFile`), which leaves the old program or the new one, and fails
+where the old one is running.
 `baws version` prints the line of its own version, for the system it runs on.
 
 The programs are built by [the release workflow](/project/contributing#release-crt), in the run
@@ -69,6 +79,18 @@ gh attestation verify baws-v1.1.0-linux-x86_64 --repo guizmaii-opensource/blood-
   --signer-workflow guizmaii-opensource/blood-aws/.github/workflows/release-crt.yml \
   --source-ref refs/tags/v1.1.0 --deny-self-hosted-runners
 ```
+
+What the attestation says is which workflow built the file, from which commit, on whose machine.
+The bytes of `baws` also depend on what that build ran: Blood's compiler and standard library.
+Blood publishes its toolchain as archives of a release, with a `SHA256SUMS.txt` and no attestation
+of its own. The build does not take the release's word alone for them: the commit of the tag
+holds the SHA-256 of the archive of each system and of Blood's two installers
+(<SourceLink path=".github/actions/setup/blood-toolchain.sha256" />), and a toolchain or an
+installer that is another is not run. So a `baws` of a release was built by the Blood whose sums
+you can read in the tag, and a Blood release that was changed afterwards stops the build. What
+that does not say is who built Blood: the sums were taken from Blood's release when the pin was
+written, and trusting `baws` includes trusting that release of Blood, as building it from source
+with the same Blood does.
 
 The program for Windows is best effort: Blood calls its toolchain for Windows experimental, and a
 release whose run could not build `baws.exe`, or could not run it, is published without it. Its
@@ -310,7 +332,7 @@ same, and needs no clone and no script.
 | `--version vX.Y.Z` | The release. In a project it may be left out: it is then the tag the project's `package.lock` has `aws.crt` at (or `aws`), and the first line printed says so. Elsewhere, and for a project that pins a branch or a commit, it has to be given |
 | `--vendor` | Unpack into `aws/crt/vendor` of a clone of this repository instead of installing: the clone in the current directory, or at `--project DIR` |
 | `--from DIR` | Take the archive and `SHA256SUMS` from a directory instead of the release |
-| `--sha256 HEX` | The archive has to have this SHA-256 as well |
+| `--sha256 HEX` | The archive has to have this SHA-256, which you give in place of the release's `SHA256SUMS`: that file is then not fetched and not read |
 | `--attestation auto\|require\|skip` | Whether the build provenance is asked for: [as the script](/guide/your-project#crt-archive) |
 | `--source-digest COMMIT` | The commit the tag has to have been when the archive was built; it makes provenance required |
 | `--project DIR` | The project `--version` is read from, and with `--vendor` the clone. The script has no such option: it is a file of the clone it fills |
@@ -331,8 +353,9 @@ In this order, and it stops at the first that fails:
 1. The archive of this system and `SHA256SUMS` are fetched with `curl`, over HTTPS alone, also
    after a redirect, and no larger than 64 MiB and 64 KiB. They go into a temporary directory
    only you can read.
-2. The SHA-256 of the archive is the one `SHA256SUMS` has for its name, once, and the one given
-   with `--sha256`.
+2. The SHA-256 of the archive is the one `SHA256SUMS` has for its name, once. With `--sha256`
+   it is the one you gave instead: `SHA256SUMS` is then neither fetched nor read, and a
+   directory given with `--from` needs none.
 3. The build provenance, with `gh attestation verify` and the script's arguments: the workflow
    `release-crt.yml` of the repository, the tag, GitHub's own runners, and the commit when one is
    given. `auto` installs unchecked where there is no `gh` or it is not logged in, and says so in
@@ -347,11 +370,22 @@ In this order, and it stops at the first that fails:
    no other, and the glibc or the macOS it names is not newer than this machine's.
 
 `baws` reads the archive with a reader of its own (<SourceLink path="baws/ustar.blood" />), not
-with `tar`. It is stricter than the script in what it takes for an archive: a header that is not
-ustar (GNU's and pax's own formats among them), a checksum that does not hold, bytes behind the
-end of the archive or of the gzip stream are all refused as `is not a gzipped tar archive`. A
-release's archives are packed as ustar. On macOS and Windows two names that differ in case alone
-are refused too.
+with `tar`. Both refuse, as `is not a gzipped tar archive`, what `tar` and `gzip` pass over without
+a word: a gzip checksum that does not hold, bytes behind the gzip stream, a second gzip member,
+an archive without its end, an entry or other bytes behind it. `baws` is stricter still in two
+things: a header that is not ustar (GNU's and pax's own formats among them) and a tar checksum
+that does not hold are refused by name, and a gzip member that holds nothing counts as a
+member. A release's archives are packed as ustar. On macOS and Windows two names that differ in case alone
+are refused too. A manifest or a `SHA256SUMS` whose lines end as Windows ends them (CR LF) is
+refused as by the script: such a manifest is one `baws` does not read (status 1), and such sums
+name no archive (status 3).
+
+The version is a tag, `vX.Y.Z` or `vX.Y.Z-rc.N`. `baws` refuses a number written with a zero
+in front (`v09.9.9`, `v1.01.0`, `v1.1.0-rc.01`), which is the tag of no release; the script takes any
+digits there, and then finds no such release.
+
+The temporary directory is made in `TMPDIR` (`TEMP` on Windows), or in `/tmp`. A `TMPDIR` that
+is not there is not made: the command fails and says so, as `mktemp -d` does in the script.
 
 ### The step as root {#crt-sudo}
 
@@ -377,7 +411,8 @@ script's other text the same way, and takes both directories away.
 
 Asks GitHub who built one archive, a file you name, and installs nothing: the question an install
 asks, required. Status 0 says the workflow of the repository built it from the tag; 1 that GitHub
-has no such proof, that `gh` is missing, or that it is not logged in. It is the script's
+has no such proof, that `gh` is missing, or that it is not logged in; its last line is then
+`baws: not verified.`, where an install says that nothing was installed. It is the script's
 `--provenance`, and it is there on Windows too.
 
 ### What `crt` runs {#crt-programs}
@@ -407,8 +442,22 @@ no `gzip`, no `sha256sum`.
 ends, by the same signal when it came from a terminal, or when it is done; `baws` starts no other,
 puts nothing in place, removes the temporary directory it made (the copies of an archive, or the
 scratch project of a generator), says `baws: interrupted`, and ends with the status a shell gives
-the signal: 130, 143 or 129. The step as root undoes itself, as in the script. An install that was
-past its last step when the signal came is done, and ends with 0.
+the signal: 130, 143 or 129. The step as root undoes itself, as in the script.
+
+A signal can come too late for that: while the one command of the step as root makes its last
+move, or after it. The CRT is then installed, and `baws` says so before it ends: the lines an
+install ends with (whose the files are, read with `id` and `ls` although a signal came; the
+warnings; the notice on provenance), then `baws: a signal asked this run to end while the install
+was put in place: it is installed, as said above, and this run ends with the status of the signal`.
+The status is the signal's, as the script's is at that moment, which ends there without those
+lines. Where `id` or `ls` gives no answer, the line says that whose they are could not be read; it
+never says they are yours without having read it.
+
+A pipe that closes is not among them: `std.sys.Signals` has no SIGPIPE to hold. `baws crt install
+| head -n 1` ends `baws` where it next writes, as it ends any program, and the temporary directory
+`crt-install.*` stays, as after `kill -9`. Nothing is half installed by it: the step as root is one
+`/bin/sh` that is not written to the pipe and undoes itself. Do not pipe an install into a
+program that stops reading.
 
 What no program can do is clean up after `kill -9` or a machine that stops: a directory
 `crt-install.*` or `aws-baws.*` then stays in the temporary directory. It holds copies of an

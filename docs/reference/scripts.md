@@ -202,7 +202,15 @@ system, and the system check (5), end with status 3:
    `--source-digest` when one was given. When GitHub has no such proof the script stops.
 3. **The shape of the archive.** At most 64 MiB, at most 200 MiB unpacked, at most 2,000 entries.
    Only plain files, under the archive's own directory, with names of letters, digits, `.`, `_`,
-   `+`, `-` and `/`. No link, no device, no name through `..`, no name twice.
+   `+`, `-` and `/`. No link, no device, no name through `..`, no name twice. From 1.1.0 the
+   archive also has to be what `package-crt.sh` writes and no more: one gzip member whose
+   checksum holds (`gzip -t`), with nothing behind it, and a ustar archive that ends where the
+   entries `tar` lists end, with zeros and nothing else from there on. An archive that hides
+   bytes from `tar` (a second gzip member, an entry behind the end, a stream cut short or
+   changed) is refused as `is not a gzipped tar archive`, with status 1. A release's archives
+   are not affected. One thing the script does not tell apart: a gzip member that holds nothing,
+   in front of the one that holds the archive, which adds no byte to what is read.
+   [`baws crt install`](/reference/baws#crt-checks) refuses that too.
 4. **The manifest.** `MANIFEST.txt` names this version and this platform. Every unpacked file is a
    header, a library or a licence file, is listed in the manifest with its SHA-256, and has that
    sum. The manifest lists no other file.
@@ -358,7 +366,11 @@ checkout.
   were changed, another sum given with `--sha256`, a file outside the archive's directory, an
   absolute name, a name through `..`, a symbolic link, a hard link, a pipe, too many bytes or too
   many files, a manifest that does not list a file or lists another sum, another version, a newer
-  system than this one, a directory without an archive, a version that is none.
+  system than this one, a directory without an archive, a version that is none. And what `tar`
+  and `gzip` pass over without a word: a checksum that does not hold, bytes behind the gzip
+  stream, a tar cut into two gzip members, a second member with an entry of its own, a tar
+  without its end or with half of it, an entry or other bytes behind its end; a manifest or sums
+  whose lines end as Windows ends them. The archives the check packs are ustar, as a release's.
 - **Provenance.** `gh` is played by a script. What is checked is what the installer asks it and
   does with its answer, not GitHub: a `gh` that is not there, one that is not logged in, one that
   finds nothing, one that verifies, and the last line in capitals when nothing was checked.
@@ -1061,8 +1073,13 @@ scripts/install-baws.sh --version v1.1.0     # the same, from a clone
 ```
 
 ```powershell
-irm https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.1.0/scripts/install-baws.ps1 -OutFile install-baws.ps1; ./install-baws.ps1 -Version v1.1.0
+$f = Join-Path $env:TEMP 'install-baws-v1.1.0.ps1'; try { irm https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.1.0/scripts/install-baws.ps1 -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f -Version v1.1.0 } catch { throw }
 ```
+
+The line for PowerShell saves the script under a name of its own in the temporary directory and
+runs that file in a PowerShell of its own with `-ExecutionPolicy Bypass`: a Windows as it is
+installed runs no script file. When the download fails, nothing is run. In a clone:
+`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-baws.ps1 -Version v1.1.0`.
 
 Install [`baws`](/reference/baws#install) from the program a release carries for this system. No
 Blood, no clone and no build are needed. `--version vX.Y.Z` (`-Version` in PowerShell) is required
@@ -1078,18 +1095,26 @@ and is the tag of a release: there is no "latest". `baws version` prints the lin
 What both do, in this order:
 
 1. Hold the version to the form of a tag, `vX.Y.Z` or `vX.Y.Z-rc.1`, before it becomes part of an
-   address or of a file name. Anything else is a usage error, status 2.
+   address or of a file name. Anything else is a usage error, status 2: no version at all, and
+   an argument the script does not have, as well.
 2. Say which program this system takes. On any other system they end with status 3 and the line
    that builds `baws` from source, `blood build baws.main --release -o baws`.
 3. Fetch `SHA256SUMS` and the program from
    `https://github.com/OWNER/NAME/releases/download/<version>/`, over HTTPS alone with TLS 1.2 or
    newer, through the redirect as well (`curl --proto '=https' --proto-redir '=https' --tlsv1.2`,
-   with `-q` so that no `~/.curlrc` adds an option).
+   with `-q` so that no `~/.curlrc` adds an option; in PowerShell the script follows each
+   redirect itself, at most five, and takes none that is not `https://`). No more than 1 MiB
+   of `SHA256SUMS` and 256 MiB of the program are read: the transfer is ended there. Both go
+   into a temporary directory.
 4. Refuse the program when `SHA256SUMS` has no line for it, more than one, or another SHA-256 than
    the file that was fetched has (`sha256sum` or `shasum`; `Get-FileHash` on Windows).
-5. Put it in place in one step: the file is written beside its place under a name nobody could
-   tell, made `0755`, and renamed. A `baws` that was there is replaced whole or stays as it was,
-   and a run that is refused or interrupted leaves nothing behind.
+5. Only then make the directory, when it is not there, and put the program in place: the file
+   is copied beside its place under a name nobody could tell, read again and held to the same
+   SHA-256, made `0755`, and renamed over the `baws` that was there, which is one step: that
+   `baws` is replaced whole or stays as it was. On Windows a `baws.exe` that is there is replaced
+   with `ReplaceFile` (`[System.IO.File]::Replace`), which leaves the old program or the new
+   one and fails, with status 1, where the old one is running. A run that is refused or
+   interrupted leaves nothing behind, not a directory either.
 6. Print where it is, its SHA-256, the `gh attestation verify` command that asks GitHub who built
    it, and, when the directory is not on the `PATH`, the line that puts it there.
 
@@ -1101,7 +1126,7 @@ the last step answers: it names the repository, the release workflow, the tag an
 |---|---|
 | `BAWS_INSTALL_DIR` | The directory `baws` goes into, by its full path. It is made when it is not there |
 | `BAWS_REPOSITORY` | `OWNER/NAME` of the repository whose release is taken. Default: `guizmaii-opensource/blood-aws` |
-| `BAWS_RELEASE_BASE` | For the tests of the scripts only: an address that stands in for GitHub's, as `https://...` or `file:///DIR` (a directory, in PowerShell). Only with it is anything but GitHub read, and the run says so in its first line |
+| `BAWS_RELEASE_BASE` | For the tests of the scripts only: a directory of this machine that stands in for GitHub's address, as `file:///DIR` (in PowerShell the directory by its full path). No address of another machine is taken, `https://` neither: status 2. Only with it is anything but GitHub read, and the run says so in its first line |
 
 | Status | Meaning |
 |---|---|
@@ -1116,7 +1141,8 @@ Build Tools bring.
 
 A release whose workflow could not build a `baws` for Windows carries none, and its `SHA256SUMS`
 has no line for it: `install-baws.ps1` then ends with status 1 and says so. The notes of such a
-release say it too. See [the release workflow](/project/contributing#release-crt).
+release say it too. A release before 1.1.0 carries no `baws` at all: both scripts say so where
+`SHA256SUMS` has no line for the program, or there is no such file. See [the release workflow](/project/contributing#release-crt).
 
 To check by hand who built a program that was downloaded, with the commit of the tag as well:
 
@@ -1140,12 +1166,14 @@ the releases are directories the check makes, read through `BAWS_RELEASE_BASE`.
 
 - **A good install.** The bytes of the release, `0755`, and the lines that follow it: the SHA-256
   and the `gh attestation verify` command with the repository, the workflow and the tag.
-- **What it has to refuse**, and that it then leaves nothing: a program that is another than
-  `SHA256SUMS` lists; `SHA256SUMS` without a line for it, with two, with one that is no SHA-256,
-  with lines for names that only contain the program's; a release without the program or without
-  `SHA256SUMS`.
+- **What it has to refuse**, and that it then leaves nothing, not the directory it would have
+  made either: a program that is another than `SHA256SUMS` lists; `SHA256SUMS` without a line
+  for it (it then names 1.1.0 as the first release with a `baws`), with two, with one that is
+  no SHA-256, with lines for names that only contain the program's; a release without the
+  program or without `SHA256SUMS`.
 - **Versions that are none**: `latest`, no version, a path, a blank, a line end, a command. Status
-  2, before anything is read. The same for a `BAWS_REPOSITORY` that is no `OWNER/NAME`.
+  2, before anything is read. The same for a `BAWS_REPOSITORY` that is no `OWNER/NAME`, or
+  whose name is `.` or `..`.
 - **Another system.** `uname` is played by a script: each system a release has a `baws` for takes
   its own, and any other ends with status 3 and the line that builds from source.
 - **A `baws` that is there** is replaced by a rename and left as it was by a refused run; a
@@ -1154,7 +1182,8 @@ the releases are directories the check makes, read through `BAWS_RELEASE_BASE`.
 - **A directory with blanks and a quote** in its name: the two commands the script prints are run
   as a shell reads them. **The hint about `PATH`** is there when the directory is not on it.
 - **The address.** Without the test variable `curl` is asked for GitHub's address and no other,
-  with the options above; an address that is neither `https://` nor `file:///` is refused.
+  with the options above; a test variable that is not `file:///DIR`, an `https://` address
+  among them, is refused with status 2 and `curl` is not asked.
 - **On the standard input of `sh`**, beside a program called `sh` that nothing may run; and the
   script cut short at any tenth, or without its last line, installs nothing.
 - **With `--baws PROGRAM`**: `PROGRAM version` prints the line with its own tag; what follows the
@@ -1177,7 +1206,11 @@ Bash, as the steps of CI do. It is shorter than the check above: what the two sc
 words is checked there. The releases are directories it makes, read through `BAWS_RELEASE_BASE`.
 
 - **On any system that has `pwsh`**: the script is PowerShell that `pwsh` reads whole; a version
-  that is none, or a `BAWS_REPOSITORY` that is none, ends with status 2 before anything is read.
+  that is none, no version, an argument it does not have, or a `BAWS_REPOSITORY` that is none,
+  ends with status 2 before anything is read. The line of the documentation is run as it is
+  written there, with a `powershell` and an `irm` that are played: a download that fails runs
+  nothing, not the file an earlier run left under that name, and a download that succeeds runs
+  that file with `-ExecutionPolicy Bypass` and the version.
   On a system that is not Windows the script then ends with status 3 and the line that builds from
   source, and the check stops there.
 - **A good install**, on Windows: `baws.exe` is the file of the release; the lines that follow say
@@ -1186,8 +1219,11 @@ words is checked there. The releases are directories it makes, read through `BAW
 - **What it has to refuse**, with status 1, leaving nothing and leaving a `baws.exe` that was there
   as it was: a program that is another than `SHA256SUMS` lists; `SHA256SUMS` without a line for
   it, which is what a release without a `baws` for Windows looks like, with two, or with one that
-  is no SHA-256; a release without the program or without `SHA256SUMS`.
-- A `BAWS_RELEASE_BASE` that is neither `https://` nor a directory by its full path: status 2.
+  is no SHA-256; a release without the program or without `SHA256SUMS`. A refused run makes
+  no directory.
+- **A `baws.exe` that is there** is replaced by a good install, and nothing is left beside it.
+- A `BAWS_RELEASE_BASE` that is not a directory by its full path, an `https://` address among
+  them: status 2.
 
 CI runs it with `--baws` in the Windows job.
 

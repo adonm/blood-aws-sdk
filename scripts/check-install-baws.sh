@@ -15,11 +15,14 @@
 #   - a good install: the program is in place, 0755, the bytes of the release; the lines
 #     that follow say where it is, its SHA-256, and the `gh attestation verify` command with
 #     the repository, the workflow and the tag in it;
-#   - what it has to refuse, and that it then leaves nothing: a program that is another than
-#     SHA256SUMS lists, SHA256SUMS without a line for it, with two, with one that is no
-#     SHA-256; a release without the program, without SHA256SUMS;
+#   - what it has to refuse, and that it then leaves nothing and makes nothing, not even
+#     the directory baws was to go into: a program that is another than SHA256SUMS lists,
+#     SHA256SUMS without a line for it (which says that releases before 1.1.0 carry no
+#     baws), with two, with one that is no SHA-256; a release without the program, without
+#     SHA256SUMS;
 #   - versions that are none ("latest", no version, a path, a blank, a line end, a command),
-#     with status 2 and before anything is read; a BAWS_REPOSITORY that is none;
+#     with status 2 and before anything is read; a BAWS_REPOSITORY that is none, `a/..`
+#     among them;
 #   - a system no release carries a baws for (uname is played by a script): status 3 and the
 #     line that builds baws from source; and each system one is carried for takes its own;
 #   - a baws that is there is replaced in one step: the old file stays whole until the new
@@ -27,8 +30,9 @@
 #     leaves the old one as it was;
 #   - a directory with blanks and a quote in its name, which the lines it prints quote;
 #   - the hint about PATH: there when the directory is not on it, absent when it is;
-#   - without the test variable no address but GitHub's is read, and one that is neither
-#     https:// nor file:/// is refused;
+#   - without the test variable no address but GitHub's is read, and the test variable
+#     takes a directory as file:///DIR and nothing else: an https:// address is refused too,
+#     so that no variable sends an install to another host;
 #   - the script on the standard input of sh, as `curl … | sh -s -- --version …` runs it,
 #     in a directory with a program called `sh` in it, which nothing may run;
 #   - with --baws PROGRAM: `PROGRAM version` prints, for this machine, the line
@@ -221,9 +225,8 @@ refused() {
   run env BAWS_RELEASE_BASE="file://$work/$1" BAWS_INSTALL_DIR="$work/refused" sh "$script" --version "$V"
   expect 1 "$2" "$3"
   grep -q -F "nothing was installed." "$work/out" || fail "$3: it does not say that nothing was installed"
-  if [ -d "$work/refused" ] && [ -n "$(ls -A "$work/refused")" ]; then
-    fail "$3: left in the directory: $(ls -A "$work/refused")"
-  fi
+  # Not even the directory: it is made once the program is the one that was expected.
+  [ ! -e "$work/refused" ] || fail "$3: the directory to install into was made: $(ls -A "$work/refused")"
   clean "$3"
 }
 
@@ -240,6 +243,8 @@ release noline "$V"
 grep -v -F "  $asset" "$work/noline/$V/SHA256SUMS" >"$work/noline/$V/SHA256SUMS.new"
 mv "$work/noline/$V/SHA256SUMS.new" "$work/noline/$V/SHA256SUMS"
 refused noline "SHA256SUMS of $V has no line for $asset" "SHA256SUMS without a line for the program"
+# Which is what a release before 1.1.0 looks like: the run says so there too.
+grep -q -F "Releases before 1.1.0 carry no baws" "$work/out" || fail "SHA256SUMS without a line for the program: it does not say that releases before 1.1.0 carry no baws:" "$(cat "$work/out")"
 
 # A line for a longer name that ends with the program's, and one for a name it starts: neither is its line.
 release near "$V"
@@ -309,13 +314,16 @@ release pre v1.2.0-rc.1
 run env BAWS_RELEASE_BASE="file://$work/pre" BAWS_INSTALL_DIR="$work/pre-bin" sh "$script" --version v1.2.0-rc.1
 expect 0 "installed: $work/pre-bin/baws" "the tag of a pre-release"
 
-for bad in "nobody" "a/b/c" "a b/c" "a/b;id" "../x" "a/b${nl}c/d" "-x/y"; do
+for bad in "nobody" "a/b/c" "a b/c" "a/b;id" "../x" "a/b${nl}c/d" "-x/y" "a/.." "a/." "owner/.."; do
   run env BAWS_REPOSITORY="$bad" BAWS_RELEASE_BASE="$base" BAWS_INSTALL_DIR="$work/none" sh "$script" --version "$V"
   if [ "$got" -ne 2 ] || ! grep -q -F 'BAWS_REPOSITORY takes OWNER/NAME' "$work/out"; then
     fail "the repository \"$bad\" is not refused with status 2:" "$(cat "$work/out")"
   fi
 done
-say "a BAWS_REPOSITORY that is no OWNER/NAME: status 2"
+# A name that only starts or ends with dots is one.
+run env BAWS_REPOSITORY=someone/..x. BAWS_RELEASE_BASE="$base" BAWS_INSTALL_DIR="$work/dots-bin" sh "$script" --version "$V"
+expect 0 "--repo someone/..x. " "a repository whose name has dots in it"
+say "a BAWS_REPOSITORY that is no OWNER/NAME, or whose NAME is . or ..: status 2"
 run env BAWS_REPOSITORY=someone/fork BAWS_RELEASE_BASE="$base" BAWS_INSTALL_DIR="$work/fork-bin" sh "$script" --version "$V"
 expect 0 "--repo someone/fork --signer-workflow someone/fork/.github/workflows/release-crt.yml" "BAWS_REPOSITORY names the repository of the gh line"
 
@@ -328,15 +336,9 @@ clean "a directory where the program goes" "$work/isdir"
 
 # --- the address ----------------------------------------------------------------------------
 
-for bad in "http://example.invalid/releases" "ftp://example.invalid/x" "$work/good" "file://relative" "file://"; do
-  run env BAWS_RELEASE_BASE="$bad" BAWS_INSTALL_DIR="$work/none" sh "$script" --version "$V"
-  if [ "$got" -ne 2 ] || ! grep -q -F 'or file:///DIR' "$work/out"; then
-    fail "the address \"$bad\" is not refused with status 2:" "$(cat "$work/out")"
-  fi
-done
-say "an address that is neither https:// nor file:///: status 2"
-# Without the variable the address is GitHub's and no other, over HTTPS: a curl that says
-# what it was asked stands in for the network.
+# The test variable takes a directory of this machine and nothing else: with an https://
+# address in it, the environment alone would send an install to another host. curl is
+# played, and has to stay unasked.
 cat >"$work/fakebin/curl" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$@" >"$CURL_SAID"
@@ -344,6 +346,17 @@ echo "curl: (6) played by check-install-baws.sh" >&2
 exit 6
 EOF
 chmod +x "$work/fakebin/curl"
+for bad in "https://example.invalid/releases" "https://github.com/someone/else/releases/download" "http://example.invalid/releases" "ftp://example.invalid/x" "$work/good" "file://relative" "file://"; do
+  rm -f "$work/curl-said"
+  run env PATH="$work/fakebin:$PATH" CURL_SAID="$work/curl-said" BAWS_RELEASE_BASE="$bad" BAWS_INSTALL_DIR="$work/none" sh "$script" --version "$V"
+  if [ "$got" -ne 2 ] || ! grep -q -F 'takes a directory of this machine as file:///DIR, and no other address' "$work/out"; then
+    fail "the address \"$bad\" is not refused with status 2:" "$(cat "$work/out")"
+  fi
+  [ ! -e "$work/curl-said" ] || fail "the address \"$bad\": curl was asked for $(tail -n 1 "$work/curl-said")"
+done
+say "a BAWS_RELEASE_BASE that is no file:///DIR, an https:// address among them: status 2, and nothing is fetched"
+# Without the variable the address is GitHub's and no other, over HTTPS: a curl that says
+# what it was asked stands in for the network.
 run env PATH="$work/fakebin:$PATH" CURL_SAID="$work/curl-said" BAWS_INSTALL_DIR="$work/none" sh "$script" --version "$V"
 expect 1 "could not fetch https://github.com/guizmaii-opensource/blood-aws/releases/download/$V/SHA256SUMS" "without the test variable the release is GitHub's"
 for word in "-q" "--proto" "=https" "--proto-redir" "--tlsv1.2" "--max-filesize" "--" "https://github.com/guizmaii-opensource/blood-aws/releases/download/$V/SHA256SUMS"; do
@@ -437,13 +450,15 @@ if [ "$(id -u)" -ne 0 ]; then
   clean "a directory that is not yours to write"
 fi
 
-# An interrupted run: the program is fetched by a cp that this check holds up, and the
-# signal that then comes leaves nothing behind.
+# An interrupted run: the program that was checked is written beside its place by a cp
+# that this check holds up, and the signal that then comes leaves nothing behind. The
+# copies into the temporary directory, which fetch the release, go through.
 mkdir "$work/slow" "$work/int-bin"
 cat >"$work/slow/cp" <<EOF
 #!/bin/sh
-case \$1 in
-  */SHA256SUMS) exec "$(command -v cp)" "\$@" ;;
+case \$2 in
+  */.baws.new.*) ;;
+  *) exec "$(command -v cp)" "\$@" ;;
 esac
 echo \$\$ >"$work/slow/started"
 exec sleep 30
@@ -459,7 +474,7 @@ while [ ! -e "$work/slow/started" ] && [ "$tries" -lt 100 ]; do
   tries=$((tries + 1))
 done
 [ -e "$work/slow/started" ] || fail "an interrupted install: the fetch never started:" "$(cat "$work/int-out")"
-[ -n "$(find "$work/int-bin" -name '.baws.new.*')" ] || fail "an interrupted install: no file beside the place while it is fetched"
+[ -n "$(find "$work/int-bin" -name '.baws.new.*')" ] || fail "an interrupted install: no file beside the place while it is written"
 # As a terminal does it: the signal goes to the script and to what it runs. A shell runs
 # its trap once the program it waits for has ended.
 kill -TERM "$pid"

@@ -140,7 +140,7 @@ outside [the compatibility promise](/project/compatibility#not-covered) in 1.1.0
 ways to get it:
 
 ```sh
-# 1. The bootstrap of the release: no Blood, no clone. In PowerShell: install-baws.ps1 -Version v1.1.0
+# 1. The bootstrap of the release: no Blood, no clone. On Windows: the line for PowerShell in the reference of baws
 curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.1.0/scripts/install-baws.sh | sh -s -- --version v1.1.0
 
 # 2. Homebrew, on macOS (arm64) and Linux (x86-64 and arm64)

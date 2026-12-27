@@ -75,6 +75,12 @@ priv fn refuse(lines: Vec<str>) -> Halt {
     Halt { code: EXIT_FAILED, message: "${std.text.join(lines, "\nbaws: ")}\nbaws: nothing was installed." }
 }
 
+/// `crt verify` has no proof to give: each of `lines` on a line of its own, and that the
+/// archive is not verified. Nothing is said of an install, which it does not do. Status 1.
+priv fn unverified(lines: Vec<str>) -> Halt {
+    Halt { code: EXIT_FAILED, message: "${std.text.join(lines, "\nbaws: ")}\nbaws: not verified." }
+}
+
 /// How the CRT is built from source, where no archive fits.
 priv fn build_line(vendor: bool) -> str {
     if vendor { "scripts/build-crt.sh" } else { "scripts/build-crt.sh && sudo scripts/install-crt.sh" }
@@ -122,6 +128,7 @@ priv fn is_identifiers(text: str) -> bool {
 }
 
 /// Whether `version` is the tag of a release: `v1.1.0`, `v1.1.0-rc.1`, `v1.1.0+build.2`.
+/// Each of its three numbers is written without a zero in front, as a release is tagged.
 priv fn is_release_tag(version: str) -> bool {
     if !version.starts_with("v") { return false }
     let rest: str = version[1..].clone()
@@ -133,6 +140,8 @@ priv fn is_release_tag(version: str) -> bool {
     if numbers.len() != 3 { return false }
     for n in numbers {
         if n.is_empty() { return false }
+        // A number is written one way: `v1.01.0` is no tag of a release.
+        if n.len() > 1 && n.byte(0) == '0' { return false }
         let i: u64 = 0
         while i < n.len() {
             if !(n.byte(i) >= '0' && n.byte(i) <= '9') { return false }
@@ -238,11 +247,13 @@ priv fn all_said(ran: ToolRan) -> str {
 // ---- Where the work is done.
 
 /// A directory only this user reads, made now under a name nobody could tell, in the
-/// temporary directory of the machine `m`: what `mktemp -d` gives. Everything that is fetched and prepared is in it.
+/// temporary directory of the machine `m`: what `mktemp -d` gives, which fails where that
+/// directory is not there. Everything that is fetched and prepared is in it.
 priv fn make_work(m: Machine) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Random } fails { Halt } {
     let base = temp_on(m)
-    // The system's own is there; where it is not, it is made as any directory is.
-    std.sys.Fs.make_dir_all(base) ?? ()
+    // A temporary directory that is not there is not made: it would get the modes of any
+    // directory, in a place somebody chose by a variable. `mktemp -d` fails there too.
+    if !is_dir(base) { fail refuse(["no temporary directory could be made in ${base}: there is no such directory"]) }
     let tries: u64 = 0
     loop {
         let random = try std.sys.Random.bytes(8)
@@ -396,7 +407,10 @@ priv const HOW_LOGIN: str = "run gh auth login, and run this again; --attestatio
 /// Asks `gh attestation verify` about the archive `file`, called `name`, as `attestation`
 /// says: `skip` never asks, `require` stops when it cannot be asked, `auto` asks when `gh`
 /// is installed and logged in. An answer that is no proof stops it whichever it is.
-priv fn check_provenance(file: str, name: str, attestation: str, of: Release) -> Provenance needs { Tools, std.sys.Stdio } fails { Halt } {
+///
+/// `asked` is true for `crt verify`, which installs nothing and says so in no line: what it
+/// ends with when there is no proof is that the archive is not verified.
+priv fn check_provenance(file: str, name: str, attestation: str, of: Release, asked: bool) -> Provenance needs { Tools, std.sys.Stdio } fails { Halt } {
     let repository = of.repository.clone()
     let version = of.version.clone()
     let source_digest = of.source_digest.clone()
@@ -433,14 +447,20 @@ priv fn check_provenance(file: str, name: str, attestation: str, of: Release) ->
             if !passed(Tools.run(ToolCall { program: "gh", args: ["auth", "status"] })) {
                 std.sys.Stdio.eprintln("baws: `gh auth status` fails too: gh may not be logged in (gh auth login).")
             }
-            fail refuse(["GitHub has no proof that ${name} was built by ${CRT_WORKFLOW} of ${repository} from the tag ${version}${at}.", "    (--attestation skip installs an archive on its SHA-256 alone.)"])
+            let no_proof = "GitHub has no proof that ${name} was built by ${CRT_WORKFLOW} of ${repository} from the tag ${version}${at}."
+            if asked { fail unverified([no_proof]) }
+            fail refuse([no_proof, "    (--attestation skip installs an archive on its SHA-256 alone.)"])
         } else {
             let said = "built by ${CRT_WORKFLOW} of ${repository} from the tag ${version}${at} (gh attestation verify)"
             say("== build provenance: ${said}")
             return Provenance { said }
         }
     }
-    if attestation == "require" { fail refuse(["the build provenance of ${name} cannot be checked: ${why}."]) }
+    if attestation == "require" {
+        let cannot = "the build provenance of ${name} cannot be checked: ${why}."
+        if asked { fail unverified([cannot]) }
+        fail refuse([cannot])
+    }
     std.sys.Stdio.eprintln("== build provenance: NOT CHECKED: ${why}.")
     Provenance { said: "not checked", notice: "BUILD PROVENANCE: NOT CHECKED (${why}). The SHA-256 says which file this is, not who built it. To check it: ${how}." }
 }
@@ -542,6 +562,22 @@ priv fn folded(name: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
+/// What the gzip stream `packed` unpacks to, at most `limit` bytes of it, and how many
+/// members it has: gzip reads several, one behind the other, as one stream.
+priv fn gunzip(packed: [u8], limit: u64) -> (Vec<u8>, u64) fails { std.compress.gzip.Error } {
+    let decoder = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: limit })
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < packed.len() {
+        let step = decoder.push_bounded(packed[at..packed.len()], limit + 1, mut out)?
+        // Nothing taken and nothing given: the end is for `finish` to judge.
+        if step.0 == 0 && step.1 == 0 { break }
+        at += step.0
+    }
+    let _ = decoder.finish(mut out)?
+    (out, decoder.members())
+}
+
 /// Checks 3 and 4 of `scripts/install-crt.sh`, on the bytes of the archive `archive`, which
 /// has to unpack to the directory `base`: at most 200 MiB in at most 2000 entries, all of
 /// them plain files with plain names under `base/`, none twice; a manifest that names this
@@ -553,9 +589,14 @@ priv fn check_archive(packed: [u8], archive: str, base: str, version: str, m: Ma
     let platform = platform_of(m)
     // How much it unpacks to is bounded while it is unpacked: an archive made to fill the
     // memory costs no more than the bound.
-    let unpacked = try std.compress.gzip.decompress(packed, bounds.unpacked)
+    let unpacked = try gunzip(packed, bounds.unpacked)
     let tar = match unpacked {
-        .Ok(bytes) => bytes,
+        .Ok(one) => {
+            // One member, as scripts/package-crt.sh writes it. gzip takes several for one
+            // stream, and a reader that stops at the first would see another archive.
+            if one.1 != 1 { fail refuse(["${archive} is not a gzipped tar archive"]) }
+            one.0
+        },
         .Err(e) => {
             if e == .OutputTooLarge { fail refuse(["${archive} unpacks to more than ${bounds.unpacked} bytes: not what a release holds"]) }
             fail refuse(["${archive} is not a gzipped tar archive"])
@@ -638,7 +679,9 @@ priv fn check_archive(packed: [u8], archive: str, base: str, version: str, m: Ma
         }
     }
     if manifest.is_empty() { fail refuse(["${archive} has no MANIFEST.txt"]) }
-    if manifest_value(manifest, "blood-aws-crt-manifest") != "1" { fail refuse(["${archive} has a manifest this baws does not read"]) }
+    // Its lines end with a line feed alone, as scripts/package-crt.sh writes them: with a
+    // carriage return before it, no value is what `scripts/install-crt.sh` reads it as.
+    if std.text.contains(manifest, "\r") || manifest_value(manifest, "blood-aws-crt-manifest") != "1" { fail refuse(["${archive} has a manifest this baws does not read"]) }
     let theirs = manifest_value(manifest, "version")
     if theirs != version { fail refuse(["${archive} says it is of ${shown(theirs)}, not of ${version}"]) }
     let system = manifest_value(manifest, "platform")
@@ -670,6 +713,17 @@ priv fn check_archive(packed: [u8], archive: str, base: str, version: str, m: Ma
     }
     if !has_probe { fail refuse(["${archive} holds no lib/${probe}: it is not an archive of the CRT's libraries for this system"]) }
     Checked { tar, files, manifest }
+}
+
+/// The words of `line` as awk tells them apart: what blanks and tabs separate, and nothing
+/// else. A carriage return is part of a word, so a SHA256SUMS whose lines end as Windows
+/// ends them names no archive, here as in `scripts/install-crt.sh`: a release writes none.
+priv fn awk_words(line: str) -> Vec<str> {
+    let words: Vec<str> = []
+    for part in std.text.split(std.text.replace(line, "\t", " "), " ") {
+        if !part.is_empty() { words.push(part.clone()) }
+    }
+    words
 }
 
 /// What is known of the archive once it is fetched and checked.
@@ -757,8 +811,8 @@ priv fn take(site: CrtSite, fit: Fit, work: str) -> Taken needs { Tools, std.sys
     if pin.is_empty() {
         let .Some(sums) = get(site, source, version, work, "SHA256SUMS", MAX_SUMS)? else { fail unfit(vendor, "${place} has no SHA256SUMS: it carries no archives of the CRT.") }
         let wanted: Vec<str> = []
-        for line in std.text.lines(std.text.from_utf8_lossy(sums.view_of())) {
-            let words = std.text.split_whitespace(line)
+        for line in std.text.split(std.text.from_utf8_lossy(sums.view_of()), "\n") {
+            let words = awk_words(line)
             if words.len() >= 2 && (words[1] == archive || words[1] == "*${archive}") { wanted.push(words[0].clone()) }
         }
         if wanted.is_empty() { fail unfit(vendor, "SHA256SUMS of ${place} names no ${archive}: there is no archive for this system in it.") }
@@ -773,7 +827,7 @@ priv fn take(site: CrtSite, fit: Fit, work: str) -> Taken needs { Tools, std.sys
     }
     say("== SHA-256 ${got}, as in ${anchor}")
 
-    let provenance = check_provenance("${work}/got/${archive}", archive, attestation, Release { repository: site.repository.clone(), version: version.clone(), source_digest })?
+    let provenance = check_provenance("${work}/got/${archive}", archive, attestation, Release { repository: site.repository.clone(), version: version.clone(), source_digest }, false)?
 
     let checked = check_archive(packed.view_of(), archive, base, version, m, Bounds {})?
     say("== ${checked.files.len() - 1} files, each as the manifest lists it")
@@ -853,9 +907,13 @@ priv fn as_owner(site: CrtSite, text: str, args: Vec<str>) -> bool needs { Tools
 
 /// Whose the two places are now, as the line that ends an install says it, and a warning
 /// for each directory they are in that is not root's alone to write.
+///
+/// These reads close an install that is in place: they are made although a signal asked
+/// this run to end (`ToolCall.closing`). What one of them does not give is said as that,
+/// and never as an owner.
 priv fn whose(site: CrtSite) -> (str, Vec<str>) needs { Tools } {
     let uids: Vec<str> = []
-    let listed = Tools.run(ToolCall { program: "ls", args: ["-ldn", site.include.clone(), site.lib.clone()] })
+    let listed = Tools.run(ToolCall { program: "ls", args: ["-ldn", site.include.clone(), site.lib.clone()], closing: true })
     for row in ls_rows(listed.out) {
         let known = false
         for uid in uids {
@@ -864,18 +922,26 @@ priv fn whose(site: CrtSite) -> (str, Vec<str>) needs { Tools } {
         if !known { uids.push(row.uid.clone()) }
     }
     let all = shown(std.text.join(sorted(uids), " "))
-    let me = std.text.trim(Tools.run(ToolCall { program: "id", args: ["-u"] }).out)
-    let said = if all == "0" {
+    let me = std.text.trim(Tools.run(ToolCall { program: "id", args: ["-u"], closing: true }).out)
+    let said = if uids.is_empty() {
+        "Whose they are could not be read: `ls -ldn` gave no line for them."
+    } else if all == "0" {
         "They are root's."
     } else if all == me {
-        "They are yours (${shown(std.text.trim(Tools.run(ToolCall { program: "id", args: ["-un"] }).out))}, uid ${all}), not root's: both places were yours to write, so sudo was not used and no owner was changed."
+        let name = std.text.trim(Tools.run(ToolCall { program: "id", args: ["-un"], closing: true }).out)
+        "They are yours (${if name.is_empty() { "" } else { "${shown(name)}, " }}uid ${all}), not root's: both places were yours to write, so sudo was not used and no owner was changed."
+    } else if me.is_empty() {
+        "They belong to uid ${all}; whether that is you could not be read (`id -u` gave nothing)."
     } else {
         "They belong to uid ${all}, not to root."
     }
     let open: Vec<str> = []
     for place in [site.include.clone(), site.lib.clone()] {
         let above = dir_of(place)
-        let line = Tools.run(ToolCall { program: "ls", args: ["-ldn", above.clone()] })
+        let line = Tools.run(ToolCall { program: "ls", args: ["-ldn", above.clone()], closing: true })
+        if ls_rows(line.out).is_empty() {
+            open.push("baws: WARNING: who can write ${above} could not be read (`ls -ldn` gave no line for it): whoever can write there can replace blood-aws-crt in it, and with it what every build on this machine compiles and links, whoever owns the files.")
+        }
         for row in ls_rows(line.out) {
             let why = open_to(row)
             if !why.is_empty() {
@@ -918,6 +984,14 @@ priv fn install(site: CrtSite, fit: Fit, work: str) -> u8 needs { Tools, std.sys
         std.sys.Stdio.eprintln(line)
     }
     if !taken.notice.is_empty() { std.sys.Stdio.eprintln(taken.notice) }
+    // Asked to end while the one command put it in place, which got through: it is
+    // installed, and that is said above as it is. The run ends as the signal asks, as
+    // scripts/install-crt.sh does at that moment.
+    let stop = Tools.stopped()
+    if stop != 0 {
+        std.sys.Stdio.eprintln("baws: a signal asked this run to end while the install was put in place: it is installed, as said above, and this run ends with the status of the signal (${stop})")
+        return stop
+    }
     EXIT_OK
 }
 
@@ -1243,7 +1317,7 @@ priv fn crt_verify(plan: CrtPlan) -> u8 needs { Tools, std.sys.Fs, std.sys.Stdio
     if !subject.starts_with("/") && !drive { subject = "./${subject}" }
     if !is_file(subject) { fail halt(EXIT_USAGE, "crt verify: no such file") }
     let name = name_of(subject)
-    check_provenance(subject, name, "require", Release { repository: site.repository.clone(), version: version.clone(), source_digest })?
+    check_provenance(subject, name, "require", Release { repository: site.repository.clone(), version: version.clone(), source_digest }, true)?
     EXIT_OK
 }
 

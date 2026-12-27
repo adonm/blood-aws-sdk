@@ -36,6 +36,8 @@ releases before 1.0.0 get none.
 - **The release archives** of the AWS Common Runtime that a release carries, their `SHA256SUMS`
   and their attestations, and the scripts that build, check and install them
   (`scripts/package-crt.sh`, `scripts/install-crt.sh`, `scripts/add-client.sh`).
+- **`baws`**, from 1.1.0: the programs a release carries, `baws/`, and the scripts that install
+  them (`scripts/install-baws.sh`, `scripts/install-baws.ps1`, `scripts/brew-formula.sh`).
 
 ## Not in scope here
 
@@ -54,6 +56,12 @@ releases before 1.0.0 get none.
   and AWS Emulator stands in for AWS in its tests.
 - The readers written in Blood are fuzzed. The C shim and the libraries under it are not.
 - Blood is pre-alpha.
+- What a release carries (the archives of the AWS Common Runtime, and from 1.1.0 the programs
+  `baws`) is built on GitHub's runners and has a GitHub artifact attestation. The Blood toolchain
+  that builds `baws` has none: Blood publishes archives with SHA-256 sums. The release build
+  holds the toolchain's archive and its installer against sums that are part of the tagged
+  commit (`.github/actions/setup/blood-toolchain.sha256`), so it is a known Blood, and not a
+  Blood whose own build is proven.
 
 The website says more under "Limits", "What is tested" and "Compatibility":
 <https://guizmaii-opensource.github.io/blood-aws/project/limits>.

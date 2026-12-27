@@ -263,7 +263,7 @@ These may change in any release:
 ## When Blood moves {#blood}
 
 Each release names one version of Blood, in <SourceLink path="workspace.blood" />, and is built
-and tested with that one. 1.0.0 is written for Blood {{ $facts.blood_version }}. A release is
+and tested with that one. 1.1.0 is written for Blood {{ $facts.blood_version }}. A release is
 promised for the Blood it names and for no other.
 
 Blood is pre-alpha. A new version of it can refuse code the last one took.
@@ -389,9 +389,9 @@ That is what one maintainer can keep.
   for those [listed above](#covered). The text is for people.
 - **The scripts for contributors**, the fuzzing and the three checks of this page among them, and
   the caches under `~/.cache/blood-aws`.
-- **[`baws`](/reference/baws), the command-line tool.** It is new in 1.1.0 and experimental: its
-  commands, options and exit statuses may change in a minor release until it has run on macOS and
-  Windows. So may what `aws.codegen` declares for it: `run_as`, `Front`, `RuntimeCheck`,
+- **[`baws`](/reference/baws), the command-line tool.** It is new and experimental in 1.1.0,
+  outside this promise: its commands, options and exit statuses may change in a minor release.
+  A later minor release brings it in. So may what `aws.codegen` declares for it: `run_as`, `Front`, `RuntimeCheck`,
   `models_commit`, `client_note`, `ClientNote`, `generator_note` and `GeneratorNote`. So may the
   ways `baws` is installed, new in 1.1.0 as well: the bootstraps `scripts/install-baws.sh` and
   `scripts/install-baws.ps1`, `scripts/brew-formula.sh` and the Homebrew formula it writes, and

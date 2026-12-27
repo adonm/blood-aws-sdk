@@ -14,9 +14,11 @@
 # end with the same status and the same words. What only the script has is then left out,
 # and said: an install from a build of this machine (CRT_PREFIX), the script on the standard
 # input of sh, and what scripts/build-crt.sh does with a directory. `baws` reads the tar
-# itself, and reads the one format scripts/package-crt.sh writes, ustar: the archives this
-# check packs for it are written in that format, where the tar of the system has another
-# of its own by default.
+# itself, and reads the one format scripts/package-crt.sh writes, ustar; the script holds
+# an archive to ending where the entries tar lists end, which the headers of another format
+# (a long name of GNU tar, a pax header) do not let it tell. So the archives this check
+# packs are written in that format for both, where the tar of the system has another of
+# its own by default.
 #
 # Without --install nothing outside a temporary directory is touched: every install goes
 # into a directory of its own (CRT_INSTALL_ROOT), or with --vendor into a scratch copy of
@@ -27,7 +29,12 @@
 #     sums that were changed, a sum given with --sha256 that is another; an archive with a
 #     file outside its directory, with an absolute name, with a name through "..", with a
 #     symbolic link, a hard link, a pipe or a directory with modes of its own in it; one that
-#     unpacks to too much or to too many files; one whose manifest does not list a file,
+#     unpacks to too much or to too many files; one that is not the one gzip member and the
+#     one tar a release packs: a checksum that does not hold, bytes behind the stream, a tar
+#     cut in two members, a second member with an entry of its own, a tar without its end
+#     or with half of it, an entry or other bytes behind its end (and, for baws, a member
+#     that holds nothing in front); a manifest or sums whose lines end as Windows ends
+#     them; one whose manifest does not list a file,
 #     lists another SHA-256 for one, or has a name with a blank; one without the libraries;
 #     one that says it is of another version; one that needs a newer system; a directory without an archive; a
 #     version that is none;
@@ -276,13 +283,9 @@ pack() {
   ) | gzip >"$work/$1/${2:-$archive}"
   sums "$work/$1"
 }
-# The format the archives of this check are packed in: the one of this system's tar, which
-# the script reads whatever it is; for baws the one a release is packed in, as
-# scripts/package-crt.sh names it to each tar.
-format=''
-if [ -n "$baws" ]; then
-  if tar --version 2>/dev/null | grep -q 'GNU tar'; then format=--format=ustar; else format='--format ustar'; fi
-fi
+# The format the archives of this check are packed in: the one a release is packed in, as
+# scripts/package-crt.sh names it to each tar. Both installers hold an archive to it.
+if tar --version 2>/dev/null | grep -q 'GNU tar'; then format=--format=ustar; else format='--format ustar'; fi
 # kind NAME LETTER: the archive $work/NAME has an entry of that kind (as tar -tv begins its
 # line). Where this system could not make one, there is nothing to try.
 kind() {
@@ -400,6 +403,81 @@ relist big
 pack big
 attempt 1 "unpacks to more than" "an archive that unpacks to more than 200 MiB" -- --version "$version" --from "$work/big" --attestation skip
 rm -rf "$work/big.tree" "$work/big"
+
+# 6b. Not what scripts/package-crt.sh writes: one gzip member, of one tar that ends where tar
+# stops reading. Each of these holds a good archive and something tar and gzip pass over
+# without a word; the sums are right each time.
+gzip -dc <"$dir/$archive" >"$work/good.tar"
+tar_size=$(wc -c <"$work/good.tar" | tr -d ' ')
+# Where its entries end: behind the last byte that is not zero, at the next block of 512.
+# What ends an archive, and fills its last record, is less than the 20480 bytes looked at.
+kept=$(tail -c 20480 "$work/good.tar" | od -An -v -tx1 | tr -d ' \n' | sed 's/\(00\)*$//' | wc -c | tr -d ' ')
+entries_end=$((tar_size - 20480 + (kept / 2 + 511) / 512 * 512))
+if [ "$tar_size" -le 20480 ] || [ "$entries_end" -gt "$((tar_size - 1024))" ]; then fail "the archive does not end as a tar ends: $entries_end of $tar_size bytes are entries"; fi
+# One more entry, as an archive of its own (with its end), and the bytes of its entry alone.
+mkdir -p "$work/late.tree/$base/include"
+echo 'int late;' >"$work/late.tree/$base/include/late.h"
+# shellcheck disable=SC2086
+(cd "$work/late.tree" && tar -cf - $format "$base/include/late.h") >"$work/late.tar"
+# malformed NAME WHAT: the archive on the standard input, in a directory of its own with
+# sums that are right, is refused as no gzipped tar archive.
+malformed() {
+  mkdir "$work/$1"
+  cat >"$work/$1/$archive"
+  sums "$work/$1"
+  attempt 1 "$archive is not a gzipped tar archive" "$2" -- --version "$version" --from "$work/$1" --attestation skip
+}
+packed_size=$(wc -c <"$dir/$archive" | tr -d ' ')
+{
+  head -c "$((packed_size - 8))" "$dir/$archive"
+  printf 'XXXX'
+  tail -c 4 "$dir/$archive"
+} | malformed gz-crc "an archive whose checksum does not hold"
+{
+  cat "$dir/$archive"
+  printf 'TRAILING BYTES'
+} | malformed gz-trailing "an archive with bytes behind the gzip stream"
+{
+  head -c 1024 "$work/good.tar" | gzip
+  tail -c "+1025" "$work/good.tar" | gzip
+} | malformed gz-two "a good tar cut into two gzip members"
+{
+  cat "$dir/$archive"
+  gzip <"$work/late.tar"
+} | malformed gz-second "an archive with a second gzip member that holds an entry of its own"
+head -c "$entries_end" "$work/good.tar" | gzip | malformed tar-no-end "a tar without the blocks that end it"
+{
+  head -c "$entries_end" "$work/good.tar"
+  head -c 512 /dev/zero
+} | gzip | malformed tar-half-end "a tar with one of the two blocks that end it"
+cat "$work/good.tar" "$work/late.tar" | gzip | malformed tar-after-end "a tar with an entry behind its end"
+{
+  cat "$work/good.tar"
+  head -c 512 /dev/zero | tr '\000' 'A'
+} | gzip | malformed tar-garbage "a tar with other bytes behind its end"
+if [ -n "$baws" ]; then
+  # A member that holds nothing adds no byte to what is read: the script cannot tell it
+  # apart (its header says so), and baws, which counts the members, refuses it.
+  {
+    printf '' | gzip
+    cat "$dir/$archive"
+  } | malformed gz-empty-first "an archive behind a gzip member that holds nothing"
+fi
+rm -rf "$work/good.tar" "$work/late.tar" "$work/late.tree"
+say "an archive that is not one gzip member of one tar that ends where tar stops reading is refused"
+
+# 6c. Lines that end as Windows ends them: no value of such a manifest is read, and such
+# sums name no archive.
+cr=$(printf '\r')
+repacked crlf
+sed "s/\$/$cr/" "$work/crlf.tree/$base/MANIFEST.txt" >"$work/manifest"
+cp "$work/manifest" "$work/crlf.tree/$base/MANIFEST.txt"
+pack crlf
+attempt 1 "has a manifest this" "an archive whose manifest ends its lines as Windows does" -- --version "$version" --from "$work/crlf" --attestation skip
+mkdir "$work/crlf-sums"
+cp "$dir/$archive" "$work/crlf-sums/$archive"
+printf '%s  %s\r\n' "$good" "$archive" >"$work/crlf-sums/SHA256SUMS"
+attempt 3 "there is no archive for this system" "sums that end their lines as Windows does" -- --version "$version" --from "$work/crlf-sums" --attestation skip
 
 # 7. The manifest: a file it does not list, one it lists with another sum, a name with a blank.
 repacked unlisted
@@ -566,6 +644,14 @@ commit=0123456789abcdef0123456789abcdef01234567
   # shellcheck disable=SC2086
   run "$tool" $provenance "$dir/$archive" --version "$version"
   expect 1 "GitHub has no proof" "--provenance, with a gh that finds no attestation"
+  if [ -n "$baws" ]; then
+    # `crt verify` installs nothing, and ends with that the archive is not verified: no
+    # word of an install, and none of an option that only an install has.
+    [ "$(tail -n 1 "$work/out")" = "baws: not verified." ] || fail "crt verify, with a gh that finds no attestation: its last line is not 'baws: not verified.':" "$(cat "$work/out")"
+    if grep -q -e 'installed' -e '--attestation' "$work/out"; then fail "crt verify, with a gh that finds no attestation, speaks of an install:" "$(cat "$work/out")"; fi
+  else
+    grep -q -x 'install-crt.sh: nothing was installed.' "$work/out" || fail "--provenance, with a gh that finds no attestation: it does not end as the script ends a refusal"
+  fi
 )
 # What was asked: an install, an install with the commit, --provenance with the commit. All
 # three in the same words but for the commit.

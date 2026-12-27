@@ -129,6 +129,40 @@ test "what is no gzipped tar archive is refused: other bytes, a tar cut short, b
     assert checked(empty) == no_gzip
 }
 
+/// The bytes of `first` and then those of `second`.
+priv fn joined(first: [u8], second: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in first {
+        out.push(b)
+    }
+    for b in second {
+        out.push(b)
+    }
+    out
+}
+
+test "a gzip stream of more than one member is refused, whatever the members hold" {
+    let no_gzip = "1: a.tar.gz is not a gzipped tar archive\nbaws: nothing was installed."
+    let tar = tar_of(good_items(V, LINUX))
+    let nothing: Vec<u8> = []
+    let empty = std.compress.gzip.compress(nothing.view_of())
+    // The one member a release writes is taken.
+    assert checked_on(linux(), std.compress.gzip.compress(tar.view_of()), Bounds {}) == "ok 5"
+    // A good tar cut in two, each half a member of its own: gzip reads them as one stream.
+    let half = tar.len() / 2
+    let two = joined(std.compress.gzip.compress(tar[0..half]).view_of(), std.compress.gzip.compress(tar[half..tar.len()]).view_of())
+    assert gunzip(two.view_of(), MAX_UNPACKED)?.1 == 2 && gunzip(two.view_of(), MAX_UNPACKED)?.0 == tar
+    assert checked_on(linux(), two, Bounds {}) == no_gzip
+    // A member that holds nothing, before the archive and behind it.
+    let whole = std.compress.gzip.compress(tar.view_of())
+    assert checked_on(linux(), joined(empty.view_of(), whole.view_of()), Bounds {}) == no_gzip
+    assert checked_on(linux(), joined(whole.view_of(), empty.view_of()), Bounds {}) == no_gzip
+    // A second member with an archive of its own, which a reader that stops at the end of the first would not see.
+    assert checked_on(linux(), joined(whole.view_of(), whole.view_of()), Bounds {}) == no_gzip
+    // The bound on what it unpacks to holds as before.
+    assert checked_on(linux(), whole, Bounds { unpacked: 1024 }) == refusal("a.tar.gz unpacks to more than 1024 bytes: not what a release holds")
+}
+
 test "an archive with a name that leads out of its directory is refused: beside it, through .., absolute" {
     let outside = refusal("a.tar.gz holds files outside ${base_of(V, LINUX)}/")
     assert checked(with_more([file_item("beside", "x")])) == outside
@@ -237,6 +271,11 @@ test "an archive whose manifest is missing, of another kind, of another version 
     let good = manifest_for(V, LINUX, unix_files())
     assert with_manifest(std.text.replace(good, "blood-aws-crt-manifest: 1\n", "blood-aws-crt-manifest: 2\n")) == refusal("a.tar.gz has a manifest this baws does not read")
     assert with_manifest("the manifest of something else\n") == refusal("a.tar.gz has a manifest this baws does not read")
+    // Lines that end as Windows ends them: scripts/install-crt.sh reads no value of such a
+    // manifest, and neither does baws, although each file is as it lists it.
+    let crlf = std.text.replace(good, "\n", "\r\n")
+    assert with_manifest(crlf) == refusal("a.tar.gz has a manifest this baws does not read")
+    assert with_manifest(std.text.replace(good, "packed-by: ci\n", "packed-by: ci\r\n")) == refusal("a.tar.gz has a manifest this baws does not read")
     assert with_manifest(manifest_for("v999.0.0", LINUX, unix_files())) == refusal("a.tar.gz says it is of v999.0.0, not of v1.0.0")
     assert with_manifest(manifest_for(V, "linux-arm64", unix_files())) == refusal("a.tar.gz says it is for linux-arm64, not for linux-x86_64")
     // A line for a file that is not a sum, two blanks and a plain name.
@@ -464,6 +503,13 @@ test "crt install refuses an archive that was changed, sums that were changed, a
         std.sys.Fs.write_atomic("/rel/SHA256SUMS", "${sha256_hex(std.bytes.of_str("other"))}  ${archive_named(LINUX)}\n")?
         let other = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
         assert other.code == 1 && std.text.contains(other.err, "is not the file that was expected.")
+        // Sums whose lines end as Windows ends them name no archive, as scripts/install-crt.sh
+        // (awk) reads them: the name of each ends with a carriage return.
+        std.sys.Fs.write_atomic("/rel/SHA256SUMS", "${sum}  ${archive_named(LINUX)}\r\n")?
+        let crlf = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert crlf.code == 3 && crlf.err.starts_with("baws: SHA256SUMS of the directory /rel names no blood-aws-crt-v1.0.0-linux-x86_64.tar.gz: there is no archive for this system in it.\n")
+        assert names_in("/tmp").is_empty() && names_in("/usr").is_empty()
+        assert awk_words("${sum}  a.tar.gz\r") == [sum.clone(), "a.tar.gz\r"] && awk_words(" ${sum}\t*a.tar.gz ") == [sum.clone(), "*a.tar.gz"]
         // Sums that give the archive two, or something that is no SHA-256.
         std.sys.Fs.write_atomic("/rel/SHA256SUMS", "${sum}  ${archive_named(LINUX)}\n${sum}  *${archive_named(LINUX)}\n")?
         let twice = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
@@ -525,7 +571,8 @@ test "crt install refuses a hostile archive whose sums are right, and leaves not
 test "crt install ends with 2 for a version that is none, a commit that is none, and options that contradict" {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([]), no_files()) } {
         lay_release(LINUX, gz(good_items(V, LINUX)))?
-        for bad in ["v9..", "v9", "9.0.0", "v1.2.3.4", "v1.2.x", "v1.0.0-", "v1.0.0+", "v1.0.0-a..b", "V1.0.0", "v1.0.0-rc.1+", "v01.2.3-"] {
+        // A number with a zero in front is no number of a tag: `v09.9.9` is not `v9.9.9`.
+        for bad in ["v9..", "v9", "9.0.0", "v1.2.3.4", "v1.2.x", "v1.0.0-", "v1.0.0+", "v1.0.0-a..b", "V1.0.0", "v1.0.0-rc.1+", "v01.2.3-", "v09.9.9", "v1.01.0", "v1.0.00", "v00.0.0-rc.1"] {
             let got = run_captured(["crt", "install", "--version", bad.clone(), "--from", "/rel", "--attestation", "skip"])
             assert got.code == 2 && got.err == "baws: '${bad}' is not a version: write it as the tag is, v1.1.0 or v1.1.0-rc.1\n"
         }
@@ -533,7 +580,7 @@ test "crt install ends with 2 for a version that is none, a commit that is none,
             let got = run_captured(["crt", "install", "--version", bad.clone(), "--from", "/rel", "--attestation", "skip"])
             assert got.code == 2 && got.err == "baws: '${bad}' holds more than letters, digits, '.', '+' and '-'\n"
         }
-        for good in ["v1.0.0", "v10.20.30", "v1.0.0-rc.1", "v1.0.0-rc-1.x", "v1.0.0+build.5", "v1.0.0-rc.1+build-5.x"] {
+        for good in ["v1.0.0", "v10.20.30", "v0.7.0", "v1.0.0-rc.1", "v1.0.0-rc-1.x", "v1.0.0-rc.01", "v1.0.0+build.5", "v1.0.0-rc.1+build-5.x"] {
             assert is_release_tag(good)
         }
         let commit = "0123456789abcdef0123456789abcdef01234567"
@@ -628,7 +675,7 @@ priv struct Asked {
 priv fn ask(attestation: str, source_digest: str) -> Asked needs { Tools, std.sys.Stdio, std.sys.Stdio.CaptureControl } {
     std.sys.Stdio.CaptureControl.clear_stdout()
     std.sys.Stdio.CaptureControl.clear_stderr()
-    let done = try check_provenance("/w/a.tar.gz", "a.tar.gz", attestation, Release { repository: "r/n", version: V, source_digest: source_digest.clone() })
+    let done = try check_provenance("/w/a.tar.gz", "a.tar.gz", attestation, Release { repository: "r/n", version: V, source_digest: source_digest.clone() }, false)
     let asked = match done {
         .Ok(p) => Asked { said: p.said, notice: p.notice },
         .Err(e) => Asked { code: e.code, said: e.message },
@@ -771,7 +818,9 @@ test "crt verify asks gh what an install asks, about any archive, and installs n
         std.sys.Fs.write_atomic("a.tar.gz", "x")?
         let got = run_captured(["crt", "verify", "a.tar.gz", "--version", V])
         assert got.code == 1
-        assert got.err == "none\nbaws: `gh auth status` fails too: gh may not be logged in (gh auth login).\nbaws: GitHub has no proof that a.tar.gz was built by .github/workflows/release-crt.yml of guizmaii-opensource/blood-aws from the tag v1.0.0.\nbaws:     (--attestation skip installs an archive on its SHA-256 alone.)\nbaws: nothing was installed.\n"
+        assert got.err == "none\nbaws: `gh auth status` fails too: gh may not be logged in (gh auth login).\nbaws: GitHub has no proof that a.tar.gz was built by .github/workflows/release-crt.yml of guizmaii-opensource/blood-aws from the tag v1.0.0.\nbaws: not verified.\n"
+        // It installs nothing, and says nothing of an install or of an option of one.
+        assert !std.text.contains(got.err, "installed") && !std.text.contains(got.err, "--attestation")
         assert ToolLog.calls()[0].starts_with("gh attestation verify ./a.tar.gz --repo ")
         ()
     }
@@ -779,7 +828,7 @@ test "crt verify asks gh what an install asks, about any archive, and installs n
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), [], no_files()) } {
         std.sys.Fs.write_atomic("/a.tar.gz", "x")?
         let got = run_captured(["crt", "verify", "/a.tar.gz", "--version", V])
-        assert got.code == 1 && got.err == "baws: the build provenance of a.tar.gz cannot be checked: GitHub's CLI, gh, is not installed.\nbaws: nothing was installed.\n"
+        assert got.code == 1 && got.err == "baws: the build provenance of a.tar.gz cannot be checked: GitHub's CLI, gh, is not installed.\nbaws: not verified.\n"
         ()
     }
 }
@@ -1110,6 +1159,22 @@ test "the line that ends an install says whose it is, and a warning says when a 
         assert whose(site).0 == "They belong to uid 0 501, not to root."
         ()
     }
+    // What is not read is said as that, and is nobody's: an `ls` and an `id` that give nothing.
+    let none: Vec<ToolRule> = []
+    provide { FakeTools(none) } {
+        let got = whose(site)
+        assert got.0 == "Whose they are could not be read: `ls -ldn` gave no line for them."
+        assert got.1 == ["baws: WARNING: who can write /usr/local/include could not be read (`ls -ldn` gave no line for it): ${warned}", "baws: WARNING: who can write /usr/local/lib could not be read (`ls -ldn` gave no line for it): ${warned}"]
+        ()
+    }
+    provide { FakeTools([answers("ls", places, "${ls_line("drwxr-xr-x", "501", "20", CRT_INCLUDE)}${ls_line("drwxr-xr-x", "501", "20", CRT_LIB)}"), answers("ls", "", ls_line("drwxr-xr-x", "0", "0", "/usr/local/lib"))]) } {
+        assert whose(site).0 == "They belong to uid 501; whether that is you could not be read (`id -u` gave nothing)."
+        ()
+    }
+    provide { FakeTools([answers("ls", places, "${ls_line("drwxr-xr-x", "501", "20", CRT_INCLUDE)}${ls_line("drwxr-xr-x", "501", "20", CRT_LIB)}"), answers("ls", "", ls_line("drwxr-xr-x", "0", "0", "/usr/local/lib")), fails_with("id", "-un", 1, ""), answers("id", "-u", "501\n")]) } {
+        assert whose(site).0 == "They are yours (uid 501), not root's: both places were yours to write, so sudo was not used and no owner was changed."
+        ()
+    }
 }
 
 // ---- --vendor.
@@ -1264,6 +1329,8 @@ test "on Windows crt install --vendor takes the libraries of Windows, sets no mo
     let files: Vec<(str, str)> = [("include/aws/common/common.h", "#pragma once\n"), ("lib/aws-c-auth.lib", "lib\n"), ("licenses/aws-c-auth/LICENSE", "Apache License\n")]
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(windows_machine(), [], no_files()) } {
         lay_vendor_clone("windows-x86_64", files)?
+        // The temporary directory of a Windows is there, as on any machine: baws makes none.
+        std.sys.Fs.make_dir_all(temp_on(windows_machine()))?
         let got = run_captured(vendor_args())
         assert got.code == 0 && std.text.contains(got.out, "unpacked into /c/aws/crt/vendor: programs built in this clone link against it\n")
         assert files_under("/c/aws/crt/vendor") == ["MANIFEST.txt", "include/aws/common/common.h", "lib/aws-c-auth.lib", "licenses/aws-c-auth/LICENSE"]
