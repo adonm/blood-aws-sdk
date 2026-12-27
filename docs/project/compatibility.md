@@ -268,12 +268,12 @@ promised for the Blood it names and for no other.
 
 | Release | Written for |
 |---|---|
-| 1.2.0 | Blood 0.0.24 |
+| 1.2.0 | Blood 0.0.25 |
 | 1.1.0, 1.0.0 | Blood 0.0.23 |
 
-1.2.0 is the first release that followed a Blood this way. Blood 0.0.24 refused two lines of the
-runtime, so it takes no release before 1.2.0 back to 0.4.0, and 1.2.0 changed nothing that is
-declared: [From 1.1.0 to 1.2.0](/guide/upgrading#to-1-2-0).
+1.2.0 is the first release that followed a Blood this way. Blood 0.0.24 began to refuse two lines
+of the runtime, and 0.0.25 refuses them too, so neither takes a release before 1.2.0 back to
+0.4.0, and 1.2.0 changed nothing that is declared: [From 1.1.0 to 1.2.0](/guide/upgrading#to-1-2-0).
 
 Blood is pre-alpha. A new version of it can refuse code the last one took.
 

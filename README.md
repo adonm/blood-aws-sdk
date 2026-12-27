@@ -17,7 +17,7 @@
   <a href="https://github.com/guizmaii-opensource/blood-aws/actions/workflows/ci.yml"><img src="https://github.com/guizmaii-opensource/blood-aws/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/guizmaii-opensource/blood-aws/actions/workflows/website.yml"><img src="https://github.com/guizmaii-opensource/blood-aws/actions/workflows/website.yml/badge.svg?branch=main" alt="Website"></a>
   <a href="https://github.com/guizmaii-opensource/blood-aws/releases/latest"><img src="https://img.shields.io/github/v/release/guizmaii-opensource/blood-aws?color=dc1f3a" alt="Latest release"></a>
-  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.24-dc1f3a" alt="Blood 0.0.24"></a>
+  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.25-dc1f3a" alt="Blood 0.0.25"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-blue" alt="License: Apache 2.0"></a>
 </p>
 
@@ -33,7 +33,7 @@
 
 > [!WARNING]
 > **On a pre-alpha language, and never yet against AWS itself.** Blood makes no compatibility
-> promise, and this is written against 0.0.24. No request has been accepted by AWS itself: the
+> promise, and this is written against 0.0.25. No request has been accepted by AWS itself: the
 > project has no AWS credentials, so AWS Emulator, AWS's own local emulator, stands in for AWS,
 > and the signatures rest on AWS's published test vectors and on the emulator checking every
 > request. Linux and macOS, and Windows inside a clone only. [Limits](#limits) has the rest, and
@@ -225,9 +225,9 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   ([how to get it][site-baws]). It is experimental in 1.2.0 too, outside the compatibility promise.
   A generated client now records which generator wrote it. Nothing changes for a program on
   1.0.0.
-- **New in 1.2.0: Blood 0.0.24.** The release follows Blood, and brings nothing else. Blood
-  0.0.24 refuses two lines of the runtime as 1.1.0 has them, so a program moves to Blood 0.0.24
-  and to 1.2.0 at once, and changes nothing that names this library:
+- **New in 1.2.0: Blood 0.0.25.** The release follows Blood, and brings nothing else. Since
+  0.0.24 Blood refuses two lines of the runtime as 1.1.0 has them, so a program moves to Blood
+  0.0.25 and to 1.2.0 at once, and changes nothing that names this library:
   [From 1.1.0 to 1.2.0][site-upgrading-1-2-0].
 - **Tested.** 1,344 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
   tests of AWS's models, 28 fuzz targets for everything that reads what a service sends, the C
@@ -241,9 +241,9 @@ glibc) or macOS 15 (arm64), `curl`, and Clang 16 or newer. [`baws`][site-baws] i
 command-line tool, written in Blood.
 
 ```sh
-# 1. Blood 0.0.24
+# 1. Blood 0.0.25
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-sh install.sh --version 0.0.24
+sh install.sh --version 0.0.25
 export PATH="$HOME/.blood/bin:$PATH"
 
 # 2. baws: the bootstrap of the release, into ~/.local/bin
@@ -255,7 +255,7 @@ curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii
 baws crt install --version v1.2.0
 
 # 4. A project: the runtime, the binding to the CRT, and one line for each service
-blood new app && cd app && blood toolchain use 0.0.24
+blood new app && cd app && blood toolchain use 0.0.25
 REPO=github:guizmaii-opensource/blood-aws@v1.2.0
 blood pkg add $REPO --path aws     --caps Clock,Env,Random
 blood pkg add $REPO --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
@@ -398,7 +398,7 @@ git clone --depth 1 --branch v1.2.0 https://github.com/guizmaii-opensource/blood
 
 On Windows the archive has one use,
 `--vendor` in a clone: a program outside the clone that depends on `aws.crt` from Git does not
-link there, because Blood 0.0.24 refuses a directory outside the package on Windows.
+link there, because Blood 0.0.25 refuses a directory outside the package on Windows.
 [In a project of your own](https://guizmaii-opensource.github.io/blood-aws/guide/your-project)
 has the details.
 
@@ -694,7 +694,7 @@ only reads, with real credentials would close that gap.
   pool, but signing and resolving credentials do.
 - **rpcv2Cbor has met AWS Emulator, and not AWS**: EventBridgeV2 answers two examples there. No request of this protocol has been sent to AWS itself.
 - **Windows only inside a clone**: the workspace builds there and its tests pass, but a program
-  of your own cannot depend on the packages yet: Blood 0.0.24 refuses the directory the CRT is
+  of your own cannot depend on the packages yet: Blood 0.0.25 refuses the directory the CRT is
   installed in. The CRT is built from source by a script, or taken from the archive
   of a release. No install from an archive has been run on macOS or Windows outside CI.
 

@@ -113,7 +113,7 @@ of its own that depends on the packages from Git.
 
 On Windows, inside a clone of this repository: CI builds the CRT there, runs the tests and sends a
 request to AWS on every push. A program of your own that depends on the packages from Git does not
-link there yet: Blood 0.0.24 refuses a directory outside the package on Windows. Blood calls its
+link there yet: Blood 0.0.25 refuses a directory outside the package on Windows. Blood calls its
 toolchain for Windows experimental, and so does [this project's policy](/project/compatibility#platforms):
 Linux on x86-64 and arm64 and macOS on arm64 are supported, Windows is not promised.
 [Limits](/project/limits#platform) has the detail.

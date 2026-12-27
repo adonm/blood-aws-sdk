@@ -23,7 +23,7 @@ listed under [behaviour](#behaviour).
 
 A program that is on 1.0.0 already has nothing to change for 1.1.0:
 [From 1.0.0 to 1.1.0](#to-1-1-0), near the end of this page. From there
-[to 1.2.0](#to-1-2-0) it moves to Blood 0.0.24.
+[to 1.2.0](#to-1-2-0) it moves to Blood 0.0.25.
 
 ## Move to the new version {#move}
 
@@ -415,24 +415,25 @@ What is new:
 
 ## From 1.1.0 to 1.2.0 {#to-1-2-0}
 
-What changes is the Blood the library is written for: 1.2.0 is written for Blood 0.0.24, where
+What changes is the Blood the library is written for: 1.2.0 is written for Blood 0.0.25, where
 1.1.0 and 1.0.0 were written for 0.0.23. Nothing else does. 1.2.0 is a minor release because
 [a release that follows a Blood it needs a change for is one](/project/compatibility#blood), and
-Blood 0.0.24 needed one: two lines of the runtime.
+the Blood that came after 0.0.23 needed one: two lines of the runtime, for a rule that arrived in
+Blood 0.0.24 and that 0.0.25 keeps.
 
-**The two move together.** Blood 0.0.24 does not take `v1.1.0`, nor any release since `v0.4.0`:
+**The two move together.** Blood 0.0.25 does not take `v1.1.0`, nor any release since `v0.4.0`:
 `blood check` stops in a program that depends on one, at a function of the runtime,
 `aws.duplex_write`. And
-`v1.2.0` pins Blood 0.0.24. So a program stays on Blood 0.0.23 with `v1.1.0`, or moves both:
+`v1.2.0` pins Blood 0.0.25. So a program stays on Blood 0.0.23 with `v1.1.0`, or moves both:
 
-1. Install Blood 0.0.24: [Getting started](/guide/getting-started) has the lines.
+1. Install Blood 0.0.25: [Getting started](/guide/getting-started) has the lines.
 2. Give your project that pin.
 3. Write `v1.2.0` where `package.blood` says `v1.1.0`, in the line of every package of blood-aws:
    the packages are released together and [do not mix](/guide/your-project).
 4. Fetch, and check.
 
 ```sh
-blood toolchain use 0.0.24
+blood toolchain use 0.0.25
 blood pkg lock
 blood check
 ```
@@ -451,9 +452,9 @@ What stays as it was:
 - **`baws`** has the commands, options and exit statuses of 1.1.0, and is still experimental.
 
 What can ask for a change is in your own code, and it comes from Blood, not from this library.
-Blood 0.0.24 no longer lets an owning part be taken out of a borrowed value: it wants a `.clone()`
+Since 0.0.24 Blood no longer lets an owning part be taken out of a borrowed value: it wants a `.clone()`
 there. What a `match` arm or a `for` binds is borrowed, and so is an element taken with `[i]`. With
-`chunk` such a value, Blood 0.0.24 refuses the first line and takes the second, which Blood 0.0.23
+`chunk` such a value, Blood 0.0.25 refuses the first line and takes the second, which Blood 0.0.23
 takes too:
 
 ```blood
@@ -462,9 +463,10 @@ let bytes = (chunk.bytes.clone() ?? aws.Blob { bytes: [] }).bytes
 ```
 
 The refusal is `rejected view_escapes: borrowed view`, with the line it is about.
-`blood rewrite --to 0.0.24 --from 0.0.23` shows what Blood's own migration rules would change in a
-project, and writes nothing without `--apply`: [Moving your project to Blood
-0.0.24](/guide/your-project#blood-0-0-24) has more.
+Blood 0.0.25 is a patch release of 0.0.24 with no migration rules of its own: a project on 0.0.23
+goes through those of 0.0.24. `blood rewrite --to 0.0.25 --from 0.0.23` runs them, shows what they
+would change in a project, and writes nothing without `--apply`: [Moving your project to Blood
+0.0.25](/guide/your-project#blood-0-0-25) has more.
 
 ## From a release before 0.7.0 {#before-0-7}
 

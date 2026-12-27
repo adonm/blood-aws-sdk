@@ -24,8 +24,8 @@ Short answers:
 
 Everything below was checked against Blood 0.0.19, which the first release was written against,
 and the sources named in [Sources](#sources). The project moved to Blood 0.0.22 after that, and
-then to 0.0.23 and to 0.0.24: what [the first move](#what-blood-0-0-22-changed),
-[the second](#what-blood-0-0-23-changed) and [the third](#what-blood-0-0-24-changed) changed
+then to 0.0.23 and to 0.0.25: what [the first move](#what-blood-0-0-22-changed),
+[the second](#what-blood-0-0-23-changed) and [the third](#what-blood-0-0-25-changed) changed
 is one short section each.
 
 ## Blood, as far as this project needs it
@@ -823,31 +823,36 @@ refuses the derive of EC2's client for the work it takes, `Box<T>` has neither `
 nor `std.Default`, a task pool lets 254 threads hold a task and starts one for a task that
 waits behind C calls about every 0.4 seconds, and neither version compiles `v0.1.0`.
 
-### What Blood 0.0.24 changed {#what-blood-0-0-24-changed}
+### What Blood 0.0.25 changed {#what-blood-0-0-25-changed}
 
-The move from 0.0.23 to 0.0.24 changed two lines of the runtime and six lines of tests,
+The move from 0.0.23 to 0.0.25 changed two lines of the runtime and six lines of tests,
 besides the pin and the comments that name a version. Nothing that is declared changed, and
-the generator writes the checked-in clients byte for byte as it did.
+the generator writes the checked-in clients byte for byte as it did. All of it comes from
+Blood 0.0.24: 0.0.25 is a patch release of 0.0.24, and the move from the one to the other
+changed the pin and nothing else.
 
 - **An owning part is no longer taken out of a borrowed value.** The release notes say it
   as "taking an owning/linear part from a borrowed value needs `.clone()`". The runtime did
   it in `duplex_write` (`aws/duplex.blood`), which kept the chain of the next event out of a
   result it had only borrowed, and six lines of the tests did it where they wrote
   `(x.member ?? T {}).part` with `x` an element of a list or what a `match` arm binds. Each
-  got a `.clone()`. So Blood 0.0.24 refuses `v1.1.0`, and every release since `v0.4.0`, as a
-  dependency: `blood check` stops at `aws.duplex_write` in a program that depends on one.
+  got a `.clone()`. The rule arrived in 0.0.24. Blood 0.0.25 took back one refusal of that kind
+  which was wrong, and still refuses these eight lines. So neither takes `v1.1.0`, nor any
+  release since `v0.4.0`, as a dependency: `blood check` stops at `aws.duplex_write` in a program that depends on one.
   1.2.0 is the release with the change, and it brings nothing else.
 - **Generated code is taken as it was.** The clients the generator of `v1.0.0` wrote compile
-  against this runtime on 0.0.24 (`scripts/check-generator-compat.sh`), and so do the
+  against this runtime on 0.0.25 (`scripts/check-generator-compat.sh`), and so do the
   clients that are checked in.
-- **Blood's own migration found nothing else.** `blood rewrite --to 0.0.24 --from 0.0.23`,
-  a form that is new in this release, runs the 135 rules the release carries: in this
-  workspace it raises the pin and proposes no other change.
-- **`blood --version` no longer says the hash of the build**: `blood 0.0.24 (store vintage
+- **Blood's own migration found nothing else.** `blood rewrite --to 0.0.25 --from 0.0.23`,
+  a form that is new in 0.0.24, runs the 135 rules of 0.0.24, to which 0.0.25 adds none: in
+  this workspace it raises the pin and proposes no other change.
+- **`blood --version` no longer says the hash of the build**, since 0.0.24: `blood 0.0.25 (store vintage
   #e480e909)`. `baws doctor` reads the second word and is not touched by it.
 - **A type check takes as long as before.** The first check of this workspace took 51
   seconds on 0.0.23 and 56 on 0.0.24, one after the other on four processors that other
-  work was sharing.
+  work was sharing. Blood 0.0.25 says it mended a first check that 0.0.24 had made slower:
+  here the two take the same, about 100 seconds of processor time each over two runs of
+  each, and between 34 and 57 seconds by the clock on those shared processors.
 
 Looked at again and as they were: the checkout that pins an older Blood is refused the same
 way, the fetcher reads no SHA-256 repository, `std.Json` has no form for a
@@ -901,7 +906,7 @@ arrive. What remains, in rough order of value:
    of its error, and `error.of(e)` reads the members from the response `aws.Error` keeps:
    6,051 errors in 456 services, and 1,833,222 generated lines where there were 1,728,574.
    The operations still fail with one `aws.Error`. A `fails { }` row for each operation is
-   not what Blood 0.0.24 takes: `try` wraps one failure, a function cannot fail with a type
+   not what Blood 0.0.25 takes: `try` wraps one failure, a function cannot fail with a type
    it is given as a parameter, and `?` converts nothing between error types.
 5. **Pagination and waiters**, generated from the `paginated` and `waitable` traits: 4,088
    and 262 operations. Done in 0.5.0: each
@@ -958,7 +963,7 @@ them.
 
 ## Sources
 
-- Blood: <https://github.com/anomalyco/blood> at tags `v0.0.19`, `v0.0.22`, `v0.0.23` and `v0.0.24` (README, `docs/`, `std/`,
+- Blood: <https://github.com/anomalyco/blood> at tags `v0.0.19`, `v0.0.22`, `v0.0.23`, `v0.0.24` and `v0.0.25` (README, `docs/`, `std/`,
   `pkg/`, and the toolchain's bundled language reference; `docs/guide/packages.md` and the
   fetcher in `compiler/drive/pkg_git/` for how packages are published and fetched)
 - zio-aws: <https://github.com/zio/zio-aws> (README, `docs/wrappers.md`, `docs/aspects.md`,
