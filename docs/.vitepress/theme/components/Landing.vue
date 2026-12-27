@@ -157,7 +157,9 @@ const mapping = [
           <div class="actions">
             <a class="btn primary" :href="withBase('/guide/getting-started')">Get started</a>
             <a class="btn" :href="withBase('/services/')">Browse {{ n(totals.services) }} services</a>
+            <span class="row-break" aria-hidden="true"></span>
             <a class="btn ghost" :href="facts.repository" target="_blank" rel="noreferrer">GitHub</a>
+            <a class="btn ghost" :href="`${facts.repository}/releases`" target="_blank" rel="noreferrer">Changelog</a>
           </div>
           <p class="hero-meta">
             {{ n(totals.generated_services) }} services · {{ n(totals.generated_operations) }} operations ·
@@ -531,6 +533,12 @@ h1 .blood {
   flex-wrap: wrap;
   gap: 12px;
   margin-top: 30px;
+}
+
+/* The two links that leave the site go on a row of their own, at every width. */
+.actions .row-break {
+  flex-basis: 100%;
+  height: 0;
 }
 
 .actions.center {
