@@ -15,6 +15,22 @@ test "the token of Amazon RDS is the one botocore's own test expects" {
     assert token == "prod-instance.us-east-1.rds.amazonaws.com:3306/?Action=connect&DBUser=someusername&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20161107%2Fus-east-1%2Frds-db%2Faws4_request&X-Amz-Date=20161107T173933Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature=d1138cdbc0ca63eec012ec0fc6c2267e03642168f5884a7795320d4c18374c61"
 }
 
+priv fn rds_at(host: str, port: u16, user: str, unix_s: i64) -> str fails { aws.Error } {
+    let creds = aws.Credentials { access_key_id: "akid", secret_access_key: "skid" }
+    rds_token(host, port, aws.sigv4.presign(rds_request(host, port, user)?, creds, "us-east-1", "rds-db", at(unix_s), 900)?)
+}
+
+// What botocore 1.45.8 gives for `generate_db_auth_token(host, Port, "someusername")` with the
+// keys and the time of its own test above, computed with botocore itself on 2026-12-27: a
+// token names its port whatever the port is, and the host that is signed leaves out 443.
+test "the token of Amazon RDS names its port as botocore's does, the port of https included" {
+    let host = "prod-instance.us-east-1.rds.amazonaws.com"
+    let rest = "/?Action=connect&DBUser=someusername&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20161107%2Fus-east-1%2Frds-db%2Faws4_request&X-Amz-Date=20161107T173933Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature="
+    assert rds_at(host, 443, "someusername", 1_478_540_373)? == "${host}:443${rest}289116e2abe3db2b09962194992765bef1bb70285fe1c387dcfdd997149d9a98"
+    assert rds_at(host, 3306, "someusername", 1_478_540_373)? == "${host}:3306${rest}d1138cdbc0ca63eec012ec0fc6c2267e03642168f5884a7795320d4c18374c61"
+    assert rds_at(host, 80, "someusername", 1_478_540_373)? == "${host}:80${rest}3602cb452cc686516636ce6caef10e02ae8613ef44aea34f3a5daf33f6c363f0"
+}
+
 // botocore, the same file, TestDSQLGenerateDBAuthToken: `ACCESS_KEY`, `SECRET_KEY` and the
 // session token `SESSION_TOKEN`, at 2024-11-07T17:39:33Z, for both actions.
 test "the tokens of Aurora DSQL are the ones botocore's own tests expect" {
@@ -35,6 +51,8 @@ test "a token is signed by the signer in scope, for the region and the user it i
         assert token.len() == token.find("X-Amz-Signature=")? + 16 + 64
         // The same request gives the same token: nothing in it is random.
         assert rds("db.example.eu-west-1.rds.amazonaws.com", 5432, "app user", "eu-west-1")? == token
+        // The port of https stays in the token the signer in scope gives.
+        assert rds("db.example.eu-west-1.rds.amazonaws.com", 443, "app", "eu-west-1")?.starts_with("db.example.eu-west-1.rds.amazonaws.com:443/?Action=connect&DBUser=app&")
 
         let connect = dsql("abc.dsql.eu-west-1.on.aws", "eu-west-1")?
         assert connect.starts_with("abc.dsql.eu-west-1.on.aws/?Action=DbConnect&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F19700101%2Feu-west-1%2Fdsql%2Faws4_request&X-Amz-Date=19700101T000000Z&X-Amz-Expires=900&")
@@ -53,6 +71,8 @@ test "a host that is more than a name, and a user that is none, are refused befo
             let other = try dsql(host, "eu-west-1")
             assert other is .Err(e) && e.code == aws.error.INVALID_REQUEST
         }
+        let nowhere = try rds("db.example", 0, "app", "eu-west-1")
+        assert nowhere is .Err(e) && e.kind == .Signing && e.code == aws.error.INVALID_REQUEST && e.message.contains("the port given is 0")
         let nobody = try rds("db.example", 5432, "", "eu-west-1")
         assert nobody is .Err(e) && e.code == aws.error.INVALID_REQUEST && e.message.contains("none was named")
         // How long a token is good for is the signer's to refuse.

@@ -63,6 +63,131 @@ test "a raw handler gets the bytes of the event and answers with bytes" {
     }
 }
 
+priv fn refusal(status: u16, body: str) -> aws.Error {
+    aws.Error { kind: .Service, code: aws.lambda_runtime.error.RUNTIME_API_REFUSED, status, message: "the Lambda Runtime API refused it: ${body}" }
+}
+
+priv fn gone() -> aws.Error {
+    aws.Error { kind: .Transport, code: aws.error.CONNECTION_ERROR, message: "the Lambda Runtime API: the connection was closed" }
+}
+
+/// A Runtime API around the one in scope that does not take every answer: one of more than
+/// 40 bytes is refused with `answer_status`, and the failure reported for such an answer
+/// with `report_status`; 0 takes it, and 1 is a connection that broke.
+priv layer RuntimeApi.Refusing(answer_status: u16, report_status: u16): RuntimeApi needs { RuntimeApi } {
+    fn respond(request_id: str, payload: Vec<u8>) fails { aws.Error } {
+        if payload.len() > 40 {
+            if answer_status == 1 { fail gone() }
+            if answer_status != 0 { fail refusal(answer_status, "{\"errorType\":\"RequestEntityTooLarge\"}") }
+        }
+        RuntimeApi.respond(request_id, payload)?
+    }
+
+    fn report(request_id: str, failure: Failure) fails { aws.Error } {
+        if failure.error_type == "Function.ResponseSizeTooLarge" || failure.error_type == "ResponseRefused" || failure.error_type == "NoSuchName" {
+            if report_status == 1 { fail gone() }
+            if report_status != 0 { fail refusal(report_status, "{\"errorType\":\"InvalidStateTransition\"}") }
+        }
+        RuntimeApi.report(request_id, failure)?
+    }
+
+    ..
+}
+
+/// Three events: the answer of the second is more than 40 bytes, the others are less.
+priv fn three_events() -> Vec<Invocation> {
+    [Invocation.of("r1", "{\"name\":\"Ada\"}"), Invocation.of("r2", "{\"name\":\"Augusta Ada King, Countess of Lovelace\"}"), Invocation.of("r3", "{\"name\":\"Bo\"}")]
+}
+
+test "an answer Lambda refuses is the failure of its invocation, and the function goes on" {
+    // Too large, as Lambda says it: 413.
+    provide { RuntimeApi.Scripted(three_events()), RuntimeApi.Refusing(413, 0) } {
+        run<Ask, Said>({ ask, ctx => try greet(ask, ctx) })?
+        let told = Recorded.told()
+        assert told.len() == 3
+        assert told[0].what == "response" && told[0].request_id == "r1"
+        assert told[1].what == "error" && told[1].request_id == "r2"
+        let failure: Failure = std.json.decode(told[1].body)?
+        assert failure.error_type == "Function.ResponseSizeTooLarge"
+        assert failure.error_message == "the function answered with 71 bytes, and Lambda did not take the answer (HTTP 413): the Lambda Runtime API refused it: {\"errorType\":\"RequestEntityTooLarge\"}"
+        assert told[2].what == "response" && told[2].request_id == "r3" && told[2].body == "{\"greeting\":\"hello Bo, this is r3\"}"
+        ()
+    }
+    // Refused for another reason of the invocation: 400 and 403, the two others Lambda documents.
+    for status in [400u16, 403] {
+        provide { RuntimeApi.Scripted(three_events()), RuntimeApi.Refusing(status, 0) } {
+            run<Ask, Said>({ ask, ctx => try greet(ask, ctx) })?
+            let told = Recorded.told()
+            assert told.len() == 3 && told[1].what == "error" && told[1].request_id == "r2" && told[2].what == "response"
+            assert std.text.contains(told[1].body, "\"errorType\":\"ResponseRefused\"") && std.text.contains(told[1].body, "(HTTP ${status})")
+            ()
+        }
+    }
+    // A handler that answers with bytes is treated the same.
+    provide { RuntimeApi.Scripted([Invocation.of("r1", "a"), Invocation.of("r2", "b")]), RuntimeApi.Refusing(413, 0) } {
+        run_raw({ payload, _ctx =>
+            if std.text.from_utf8_lossy(payload) == "a" { return .Ok(std.bytes.of_str("0123456789012345678901234567890123456789-")) }
+            .Ok(std.bytes.of_str("small"))
+        })?
+        let told = Recorded.told()
+        assert told.len() == 2
+        assert told[0].what == "error" && told[0].request_id == "r1" && std.text.contains(told[0].body, "\"errorType\":\"Function.ResponseSizeTooLarge\"") && std.text.contains(told[0].body, "answered with 41 bytes")
+        assert told[1].what == "response" && told[1].body == "small"
+        ()
+    }
+}
+
+test "after a refused answer Lambda may take no failure for that invocation either, and the function still goes on" {
+    // Lambda's emulator closes the invocation with its 413 and answers 403 to the failure.
+    for status in [403u16, 400] {
+        provide { RuntimeApi.Scripted(three_events()), RuntimeApi.Refusing(413, status) } {
+            run<Ask, Said>({ ask, ctx => try greet(ask, ctx) })?
+            let told = Recorded.told()
+            assert told.len() == 2
+            assert told[0].what == "response" && told[0].request_id == "r1"
+            assert told[1].what == "response" && told[1].request_id == "r3"
+            ()
+        }
+    }
+}
+
+test "a Runtime API that is gone, or says the function is to end, ends the loop" {
+    // 500 to an answer is Lambda's "container error": the function is to end promptly, and
+    // nothing more is sent. So is any status from 500 on, and a connection that broke.
+    for status in [500u16, 503, 1] {
+        provide { RuntimeApi.Scripted(three_events()), RuntimeApi.Refusing(status, 0) } {
+            let got = try run<Ask, Said>({ ask, ctx => try greet(ask, ctx) })
+            assert got is .Err(_)
+            if got is .Err(e) {
+                if status == 1 { assert e.kind == .Transport && e.failed_as(aws.error.CONNECTION_ERROR) } else { assert e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.status == status }
+            }
+            let told = Recorded.told()
+            assert told.len() == 1 && told[0].request_id == "r1"
+            ()
+        }
+    }
+    // The failure reported after a refused answer meets the same: 500 and a broken connection end it.
+    for status in [500u16, 1] {
+        provide { RuntimeApi.Scripted(three_events()), RuntimeApi.Refusing(413, status) } {
+            let got = try run<Ask, Said>({ ask, ctx => try greet(ask, ctx) })
+            assert got is .Err(_)
+            if got is .Err(e) {
+                if status == 1 { assert e.kind == .Transport } else { assert e.status == 500 }
+            }
+            assert Recorded.told().len() == 1
+            ()
+        }
+    }
+    // A refused failure of the handler's own is no refused answer: it ends the loop as before.
+    provide { RuntimeApi.Scripted([Invocation.of("r1", "{\"name\":\"nobody\"}"), Invocation.of("r2", "{\"name\":\"Ada\"}")]), RuntimeApi.Refusing(0, 403) } {
+        let got = try run<Ask, Said>({ ask, ctx => try greet(ask, ctx) })
+        assert got is .Err(_)
+        if got is .Err(e) { assert e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.status == 403 }
+        assert Recorded.told().is_empty()
+        ()
+    }
+}
+
 priv fn cannot_start() fails { aws.Error } {
     fail aws.Error { kind: .Config, code: "NoTable", message: "TABLE is not set" }
 }

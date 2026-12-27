@@ -1,14 +1,21 @@
 /// The little of HTTP/1.1 the Runtime API takes: one connection, one request after the
-/// other, each written whole and answered whole, with a `Content-Length`. Lambda's Runtime
-/// API and its emulator answer that way. Nothing here is for another server.
+/// other, each written whole and answered whole, with a `Content-Length` or in chunks
+/// (`Transfer-Encoding: chunked`). Lambda's Runtime API and its emulator answer in both
+/// ways: the emulator sends an event of more than about 2 KB in chunks. Nothing here is
+/// for another server.
 namespace aws.lambda_runtime
 
 /// The most bytes the head of an answer may have: its status line and its headers.
 priv const MAX_HEAD: u64 = 65_536
 
 /// The most bytes the body of an answer may have. An event is 6 MB at most as Lambda
-/// documents it; this leaves room, and bounds what a wrong `Content-Length` makes this read.
+/// documents it; this leaves room, and bounds what a wrong `Content-Length` or a wrong size
+/// of a chunk makes this read.
 priv const MAX_BODY: u64 = 33_554_432
+
+/// The most bytes the line that says the size of a chunk may have, with what follows the
+/// size on it, and the most bytes the lines after the last chunk may have together.
+priv const MAX_CHUNK_LINE: u64 = 4096
 
 /// An answer of the Runtime API.
 priv struct Answer {
@@ -17,10 +24,12 @@ priv struct Answer {
     priv body: Vec<u8> = []
 }
 
-/// What the head of an answer says: the answer without its body, and how long that is.
+/// What the head of an answer says: the answer without its body, and how long that is,
+/// or that it comes in chunks, which say their own lengths.
 priv struct Head {
     priv answer: Answer
     priv length: u64 = 0
+    priv chunked: bool = false
 }
 
 priv fn malformed(why: str) -> aws.Error {
@@ -62,7 +71,11 @@ priv fn parse_head(text: str) -> Head fails { aws.Error } {
         let name = line[0..colon].trim().clone()
         let value = line[colon + 1..line.len()].trim().clone()
         if name.is_empty() { fail malformed("a header has no name") }
-        if std.text.eq_ignore_ascii_case(name, "transfer-encoding") { fail malformed("its body comes in chunks (`Transfer-Encoding: ${value}`)") }
+        if std.text.eq_ignore_ascii_case(name, "transfer-encoding") {
+            // In chunks is the one way this reads a body that says no length.
+            if !std.text.eq_ignore_ascii_case(value, "chunked") { fail malformed("its body is encoded in a way this does not read (`Transfer-Encoding: ${value}`)") }
+            out.chunked = true
+        }
         if std.text.eq_ignore_ascii_case(name, "content-length") {
             let length = (try std.num.parse_u64(value)).ok() ?? fail malformed("its `Content-Length` is no number")
             if has_length && length != out.length { fail malformed("it has two `Content-Length` that differ") }
@@ -73,7 +86,89 @@ priv fn parse_head(text: str) -> Head fails { aws.Error } {
         out.answer.headers.push(aws.Header { name, value })
     }
     if first { fail malformed("it is empty") }
+    // A body in chunks ends where its chunks say, whatever a `Content-Length` beside it says.
+    if out.chunked { out.length = 0 }
     out
+}
+
+/// A body that comes in chunks, as far as it was read: `at` is where the next line starts
+/// in what was received, `body` what the chunks before it held.
+priv struct Chunks {
+    priv at: u64
+    priv body: Vec<u8> = []
+    /// The last chunk, the one of no bytes, was read: what follows are the lines after it.
+    priv last: bool = false
+    /// How many bytes the lines after the last chunk had so far.
+    priv after: u64 = 0
+}
+
+/// The value of a hexadecimal digit; nothing for another byte.
+priv fn hex_digit(c: u8) -> Option<u64> {
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u64()) }
+    if c >= 'a' && c <= 'f' { return .Some((c - 'a').to_u64() + 10) }
+    if c >= 'A' && c <= 'F' { return .Some((c - 'A').to_u64() + 10) }
+    .None
+}
+
+/// The size a chunk says on its line: hexadecimal digits, and after them, from a `;` on,
+/// extensions that are not read.
+priv fn chunk_size(line: [u8]) -> u64 fails { aws.Error } {
+    let end = std.bytes.find(line, 0, line.len(), ";")
+    // Blanks before the `;` or the end of the line are what some servers write.
+    while end > 0 && (line[end - 1] == ' ' || line[end - 1] == '\t') { end -= 1 }
+    if end == 0 { fail malformed("a chunk of its body says no size") }
+    let size: u64 = 0
+    for i in 0..end {
+        let digit = hex_digit(line[i]) ?? fail malformed("the size of a chunk of its body is no hexadecimal number")
+        size = size * 16 + digit
+        // Before it could be too large a number to hold.
+        if size > MAX_BODY { fail malformed("a chunk of its body is more than ${MAX_BODY} bytes, the most that is read") }
+    }
+    size
+}
+
+/// Reads on in a body that comes in chunks: `seen` is all that was received, the head of
+/// the answer included. True once the body is whole, with `c.at` after its last line; false
+/// when more has to be received first. What is no chunked body fails, at the first byte
+/// that shows it, and so does a body of more than `MAX_BODY` bytes, before it is received.
+priv fn read_chunks(mut c: Chunks, seen: [u8]) -> bool fails { aws.Error } {
+    loop {
+        let eol = std.bytes.find(seen, c.at, seen.len(), "\r\n")
+        if eol >= seen.len() {
+            // No whole line yet: more is to come, unless this is longer than a line may be.
+            if seen.len() - c.at > MAX_CHUNK_LINE {
+                fail malformed(if c.last { "what follows the last chunk of its body has a line longer than ${MAX_CHUNK_LINE} bytes" } else { "the line of a chunk of its body is longer than ${MAX_CHUNK_LINE} bytes" })
+            }
+            return false
+        }
+        if c.last {
+            // The lines after the last chunk (trailers) are read and dropped; an empty one ends the body.
+            let length = eol - c.at
+            c.at = eol + 2
+            if length == 0 { return true }
+            c.after += length + 2
+            if c.after > MAX_CHUNK_LINE { fail malformed("what follows the last chunk of its body is longer than ${MAX_CHUNK_LINE} bytes") }
+            continue
+        }
+        if eol - c.at > MAX_CHUNK_LINE { fail malformed("the line of a chunk of its body is longer than ${MAX_CHUNK_LINE} bytes") }
+        let size = chunk_size(seen[c.at..eol])?
+        if size == 0 {
+            c.last = true
+            c.at = eol + 2
+            continue
+        }
+        if c.body.len() + size > MAX_BODY { fail malformed("its body is more than ${MAX_BODY} bytes, the most that is read") }
+        let data = eol + 2
+        // The bytes of the chunk and the line break after them.
+        if seen.len() < data + size + 2 {
+            // A wrong byte where the line break is to be shows before the second one came.
+            if seen.len() > data + size && seen[data + size] != '\r' { fail malformed("a chunk of its body does not end with a line break") }
+            return false
+        }
+        if seen[data + size] != '\r' || seen[data + size + 1] != '\n' { fail malformed("a chunk of its body does not end with a line break") }
+        c.body.push_bytes(seen[data..data + size])
+        c.at = data + size + 2
+    }
 }
 
 /// The request as it is written: its line, its headers, the empty line, and `body`.
@@ -113,6 +208,13 @@ priv fn read_answer(conn: std.os.Fd, doing: str) -> Answer needs { std.sys.Net }
     }
     let head = parse_head(std.text.from_utf8_lossy(seen.view_range(0, end)))?
     let from = end + 4
+    if head.chunked {
+        let chunks = Chunks { at: from }
+        while !read_chunks(mut chunks, seen.view_of())? {
+            read_more(conn, mut seen, doing)?
+        }
+        return Answer { status: head.answer.status, headers: head.answer.headers.clone(), body: chunks.body }
+    }
     while seen.len() < from + head.length {
         read_more(conn, mut seen, doing)?
     }

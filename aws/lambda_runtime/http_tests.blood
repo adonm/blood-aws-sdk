@@ -11,6 +11,11 @@ test "the head of an answer gives its status, its headers and the length of its 
     assert bare.answer.status == 202 && bare.length == 0
     // The same length twice is one length.
     assert parse_head("HTTP/1.0 200 OK\r\nContent-Length: 3\r\nContent-Length: 3")?.length == 3
+    // A body in chunks says so, and a length beside it is not what ends it.
+    let chunked = parse_head("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked")?
+    assert chunked.chunked && chunked.length == 0 && !head.chunked && !bare.chunked
+    let both = parse_head("HTTP/1.1 200 OK\r\nContent-Length: 7\r\ntransfer-encoding:  Chunked ")?
+    assert both.chunked && both.length == 0
 }
 
 test "what is no answer this runtime reads is refused, and says why" {
@@ -24,7 +29,9 @@ test "what is no answer this runtime reads is refused, and says why" {
         ("HTTP/1.1 600 High", "its status is 600"),
         ("HTTP/1.1 200 OK\r\nno colon here", "a header has no colon"),
         ("HTTP/1.1 200 OK\r\n: nameless", "a header has no name"),
-        ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked", "its body comes in chunks"),
+        ("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip", "its body is encoded in a way this does not read (`Transfer-Encoding: gzip`)"),
+        ("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked", "its body is encoded in a way this does not read"),
+        ("HTTP/1.1 200 OK\r\nTransfer-Encoding:", "its body is encoded in a way this does not read"),
         ("HTTP/1.1 200 OK\r\nContent-Length: many", "its `Content-Length` is no number"),
         ("HTTP/1.1 200 OK\r\nContent-Length: -1", "its `Content-Length` is no number"),
         ("HTTP/1.1 200 OK\r\nContent-Length: 3\r\ncontent-length: 4", "it has two `Content-Length` that differ"),
@@ -41,6 +48,163 @@ test "what is no answer this runtime reads is refused, and says why" {
     }
     // The longest body that is read is read.
     assert parse_head("HTTP/1.1 200 OK\r\nContent-Length: 33554432")?.length == 33_554_432
+}
+
+/// `n` as a chunk says its size.
+priv fn hex_of(n: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let left = n
+    loop {
+        let d = left % 16
+        out = "${digits[d..d + 1]}${out}"
+        left = left / 16
+        if left == 0 { break }
+    }
+    out
+}
+
+/// `body` as a server sends it in chunks of `size` bytes, each with `ext` after its size,
+/// and `trailers` after the last one.
+priv fn in_chunks(body: str, size: u64, ext: str, trailers: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < body.len() {
+        let end = if at + size < body.len() { at + size } else { body.len() }
+        out.push("${hex_of(end - at)}${ext}\r\n${body[at..end]}\r\n")
+        at = end
+    }
+    out.push("0${ext}\r\n${trailers}\r\n")
+    out
+}
+
+/// Reads the chunked body `wire` as it would come in reads of `step` bytes each. It fails
+/// as the connection does when all of `wire` was read and the body is not whole.
+priv fn dechunked(wire: [u8], step: u64) -> Vec<u8> fails { aws.Error } {
+    let c = Chunks { at: 0 }
+    let got: u64 = 0
+    loop {
+        got = if got + step < wire.len() { got + step } else { wire.len() }
+        if read_chunks(mut c, wire[0..got])? {
+            // The body ends where its last line does: nothing after it is taken for it.
+            assert c.at <= got
+            return c.body
+        }
+        if got == wire.len() { fail ended("reading the chunks") }
+    }
+}
+
+priv fn long_text(bytes: u64) -> str {
+    let out = ""
+    let i: u64 = 0
+    while out.len() < bytes {
+        out.push("{\"n\":${i}},")
+        i += 1
+    }
+    out[0..bytes].clone()
+}
+
+test "a body in chunks is put together, wherever a read ends" {
+    let body = "{\"name\":\"Ada\",\"more\":[1,2,3]}"
+    // Sizes in hexadecimal, of either case, with zeros before them; extensions are not read.
+    let plain = "1d\r\n${body}\r\n0\r\n\r\n"
+    assert std.text.from_utf8_lossy(dechunked(plain, 4096)?) == body
+    assert std.text.from_utf8_lossy(dechunked("A\r\n0123456789\r\n00a;x=1\r\nabcdefghij\r\n0\r\n\r\n", 4096)?) == "0123456789abcdefghij"
+    assert std.text.from_utf8_lossy(dechunked("3 ;name=\"v;w\"\r\nabc\r\n0;last\r\n\r\n", 4096)?) == "abc"
+    // The lines after the last chunk are read and dropped.
+    assert std.text.from_utf8_lossy(dechunked("3\r\nabc\r\n0\r\nX-Checksum: 1\r\nX-More: 2\r\n\r\n", 4096)?) == "abc"
+    // No chunk but the last is a body of nothing.
+    assert dechunked("0\r\n\r\n", 4096)?.is_empty()
+    // A chunk may hold line breaks and what looks like a size.
+    assert std.text.from_utf8_lossy(dechunked("8\r\n\r\n0\r\n\r\n5\r\n0\r\n\r\n", 4096)?) == "\r\n0\r\n\r\n5"
+    // Every way of cutting an answer into reads gives the same body: byte by byte, and in
+    // reads of each length up to the whole.
+    for size in [1u64, 2, 3, 7, 16, 33] {
+        let wire = in_chunks(body, size, if size % 2 == 0 { ";ext=on" } else { "" }, if size % 3 == 0 { "X-After: yes\r\n" } else { "" })
+        for step in 1..wire.len() + 1 {
+            assert std.text.from_utf8_lossy(dechunked(wire, step)?) == body
+        }
+    }
+    // What follows the body in what was read is not part of it.
+    let c = Chunks { at: 2 }
+    assert read_chunks(mut c, "\r\n3\r\nabc\r\n0\r\n\r\nHTTP/1.1 202")?
+    assert std.text.from_utf8_lossy(c.body) == "abc" && c.at == 15
+    // A body of many chunks larger than a read.
+    let long = long_text(300_000)
+    assert std.text.from_utf8_lossy(dechunked(in_chunks(long, 32_768, "", ""), 65_536)?) == long
+    assert std.text.from_utf8_lossy(dechunked(in_chunks(long, 70_001, "", ""), 4099)?) == long
+}
+
+test "a body in chunks that is no chunked body is refused, and one that is not whole waits for more" {
+    let wrong: Vec<(str, str)> = [
+        ("zz\r\nabc\r\n0\r\n\r\n", "is no hexadecimal number"),
+        ("0x3\r\nabc\r\n0\r\n\r\n", "is no hexadecimal number"),
+        ("-3\r\nabc\r\n0\r\n\r\n", "is no hexadecimal number"),
+        ("3 3\r\nabc\r\n0\r\n\r\n", "is no hexadecimal number"),
+        ("\r\nabc\r\n0\r\n\r\n", "says no size"),
+        (";ext\r\nabc\r\n0\r\n\r\n", "says no size"),
+        // The bytes of a chunk are followed by a line break, and by nothing else.
+        ("3\r\nabcd\r\n0\r\n\r\n", "does not end with a line break"),
+        ("3\r\nabc0\r\n\r\n", "does not end with a line break"),
+        ("3\r\nabc\n0\r\n\r\n", "does not end with a line break"),
+        ("3\r\nabc\rX0\r\n\r\n", "does not end with a line break"),
+        // More than is read: the size alone says so, and nothing of it has to come.
+        ("2000001\r\n", "the most that is read"),
+        ("ffffffffffffffffffffffff\r\n", "the most that is read"),
+        ("FFFFFFFFFFFFFFFF\r\nabc", "the most that is read"),
+    ]
+    for case in wrong {
+        for step in [1u64, 3, 4096] {
+            let got = try dechunked(case.0, step)
+            assert got is .Err(_)
+            if got is .Err(e) {
+                assert e.kind == .Serialization && e.failed_as(aws.error.MALFORMED_RESPONSE)
+                assert std.text.contains(e.message, case.1)
+            }
+        }
+    }
+    // What is not whole yet asks for more, and fails as the connection does when no more
+    // comes: the last line break missing, the last chunk missing, a chunk cut short.
+    let cut: Vec<str> = ["", "3", "3\r\n", "3\r\nab", "3\r\nabc", "3\r\nabc\r", "3\r\nabc\r\n", "3\r\nabc\r\n0", "3\r\nabc\r\n0\r\n", "3\r\nabc\r\n0\r\n\r", "3\r\nabc\r\n0\r\nX-After: 1\r\n"]
+    for wire in cut {
+        let c = Chunks { at: 0 }
+        assert !read_chunks(mut c, wire)?
+        let got = try dechunked(wire, 2)
+        assert got is .Err(_)
+        if got is .Err(e) { assert e.kind == .Transport && e.failed_as(aws.error.CONNECTION_ERROR) }
+    }
+}
+
+test "a body in chunks is read up to the most a body may be, and no further" {
+    // The largest size a chunk may say is taken, and is waited for.
+    let most = Chunks { at: 0 }
+    assert !read_chunks(mut most, "2000000\r\nabc")?
+    // Chunks that are small enough each, and too much together, are refused at the one
+    // that goes over, before its bytes come.
+    let half = long_text(16_777_216)
+    let wire = "1000000\r\n${half}\r\n1000000\r\n${half}\r\n"
+    let c = Chunks { at: 0 }
+    assert !read_chunks(mut c, wire)?
+    assert c.body.len() == 33_554_432
+    wire.push("1\r\n")
+    let over = try read_chunks(mut c, wire)
+    assert over is .Err(_)
+    if over is .Err(e) { assert e.failed_as(aws.error.MALFORMED_RESPONSE) && std.text.contains(e.message, "its body is more than 33554432 bytes") }
+    // A line that never ends is not read for ever: neither the one of a size, nor one after
+    // the last chunk, nor all of those together.
+    let endless = try read_chunks(mut Chunks { at: 0 }, "3;${long_text(5000)}")
+    assert endless is .Err(_)
+    if endless is .Err(e) { assert std.text.contains(e.message, "the line of a chunk of its body is longer than 4096 bytes") }
+    let long_line = try read_chunks(mut Chunks { at: 0 }, "3;${long_text(5000)}\r\nabc\r\n0\r\n\r\n")
+    assert long_line is .Err(_)
+    let after = try read_chunks(mut Chunks { at: 0 }, "0\r\nX-After: ${long_text(5000)}")
+    assert after is .Err(_)
+    if after is .Err(e) { assert std.text.contains(e.message, "what follows the last chunk") }
+    let many = "0\r\n"
+    for _i in 0..300 { many.push("X-After: 0123456789\r\n") }
+    let lots = try read_chunks(mut Chunks { at: 0 }, many)
+    assert lots is .Err(_)
+    if lots is .Err(e) { assert std.text.contains(e.message, "what follows the last chunk of its body is longer than 4096 bytes") }
 }
 
 test "a request is written whole, with a length whenever it may have a body" {

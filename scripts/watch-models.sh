@@ -19,8 +19,9 @@
 #       "The issue" below. Needs `gh`, GH_TOKEN and GH_REPO. Run with --print in place of
 #       --issue, it prints the `gh` commands and runs only those that read.
 #   scripts/watch-models.sh --self-test
-#       Runs the parts that need no models and no Blood on models it writes itself, and
-#       --issue against a `gh` it writes itself.
+#       Runs the parts that need no models and no Blood on models it writes itself (a
+#       whole --local run among them, for a checked-in service that went), and --issue
+#       against a `gh` it writes itself.
 #
 # The comparison, and what is whose:
 #
@@ -43,14 +44,18 @@
 #
 #   state      `current` (the pin is the latest commit, or no model changed since) or `moved`
 #   class      for `moved`: `same` (the checked-in clients come out as they are), `adds`,
-#              `breaking`, or `failed` (the generator refuses one of the newer models, the
-#              clients only gained something and the workspace no longer type-checks, or
-#              the comparison cannot read what was generated: the text has the end of the log)
+#              `breaking`, `gone` (a service this repository has a client of is no longer
+#              among the models: the text names it, and nothing is generated, since
+#              scripts/generate.sh has no model to write that client from), or `failed`
+#              (the generator refuses one of the newer models, the clients only gained
+#              something and the workspace no longer type-checks, or the comparison
+#              cannot read what was generated: the text has the end of the log)
 #   title      for `moved`: AWS models moved: <pinned, 7 digits> → <latest, 7 digits>
 #   body.md    for `moved`: the text of the issue, with the commands that apply the update
 #   summary    one line, for a log
 #   checks     for `moved`: `yes`, or `no` when the workspace did not type-check with the
 #              newer clients (`breaking` then stands, and the text has the end of the log)
+#              or, for `gone`, was not type-checked at all
 #   counts.txt, generate.log, update.out    what the text was written from
 #
 # The issue (--issue). At most one issue is open: the newest open one that has the label
@@ -61,11 +66,14 @@
 # label is made when the repository has none of that name.
 #
 # What comes from the models (names of services, lines of the comparison, the end of a log)
-# is put into the text inside code blocks only, cut to a size GitHub takes, and never into
-# a command: a name in a model cannot mention a person, start a link or run anything.
+# is put into the text inside code blocks only, and never into a command: a name in a model
+# cannot mention a person, start a link or run anything. Each block is cut to a number of
+# lines, and when the text is still more than an issue takes (GitHub: 65,536 characters) the
+# longest blocks are cut further until it fits; the text says where, and that it was cut.
 #
-# Status: 0 it could say what it found, whatever that is (a breaking update and a generator
-# that refuses a newer model are findings, and the issue says them); 1 the self-test
+# Status: 0 it could say what it found, whatever that is (a breaking update, a generator
+# that refuses a newer model and a checked-in service that went are findings, and the issue
+# says them); 1 the self-test
 # failed; 2 usage, or it could not look: no python3, no Blood, GitHub did not answer, a
 # directory is no models directory, the checkout pins no commit, the generator did not
 # build, crashed or was killed, `gh` refused.
@@ -232,13 +240,73 @@ n = lambda text: f'{int(text):,}'
 plural = lambda count, word: f'{count} {word}' + ('' if count == 1 else 's')
 
 
-def fenced(lines, limit=200, width=400):
+# The most characters the text may have. GitHub takes 65,536 in an issue.
+LIMIT = 60000
+
+
+class Block(list):
+    """The lines of one code block of the text, without its fences."""
+    # Which end is kept when the block has to be cut for the text to fit: the end of a log
+    # says more than its start, the start of a list as much as its end.
+    keep = 'start'
+    # How many of its lines were cut for the text to fit.
+    cut = 0
+
+    def lines(self):
+        note = f'... {plural(self.cut, "line")} cut here for this text to fit in an issue: run the comparison to see all of them'
+        inside = list(self) or ['(nothing)']
+        if self.cut:
+            inside = [note] + inside if self.keep == 'end' else inside + [note]
+        return ['```text'] + inside + ['```']
+
+    def size(self):
+        return sum(len(line) + 1 for line in self)
+
+
+def fenced(lines, limit=200, width=400, keep='start'):
     """Lines that came out of the models, as a code block: nothing in it is read as markdown."""
     lines = [line.replace('`', "'")[:width] for line in lines]
     more = len(lines) - limit
     if more > 0:
         lines = lines[:limit] + [f'... and {plural(more, "more line")}: run the comparison to see all of them']
-    return ['```text'] + (lines or ['(nothing)']) + ['```']
+    block = Block(lines)
+    block.keep = keep
+    return [block]
+
+
+def rendered(body):
+    lines = []
+    for part in body:
+        lines += part.lines() if isinstance(part, Block) else [part]
+    return '\n'.join(lines) + '\n'
+
+
+def fitted(body, limit):
+    """The text of `body`, in at most `limit` characters: while it is longer, the longest
+    code block loses lines, down to one, and says how many. Whether anything was cut."""
+    text, cut = rendered(body), False
+    while len(text) > limit:
+        blocks = [part for part in body if isinstance(part, Block) and len(part) > 1]
+        if not blocks:
+            break
+        longest = max(blocks, key=Block.size)
+        # The note of the cut is a line of its own: room for it, the first time.
+        over = len(text) - limit + (0 if longest.cut else 120)
+        while over > 0 and len(longest) > 1:
+            line = longest.pop(0) if longest.keep == 'end' else longest.pop()
+            over -= len(line) + 1
+            longest.cut += 1
+        text, cut = rendered(body), True
+    if len(text) > limit:
+        # Every block is down to a line and it is still too long: the text itself is cut,
+        # outside of a code block or with the block closed.
+        text = text[:limit - 200]
+        text = text[:text.rfind('\n') + 1]
+        if sum(1 for line in text.split('\n') if line.startswith('```')) % 2:
+            text += '```\n'
+        text += '\n**This text was cut here: it was longer than an issue takes.**\n'
+        cut = True
+    return text, cut
 
 
 def tail(name, count):
@@ -261,6 +329,10 @@ verdict = {
     'adds': 'For the checked-in clients **the update only adds**: a patch release may carry it.',
     'breaking': 'For the checked-in clients the update **changes or removes** something a program may name: '
                 'it needs a minor release, and its notes list every line under "Changes or removes" below.',
+    'gone': '**A service this repository has a client of is no longer among the models**: it is named below. '
+            '`scripts/generate.sh` has no model to write that client from, so nothing was generated and nothing is said '
+            'here about the other clients. What becomes of that client is to be decided first; taking a client away '
+            'removes what a program may name, which needs a minor release.',
     'failed': '**The generator refuses the newer models, or what it writes from them cannot be type-checked or compared.** '
               'Nothing can be said about the clients until that is looked at: the end of the log is below.',
 }[cls]
@@ -293,11 +365,11 @@ if many('unreadable'):
     body += ['Models this could not read, counted with no operation:', ''] + fenced([r[0] for r in many('unreadable')]) + ['']
 checks = (tail('checks', 1) or ['yes'])[0]
 if cls == 'failed':
-    body += ['### The end of the log', ''] + fenced(tail('generate.log', 40) + tail('update.err', 20), 60) + ['']
-elif checks == 'no':
+    body += ['### The end of the log', ''] + fenced(tail('generate.log', 40) + tail('update.err', 20), 60, keep='end') + ['']
+elif checks == 'no' and cls != 'gone':
     body += ['**With the newer clients this repository no longer type-checks** (`blood check`, the last step of '
              '`scripts/generate.sh`): its own code names something that changed or went. The end of the log:', '']
-    body += fenced(tail('generate.log', 40), 40) + ['']
+    body += fenced(tail('generate.log', 40), 40, keep='end') + ['']
 if cls in ('adds', 'breaking', 'same'):
     body += ['### What `scripts/check-models-update.sh --adds` says of the checked-in clients', '']
     body += fenced(update) + ['']
@@ -310,7 +382,8 @@ commit = new if real(new) else 'NEW_COMMIT'
 body += [
     '### To take the update',
     '',
-    'In a clone of this repository, on a branch of its own, with the pinned Blood on the `PATH`:',
+    'In a clone of this repository, on a branch of its own, with the pinned Blood on the `PATH`'
+    + (' (`scripts/generate.sh` stops at the client whose service went, until its line there is dealt with)' if cls == 'gone' else '') + ':',
     '',
     '```sh',
     f"sed -i.bak 's/^COMMIT=.*/COMMIT={commit}/' scripts/fetch-models.sh && rm scripts/fetch-models.sh.bak",
@@ -347,9 +420,11 @@ body += [
     'behind, and closes it when the pin is the latest commit. To try the comparison yourself: '
     '`scripts/watch-models.sh`, or `scripts/watch-models.sh --local OLD_MODELS NEW_MODELS`.',
 ]
-text = '\n'.join(body) + '\n'
-# GitHub takes 65,536 characters. The blocks above are bounded far below that.
-assert len(text) < 60000, len(text)
+# Each block above is bounded in lines, not in characters: many long lines are more than an
+# issue takes, and then the longest blocks are cut further.
+text, cut = fitted(body, LIMIT - 200)
+if cut:
+    text += '\nParts of this text were cut for it to fit in an issue, where it says so.\n'
 with open(os.path.join(out, 'body.md'), 'w') as f:
     f.write(text)
 with open(os.path.join(out, 'title'), 'w') as f:
@@ -386,6 +461,21 @@ analyse() {
     fi
 
     class=''
+    # A checked-in client whose service is no longer among the models: scripts/generate.sh
+    # stops at it ("no model for ...") before it has written the clients, so it is not
+    # run. That a service went is a finding, and the text says which.
+    gone=$(awk -F '\t' '$1 == "checked_in_gone" { n++ } END { print n + 0 }' "$out/counts.txt")
+    if [ "$gone" -gt 0 ]; then
+        echo "$me: scripts/generate.sh was not run: $gone of the services it writes a checked-in client from are no longer among the models" > "$out/generate.log"
+        : > "$out/update.out"
+        : > "$out/update.err"
+        echo no > "$out/checks"
+        echo moved > "$out/state"
+        echo gone > "$out/class"
+        text "$out/counts.txt" gone
+        echo "$(cat "$out/title") (gone; $services services, $operations operations)" > "$out/summary"
+        return 0
+    fi
     command -v blood > /dev/null 2>&1 || cannot "needs Blood on the PATH, as scripts/generate.sh does"
     blood --version > /dev/null 2>&1 || cannot "the blood on the PATH does not run"
     # The files of the checkout, as they are in the working tree, without what Git ignores
@@ -625,6 +715,84 @@ self_test() {
     if [ "$(wc -c < "$out/body.md")" -ge 60000 ]; then
         echo "self-test: the text of a long comparison is too long for an issue" >&2
         failed=1
+    fi
+    if grep -q 'cut here' "$out/body.md"; then
+        echo "self-test: a text that fits in an issue says it was cut" >&2
+        failed=1
+    fi
+    # Lines that are long as well as many: 200 of them are more than an issue takes, so the
+    # blocks are cut further, the longest first, a log from its start, and the text says so.
+    long=$(awk 'BEGIN { for (i = 0; i < 38; i++) printf "0123456789"; }')
+    i=0
+    : > "$out/update.out"
+    : > "$out/generate.log"
+    while [ "$i" -lt 300 ]; do
+        echo "  member removed: aws.sqs.A$i.$long" >> "$out/update.out"
+        echo "log line $i $long" >> "$out/generate.log"
+        i=$((i + 1))
+    done
+    echo no > "$out/checks"
+    text "$dir/counts.txt" breaking
+    rm "$out/checks"
+    check "a comparison of long lines" "$out/body.md" \
+        'cut here for this text to fit in an issue' 'Parts of this text were cut' \
+        '  member removed: aws.sqs.A0.0123456789' 'log line 299 0123456789' \
+        'it needs a minor release' '### To take the update' 'It rewrites this issue once a day'
+    if [ "$(wc -m < "$out/body.md")" -ge 60000 ] || [ "$(wc -m < "$out/body.md")" -lt 50000 ]; then
+        echo "self-test: the text of a comparison of long lines has $(wc -m < "$out/body.md") characters: it was to be cut to just under 60000" >&2
+        failed=1
+    fi
+    if [ $(($(grep -c '^```' "$out/body.md") % 2)) -ne 0 ]; then
+        echo "self-test: the text that was cut leaves a code block open" >&2
+        failed=1
+    fi
+    if grep -q 'log line 0 ' "$out/body.md"; then
+        echo "self-test: a log that was cut lost its end and kept its start" >&2
+        failed=1
+    fi
+    text "$dir/counts.txt" failed
+    check "a failure with a long log" "$out/body.md" 'log line 299 0123456789' 'The generator refuses the newer models'
+    printf 'the generator said no\n' > "$out/generate.log"
+    : > "$out/update.out"
+
+    # A service a client is checked in for went: a whole run, which needs no Blood since the
+    # generator is not run, ends with the status 0 and with the text that names the service.
+    # The models are one for each service scripts/generate.sh writes a client from, and
+    # the newer ones lack the first of them.
+    services=$(sed -n 's/^generate \([a-z0-9-][a-z0-9-]*\) aws\/[a-z0-9]*$/\1/p' "$root/scripts/generate.sh")
+    lost=''
+    for service in $services; do
+        model "$dir/pinned" "$service" 2020-01-01 A B
+        if [ -z "$lost" ]; then lost=$service; else model "$dir/latest" "$service" 2020-01-01 A B; fi
+    done
+    model "$dir/latest" 'another' 2026-01-01 A
+    status=0
+    MODELS_OLD_COMMIT=$old_commit MODELS_NEW_COMMIT=$new_commit \
+        sh "$self" --out "$dir/went" --local "$dir/pinned" "$dir/latest" > "$dir/went.said" 2>&1 || status=$?
+    if [ "$status" -ne 0 ] || [ ! -f "$dir/went/class" ]; then
+        echo "self-test: a run on models that lack the checked-in service $lost ended with the status $status and no finding" >&2
+        sed 's/^/    /' "$dir/went.said" >&2
+        failed=1
+    else
+        check "the class of a checked-in service that went" "$dir/went/class" gone
+        check "the state of a checked-in service that went" "$dir/went/state" moved
+        check "the summary of a checked-in service that went" "$dir/went/summary" "AWS models moved: 1111111 → 2222222 (gone;"
+        check "the text of a checked-in service that went" "$dir/went/body.md" \
+            'A service this repository has a client of is no longer among the models:' \
+            'nothing was generated' "service removed: $lost (3 operations)" 'new service: another (2 operations)' \
+            'stops at the client whose service went'
+        # The block under that heading names the service, and it alone.
+        if [ "$(awk '/^\*\*A service this repository has a client of is no longer among the models:\*\*$/ { on = 1; next } on && /^```/ { fences++; if (fences == 2) exit; next } on && fences == 1 { print }' "$dir/went/body.md")" != "$lost" ]; then
+            echo "self-test: the text of a checked-in service that went does not name $lost, and it alone, under its heading" >&2
+            sed 's/^/    /' "$dir/went/body.md" >&2
+            failed=1
+        fi
+        check "what a run on a checked-in service that went prints" "$dir/went.said" 'class: gone'
+        check "the log of a checked-in service that went" "$dir/went/generate.log" 'scripts/generate.sh was not run'
+        if grep -q 'no longer type-checks' "$dir/went/body.md"; then
+            echo "self-test: the text of a checked-in service that went says a type check failed, and none was run" >&2
+            failed=1
+        fi
     fi
 
     # The issue, against a gh that answers from files and writes down what it was asked.

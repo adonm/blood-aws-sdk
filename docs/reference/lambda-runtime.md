@@ -27,7 +27,7 @@ program under, and `RuntimeApi.Graceful` watches for SIGTERM; the package starts
 
 | Function | What it does |
 |---|---|
-| `run` | Serves invocations until the function is to end. Each event is read as `E`; the handler's answer is sent as JSON; a handler that fails, and an event that is no `E`, are reported as the failure of that invocation, and the loop goes on. It fails only when the Runtime API does |
+| `run` | Serves invocations until the function is to end. Each event is read as `E`; the handler's answer is sent as JSON; a handler that fails, and an event that is no `E`, are reported as the failure of that invocation, and the loop goes on. So is an answer Lambda refuses with a status from 400 to 499, as `Function.ResponseSizeTooLarge` for a 413 and `ResponseRefused` otherwise. It fails only when the Runtime API does: a connection that breaks, a status from 500 on, a refusal of anything but an answer |
 | `run_raw` | `run` for a handler that takes the bytes of the event and gives the bytes of the answer |
 | `start` | Runs `body`, which is the whole function: what it sets up, then its `run`. A failure before the first invocation was asked for is told to Lambda as a failure to start. The failure is passed on either way |
 | `endpoint` | Where the Runtime API is: `AWS_LAMBDA_RUNTIME_API`. Fails as `NoRuntimeApi` where it is not set |
@@ -54,8 +54,9 @@ one.
 
 The live layers speak HTTP/1.1 over `std.sys.Net`, on one connection that is kept open, to the
 version `2018-06-01` of the API (`aws.lambda_runtime.API_VERSION`). They read an answer with a
-`Content-Length` and refuse one that is chunked, has headers of more than 64 KiB or a body of
-more than 32 MiB. The id of an invocation goes into the path of its answer: one that is not made
+`Content-Length` and one that comes in chunks (`Transfer-Encoding: chunked`, as Lambda's emulator
+sends an event of more than about 2 KB), and refuse one that has headers of more than 64 KiB or a
+body of more than 32 MiB. The id of an invocation goes into the path of its answer: one that is not made
 of letters, digits, `-` and `_` is refused as `InvalidInput`, and nothing is sent for it. A
 request that fails is not sent again.
 

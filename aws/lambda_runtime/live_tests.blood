@@ -7,6 +7,10 @@ priv struct Reply {
     priv body: str = ""
     /// Sends the head, the first byte of the body and the rest in three writes.
     priv pieces: bool = false
+    /// When it is not empty: what follows the headers, sent as it is in place of a
+    /// `Content-Length` and `body`, in writes of `raw_piece` bytes each (0: in one).
+    priv raw: str = ""
+    priv raw_piece: u64 = 0
 }
 
 priv fn length_in(head: str) -> u64 {
@@ -35,6 +39,18 @@ priv fn read_request(conn: std.os.Fd) -> Option<str> needs { std.sys.Net } fails
 priv fn send_reply(conn: std.os.Fd, r: Reply) needs { std.sys.Net } fails { std.sys.IoError } {
     let head = "HTTP/1.1 ${r.status} Said\r\n"
     for h in r.headers { head.push("${h.name}: ${h.value}\r\n") }
+    if !r.raw.is_empty() {
+        head.push("\r\n")
+        std.sys.Net.send(conn, head)?
+        let step = if r.raw_piece == 0 { r.raw.len() } else { r.raw_piece }
+        let at: u64 = 0
+        while at < r.raw.len() {
+            let end = if at + step < r.raw.len() { at + step } else { r.raw.len() }
+            std.sys.Net.send(conn, r.raw[at..end])?
+            at = end
+        }
+        return
+    }
     head.push("Content-Length: ${r.body.len()}\r\n\r\n")
     if r.pieces && r.body.len() > 1 {
         std.sys.Net.send(conn, head)?
@@ -201,7 +217,7 @@ test "an answer that refuses, one without an id and one that is no HTTP are fail
             Reply { status: 500, body: "{\"errorMessage\":\"State transition is not allowed\",\"errorType\":\"InvalidStateTransition\"}" },
             Reply { status: 413, body: "{\"errorType\":\"RequestEntityTooLarge\"}" },
             Reply { status: 200, body: "{}" },
-            Reply { status: 200, headers: [aws.Header { name: "Transfer-Encoding", value: "chunked" }] },
+            Reply { status: 200, headers: [aws.Header { name: "Transfer-Encoding", value: "gzip" }] },
         ]
         let asked: Vec<str> = []
         let outcome = scope {
@@ -215,9 +231,143 @@ test "an answer that refuses, one without an id and one that is no HTTP are fail
         assert std.text.contains(errors[0].message, "InvalidStateTransition")
         assert errors[1].is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && errors[1].status == 413
         assert errors[2].failed_as(aws.error.MALFORMED_RESPONSE) && std.text.contains(errors[2].message, "Lambda-Runtime-Aws-Request-Id")
-        assert errors[3].failed_as(aws.error.MALFORMED_RESPONSE) && std.text.contains(errors[3].message, "chunks")
+        assert errors[3].failed_as(aws.error.MALFORMED_RESPONSE) && std.text.contains(errors[3].message, "`Transfer-Encoding: gzip`")
         assert errors[4].failed_as(aws.error.INVALID_INPUT)
         assert asked.len() == 4
+    }
+}
+
+priv fn chunked_reply(id: str, raw: str, raw_piece: u64) -> Reply {
+    let headers = next_reply(id, "").headers.clone()
+    headers.push(aws.Header { name: "Transfer-Encoding", value: "chunked" })
+    Reply { headers, raw: raw.clone(), raw_piece }
+}
+
+priv fn chunked_round(endpoint: str) -> Vec<Invocation> needs { std.sys.Net } fails { aws.Error } {
+    provide { RuntimeApi.Live(endpoint) } {
+        let out: Vec<Invocation> = []
+        for _i in 0..3 {
+            let .Some(inv) = RuntimeApi.next()? else { fail aws.Error { kind: .Config, code: "Test", message: "Live said the function is to end" } }
+            // The connection is where the next answer starts: the body in chunks was read to its end.
+            RuntimeApi.respond(inv.context.request_id, std.bytes.of_str("{}"))?
+            out.push(inv)
+        }
+        out
+    }
+}
+
+test "an event that comes in chunks, as Lambda's emulator sends a large one, is read whole" {
+    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let large = long_text(1_000_000)
+        let replies: Vec<Reply> = [
+            // In one write, with an extension on each chunk and lines after the last.
+            chunked_reply("c-1", in_chunks("{\"a\":[1,2,3]}", 5, ";ext=1", "X-After: yes\r\n"), 0),
+            accepted_reply(),
+            // Byte by byte: every line of every chunk is cut by a read.
+            chunked_reply("c-2", in_chunks("{\"b\":\"two\"}", 4, "", ""), 1),
+            accepted_reply(),
+            // Many chunks larger than a read, in writes that end where no chunk does.
+            chunked_reply("c-3", in_chunks(large, 32_768, "", ""), 50_001),
+            accepted_reply(),
+        ]
+        let asked: Vec<str> = []
+        let outcome = scope {
+            let client: std.tasks.Task<Vec<Invocation>, aws.Error> = fork { chunked_round(endpoint)? }
+            asked = serve_script(listener, replies)
+            std.tasks.Task.join(move client)
+        }
+        let seen = outcome?
+        assert seen.len() == 3 && asked.len() == 6
+        assert seen[0].context.request_id == "c-1" && std.text.from_utf8_lossy(seen[0].payload) == "{\"a\":[1,2,3]}"
+        assert seen[0].context.deadline.ns == 1_542_409_706_888_000_000
+        assert seen[1].context.request_id == "c-2" && std.text.from_utf8_lossy(seen[1].payload) == "{\"b\":\"two\"}"
+        assert seen[2].context.request_id == "c-3" && seen[2].payload.len() == 1_000_000 && std.text.from_utf8_lossy(seen[2].payload) == large
+        assert std.text.starts_with(asked[5], "POST /2018-06-01/runtime/invocation/c-3/response HTTP/1.1\r\n")
+    }
+}
+
+priv fn next_failure(endpoint: str) -> Option<aws.Error> needs { std.sys.Net } fails { aws.Error } {
+    provide { RuntimeApi.Live(endpoint) } {
+        let got = try RuntimeApi.next()
+        if got is .Err(e) { return .Some(e) }
+        .None
+    }
+}
+
+test "a body in chunks that is cut short or is no chunked body is a failure, and nothing waits for the rest" {
+    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        // What the server sends before it closes, and how the failure is known.
+        let cases: Vec<(str, str)> = [
+            // Closed before the last chunk, in the middle of a chunk, and before the line that ends the body.
+            ("5\r\nhello\r\n", aws.error.CONNECTION_ERROR),
+            ("5\r\nhel", aws.error.CONNECTION_ERROR),
+            ("5\r\nhello\r\n0\r\n", aws.error.CONNECTION_ERROR),
+            // No chunked body: these fail without the server closing first.
+            ("five\r\nhello\r\n0\r\n\r\n", aws.error.MALFORMED_RESPONSE),
+            ("5\r\nhello!\r\n0\r\n\r\n", aws.error.MALFORMED_RESPONSE),
+            ("2000001\r\n", aws.error.MALFORMED_RESPONSE),
+        ]
+        for case in cases {
+            let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+            defer { std.sys.Net.close(move listener) ?? () }
+            let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+            let outcome = scope {
+                let client: std.tasks.Task<Option<aws.Error>, aws.Error> = fork { next_failure(endpoint)? }
+                let _ = serve_script(listener, [chunked_reply("c-1", case.0, 0)])
+                std.tasks.Task.join(move client)
+            }
+            let failure = outcome?
+            assert failure is .Some(_)
+            if failure is .Some(e) { assert e.failed_as(case.1) }
+        }
+    }
+}
+
+priv fn serves_all(endpoint: str) -> Result<(), aws.Error> needs { std.sys.Net } {
+    try {
+        provide { RuntimeApi.Live(endpoint) } {
+            run_raw({ payload, _ctx => .Ok(payload.clone()) })?
+        }
+    }
+}
+
+test "an answer Lambda refuses as too large is reported as the failure of its invocation, and the next one is served" {
+    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        // What Lambda's emulator answers, word for word: 413 to the answer, then 403 to the failure.
+        let replies: Vec<Reply> = [
+            next_reply("r-1", "\"large\""),
+            Reply { status: 413, body: "{\"errorMessage\":\"Exceeded maximum allowed payload size (6291556 bytes).\",\"errorType\":\"RequestEntityTooLarge\"}\n" },
+            Reply { status: 403, body: "{\"errorMessage\":\"State transition from RuntimeResponseSentState to InvocationErrorResponse failed for runtime. Error: State transition is not allowed\",\"errorType\":\"InvalidStateTransition\"}\n" },
+            next_reply("r-2", "\"small\""),
+            accepted_reply(),
+            next_reply("r-3", "\"last\""),
+            // "Container error": the function is to end.
+            Reply { status: 500, body: "{\"errorType\":\"InternalError\"}" },
+        ]
+        let asked: Vec<str> = []
+        let outcome = scope {
+            let client: std.tasks.Task<Result<(), aws.Error>, std.tasks.NoError> = fork { serves_all(endpoint) }
+            asked = serve_script(listener, replies)
+            std.tasks.Task.join(move client)
+        }
+        let ended = outcome?
+        assert ended is .Err(_)
+        if ended is .Err(e) { assert e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.status == 500 }
+        assert asked.len() == 7
+        assert std.text.starts_with(asked[1], "POST /2018-06-01/runtime/invocation/r-1/response ")
+        assert std.text.starts_with(asked[2], "POST /2018-06-01/runtime/invocation/r-1/error HTTP/1.1\r\n")
+        assert std.text.contains(asked[2], "\r\nLambda-Runtime-Function-Error-Type: Function.ResponseSizeTooLarge\r\n")
+        assert std.text.contains(asked[2], "\"errorMessage\":\"the function answered with 7 bytes, and Lambda did not take the answer (HTTP 413): ")
+        assert std.text.starts_with(asked[3], "GET /2018-06-01/runtime/invocation/next ")
+        assert std.text.starts_with(asked[4], "POST /2018-06-01/runtime/invocation/r-2/response ") && std.text.ends_with(asked[4], "\r\n\r\n\"small\"")
+        // After the 500 nothing more was sent: no failure for r-3, no further `next`.
+        assert std.text.starts_with(asked[6], "POST /2018-06-01/runtime/invocation/r-3/response ")
     }
 }
 

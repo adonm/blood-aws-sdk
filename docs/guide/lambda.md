@@ -65,8 +65,14 @@ The function around it:
   `describe()` as the message, and the function goes on to the next invocation;
 - a handler that answers has its answer sent as JSON.
 
-`run` itself fails only when the Runtime API does: the connection breaks, or Lambda refuses a
-request. The program then ends with a status that is not 0, and Lambda starts another.
+An answer Lambda does not take, with a status from 400 to 499 (413 for one that is too large),
+is the failure of that invocation too: it is reported with the type
+`Function.ResponseSizeTooLarge` for a 413 and `ResponseRefused` otherwise, and the function goes
+on.
+
+`run` itself fails only when the Runtime API does: the connection breaks, Lambda answers with a
+status from 500 on, or it refuses a request that is not the answer of an invocation. The program
+then ends with a status that is not 0, and Lambda starts another.
 
 What is provided around `run` is made once, when the function starts, and lives for as long as
 Lambda keeps the function: a client stack, a connection pool, what was read from the environment.
@@ -233,8 +239,9 @@ the function has to say.
 - **Response streaming**, the Extensions API and the Telemetry API.
 - **More than one invocation at a time.** One task asks for an invocation and answers it, which
   is how Lambda runs a function of `provided.al2023`.
-- **A second try.** A request to the Runtime API that fails is not sent again: the failure ends
-  `run`, the program ends, and Lambda starts another.
+- **A second try.** A request to the Runtime API that fails is not sent again. Unless it is an
+  answer Lambda refuses, which is the failure of its invocation, the failure ends `run`, the
+  program ends, and Lambda starts another.
 - **AWS X-Ray.** The tracing header of an invocation is in `Context.trace_id`; nothing is done
   with it, and `_X_AMZN_TRACE_ID` is not set.
 - **A stack trace** in a failure: `stackTrace` is always empty.

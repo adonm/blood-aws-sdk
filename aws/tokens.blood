@@ -16,6 +16,9 @@ priv fn bad(message: str) -> aws.Error {
 /// the most the service takes.
 priv const RDS_EXPIRES_S: u64 = 900
 
+/// The port of `https`, which a presigned URL does not name and a token does.
+priv const HTTPS_PORT: u16 = 443
+
 /// Fails unless `host` is the name of a host alone.
 priv fn check_host(host: str) fails { aws.Error } {
     let odd = host.is_empty()
@@ -32,13 +35,26 @@ priv fn without_scheme(url: str) -> str {
 }
 
 /// Support. The request a token of Amazon RDS is the presigned form of: `rds` is the function
-/// to call.
+/// to call. For the port 443 the `host` that is signed names no port, as botocore signs it;
+/// `rds` writes the port back into the token, which this request alone does not do.
 pub fn rds_request(host: str, port: u16, user: str) -> aws.HttpRequest fails { aws.Error } {
     check_host(host)?
+    if port == 0 { fail bad("a database listens on a port from 1 to 65535, and the port given is 0") }
     if user.is_empty() { fail bad("a token is for one user of the database, and none was named") }
     let url = "https://${host}:${port}/?Action=connect&DBUser="
     std.url.encode_component(mut url, user)
-    aws.HttpRequest { method: "GET", url, headers: [aws.Header { name: "host", value: "${host}:${port}" }] }
+    // The port of `https` is not part of the host that is signed: no AWS SDK signs it.
+    let signed_host = if port == HTTPS_PORT { host.clone() } else { "${host}:${port}" }
+    aws.HttpRequest { method: "GET", url, headers: [aws.Header { name: "host", value: signed_host }] }
+}
+
+/// The token of Amazon RDS a presigned `rds_request(host, port, ..)` is. A token names its
+/// port whatever it is, and a presigned URL leaves out the port of its scheme, so for 443 it
+/// is written back: the token is then the one `generate_db_auth_token` of boto3 gives.
+priv fn rds_token(host: str, port: u16, presigned: aws.Presigned) -> str {
+    let token = of_presigned(presigned)
+    if port == HTTPS_PORT && token.starts_with("${host}/") { return "${host}:${port}${token[host.len()..]}" }
+    token
 }
 
 /// Support. The request a token of Amazon Aurora DSQL is the presigned form of: `dsql` and
@@ -60,10 +76,10 @@ pub fn of_presigned(presigned: aws.Presigned) -> str {
 /// that is open stays open after that.
 ///
 /// It is what `generate_db_auth_token` of boto3 and the `rds` signers of the other AWS SDKs
-/// give. Fails as `InvalidRequest` for a host that is more than a name, and as the signer
-/// fails.
+/// give, the port 443 included. Fails as `InvalidRequest` for a host that is more than a
+/// name and for the port 0, and as the signer fails.
 pub fn rds(host: str, port: u16, user: str, signing_region: str) -> str needs { aws.Signer } fails { aws.Error } {
-    of_presigned(aws.Signer.presign(rds_request(host, port, user)?, signing_region, "rds-db", RDS_EXPIRES_S)?)
+    rds_token(host, port, aws.Signer.presign(rds_request(host, port, user)?, signing_region, "rds-db", RDS_EXPIRES_S)?)
 }
 
 /// The token a program signs in with to a cluster of Amazon Aurora DSQL, as a database role

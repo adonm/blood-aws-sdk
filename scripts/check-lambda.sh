@@ -14,6 +14,9 @@
 #   - an event of an HTTP API is answered, twice, by the same process;
 #   - an invocation the handler fails is an error of that invocation, and so is an event
 #     that is not what the handler reads; the function goes on after both;
+#   - an event of several KB and one of about 1 MB are read whole and answered with all
+#     that was in them: the emulator hands an event of more than about 2 KB to the
+#     function in chunks (`Transfer-Encoding: chunked`), which a small one does not show;
 #   - a SIGTERM, which the script sends the function while it waits, ends it with the
 #     status 0 (where there is a pgrep to find the function with);
 #   - a function that cannot start (no GREETING) tells Lambda why, and ends.
@@ -37,7 +40,7 @@
 # qemu-aarch64 under the same emulator. Without one of the two that part is left out, and
 # said; with --arm64 it has to run.
 #
-# It needs Linux, blood on PATH or in ~/.blood/bin, curl and unzip. LAMBDA_CHECK_PORT
+# It needs Linux, blood on PATH or in ~/.blood/bin, curl, unzip, awk, sed, tr and cmp. LAMBDA_CHECK_PORT
 # (default 9871) and the port after it must be free on 127.0.0.1.
 set -eu
 
@@ -80,7 +83,7 @@ case "$(uname -sm)" in
   "Linux aarch64") host=arm64 rie_sum=$RIE_SHA256_arm64 ;;
   *) fail "AWS publishes its emulator for Linux on x86-64 and arm64, and this is $(uname -sm)" ;;
 esac
-for tool in blood curl unzip; do
+for tool in blood curl unzip awk sed tr cmp; do
   command -v "$tool" >/dev/null 2>&1 || fail "no \`$tool\` command"
 done
 if command -v sha256sum >/dev/null 2>&1; then
@@ -189,6 +192,32 @@ invoke() {
   }
 }
 
+# invoke_large WHAT BYTES: sends an event whose `name` is BYTES bytes that say where in it
+# they stand, and holds the answer against all of them: the greeting has to give the name
+# back, byte for byte. The event goes by a file: it is more than a command line takes.
+invoke_large() {
+  awk -v n="$2" 'BEGIN { s = ""; for (i = 0; length(s) < n; i++) s = s i "-"; printf "%s", substr(s, 1, n) }' >"$work/name.sent"
+  {
+    printf '{"version":"2.0","rawPath":"/large","queryStringParameters":{"name":"'
+    cat "$work/name.sent"
+    printf '"},"isBase64Encoded":false}'
+  } >"$work/event.json"
+  curl --silent --show-error --noproxy '*' --max-time 120 --header 'Content-Type: application/json' \
+    --data-binary "@$work/event.json" --output "$work/answer.json" \
+    "http://127.0.0.1:$PORT/2015-03-31/functions/function/invocations" || {
+    cat "$work/emulator.log" >&2
+    fail "$1: the emulator did not answer an event of $(wc -c <"$work/event.json") bytes"
+  }
+  # The name as the answer has it, between `hello ` and the quote that ends the greeting.
+  sed -n 's/^{"statusCode":200,.*\\"message\\":\\"hello \([0-9-]*\)\\",\\"requestId\\":.*$/\1/p' "$work/answer.json" | tr -d '\n' >"$work/name.got"
+  if [ "$(wc -c <"$work/name.sent")" -ne "$2" ] || ! cmp -s "$work/name.sent" "$work/name.got"; then
+    echo "the answer starts: $(head -c 300 "$work/answer.json")" >&2
+    cat "$work/emulator.log" >&2
+    fail "$1: the answer does not give back the $2 bytes the event named (it has $(wc -c <"$work/name.got"))"
+  fi
+  say "$1 ($(wc -c <"$work/event.json") bytes)"
+}
+
 # expect WHAT TEXT...: the last answer has every TEXT in it.
 expect() {
   what=$1
@@ -235,13 +264,15 @@ check_function() {
   expect "$1: an event the handler does not read is the error of its invocation" '"errorType":"InvalidEvent"'
   invoke "$(http_event / '' '')"
   expect "$1: the function goes on after both" '"statusCode":200' 'hello world'
+  invoke_large "$1: an event of several KB is read whole and answered" 8000
+  invoke_large "$1: an event of about 1 MB is read whole and answered" 1000000
   if command -v pgrep >/dev/null 2>&1; then
     last=$(runtime_pid)
     if [ -z "$first" ] || [ "$first" != "$last" ]; then
       cat "$work/emulator.log" >&2
-      fail "$1: the four events were not answered by one process (first $first, then $last)"
+      fail "$1: the six events were not answered by one process (first $first, then $last)"
     fi
-    say "$1: all four by the same process"
+    say "$1: all six by the same process"
     # Lambda ends a function with SIGTERM; the emulator sends none, so this does. The
     # function waits for its next event: it has to end in order, with the status 0. A
     # program the signal killed is one the emulator says ended by a signal.
