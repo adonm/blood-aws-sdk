@@ -73,6 +73,19 @@ sources of the chain (a named profile, a web identity token, a container or inst
 [Credentials](/guide/credentials) and the documentation of
 [aws-c-auth](https://github.com/awslabs/aws-c-auth).
 
+## Read by the Lambda runtime {#lambda}
+
+*New in 1.3.0.* [`aws.lambda_runtime`](/guide/lambda) reads these, which AWS Lambda sets for the
+program it runs as a function. It sets none.
+
+| Variable | Read by | Meaning |
+|---|---|---|
+| `AWS_LAMBDA_RUNTIME_API` | `aws.lambda_runtime.endpoint()` | The address and the port of the Runtime API, `127.0.0.1:9001`. A program that Lambda, or its emulator, did not start has none, and `endpoint()` fails as `NoRuntimeApi` |
+| `AWS_LAMBDA_FUNCTION_NAME`, `AWS_LAMBDA_FUNCTION_VERSION`, `AWS_LAMBDA_FUNCTION_MEMORY_SIZE` | `aws.lambda_runtime.Function.from_env()` | The name of the function, its version, and its memory in MB |
+| `AWS_LAMBDA_LOG_GROUP_NAME`, `AWS_LAMBDA_LOG_STREAM_NAME` | `Function.from_env()` | Where Lambda sends the log of the function |
+| `AWS_LAMBDA_INITIALIZATION_TYPE` | `Function.from_env()` | How the function was started: `on-demand`, `provisioned-concurrency` or `snap-start` |
+| `AWS_REGION` | `Function.from_env()`, and [the library](#read-by-the-library) | The region the function runs in |
+
 ## Read by Blood
 
 Two of Blood's own variables matter to a program that uses this library. Blood reads them, not the
@@ -82,6 +95,7 @@ library.
 |---|---|
 | `BLOOD_THREADS` | How many tasks run Blood code at once, instead of one for each processor. It does not bound how many [calls wait for AWS at once](/guide/pagination-concurrency#what-blocks-and-for-how-long) |
 | `BLOOD_TOOLCHAIN` | The Blood to build with, instead of the one the project pins |
+| `BLOOD_MUSL_SYSROOT` | A directory with the musl a program for `*-unknown-linux-musl` is linked with, under `usr/lib/x86_64-linux-musl` or `usr/lib/aarch64-linux-musl`, instead of the machine's. [`baws lambda package`](/reference/baws#lambda) builds such a program |
 
 ## Read by the examples
 
@@ -120,6 +134,9 @@ library.
 | `AWS_EMULATOR_BIN` | `integration.sh` | The `aws-emulator` command to run | the one on `PATH` |
 | `AWS_EMULATOR_PORT` | `integration.sh` | The port the emulator listens on | `9297` |
 | `AWS_EMULATOR_CREDENTIALS_PORT` | `integration.sh` | The local port on which it serves credentials the way a container agent does, for the step that follows `session`. New in 1.0.0 | `9298` |
+| `AWS_LAMBDA_RIE` | `check-lambda.sh` | A copy of `aws-lambda-rie` on this machine, in place of fetching it. It is held against the same SHA-256. New in 1.3.0 | the emulator is fetched |
+| `LAMBDA_CHECK_PORT` | `check-lambda.sh` | The port the emulator takes events on; the Runtime API is on the next one | `9871` |
+| `LAMBDA_CHECK_ARM64_SYSROOT` | `check-lambda.sh` | A directory with a musl for aarch64, given to the build of the function for arm64 as its `BLOOD_MUSL_SYSROOT` | none: that function is not checked |
 | `AWS_FUZZ_SEED`, `AWS_FUZZ_FROM`, `AWS_FUZZ_CASES` | `fuzz.sh`, and the fuzz tests it runs | The seed, the first case and the number of cases, to run a failure again. New in 1.0.0 | what the arguments say |
 | `AWS_FUZZ_INPUT` | `fuzz.sh` | One input, in hexadecimal, given to the target in place of generated cases | none |
 | `AWS_FUZZ_SLOW_MS` | `fuzz.sh` | How long one case may take, in milliseconds | 2 seconds |

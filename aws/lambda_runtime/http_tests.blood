@@ -1,0 +1,73 @@
+namespace aws.lambda_runtime
+
+test "the head of an answer gives its status, its headers and the length of its body" {
+    let head = parse_head("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nLambda-Runtime-Aws-Request-Id:  8476a536 \r\ncontent-length: 12\r\nX-Empty:")?
+    assert head.answer.status == 200 && head.length == 12
+    assert head.answer.headers.len() == 4
+    assert (aws.find_header(head.answer.headers, "lambda-runtime-aws-request-id") ?? "") == "8476a536"
+    assert (aws.find_header(head.answer.headers, "x-empty") ?? "-") == ""
+    // No length is no body, and a status needs no words after it.
+    let bare = parse_head("HTTP/1.1 202")?
+    assert bare.answer.status == 202 && bare.length == 0
+    // The same length twice is one length.
+    assert parse_head("HTTP/1.0 200 OK\r\nContent-Length: 3\r\nContent-Length: 3")?.length == 3
+}
+
+test "what is no answer this runtime reads is refused, and says why" {
+    let wrong: Vec<(str, str)> = [
+        ("", "its first line is not a status line"),
+        ("hello", "its first line is not a status line"),
+        ("HTTP/2 200", "its first line is not a status line"),
+        ("HTTP/1.1", "its status line has no status"),
+        ("HTTP/1.1 OK", "its status is no number"),
+        ("HTTP/1.1 99 Low", "its status is 99"),
+        ("HTTP/1.1 600 High", "its status is 600"),
+        ("HTTP/1.1 200 OK\r\nno colon here", "a header has no colon"),
+        ("HTTP/1.1 200 OK\r\n: nameless", "a header has no name"),
+        ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked", "its body comes in chunks"),
+        ("HTTP/1.1 200 OK\r\nContent-Length: many", "its `Content-Length` is no number"),
+        ("HTTP/1.1 200 OK\r\nContent-Length: -1", "its `Content-Length` is no number"),
+        ("HTTP/1.1 200 OK\r\nContent-Length: 3\r\ncontent-length: 4", "it has two `Content-Length` that differ"),
+        ("HTTP/1.1 200 OK\r\nContent-Length: 33554433", "is the most that is read"),
+        ("HTTP/1.1 200 OK\r\nContent-Length: 99999999999999999999999", "its `Content-Length` is no number"),
+    ]
+    for case in wrong {
+        let got = try parse_head(case.0)
+        assert got is .Err(_)
+        if got is .Err(e) {
+            assert e.kind == .Serialization && e.failed_as(aws.error.MALFORMED_RESPONSE)
+            assert std.text.contains(e.message, case.1)
+        }
+    }
+    // The longest body that is read is read.
+    assert parse_head("HTTP/1.1 200 OK\r\nContent-Length: 33554432")?.length == 33_554_432
+}
+
+test "a request is written whole, with a length whenever it may have a body" {
+    let get = std.text.from_utf8_lossy(request_bytes("127.0.0.1:9001", "GET", "/2018-06-01/runtime/invocation/next", [], []))
+    assert get == "GET /2018-06-01/runtime/invocation/next HTTP/1.1\r\nHost: 127.0.0.1:9001\r\nUser-Agent: blood-aws-lambda-runtime/${aws.VERSION}\r\n\r\n"
+    let post = std.text.from_utf8_lossy(request_bytes("127.0.0.1:9001", "POST", "/x", [aws.Header { name: "Content-Type", value: "text/plain" }], "abc"))
+    assert post == "POST /x HTTP/1.1\r\nHost: 127.0.0.1:9001\r\nUser-Agent: blood-aws-lambda-runtime/${aws.VERSION}\r\nContent-Type: text/plain\r\nContent-Length: 3\r\n\r\nabc"
+    let empty = std.text.from_utf8_lossy(request_bytes("h:1", "POST", "/x", [], []))
+    assert std.text.ends_with(empty, "\r\nContent-Length: 0\r\n\r\n")
+}
+
+test "the id of an invocation is a part of a path, and nothing that would be another path" {
+    assert path_of("8476a536-e9f4-11e8-9739-2dfe598c3fcd", "response")? == "/2018-06-01/runtime/invocation/8476a536-e9f4-11e8-9739-2dfe598c3fcd/response"
+    let bad: Vec<str> = ["", "a/b", "../init", "..", ".", "a.b", "a b", "a?b", "a\r\nb", "é"]
+    for id in bad {
+        let got = try path_of(id, "error")
+        assert got is .Err(_)
+        if got is .Err(e) { assert e.failed_as(aws.error.INVALID_INPUT) }
+    }
+}
+
+test "the type of a failure goes into a header as what a header takes" {
+    let plain = failure_headers(Failure { error_message: "m", error_type: "NoSuchKey", stack_trace: [] })
+    assert (aws.find_header(plain, "Content-Type") ?? "") == "application/vnd.aws.lambda.error+json"
+    assert (aws.find_header(plain, "Lambda-Runtime-Function-Error-Type") ?? "") == "NoSuchKey"
+    let odd = failure_headers(Failure { error_message: "m", error_type: "No Such\r\nKey: é", stack_trace: [] })
+    assert (aws.find_header(odd, "Lambda-Runtime-Function-Error-Type") ?? "") == "NoSuchKey:"
+    let none = failure_headers(Failure { error_message: "m", error_type: "", stack_trace: [] })
+    assert (aws.find_header(none, "Lambda-Runtime-Function-Error-Type") ?? "") == "Unhandled"
+}

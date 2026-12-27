@@ -21,6 +21,13 @@ verifies every signature with the signer of the AWS SDK for Rust and
 `examples.list.main`, run with real credentials would close that gap. See
 [What is tested](/project/testing#not-verified).
 
+The same holds for [a Lambda function](/guide/lambda), new in 1.3.0: a function written with
+`aws.lambda_runtime` has been started by the emulator of the Lambda Runtime API that AWS
+publishes, and has never run on AWS Lambda. That Lambda takes the archive
+`baws lambda package` writes, starts the program in it and reads its answers is what AWS's
+documentation of a custom runtime says, and what the emulator does; no run on the service has
+shown it.
+
 [What is tested](/project/testing#emulator) lists what the emulator has answered, protocol by
 protocol, and [what it cannot serve](/project/testing#emulator-cannot): HTTP/2, bearer tokens,
 SigV4A, virtual-host addressing, three credential providers, a check of trailer checksums. For

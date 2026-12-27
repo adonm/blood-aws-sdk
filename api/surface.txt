@@ -86,6 +86,10 @@ const aws.error.UPLOAD_CLOSED: str = "UploadClosed" diagnostic
 const aws.error.UPLOAD_CUT: str = "UploadCut" stable
 const aws.error.WAITER_FAILED: str = "WaiterFailed" stable
 const aws.error.WAITER_TIMEOUT: str = "WaiterTimeout" stable
+const aws.lambda_runtime.API_VERSION: str = "2018-06-01"
+const aws.lambda_runtime.error.INVALID_EVENT: str = "InvalidEvent"
+const aws.lambda_runtime.error.NO_RUNTIME_API: str = "NoRuntimeApi"
+const aws.lambda_runtime.error.RUNTIME_API_REFUSED: str = "RuntimeApiRefused"
 const aws.s3transfer.MAX_PARTS: u64 = 10_000
 const aws.s3transfer.MAX_PART_SIZE: u64 = 5_368_709_120
 const aws.s3transfer.MIN_PART_SIZE: u64 = 5_242_880
@@ -107,6 +111,38 @@ derive aws.S3AddressingStyle: Copy
 derive aws.S3AddressingStyle: Eq
 derive aws.UnknownMember: Default
 derive aws.UnknownMember: Eq
+derive aws.lambda_runtime.Failure: Default
+derive aws.lambda_runtime.Failure: std.Json
+derive aws.lambda_runtime.events.ApiGatewayV2HttpRequest: Default
+derive aws.lambda_runtime.events.ApiGatewayV2HttpRequest: std.Json
+derive aws.lambda_runtime.events.ApiGatewayV2HttpResponse: Default
+derive aws.lambda_runtime.events.ApiGatewayV2HttpResponse: std.Json
+derive aws.lambda_runtime.events.BatchItemFailure: Default
+derive aws.lambda_runtime.events.BatchItemFailure: std.Json
+derive aws.lambda_runtime.events.HttpDescription: Default
+derive aws.lambda_runtime.events.HttpDescription: std.Json
+derive aws.lambda_runtime.events.HttpRequestContext: Default
+derive aws.lambda_runtime.events.HttpRequestContext: std.Json
+derive aws.lambda_runtime.events.S3Bucket: Default
+derive aws.lambda_runtime.events.S3Bucket: std.Json
+derive aws.lambda_runtime.events.S3Entity: Default
+derive aws.lambda_runtime.events.S3Entity: std.Json
+derive aws.lambda_runtime.events.S3Event: Default
+derive aws.lambda_runtime.events.S3Event: std.Json
+derive aws.lambda_runtime.events.S3Identity: Default
+derive aws.lambda_runtime.events.S3Identity: std.Json
+derive aws.lambda_runtime.events.S3Object: Default
+derive aws.lambda_runtime.events.S3Object: std.Json
+derive aws.lambda_runtime.events.S3RequestParameters: Default
+derive aws.lambda_runtime.events.S3RequestParameters: std.Json
+derive aws.lambda_runtime.events.SqsBatchResponse: Default
+derive aws.lambda_runtime.events.SqsBatchResponse: std.Json
+derive aws.lambda_runtime.events.SqsEvent: Default
+derive aws.lambda_runtime.events.SqsEvent: std.Json
+derive aws.lambda_runtime.events.SqsMessage: Default
+derive aws.lambda_runtime.events.SqsMessage: std.Json
+derive aws.lambda_runtime.events.SqsMessageAttribute: Default
+derive aws.lambda_runtime.events.SqsMessageAttribute: std.Json
 derive aws.s3transfer.ObjectChecksum: Copy
 derive aws.s3transfer.ObjectChecksum: Eq
 enum aws.AccountIdEndpointMode
@@ -215,6 +251,109 @@ field aws.crt.Options.credentials_timeout_ms: u64 = 30_000
 field aws.crt.Options.max_connections: u32 = 16
 field aws.crt.Options.proxy_from_env: bool = true
 field aws.crt.Options.request_timeout_ms: u64 = 60_000
+field aws.lambda_runtime.Context.client_context: str = ""
+field aws.lambda_runtime.Context.cognito_identity: str = ""
+field aws.lambda_runtime.Context.deadline: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+field aws.lambda_runtime.Context.invoked_function_arn: str = ""
+field aws.lambda_runtime.Context.request_id: str
+field aws.lambda_runtime.Context.tenant_id: str = ""
+field aws.lambda_runtime.Context.trace_id: str = ""
+field aws.lambda_runtime.Failure.error_message: str
+field aws.lambda_runtime.Failure.error_type: str
+field aws.lambda_runtime.Failure.stack_trace: Vec<str>
+field aws.lambda_runtime.Function.aws_region: str = ""
+field aws.lambda_runtime.Function.initialization_type: str = ""
+field aws.lambda_runtime.Function.log_group: str = ""
+field aws.lambda_runtime.Function.log_stream: str = ""
+field aws.lambda_runtime.Function.memory_mb: u32 = 0
+field aws.lambda_runtime.Function.name: str = ""
+field aws.lambda_runtime.Function.version: str = ""
+field aws.lambda_runtime.Invocation.context: Context
+field aws.lambda_runtime.Invocation.payload: Vec<u8> = []
+field aws.lambda_runtime.Told.body: str = ""
+field aws.lambda_runtime.Told.request_id: str = ""
+field aws.lambda_runtime.Told.what: str
+field aws.lambda_runtime.events.ApiGatewayV2HttpRequest.body: Option<str> = .None
+field aws.lambda_runtime.events.ApiGatewayV2HttpRequest.cookies: Option<Vec<str>> = .None
+field aws.lambda_runtime.events.ApiGatewayV2HttpRequest.headers: Map<str, str>
+field aws.lambda_runtime.events.ApiGatewayV2HttpRequest.is_base64_encoded: bool = false
+field aws.lambda_runtime.events.ApiGatewayV2HttpRequest.path_parameters: Option<Map<str, str>> = .None
+field aws.lambda_runtime.events.ApiGatewayV2HttpRequest.query_string_parameters: Option<Map<str, str>> = .None
+field aws.lambda_runtime.events.ApiGatewayV2HttpRequest.raw_path: str
+field aws.lambda_runtime.events.ApiGatewayV2HttpRequest.raw_query_string: str
+field aws.lambda_runtime.events.ApiGatewayV2HttpRequest.request_context: HttpRequestContext
+field aws.lambda_runtime.events.ApiGatewayV2HttpRequest.route_key: str
+field aws.lambda_runtime.events.ApiGatewayV2HttpRequest.stage_variables: Option<Map<str, str>> = .None
+field aws.lambda_runtime.events.ApiGatewayV2HttpRequest.version: str
+field aws.lambda_runtime.events.ApiGatewayV2HttpResponse.body: Option<str> = .None
+field aws.lambda_runtime.events.ApiGatewayV2HttpResponse.cookies: Option<Vec<str>> = .None
+field aws.lambda_runtime.events.ApiGatewayV2HttpResponse.headers: Option<Map<str, str>> = .None
+field aws.lambda_runtime.events.ApiGatewayV2HttpResponse.is_base64_encoded: bool = false
+field aws.lambda_runtime.events.ApiGatewayV2HttpResponse.status_code: u16
+field aws.lambda_runtime.events.BatchItemFailure.item_identifier: str
+field aws.lambda_runtime.events.EventBridgeEvent.account: str
+field aws.lambda_runtime.events.EventBridgeEvent.aws_region: str
+field aws.lambda_runtime.events.EventBridgeEvent.detail: Option<std.json.Value> = .None
+field aws.lambda_runtime.events.EventBridgeEvent.detail_type: str
+field aws.lambda_runtime.events.EventBridgeEvent.id: str
+field aws.lambda_runtime.events.EventBridgeEvent.resources: Vec<str>
+field aws.lambda_runtime.events.EventBridgeEvent.source: str
+field aws.lambda_runtime.events.EventBridgeEvent.time: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+field aws.lambda_runtime.events.EventBridgeEvent.version: str
+field aws.lambda_runtime.events.HttpDescription.method: str
+field aws.lambda_runtime.events.HttpDescription.path: str
+field aws.lambda_runtime.events.HttpDescription.protocol: str
+field aws.lambda_runtime.events.HttpDescription.source_ip: str
+field aws.lambda_runtime.events.HttpDescription.user_agent: str
+field aws.lambda_runtime.events.HttpRequestContext.account_id: str
+field aws.lambda_runtime.events.HttpRequestContext.api_id: str
+field aws.lambda_runtime.events.HttpRequestContext.authorizer: Option<std.json.Value> = .None
+field aws.lambda_runtime.events.HttpRequestContext.domain_name: str
+field aws.lambda_runtime.events.HttpRequestContext.domain_prefix: str
+field aws.lambda_runtime.events.HttpRequestContext.http: HttpDescription
+field aws.lambda_runtime.events.HttpRequestContext.request_id: str
+field aws.lambda_runtime.events.HttpRequestContext.route_key: str
+field aws.lambda_runtime.events.HttpRequestContext.stage: str
+field aws.lambda_runtime.events.HttpRequestContext.time: str
+field aws.lambda_runtime.events.HttpRequestContext.time_epoch: i64
+field aws.lambda_runtime.events.S3Bucket.arn: str
+field aws.lambda_runtime.events.S3Bucket.name: str
+field aws.lambda_runtime.events.S3Bucket.owner_identity: S3Identity
+field aws.lambda_runtime.events.S3Entity.bucket: S3Bucket
+field aws.lambda_runtime.events.S3Entity.configuration_id: str
+field aws.lambda_runtime.events.S3Entity.object: S3Object
+field aws.lambda_runtime.events.S3Entity.schema_version: str
+field aws.lambda_runtime.events.S3Event.records: Vec<S3Record>
+field aws.lambda_runtime.events.S3Identity.principal_id: str
+field aws.lambda_runtime.events.S3Object.e_tag: Option<str> = .None
+field aws.lambda_runtime.events.S3Object.key: str
+field aws.lambda_runtime.events.S3Object.sequencer: str
+field aws.lambda_runtime.events.S3Object.size: Option<i64> = .None
+field aws.lambda_runtime.events.S3Object.version_id: Option<str> = .None
+field aws.lambda_runtime.events.S3Record.aws_region: str
+field aws.lambda_runtime.events.S3Record.event_name: str
+field aws.lambda_runtime.events.S3Record.event_source: str
+field aws.lambda_runtime.events.S3Record.event_time: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+field aws.lambda_runtime.events.S3Record.event_version: str
+field aws.lambda_runtime.events.S3Record.request_parameters: S3RequestParameters
+field aws.lambda_runtime.events.S3Record.response_elements: Map<str, str>
+field aws.lambda_runtime.events.S3Record.s3: S3Entity
+field aws.lambda_runtime.events.S3Record.user_identity: S3Identity
+field aws.lambda_runtime.events.S3RequestParameters.source_ip_address: str
+field aws.lambda_runtime.events.SqsBatchResponse.batch_item_failures: Vec<BatchItemFailure>
+field aws.lambda_runtime.events.SqsEvent.records: Vec<SqsMessage>
+field aws.lambda_runtime.events.SqsMessage.attributes: Map<str, str>
+field aws.lambda_runtime.events.SqsMessage.aws_region: str
+field aws.lambda_runtime.events.SqsMessage.body: str
+field aws.lambda_runtime.events.SqsMessage.event_source: str
+field aws.lambda_runtime.events.SqsMessage.event_source_arn: str
+field aws.lambda_runtime.events.SqsMessage.md5_of_body: str
+field aws.lambda_runtime.events.SqsMessage.message_attributes: Map<str, SqsMessageAttribute>
+field aws.lambda_runtime.events.SqsMessage.message_id: str
+field aws.lambda_runtime.events.SqsMessage.receipt_handle: str
+field aws.lambda_runtime.events.SqsMessageAttribute.binary_value: Option<aws.Blob> = .None
+field aws.lambda_runtime.events.SqsMessageAttribute.data_type: str
+field aws.lambda_runtime.events.SqsMessageAttribute.string_value: Option<str> = .None
 field aws.s3transfer.DownloadOptions.concurrency: u64 = DEFAULT_CONCURRENCY
 field aws.s3transfer.DownloadOptions.range_size: u64 = DEFAULT_PART_SIZE
 field aws.s3transfer.DownloadOptions.verify: bool = true
@@ -279,6 +418,14 @@ fn aws.find_header(headers: Vec<Header>, name: str) -> Option<str>
 fn aws.from_epoch_seconds(seconds: i64) -> std.time.Timestamp
 fn aws.is_far_future(t: std.time.Timestamp) -> bool
 fn aws.is_far_past(t: std.time.Timestamp) -> bool
+fn aws.lambda_runtime.Context.remaining(c: Context) -> std.time.Duration needs { std.sys.Clock }
+fn aws.lambda_runtime.Failure.of(e: aws.Error) -> Failure
+fn aws.lambda_runtime.Function.from_env() -> Function needs { std.sys.Env }
+fn aws.lambda_runtime.Invocation.of(request_id: str, json: str) -> Invocation
+fn aws.lambda_runtime.endpoint() -> str needs { std.sys.Env } fails { aws.Error }
+fn aws.lambda_runtime.run<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws.Error>) needs { RuntimeApi } fails { aws.Error }
+fn aws.lambda_runtime.run_raw(handler: (Vec<u8>, Context) -> Result<Vec<u8>, aws.Error>) needs { RuntimeApi } fails { aws.Error }
+fn aws.lambda_runtime.start(body: () -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error }
 fn aws.s3transfer.download(input: aws.s3.GetObjectRequest, options: DownloadOptions, sink: [u8] -> Result<(), aws.Error>) -> Downloaded needs { aws.s3.S3, std.tasks.Tasks } fails { aws.Error }
 fn aws.s3transfer.download_bytes(input: aws.s3.GetObjectRequest, options: DownloadOptions) -> (Vec<u8>, Downloaded) needs { aws.s3.S3, std.tasks.Tasks } fails { aws.Error }
 fn aws.s3transfer.download_file(input: aws.s3.GetObjectRequest, options: DownloadOptions, path: str) -> Downloaded needs { aws.s3.S3, std.tasks.Tasks, std.sys.Fs } fails { aws.Error }
@@ -286,7 +433,11 @@ fn aws.s3transfer.part_size_for(length: u64, asked: u64) -> u64 fails { aws.Erro
 fn aws.s3transfer.upload(input: aws.s3.PutObjectRequest, options: UploadOptions, length: Option<u64>, next: u64 -> Result<Vec<u8>, aws.Error>) -> Uploaded needs { aws.s3.S3, std.tasks.Tasks } fails { aws.Error }
 fn aws.s3transfer.upload_bytes(input: aws.s3.PutObjectRequest, options: UploadOptions, body: [u8]) -> Uploaded needs { aws.s3.S3, std.tasks.Tasks } fails { aws.Error }
 fn aws.s3transfer.upload_file(input: aws.s3.PutObjectRequest, options: UploadOptions, path: str) -> Uploaded needs { aws.s3.S3, std.tasks.Tasks, std.sys.Fs } fails { aws.Error }
+impl std.Default for aws.lambda_runtime.events.EventBridgeEvent
+impl std.Default for aws.lambda_runtime.events.S3Record
 impl std.Json for aws.Blob
+impl std.Json for aws.lambda_runtime.events.EventBridgeEvent
+impl std.Json for aws.lambda_runtime.events.S3Record
 layer aws.Call.Bearer(signing_name: str, token: str): Call needs { Call }
 layer aws.Call.Bearer.WithProvider(signing_name: str): Call needs { Call, TokenProvider }
 layer aws.Call.Discovery(config: Config): Call needs { Call, Signer, std.sys.Clock }
@@ -303,6 +454,9 @@ layer aws.Signer.SigV4: Signer needs { CredentialsProvider, std.sys.Clock }
 layer aws.TokenProvider.Static(fixed: str): TokenProvider
 layer aws.crt.Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProvider, aws.TokenProvider needs { Native, std.sys.Clock, std.sys.Poll } fails { aws.Error }
 layer aws.crt.Live.WithProvider(options: Options): aws.Transport, aws.Signer needs { Native, aws.CredentialsProvider, std.sys.Clock, std.sys.Poll } fails { aws.Error }
+layer aws.lambda_runtime.RuntimeApi.Graceful(endpoint: str): RuntimeApi needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error }
+layer aws.lambda_runtime.RuntimeApi.Live(endpoint: str): RuntimeApi needs { std.sys.Net } fails { aws.Error }
+layer aws.lambda_runtime.RuntimeApi.Scripted(events: Vec<Invocation>): RuntimeApi, Recorded
 linear struct aws.Body
 linear struct aws.Duplex<I, O, E>
 linear struct aws.Events<O, E>
@@ -338,10 +492,17 @@ op aws.Transport.send(req: HttpRequest) -> HttpResponse fails { Error }
 op aws.Transport.streams() -> bool { .. }
 op aws.Transport.uploads() -> bool { .. }
 op aws.Transport.write(upload: u64, piece: Vec<u8>) -> bool fails { Error } { .. }
+op aws.lambda_runtime.Recorded.told() -> Vec<Told>
+op aws.lambda_runtime.RuntimeApi.init_failed(failure: Failure) fails { aws.Error }
+op aws.lambda_runtime.RuntimeApi.next() -> Option<Invocation> fails { aws.Error }
+op aws.lambda_runtime.RuntimeApi.report(request_id: str, failure: Failure) fails { aws.Error }
+op aws.lambda_runtime.RuntimeApi.respond(request_id: str, payload: Vec<u8>) fails { aws.Error }
 private aws.Body: has private fields without a default, so no program writes a literal of it
 private aws.Duplex: has private fields without a default, so no program writes a literal of it
 private aws.Events: has private fields without a default, so no program writes a literal of it
 private aws.Upload: has private fields without a default, so no program writes a literal of it
+service aws.lambda_runtime.Recorded
+service aws.lambda_runtime.RuntimeApi
 shareable extern service aws.crt.Native
 shareable service aws.Call
 shareable service aws.CredentialsProvider
@@ -364,6 +525,28 @@ struct aws.RetryPolicy
 struct aws.UnknownMember
 struct aws.WaitOptions
 struct aws.crt.Options
+struct aws.lambda_runtime.Context
+struct aws.lambda_runtime.Failure
+struct aws.lambda_runtime.Function
+struct aws.lambda_runtime.Invocation
+struct aws.lambda_runtime.Told
+struct aws.lambda_runtime.events.ApiGatewayV2HttpRequest
+struct aws.lambda_runtime.events.ApiGatewayV2HttpResponse
+struct aws.lambda_runtime.events.BatchItemFailure
+struct aws.lambda_runtime.events.EventBridgeEvent
+struct aws.lambda_runtime.events.HttpDescription
+struct aws.lambda_runtime.events.HttpRequestContext
+struct aws.lambda_runtime.events.S3Bucket
+struct aws.lambda_runtime.events.S3Entity
+struct aws.lambda_runtime.events.S3Event
+struct aws.lambda_runtime.events.S3Identity
+struct aws.lambda_runtime.events.S3Object
+struct aws.lambda_runtime.events.S3Record
+struct aws.lambda_runtime.events.S3RequestParameters
+struct aws.lambda_runtime.events.SqsBatchResponse
+struct aws.lambda_runtime.events.SqsEvent
+struct aws.lambda_runtime.events.SqsMessage
+struct aws.lambda_runtime.events.SqsMessageAttribute
 struct aws.s3transfer.DownloadOptions
 struct aws.s3transfer.Downloaded
 struct aws.s3transfer.UploadOptions

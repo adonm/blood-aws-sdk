@@ -1,0 +1,21 @@
+/// A function for AWS Lambda written with `aws.lambda_runtime`, as the archive Lambda takes:
+///
+///     baws lambda package examples.lambda_function.main
+///
+/// It is a package of its own, beside `examples`: that one depends on `aws.crt`, and a
+/// program of a package that does is linked to the CRT. This function calls no service of
+/// AWS, and is built as a program that needs no C library.
+///
+/// It reads its environment and the clock and talks to Lambda over a socket (`.Random` is
+/// what the runtime `aws` is granted wherever it is used); `.Process` is
+/// for the SIGTERM Lambda ends a function with (`RuntimeApi.Graceful`).
+Package {
+    name: "examples.lambda_function"
+    version: "1.2.0"
+    entry: "examples.lambda_function.main"
+    caps: [.Clock, .Env, .Random, .Net, .Process, .Stdio]
+    deps: [
+        Dep { name: "aws", caps: [.Clock, .Env, .Random] }
+        Dep { name: "aws.lambda_runtime", caps: [.Clock, .Env, .Random, .Net, .Process] }
+    ]
+}

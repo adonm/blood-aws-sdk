@@ -18,6 +18,7 @@ its top. Run them from the root of the repository.
 | [`check-prebuilt.sh`](#check-prebuilt) | Checks such an archive and the installer that takes it. |
 | [`check-consumer.sh`](#check-consumer) | Makes such a program, and fetches, checks, builds and runs it |
 | [`check-real-aws.sh`](#check-real-aws) | Sends one request to the real Amazon SQS, without an account |
+| [`check-lambda.sh`](#check-lambda) | Packages a function written with `aws.lambda_runtime` and runs it under AWS's emulator of the Lambda Runtime API. New in 1.3.0 |
 | [`fetch-models.sh`](#fetch-models) | Fetches AWS's Smithy models at the pinned commit |
 | [`generate.sh`](#generate) | Generates the checked-in clients, or every client |
 | [`check-clients.sh`](#check-clients) | Type-checks a workspace of generated clients, whole or in shards |
@@ -457,6 +458,57 @@ It depends on the network, so it tries three times before it fails. A proxy and 
 from the environment, `HTTPS_PROXY` and `AWS_CA_BUNDLE`, as by any program of this library; the
 switches for FIPS and dual-stack endpoints are not, so that the host named above is the one that
 answers. CI runs it on every platform.
+
+## `check-lambda.sh` {#check-lambda}
+
+*New in 1.3.0.*
+
+```sh
+scripts/check-lambda.sh             # the function for this machine's processor
+scripts/check-lambda.sh --arm64     # on x86-64: the function for arm64 as well, or fail
+```
+
+Runs a function written with [`aws.lambda_runtime`](/guide/lambda) the way AWS Lambda runs one,
+as far as that goes without an account: under `aws-lambda-rie`, the emulator of the Lambda
+Runtime API that [AWS publishes](https://github.com/aws/aws-lambda-runtime-interface-emulator).
+The function is <SourceLink path="examples/lambda_function" />. The script builds `baws`, has
+[`baws lambda package`](/reference/baws#lambda) write the archive, unpacks it with `unzip`, checks
+that it holds one program named `bootstrap` with the mode 0755 that asks for no dynamic loader,
+and starts the emulator on that program, directly: no Docker and no image. Then it sends events
+to the emulator the way `aws lambda invoke` would, and holds each answer against what the function
+has to say:
+
+| What is sent | What has to come back |
+|---|---|
+| An event of an HTTP API, with a name in its query | Status 200 and a greeting by that name, with the id of the invocation and a time left that is not 0 |
+| The same for the path the handler fails | The error of that invocation, with the handler's code as `errorType` |
+| An event that is no HTTP request | The error of that invocation, `InvalidEvent` |
+| An event of an HTTP API again | Status 200: the function went on, and the four events were answered by one process |
+| A SIGTERM, to the function while it waits | The function ends with the status 0, as the emulator's log says it |
+| An event, to a function started without the variable it needs | The failure to start, with its type and its message |
+
+That it is one process, and the SIGTERM, need a `pgrep` to find the function with, and are left
+out without one. The SIGTERM is the script's, because the emulator sends none.
+
+**This is the emulator, not the service.** Nothing here runs on AWS Lambda. The emulator has no
+sandbox, freezes nothing between two invocations and has none of the limits of the service.
+
+The emulator is one program. The script fetches it from the release it names, `RIE_TAG`, into a
+temporary directory, and holds it against the SHA-256 written in the script before it is run; a
+program with another sum is not run. `AWS_LAMBDA_RIE` names a copy that is on the machine already,
+which is held against the same sum.
+
+On x86-64 the function for arm64 is checked as well when there is a way to: it is built with the
+musl for aarch64 under the directory `LAMBDA_CHECK_ARM64_SYSROOT` names, and run by
+`qemu-aarch64-static` or `qemu-aarch64` under the same emulator. Without one of the two that part
+is left out, and the script says so; with `--arm64` it has to run. CI runs it with `--arm64`, with
+the `musl-dev` package Ubuntu builds for arm64, unpacked and held against its SHA-256. On an arm64
+machine the script checks the function for arm64 alone; no job runs it there.
+
+It needs Linux, `blood`, `curl`, `unzip` and a musl to link with (`musl-dev` on Debian and
+Ubuntu). `LAMBDA_CHECK_PORT`, 9871 when it is not set, and the port after it must be free on
+127.0.0.1. It does not need the CRT. The exit status is 0 when everything held, 1 when something
+did not, 2 for wrong arguments.
 
 ## `fetch-models.sh` {#fetch-models}
 

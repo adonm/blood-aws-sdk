@@ -1,6 +1,6 @@
 ---
 title: baws
-description: The command-line tool of blood-aws - generating the client of a service into a project, listing the catalog, checking what a project needs on its machine, and installing the CRT archive of a release, with the options, the exit statuses, and which generator writes a client for which release of the runtime.
+description: The command-line tool of blood-aws - generating the client of a service into a project, listing the catalog, checking what a project needs on its machine, installing the CRT archive of a release, and packaging a function for AWS Lambda, with the options, the exit statuses, and which generator writes a client for which release of the runtime.
 ---
 
 # `baws`
@@ -17,6 +17,7 @@ baws add kinesis          # the client of a service, into the project here
 baws list kin             # the services of the catalog with `kin` in a name
 baws doctor               # what the project needs on this machine, and how to mend it
 baws crt install          # the CRT archive of the release the project pins, checked, under /usr/local
+baws lambda package app.main   # a function for AWS Lambda, as the archive Lambda takes
 baws version
 ```
 
@@ -435,12 +436,12 @@ no `gzip`, no `sha256sum`.
 
 ### Interrupted {#interrupted}
 
-`baws add` and every `baws crt` command hold the signals that end a program from outside: Ctrl-C
+`baws add`, every `baws crt` command and `baws lambda package` hold the signals that end a program from outside: Ctrl-C
 (SIGINT), SIGTERM and SIGHUP. `baws` uses the signals of Blood's standard library
 (`std.sys.Signals`) for it. A signal does not end `baws` on the spot. The program it is running
 ends, by the same signal when it came from a terminal, or when it is done; `baws` starts no other,
 puts nothing in place, removes the temporary directory it made (the copies of an archive, or the
-scratch project of a generator), says `baws: interrupted`, and ends with the status a shell gives
+scratch project of a generator, the program of a function), says `baws: interrupted`, and ends with the status a shell gives
 the signal: 130, 143 or 129. The step as root undoes itself, as in the script.
 
 A signal can come too late for that: while the one command of the step as root makes its last
@@ -469,6 +470,64 @@ As [with the script](/project/limits#platform): nothing is installed outside a c
 `crt install` without `--vendor` and `crt remove` end with status 1 and say so, and
 `crt install --vendor` and `crt verify` are what exists. No program of a Unix is asked for there.
 It has not been run on Windows by hand.
+
+## `baws lambda package` {#lambda}
+
+*New in 1.3.0.*
+
+```text
+baws lambda package ENTRY [--arch x86_64|arm64] [--out FILE] [--dynamic] [--project DIR]
+```
+
+Builds the entry point `ENTRY` of the project in `DIR`, or in the current directory, as a function
+for AWS Lambda, and writes the archive of it: the code of a function of the runtime
+`provided.al2023`, written with [`aws.lambda_runtime`](/guide/lambda). Nothing is sent anywhere,
+and no AWS account is read: the archive is for whatever deploys.
+
+| Option | Meaning |
+|---|---|
+| `--arch x86_64` or `arm64` | The processor of the function, as Lambda names its two. `x86_64` when it is not given, whatever machine `baws` is on. `amd64` and `x64`, `aarch64` are read as the two |
+| `--out FILE` | Where the archive is written. `function.zip` in the current directory when it is not given. A file that is there is replaced |
+| `--dynamic` | Build for the machine `baws` is on and its C library, for [a function that links the CRT](/guide/lambda#calling-aws). Refused, with status 2, on a machine that is not Linux with the processor of `--arch` |
+| `--project DIR` | The project `blood build` is run in |
+
+What it does:
+
+1. It runs `blood build ENTRY --release --target x86_64-unknown-linux-musl`, or
+   `aarch64-unknown-linux-musl` for arm64, into a scratch directory that is removed afterwards.
+   The program is one that needs no C library. With `--dynamic` there is no `--target`.
+2. It writes the archive itself, with no `zip` on the machine: one file, `bootstrap`, deflated,
+   with the mode 0755 and the date 1980-01-01, so that the same program gives the same archive
+   byte for byte.
+3. It prints what it wrote: the entry point, the processor, the two sizes, and the runtime and
+   architecture the function is to be created with.
+
+What the build needs is Blood's to say, and `baws` passes its words on:
+
+- **A musl to link with.** Blood {{ $facts.blood_version }} links a program for
+  `*-unknown-linux-musl` with the musl of the machine: the package `musl-dev` on Debian and
+  Ubuntu, or the directory `BLOOD_MUSL_SYSROOT` names, which has `usr/lib/x86_64-linux-musl` or
+  `usr/lib/aarch64-linux-musl` with `crt1.o` and `libc.a` in it.
+- **For arm64 on x86-64**, a musl for aarch64 in such a directory. CI unpacks the `musl-dev`
+  package Ubuntu builds for arm64 and names it in `BLOOD_MUSL_SYSROOT` for that one build.
+- **From macOS or Windows** it has not been tried.
+- **A program that links C**, the CRT above all, does not link this way: the linker does not find
+  what only glibc has. `baws` then adds a line that names `--dynamic`.
+
+| Status | Meaning |
+|---|---|
+| 0 | The archive was written |
+| 1 | Blood did not build the program, with its own words above the message; or the archive could not be written |
+| 2 | The arguments were wrong, `DIR` is no project, `--dynamic` is not for this machine, or no `blood` was found |
+| 129, 130, 143 | [Interrupted](#interrupted): the scratch directory is removed |
+
+A program of more than 250 MB and an archive of more than 50 MB are written, and a line says
+which of Lambda's limits, as AWS documents them, each is beyond.
+
+The archive has been unpacked by `unzip` and its program started by the emulator of the Lambda
+Runtime API that AWS publishes, for both processors
+([`scripts/check-lambda.sh`](/reference/scripts#check-lambda)). It has never been given to AWS
+Lambda.
 
 ## `baws version` and `baws help` {#version}
 
@@ -508,6 +567,10 @@ and the status is 2.
   writes the Homebrew formula. Homebrew itself is run by no job.
 - Both of those suites end at once when what is under `/usr/local` of a CRT changes during a part
   of them that installs nothing there.
+- [`scripts/check-lambda.sh`](/reference/scripts#check-lambda) has a built `baws` package a
+  function, unpacks the archive with `unzip`, and has AWS's emulator of the Lambda Runtime API
+  start the program in it. In CI on Linux x86-64, for both processors. The tests of the package
+  read an archive back byte by byte, and play the builds that fail.
 - A test feeds hostile text through every place a project's text reaches a command `doctor`
   prints, on the three systems: no such text is outside quotes.
 - A test holds the two texts root runs against those of `install-crt.sh`, byte for byte.

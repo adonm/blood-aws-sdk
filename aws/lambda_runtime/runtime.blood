@@ -1,0 +1,200 @@
+namespace aws.lambda_runtime
+
+/// The version of the Runtime API this package speaks, as its paths name it.
+pub const API_VERSION: str = "2018-06-01"
+
+/// What Lambda says of one invocation. The handler gets it beside the event.
+pub struct Context {
+    /// The id of the invocation (`Lambda-Runtime-Aws-Request-Id`): what its logs and its
+    /// answer are filed under.
+    pub request_id: str
+    /// When Lambda ends the invocation (`Lambda-Runtime-Deadline-Ms`). `remaining` says how
+    /// long that is from now.
+    pub deadline: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    /// The ARN the function was invoked by, with the version or the alias the caller named
+    /// (`Lambda-Runtime-Invoked-Function-Arn`).
+    pub invoked_function_arn: str = ""
+    /// The AWS X-Ray tracing header (`Lambda-Runtime-Trace-Id`); empty when Lambda sent none.
+    pub trace_id: str = ""
+    /// What a mobile SDK said of the client, as the JSON Lambda sent
+    /// (`Lambda-Runtime-Client-Context`); empty for every other caller.
+    pub client_context: str = ""
+    /// The Amazon Cognito identity of the caller, as the JSON Lambda sent
+    /// (`Lambda-Runtime-Cognito-Identity`); empty for every other caller.
+    pub cognito_identity: str = ""
+    /// The tenant the invocation is for (`Lambda-Runtime-Aws-Tenant-Id`); empty for a
+    /// function that does not isolate tenants.
+    pub tenant_id: str = ""
+}
+
+/// The time left before Lambda ends the invocation; nothing once the deadline has passed.
+pub fn Context.remaining(c: Context) -> std.time.Duration needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns
+    if c.deadline.ns <= now { return std.time.nanos(0) }
+    std.time.nanos((c.deadline.ns - now).to_u64())
+}
+
+/// One invocation as the Runtime API hands it over: what Lambda says of it, and the event.
+pub struct Invocation {
+    pub context: Context
+    /// The event, as the bytes Lambda sent: JSON for every source AWS has.
+    pub payload: Vec<u8> = []
+}
+
+/// An invocation with the id `request_id` and the event `json`, as a test hands one to
+/// `RuntimeApi.Scripted`.
+pub fn Invocation.of(request_id: str, json: str) -> Invocation {
+    Invocation { context: Context { request_id: request_id.clone() }, payload: std.bytes.of_str(json) }
+}
+
+/// What Lambda is told of a failure, and what the caller of the function reads as its
+/// answer: `{"errorMessage":"...","errorType":"...","stackTrace":[]}`.
+@derive(std.Json, Default)
+pub struct Failure {
+    /// What went wrong, for a person.
+    @std.Json(rename: "errorMessage", default: true)
+    pub error_message: str
+    /// What went wrong, as a name: Lambda files the failure under it.
+    @std.Json(rename: "errorType", default: true)
+    pub error_type: str
+    /// Where it went wrong, one frame a line. This package has none to give and leaves it
+    /// empty.
+    @std.Json(rename: "stackTrace", default: true)
+    pub stack_trace: Vec<str>
+}
+
+/// The failure `e` as Lambda is told it: its code as the type, `e.describe()` as the message.
+pub fn Failure.of(e: aws.Error) -> Failure {
+    Failure { error_message: e.describe(), error_type: e.code.clone(), stack_trace: [] }
+}
+
+/// Lambda's Runtime API: where a function asks for its next invocation and answers it.
+///
+/// `Live` and `Graceful` speak to the one Lambda runs beside the function. `Scripted` is one
+/// in memory, for tests. The service is not `shareable`: one task asks for an invocation and
+/// answers it, which is how Lambda runs a function.
+pub service RuntimeApi {
+    /// The next invocation. It waits for as long as there is none: Lambda freezes the
+    /// function in between. Nothing when the function is to end: `Graceful` says so after a
+    /// SIGTERM, `Scripted` when its events are used up.
+    fn next() -> Option<Invocation> fails { aws.Error }
+
+    /// Answers the invocation `request_id` with `payload`, which Lambda hands to the caller.
+    fn respond(request_id: str, payload: Vec<u8>) fails { aws.Error }
+
+    /// Says that the invocation `request_id` failed, and how.
+    fn report(request_id: str, failure: Failure) fails { aws.Error }
+
+    /// Says that the function could not start, and how: for a failure before the first
+    /// invocation was asked for. Lambda takes it only then, so once `next` was asked this
+    /// does nothing.
+    fn init_failed(failure: Failure) fails { aws.Error }
+}
+
+/// Where the Runtime API is, as Lambda says it in `AWS_LAMBDA_RUNTIME_API`: an address and a
+/// port, `127.0.0.1:9001`. It fails as `NoRuntimeApi` where the variable is not set, which
+/// is every program Lambda did not start.
+pub fn endpoint() -> str needs { std.sys.Env } fails { aws.Error } {
+    std.sys.Env.var_non_empty("AWS_LAMBDA_RUNTIME_API") ?? fail aws.Error {
+        kind: .Config,
+        code: aws.lambda_runtime.error.NO_RUNTIME_API,
+        message: "AWS_LAMBDA_RUNTIME_API is not set: Lambda sets it for the program it runs as a function, and so does its emulator",
+    }
+}
+
+priv fn invalid_event(b: std.json.Bad) -> aws.Error {
+    aws.Error {
+        kind: .Serialization,
+        code: aws.lambda_runtime.error.INVALID_EVENT,
+        message: "the event is not what this function reads: expected ${b.expected} at byte ${b.at}",
+    }
+}
+
+/// Serves invocations until the function is to end: each event is read as `E` and given to
+/// `handler` with its `Context`, and what the handler answers is sent to Lambda as JSON.
+///
+/// A handler that fails does not end the loop: the failure is reported to Lambda as that of
+/// the invocation (`Failure.of`), and the next one is asked for. So is an event that is no
+/// `E`, as `InvalidEvent`, without the handler being asked.
+///
+/// What is provided around this call is made once, when the function starts, and lives for
+/// as long as Lambda keeps the function; what `handler` does is done for each invocation.
+///
+/// It fails only when the Runtime API does: no answer, or one that refuses.
+pub fn run<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws.Error>) needs { RuntimeApi } fails { aws.Error } {
+    loop {
+        let .Some(inv) = RuntimeApi.next()? else { break }
+        let id = inv.context.request_id.clone()
+        let read: Result<E, std.json.Bad> = try std.json.decode_bytes<E>(inv.payload)
+        match read {
+            .Err(b) => RuntimeApi.report(id, Failure.of(invalid_event(b)))?,
+            .Ok(event) => {
+                match handler(event, inv.context) {
+                    .Ok(out) => RuntimeApi.respond(id, std.bytes.of_str(std.json.encode(out)))?,
+                    .Err(e) => RuntimeApi.report(id, Failure.of(e))?,
+                }
+            },
+        }
+    }
+}
+
+/// `run` for a handler that reads the event and writes the answer itself, as bytes: for an
+/// event that is no JSON this package has a structure for, and for an answer that is not
+/// JSON.
+pub fn run_raw(handler: (Vec<u8>, Context) -> Result<Vec<u8>, aws.Error>) needs { RuntimeApi } fails { aws.Error } {
+    loop {
+        let .Some(inv) = RuntimeApi.next()? else { break }
+        let id = inv.context.request_id.clone()
+        match handler(inv.payload, inv.context) {
+            .Ok(out) => RuntimeApi.respond(id, out)?,
+            .Err(e) => RuntimeApi.report(id, Failure.of(e))?,
+        }
+    }
+}
+
+/// Runs `body`, which is the whole function: what it sets up and then its `run`. When `body`
+/// fails before the first invocation was asked for, Lambda is told that the function could
+/// not start (`RuntimeApi.init_failed`), so that the failure shows as an init error with its
+/// type and message and not as a program that ended. The failure is passed on either way.
+pub fn start(body: () -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error } {
+    match body() {
+        .Ok(_) => {},
+        .Err(e) => {
+            // Whatever comes of telling Lambda, the failure to pass on is the function's own.
+            RuntimeApi.init_failed(Failure.of(e)) ?? ()
+            fail e
+        },
+    }
+}
+
+/// What Lambda says of the function in the environment of the program it runs.
+pub struct Function {
+    /// `AWS_LAMBDA_FUNCTION_NAME`.
+    pub name: str = ""
+    /// `AWS_LAMBDA_FUNCTION_VERSION`: `$LATEST` or a number.
+    pub version: str = ""
+    /// `AWS_LAMBDA_FUNCTION_MEMORY_SIZE`, in MB; 0 when it is not set or no number.
+    pub memory_mb: u32 = 0
+    /// `AWS_LAMBDA_LOG_GROUP_NAME`.
+    pub log_group: str = ""
+    /// `AWS_LAMBDA_LOG_STREAM_NAME`.
+    pub log_stream: str = ""
+    /// `AWS_REGION`.
+    pub aws_region: str = ""
+    /// `AWS_LAMBDA_INITIALIZATION_TYPE`: `on-demand`, `provisioned-concurrency`, `snap-start`.
+    pub initialization_type: str = ""
+}
+
+/// The function, read from the environment. A variable that is not set leaves its field
+/// empty: nothing here fails where Lambda is not what runs the program.
+pub fn Function.from_env() -> Function needs { std.sys.Env } {
+    Function {
+        name: std.sys.Env.var("AWS_LAMBDA_FUNCTION_NAME") ?? "",
+        version: std.sys.Env.var("AWS_LAMBDA_FUNCTION_VERSION") ?? "",
+        memory_mb: (try std.num.parse_u32((std.sys.Env.var("AWS_LAMBDA_FUNCTION_MEMORY_SIZE") ?? "").trim())).ok() ?? 0,
+        log_group: std.sys.Env.var("AWS_LAMBDA_LOG_GROUP_NAME") ?? "",
+        log_stream: std.sys.Env.var("AWS_LAMBDA_LOG_STREAM_NAME") ?? "",
+        aws_region: std.sys.Env.var("AWS_REGION") ?? "",
+        initialization_type: std.sys.Env.var("AWS_LAMBDA_INITIALIZATION_TYPE") ?? "",
+    }
+}

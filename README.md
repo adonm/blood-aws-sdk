@@ -530,6 +530,7 @@ writes every one. A fake in a test writes those it needs.
 | `aws/` | `aws` | The runtime, in pure Blood: the protocols, the endpoint rules engine, retries, pagination and waiters, checksums, idempotency tokens, a SigV4 signer that also presigns, bearer tokens, answers read as they arrive, request bodies written piece by piece, the event-stream codec, errors, configuration, and the derivers |
 | `aws/crt/` | `aws.crt` | The binding to the CRT: `shim.c`, and the layers that provide transport, signing and credentials |
 | `aws/s3transfer/` | `aws.s3transfer` | A transfer manager for Amazon S3, written by hand over the generated client. |
+| `aws/lambda_runtime/` | `aws.lambda_runtime` | A runtime for AWS Lambda, written by hand: a Blood program as a Lambda function. Run under AWS's emulator of the Lambda Runtime API, never on AWS Lambda. Not released yet: it is to be in 1.3.0 |
 | `aws/s3/`, `aws/sqs/`, ... | `aws.s3`, `aws.sqs`, ... | The twelve checked-in clients. Generated: do not edit |
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out |
 | `conformance/` | `aws.conformance` | Runs the endpoint tests AWS's models carry |

@@ -10,8 +10,9 @@
 #                                         # then changes it one way after another
 #
 # The surface is every `pub` declaration of the hand-written packages (`aws`, `aws.crt`,
-# `aws.s3transfer`: the files aws/*.blood, aws/crt/*.blood and aws/s3transfer/*.blood that
-# are not tests), one fact a line, sorted by code point, except what is "support":
+# `aws.s3transfer`, `aws.lambda_runtime`: the files aws/*.blood, aws/crt/*.blood,
+# aws/s3transfer/*.blood and aws/lambda_runtime/*.blood that are not tests), one fact a
+# line, sorted by code point, except what is "support":
 #
 #   - a declaration whose doc comment starts with `Support.`;
 #   - a field of a structure, a variant of an enum, or a function of a trait or service,
@@ -117,7 +118,7 @@ from blood_decls import MODIFIERS, Unreadable, clause, parts_of, surface
 
 MODE = sys.argv[1]
 ROOT = sys.argv[2]
-PATTERNS = ('aws/*.blood', 'aws/crt/*.blood', 'aws/s3transfer/*.blood')
+PATTERNS = ('aws/*.blood', 'aws/crt/*.blood', 'aws/s3transfer/*.blood', 'aws/lambda_runtime/*.blood')
 HEADER = '''# The public surface the compatibility promise covers: see scripts/check-surface.sh, which
 # writes this file (--update) and which CI runs to compare it with the sources.'''
 

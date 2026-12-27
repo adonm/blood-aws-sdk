@@ -1,0 +1,70 @@
+namespace aws.lambda_runtime
+
+/// One thing a `Scripted` Runtime API was told.
+pub struct Told {
+    /// `response` for an answer, `error` for the failure of an invocation, `init-error` for a
+    /// failure to start.
+    pub what: str
+    /// The invocation it is about; empty for `init-error`.
+    pub request_id: str = ""
+    /// What was sent: the answer as text, or the failure as the JSON Lambda is sent.
+    pub body: str = ""
+}
+
+priv struct Tape {
+    /// The events still to hand out, the next one last.
+    priv left: Vec<Invocation>
+    priv told: Vec<Told> = []
+    priv asked: bool = false
+}
+
+priv fn new_tape(events: Vec<Invocation>) -> std.sync.Mutex<Tape> {
+    let left: Vec<Invocation> = []
+    let i = events.len()
+    while i > 0 {
+        i -= 1
+        left.push(events[i].clone())
+    }
+    std.sync.Mutex.new(Tape { left })
+}
+
+priv fn tape_next(mut t: Tape) -> Option<Invocation> {
+    t.asked = true
+    t.left.try_pop()
+}
+
+/// Reads back what a `Scripted` Runtime API was told. The layer gives it beside `RuntimeApi`.
+pub service Recorded {
+    /// Everything it was told so far, in order.
+    fn told() -> Vec<Told>
+}
+
+/// A Runtime API in memory, for the tests of a function: it hands out `events` in order
+/// and then says the function is to end, so that `run` returns, and it keeps what it was
+/// told for `Recorded.told`. Nothing is opened and nothing waits.
+pub layer RuntimeApi.Scripted(events: Vec<Invocation>): RuntimeApi, Recorded {
+    let tape: std.sync.Mutex<Tape> = new_tape(events)
+
+    fn next() -> Option<Invocation> fails { aws.Error } {
+        let got: Option<Invocation> = tape.with { mut t => tape_next(mut t) }
+        got
+    }
+
+    fn respond(request_id: str, payload: Vec<u8>) fails { aws.Error } {
+        tape.with { mut t => t.told.push(Told { what: "response", request_id: request_id.clone(), body: std.text.from_utf8_lossy(payload) }) }
+    }
+
+    fn report(request_id: str, failure: Failure) fails { aws.Error } {
+        tape.with { mut t => t.told.push(Told { what: "error", request_id: request_id.clone(), body: std.json.encode(failure) }) }
+    }
+
+    fn init_failed(failure: Failure) fails { aws.Error } {
+        tape.with { mut t =>
+            if !t.asked { t.told.push(Told { what: "init-error", body: std.json.encode(failure) }) }
+        }
+    }
+
+    fn told() -> Vec<Told> {
+        tape.with { mut t => t.told.clone() }
+    }
+}

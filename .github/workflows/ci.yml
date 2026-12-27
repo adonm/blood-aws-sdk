@@ -370,6 +370,38 @@ jobs:
         timeout-minutes: 15
         run: scripts/integration.sh load
 
+  lambda:
+    # aws-lambda-rie, the emulator of the Lambda Runtime API that AWS publishes, starts the
+    # packaged function the way Lambda starts one. No Docker and no account: nothing here
+    # runs on AWS Lambda.
+    name: A function under AWS's Lambda emulator
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+        with:
+          crt: "false"
+      # The function is a program without a C library: Blood links it with the musl of the
+      # machine. The one for arm64 is built here too, with the musl Ubuntu packs for arm64,
+      # unpacked beside the system and held against its SHA-256, and run by qemu.
+      - name: Install musl for both processors, and qemu
+        env:
+          MUSL_ARM64_DEB: https://ports.ubuntu.com/ubuntu-ports/pool/universe/m/musl/musl-dev_1.2.4-2_arm64.deb
+          MUSL_ARM64_SHA256: 56e4fa8e6fcd2825ca9e262e8807d2038d4a0e91274bd51fce1653b219f5ae92
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends musl-dev qemu-user-static
+          curl -q --proto '=https' --tlsv1.2 --silent --show-error --fail --location --retry 3 \
+            --output "$RUNNER_TEMP/musl-dev-arm64.deb" "$MUSL_ARM64_DEB"
+          echo "$MUSL_ARM64_SHA256  $RUNNER_TEMP/musl-dev-arm64.deb" | sha256sum --check --strict -
+          dpkg-deb --extract "$RUNNER_TEMP/musl-dev-arm64.deb" "$RUNNER_TEMP/musl-arm64"
+      - name: The function is packaged, started by the emulator, and answers as it has to
+        env:
+          LAMBDA_CHECK_ARM64_SYSROOT: ${{ runner.temp }}/musl-arm64
+        run: scripts/check-lambda.sh --arm64
+
   generator-compat:
     # `scripts/add-client.sh` writes generated code into a user's project, where it stays as
     # it was written when the user moves to a newer runtime. Within a major version the
@@ -517,7 +549,7 @@ jobs:
   ci:
     name: CI
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork)
-    needs: [core, platforms, archives, shim, integration, generator-compat, generate, clients]
+    needs: [core, platforms, archives, shim, integration, lambda, generator-compat, generate, clients]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

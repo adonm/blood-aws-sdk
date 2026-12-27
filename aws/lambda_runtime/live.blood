@@ -1,0 +1,256 @@
+namespace aws.lambda_runtime
+
+priv fn connect(endpoint: str) -> std.os.Fd needs { std.sys.Net } fails { aws.Error } {
+    let addr = (try std.sys.SocketAddr.parse(endpoint)).ok() ?? fail aws.Error {
+        kind: .Config,
+        code: aws.lambda_runtime.error.NO_RUNTIME_API,
+        message: "the Lambda Runtime API is said to be at `${endpoint}`, which is no address and port (`127.0.0.1:9001`)",
+    }
+    let got = try std.sys.Net.connect(addr, .None)
+    match got {
+        .Ok(fd) => fd,
+        .Err(e) => fail broken(e, "connecting to ${endpoint}"),
+    }
+}
+
+priv fn open_link(endpoint: str) -> Option<std.os.Fd> needs { std.sys.Net } fails { aws.Error } {
+    .Some(connect(endpoint)?)
+}
+
+priv fn close_link(move link: Option<std.os.Fd>) needs { std.sys.Net } {
+    match link {
+        .Some(fd) => {
+            std.sys.Net.close(move fd) ?? ()
+        },
+        .None => {},
+    }
+}
+
+priv fn new_flag() -> std.sync.Mutex<bool> {
+    std.sync.Mutex.new(false)
+}
+
+priv fn mark_asked(asked: std.sync.Mutex<bool>) {
+    asked.with { mut a => a = true }
+}
+
+priv fn was_asked(asked: std.sync.Mutex<bool>) -> bool {
+    asked.with { mut a => a }
+}
+
+priv fn no_link() -> aws.Error {
+    aws.Error { kind: .Transport, code: aws.error.CONNECTION_ERROR, message: "there is no connection to the Lambda Runtime API" }
+}
+
+priv fn accepted(a: Answer, doing: str) fails { aws.Error } {
+    if a.status < 200 || a.status > 299 {
+        fail aws.Error {
+            kind: .Service,
+            code: aws.lambda_runtime.error.RUNTIME_API_REFUSED,
+            status: a.status,
+            message: "the Lambda Runtime API refused ${doing}: ${std.text.from_utf8_lossy(a.body)}",
+        }
+    }
+}
+
+priv fn header_of(a: Answer, name: str) -> str {
+    aws.find_header(a.headers, name) ?? ""
+}
+
+/// The invocation the answer to `next` holds.
+priv fn invocation_of(a: Answer) -> Invocation fails { aws.Error } {
+    accepted(a, "to hand over the next invocation")?
+    let request_id = header_of(a, "Lambda-Runtime-Aws-Request-Id")
+    if request_id.is_empty() { fail malformed("the next invocation has no `Lambda-Runtime-Aws-Request-Id`") }
+    let ms = (try std.num.parse_i64(header_of(a, "Lambda-Runtime-Deadline-Ms"))).ok() ?? 0
+    Invocation {
+        context: Context {
+            request_id,
+            // Beyond what the nanoseconds hold there is no deadline to count to.
+            deadline: std.time.Timestamp { ns: if ms > 0 && ms < 9_000_000_000_000 { ms * 1_000_000 } else { 0 } },
+            invoked_function_arn: header_of(a, "Lambda-Runtime-Invoked-Function-Arn"),
+            trace_id: header_of(a, "Lambda-Runtime-Trace-Id"),
+            client_context: header_of(a, "Lambda-Runtime-Client-Context"),
+            cognito_identity: header_of(a, "Lambda-Runtime-Cognito-Identity"),
+            tenant_id: header_of(a, "Lambda-Runtime-Aws-Tenant-Id"),
+        },
+        payload: a.body.clone(),
+    }
+}
+
+/// The id of an invocation as a part of a path: what Lambda gives is letters, digits and
+/// dashes, and anything else would be another path.
+priv fn id_ok(request_id: str) -> bool {
+    if request_id.is_empty() { return false }
+    for i in 0..request_id.len() {
+        let c = request_id.byte(i)
+        let fine = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+        if !fine { return false }
+    }
+    true
+}
+
+priv fn path_of(request_id: str, last: str) -> str fails { aws.Error } {
+    if !id_ok(request_id) {
+        fail aws.Error { kind: .Config, code: aws.error.INVALID_INPUT, message: "`${request_id}` is not the id of an invocation: it is what `Context.request_id` holds" }
+    }
+    "/${API_VERSION}/runtime/invocation/${request_id}/${last}"
+}
+
+priv fn failure_headers(f: Failure) -> Vec<aws.Header> {
+    let kind = ""
+    // The header takes what a header takes: the type without what is no plain character.
+    for i in 0..f.error_type.len() {
+        let c = f.error_type.byte(i)
+        if c > ' ' && c < 127 { kind.push_byte(c) }
+    }
+    [aws.Header { name: "Content-Type", value: "application/vnd.aws.lambda.error+json" }, aws.Header { name: "Lambda-Runtime-Function-Error-Type", value: if kind.is_empty() { "Unhandled" } else { kind } }]
+}
+
+priv fn failure_body(f: Failure) -> Vec<u8> {
+    std.bytes.of_str(std.json.encode(f))
+}
+
+priv fn ask(link: Option<std.os.Fd>, endpoint: str, method: str, path: str, headers: Vec<aws.Header>, body: [u8]) -> Answer needs { std.sys.Net } fails { aws.Error } {
+    let .Some(conn) = link else { fail no_link() }
+    exchange(conn, endpoint, method, path, headers, body)?
+}
+
+priv fn live_next(link: Option<std.os.Fd>, endpoint: str) -> Option<Invocation> needs { std.sys.Net } fails { aws.Error } {
+    .Some(invocation_of(ask(link, endpoint, "GET", "/${API_VERSION}/runtime/invocation/next", [], [])?)?)
+}
+
+priv fn live_respond(link: Option<std.os.Fd>, endpoint: str, request_id: str, payload: Vec<u8>) needs { std.sys.Net } fails { aws.Error } {
+    accepted(ask(link, endpoint, "POST", path_of(request_id, "response")?, [], payload)?, "the answer of the invocation ${request_id}")?
+}
+
+priv fn live_report(link: Option<std.os.Fd>, endpoint: str, request_id: str, failure: Failure) needs { std.sys.Net } fails { aws.Error } {
+    accepted(ask(link, endpoint, "POST", path_of(request_id, "error")?, failure_headers(failure), failure_body(failure))?, "the failure of the invocation ${request_id}")?
+}
+
+priv fn live_init_failed(link: Option<std.os.Fd>, endpoint: str, failure: Failure) needs { std.sys.Net } fails { aws.Error } {
+    accepted(ask(link, endpoint, "POST", "/${API_VERSION}/runtime/init/error", failure_headers(failure), failure_body(failure))?, "the failure to start")?
+}
+
+/// The Runtime API Lambda runs beside the function, at `endpoint`: what `endpoint()` reads
+/// from `AWS_LAMBDA_RUNTIME_API`. One connection, opened when the layer is provided, which
+/// fails where there is nothing to connect to.
+///
+/// `next` waits without a bound. A SIGTERM ends the program on the spot, as it ends any
+/// program that does not watch for it: `Graceful` is the layer that watches.
+pub layer RuntimeApi.Live(endpoint: str): RuntimeApi needs { std.sys.Net } fails { aws.Error } {
+    let link: Option<std.os.Fd> = open_link(endpoint)?
+    defer close_link(move link)
+    let asked: std.sync.Mutex<bool> = new_flag()
+
+    fn next() -> Option<Invocation> fails { aws.Error } {
+        mark_asked(asked)
+        live_next(link, endpoint)?
+    }
+
+    fn respond(request_id: str, payload: Vec<u8>) fails { aws.Error } {
+        live_respond(link, endpoint, request_id, payload)?
+    }
+
+    fn report(request_id: str, failure: Failure) fails { aws.Error } {
+        live_report(link, endpoint, request_id, failure)?
+    }
+
+    fn init_failed(failure: Failure) fails { aws.Error } {
+        if was_asked(asked) { return }
+        live_init_failed(link, endpoint, failure)?
+    }
+}
+
+priv fn open_watch() -> Option<std.sys.SignalWatcher> needs { std.sys.Signals } {
+    (try std.sys.Signals.open([.Term])).ok()
+}
+
+priv fn close_watch(move watch: Option<std.sys.SignalWatcher>) needs { std.sys.Signals } {
+    match watch {
+        .Some(w) => {
+            std.sys.Signals.close(move w) ?? ()
+        },
+        .None => {},
+    }
+}
+
+/// How long one wait for the answer is where the watcher of signals has no descriptor to
+/// wait on with the connection: then it is asked this often.
+priv const SIGNAL_TICK_NS: u64 = 100_000_000
+
+/// Waits until the connection can be read (true) or a termination was asked for (false).
+priv fn answer_or_signal(conn: std.os.Fd, w: std.sys.SignalWatcher) -> bool needs { std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+    if std.sys.Signals.try_recv(w)? is .Some(_) { return false }
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register_fd(mut poller, conn.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let tick: Option<u64> = .Some(SIGNAL_TICK_NS)
+    if std.sys.Signals.poll_fd(w) is .Some(fd) {
+        std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: 2 }, std.sys.Interest.of(.Readable))?
+        tick = .None
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        events.clear()
+        let _ = std.sys.Poll.wait(mut poller, mut events, tick)?
+        // The signal first: an invocation that came with it is left to Lambda, which sent both.
+        if std.sys.Signals.try_recv(w)? is .Some(_) { return false }
+        for e in events {
+            if e.token.raw == 1 { return true }
+        }
+    }
+}
+
+priv fn graceful_next(link: Option<std.os.Fd>, watch: Option<std.sys.SignalWatcher>, endpoint: str) -> Option<Invocation> needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error } {
+    let .Some(conn) = link else { fail no_link() }
+    let doing = "GET /${API_VERSION}/runtime/invocation/next"
+    if watch is .Some(w) {
+        // Asked to end before it asked for more: nothing is asked for.
+        let before = try std.sys.Signals.try_recv(w)
+        if before is .Ok(.Some(_)) { return .None }
+    }
+    write_request(conn, endpoint, "GET", "/${API_VERSION}/runtime/invocation/next", [], [])?
+    if watch is .Some(w) {
+        let go = try answer_or_signal(conn, w)
+        match go {
+            .Ok(true) => {},
+            .Ok(false) => return .None,
+            .Err(e) => fail broken(e, doing),
+        }
+    }
+    .Some(invocation_of(read_answer(conn, doing)?)?)
+}
+
+/// `Live` that also ends the function in order: it watches for SIGTERM, which Lambda sends
+/// a function that has an extension before it takes the function down. `next` then answers
+/// nothing, in the middle of its wait too, `run` returns, and what was provided around it is
+/// closed as it is at the end of any program.
+///
+/// A SIGTERM during an invocation is seen when the next one is asked for: the invocation at
+/// hand is answered first. Where the system gives no watcher for the signal this is `Live`.
+pub layer RuntimeApi.Graceful(endpoint: str): RuntimeApi needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error } {
+    let link: Option<std.os.Fd> = open_link(endpoint)?
+    defer close_link(move link)
+    let watch: Option<std.sys.SignalWatcher> = open_watch()
+    defer close_watch(move watch)
+    let asked: std.sync.Mutex<bool> = new_flag()
+
+    fn next() -> Option<Invocation> fails { aws.Error } {
+        mark_asked(asked)
+        graceful_next(link, watch, endpoint)?
+    }
+
+    fn respond(request_id: str, payload: Vec<u8>) fails { aws.Error } {
+        live_respond(link, endpoint, request_id, payload)?
+    }
+
+    fn report(request_id: str, failure: Failure) fails { aws.Error } {
+        live_report(link, endpoint, request_id, failure)?
+    }
+
+    fn init_failed(failure: Failure) fails { aws.Error } {
+        if was_asked(asked) { return }
+        live_init_failed(link, endpoint, failure)?
+    }
+}

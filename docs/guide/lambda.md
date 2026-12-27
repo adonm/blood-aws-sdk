@@ -1,0 +1,244 @@
+---
+title: A Lambda function
+description: Writing an AWS Lambda function in Blood with aws.lambda_runtime - the handler, the events of API Gateway, SQS, S3 and EventBridge, failures as Lambda reads them, calling AWS from the function, packaging it with baws, testing it without Lambda, and what has only been run under AWS's emulator.
+---
+
+# A Lambda function
+
+*New in 1.3.0.* `aws.lambda_runtime` is a package, written by hand, with which a Blood program is
+an AWS Lambda function: it asks Lambda for one invocation after the other, hands each event to a
+handler of yours, and tells Lambda the answer or the failure. [`baws lambda
+package`](/reference/baws#lambda) builds the program and writes the archive Lambda takes.
+[The reference](/reference/lambda-runtime) lists every declaration.
+
+::: warning Run under AWS's emulator, never on AWS Lambda
+Nothing on this page has run on AWS Lambda itself: the project has no AWS account
+([Not verified](/project/limits#not-verified)). The function of this page is started in CI by
+`aws-lambda-rie`, the emulator of the Lambda Runtime API that AWS publishes, on x86-64 and, under
+QEMU, on arm64 ([`scripts/check-lambda.sh`](/reference/scripts#check-lambda)). The emulator has
+no sandbox, freezes nothing between invocations, sends no SIGTERM and has none of the limits of
+the service. What this page says Lambda does beyond that is what AWS documents, and is marked as
+such. The `aws lambda` commands [below](#deploying) were not run.
+:::
+
+## What a function is {#what}
+
+Lambda has no runtime for Blood, and needs none: on its "OS-only" runtime, `provided.al2023`, a
+function is a zip archive with one program in it, named `bootstrap`. Lambda starts the program
+and sets `AWS_LAMBDA_RUNTIME_API` to an address on the same machine. The program asks that address
+for the next invocation, answers it, and asks again: that loop is the function. This is what AWS
+documents as a custom runtime, and `aws.lambda_runtime` is that loop.
+
+The package talks to the Runtime API itself, over plain HTTP/1.1, and does not use the AWS Common
+Runtime. So a function that calls no service of AWS is a program without a C library, a few
+hundred kilobytes, for either processor of Lambda. One that [calls AWS](#calling-aws) links the
+CRT as any program of this library does.
+
+## The package {#package}
+
+<div class="language-sh"><pre><code>blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path aws                --caps Clock,Env,Random
+blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path aws/lambda_runtime --name aws.lambda_runtime --caps Clock,Env,Random,Net,Process</code></pre></div>
+
+`.Net` is for the socket to the Runtime API. `.Process` is what Blood counts the signals of a
+program under: the package watches for the SIGTERM a function is ended with, and starts no
+program. The manifest of the function this page builds:
+
+<<< @/.vitepress/excerpts/lambda-function-package.blood
+
+## The handler {#handler}
+
+A handler takes the event and what Lambda says of the invocation, and answers. Both the event and
+the answer are any type that is read from and written as JSON; here they are the request and the
+response of an HTTP API of API Gateway, which [the package has as structures](#events):
+
+<<< @/../examples/lambda_function/function.blood#handler{blood}
+
+The function around it:
+
+<<< @/../examples/lambda_function/function.blood#serve{blood}
+
+`run` serves until the function is to end. For each invocation:
+
+- the event is read as the handler's first type. An event that is not that is reported to Lambda
+  as the failure of the invocation, with the type `InvalidEvent`, and the handler is not asked;
+- a handler that fails is reported the same way, with the code of its `aws.Error` as the type and
+  `describe()` as the message, and the function goes on to the next invocation;
+- a handler that answers has its answer sent as JSON.
+
+`run` itself fails only when the Runtime API does: the connection breaks, or Lambda refuses a
+request. The program then ends with a status that is not 0, and Lambda starts another.
+
+What is provided around `run` is made once, when the function starts, and lives for as long as
+Lambda keeps the function: a client stack, a connection pool, what was read from the environment.
+What the handler does is done for each invocation.
+
+### What Lambda says of an invocation {#context}
+
+`aws.lambda_runtime.Context`:
+
+<!--@include: @/.vitepress/excerpts/lambda-context.md-->
+
+`ctx.remaining()` is the time left before `deadline`, read from the clock.
+`aws.lambda_runtime.Function.from_env()` reads what Lambda says of the function itself, which is
+the same for every invocation:
+
+<!--@include: @/.vitepress/excerpts/lambda-function.md-->
+
+### A function that cannot start {#init}
+
+`start` runs what a function sets up and then its `run`. When that fails before the first
+invocation was asked for, Lambda is told that the function could not start, with the type and
+the message of the failure, and the program ends. The function above reads a variable:
+
+<<< @/../examples/lambda_function/function.blood#settings{blood}
+
+Under the emulator, the caller of a function that is started without `GREETING` reads
+`{"errorMessage":"config error NoGreeting: the variable GREETING is not set","errorType":"NoGreeting","stackTrace":[]}`.
+Without `start` the program would end the same way, and Lambda would know only that it ended.
+
+### Ending {#ending}
+
+`RuntimeApi.Graceful` is `RuntimeApi.Live` that also watches for SIGTERM. AWS documents that
+Lambda sends it to a function that has an extension, before it takes the function down. `next`
+then answers that there is no further invocation, in the middle of its wait too, `run` returns,
+and what was provided around it is closed in order. A SIGTERM during an invocation is seen when
+the next one is asked for: the invocation at hand is answered first. With `Live` a SIGTERM ends
+the program on the spot, as it ends any program.
+
+A test plays the signal. The emulator sends none, so [the check under the
+emulator](#emulator) sends one to the function while it waits for an event, and the function has
+to end with the status 0.
+
+### Logs {#logs}
+
+A function writes its log to standard output and standard error: AWS documents that Lambda sends
+both to Amazon CloudWatch Logs. Under the emulator they are in the emulator's own output. The
+package writes nothing there itself.
+
+## Events {#events}
+
+AWS publishes no model of the events its services hand a function, so these are written by hand,
+in `aws.lambda_runtime.events`, after the events AWS documents:
+
+| Source | The event | The answer |
+|---|---|---|
+| An HTTP API of Amazon API Gateway (payload format 2.0), a Lambda function URL | `ApiGatewayV2HttpRequest` | `ApiGatewayV2HttpResponse` |
+| Amazon SQS | `SqsEvent` | `SqsBatchResponse`, where the event source mapping reports failures by item; otherwise anything |
+| A notification of Amazon S3 | `S3Event` | Not read |
+| Amazon EventBridge, a rule or a schedule | `EventBridgeEvent` | Not read |
+
+A member AWS sends that a structure does not have is skipped, and one that is left out is read as
+empty, so an event that gained a member is still read. The time of an S3 record and of an
+EventBridge event is a `std.time.Timestamp`. The `detail` of an EventBridge event and the
+`authorizer` of an HTTP request are `std.json.Value`: their shape is the sender's.
+[The reference](/reference/lambda-runtime#events) has every field.
+
+Not there: a REST API of API Gateway (payload format 1.0), an Application Load Balancer, Amazon
+SNS, DynamoDB and Kinesis streams, and the rest. For those, and for an event of your own, the
+event type is a structure of yours with `@derive(std.Json)`, or `std.json.Value`.
+
+A function behind a queue, with a client of this library:
+
+<<< @/../examples/guide.blood#lambda-sqs{blood}
+
+A handler that reads the bytes of the event and answers with bytes, for what is no JSON:
+
+<<< @/../examples/guide.blood#lambda-raw{blood}
+
+## Calling AWS from the function {#calling-aws}
+
+The function above the last needs the SQS client, and with it the CRT:
+
+<<< @/../examples/guide.blood#lambda-aws{blood}
+
+Lambda gives a function its region and the credentials of its role in the environment
+(`AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`), which is where
+`aws.Config.from_env()` and [the default credential chain](/guide/credentials) read them. That is
+what AWS documents; no function of this library has signed a request with the credentials of a
+role.
+
+A program that links the CRT cannot be one without a C library: the CRT calls functions only
+glibc has. It is built for the machine `baws` runs on, with [`--dynamic`](#packaging), and that
+machine has to be Linux with the processor of the function. The program then asks for the glibc
+it was linked against, and AWS documents `provided.al2023` as having glibc 2.34. Linked on Ubuntu 24.04
+against [the CRT archive of a release](/reference/scripts#install-crt-prebuilt), that of v0.7.0,
+this function asks for nothing later than glibc 2.34. A CRT built on the machine with
+`scripts/build-crt.sh` is built against that machine's glibc, and the function may then ask for a
+later one than Lambda has: `objdump -T bootstrap | grep GLIBC_` lists what it asks for. Under the emulator the
+function was invoked with an SQS endpoint nothing listens on, and answered that its one message
+is to be handed over again.
+
+## Packaging {#packaging}
+
+```sh
+baws lambda package examples.lambda_function.main                 # function.zip, for x86_64
+baws lambda package examples.lambda_function.main --arch arm64    # for arm64 (Graviton)
+baws lambda package examples.guide.lambda.main --dynamic          # linked to this machine's glibc
+```
+
+`baws` runs `blood build` on the entry point, for Linux and the processor named, and writes the
+archive itself: one file, `bootstrap`, with the mode 0755. The same program gives the same
+archive, byte for byte. Nothing is sent anywhere. [`baws lambda package`](/reference/baws#lambda)
+has the options and what each build needs on the machine: a musl, and for arm64 on another
+processor a musl for aarch64.
+
+### Deploying {#deploying}
+
+The archive is the code of a function with the runtime `provided.al2023` and the architecture it
+was built for. With the AWS CLI, as AWS documents it, and not run by this project:
+
+```sh
+aws lambda create-function --function-name greeter \
+  --runtime provided.al2023 --handler bootstrap --architectures x86_64 \
+  --role arn:aws:iam::123456789012:role/greeter-role \
+  --environment 'Variables={GREETING=hello}' \
+  --zip-file fileb://function.zip
+```
+
+The handler is required and not used: there is one program, and it is the function.
+
+## Testing a function {#testing}
+
+`RuntimeApi.Scripted` is a Runtime API in memory. It hands out the events a test gives it, then
+says the function is to end, so `run` returns; `Recorded.told()` gives what the function told
+Lambda. The function of this page, whole, with an environment and a clock of the test:
+
+<<< @/../examples/lambda_function/function_tests.blood#test{blood}
+
+And the function behind a queue, with [a scripted `aws.Call`](/guide/testing#a-fake-aws-call) in
+place of AWS under the real SQS client:
+
+<<< @/../examples/guide_tests.blood#lambda-test{blood}
+
+### Under the emulator {#emulator}
+
+AWS publishes the emulator of the Runtime API as one program, `aws-lambda-rie`. It starts a
+`bootstrap` directly, without Docker:
+
+```sh
+unzip function.zip -d task
+GREETING=hello aws-lambda-rie --runtime-api-address 127.0.0.1:9001 \
+  --runtime-interface-emulator-address 127.0.0.1:8080 "$PWD/task/bootstrap" &
+curl -d '{"rawPath":"/hello","queryStringParameters":{"name":"Ada"}}' \
+  http://127.0.0.1:8080/2015-03-31/functions/function/invocations
+```
+
+[`scripts/check-lambda.sh`](/reference/scripts#check-lambda) does this for the function of this
+page, with an emulator it fetches and holds against a SHA-256, and holds each answer against what
+the function has to say.
+
+## What is not there {#limits}
+
+- **A run on AWS Lambda.** See the top of this page.
+- **Response streaming**, the Extensions API and the Telemetry API.
+- **More than one invocation at a time.** One task asks for an invocation and answers it, which
+  is how Lambda runs a function of `provided.al2023`.
+- **A second try.** A request to the Runtime API that fails is not sent again: the failure ends
+  `run`, the program ends, and Lambda starts another.
+- **AWS X-Ray.** The tracing header of an invocation is in `Context.trace_id`; nothing is done
+  with it, and `_X_AMZN_TRACE_ID` is not set.
+- **A stack trace** in a failure: `stackTrace` is always empty.
+- **An event of more than 32 MiB**, which is refused as a malformed answer. AWS documents 6 MB as
+  the most an invocation carries.
+- **macOS and Windows as where a function runs.** The package compiles there, and its tests run
+  there with the rest of `blood test`; a function is a program for Linux.

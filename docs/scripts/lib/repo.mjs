@@ -177,9 +177,11 @@ export function repoFacts() {
   const awsAll = files('aws', isBlood)
   const crtAll = files('aws/crt', isBlood)
   const transferAll = exists('aws/s3transfer/package.blood') ? files('aws/s3transfer', isBlood) : []
+  const lambdaAll = exists('aws/lambda_runtime/package.blood') ? files('aws/lambda_runtime', isBlood) : []
   const codegenAll = files('codegen', isBlood)
   const conformanceAll = exists('conformance/package.blood') ? files('conformance', isBlood) : []
-  const examplesAll = files('examples', isBlood)
+  // The function for AWS Lambda is a package of its own under examples/, and is counted with them.
+  const examplesAll = [...files('examples', isBlood), ...files('examples/lambda_function', isBlood)]
   const bawsAll = exists('baws/package.blood') ? files('baws', isBlood) : []
   const runtime = awsAll.filter((p) => !isTest(p) && !p.endsWith('/package.blood'))
   const codegen = codegenAll.filter((p) => !isTest(p) && !p.endsWith('/package.blood'))
@@ -190,6 +192,7 @@ export function repoFacts() {
     aws: testsIn(awsAll),
     'aws.crt': testsIn(crtAll),
     'aws.s3transfer': testsIn(transferAll),
+    'aws.lambda_runtime': testsIn(lambdaAll),
     'aws.codegen': testsIn(codegenAll),
     examples: testsIn(examplesAll),
     baws: testsIn(bawsAll),

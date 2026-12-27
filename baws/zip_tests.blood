@@ -1,0 +1,110 @@
+namespace baws
+
+priv fn le16(b: [u8], at: u64) -> u64 {
+    b[at].to_u64() | (b[at + 1].to_u64() << 8)
+}
+
+priv fn le32(b: [u8], at: u64) -> u64 {
+    le16(b, at) | (le16(b, at + 2) << 16)
+}
+
+/// Bytes that deflate well and are not all the same.
+priv fn sample(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < n {
+        out.push(((i * 7 + i / 13) % 61).to_u8() + 32)
+        i += 1
+    }
+    out
+}
+
+priv fn zip_failure(entries: Vec<ZipEntry>) -> str {
+    try {
+        let _ = zip_of(entries)?
+        "written"
+    } catch {
+        Halt { message, .. } => message,
+    }
+}
+
+test "an archive of one program is what a reader of zip expects, byte for byte in its headers" {
+    let plain = sample(5000)
+    let archive = zip_of([ZipEntry { name: "bootstrap", bytes: plain.clone(), mode: 0o755 }])?
+    // The local header.
+    assert le32(archive, 0) == 0x04034b50 && le16(archive, 4) == 20 && le16(archive, 6) == 0 && le16(archive, 8) == 8
+    assert le16(archive, 10) == 0 && le16(archive, 12) == 0x21
+    assert le32(archive, 14) == std.hash.crc32(plain).to_u64()
+    let packed = le32(archive, 18)
+    assert packed < 5000 && le32(archive, 22) == 5000
+    assert le16(archive, 26) == 9 && le16(archive, 28) == 0
+    assert std.text.from_utf8_lossy(archive[30..39]) == "bootstrap"
+    // The file, which is read back as it was.
+    assert std.compress.deflate.inflate_raw(archive[39..39 + packed], 10_000)? == plain
+    // The central directory: made by a Unix, a regular file with the mode 0755.
+    let central = 39 + packed
+    assert le32(archive, central) == 0x02014b50 && le16(archive, central + 4) == 0x0314 && le16(archive, central + 6) == 20
+    assert le16(archive, central + 10) == 8 && le16(archive, central + 14) == 0x21
+    assert le32(archive, central + 16) == std.hash.crc32(plain).to_u64() && le32(archive, central + 20) == packed && le32(archive, central + 24) == 5000
+    assert le16(archive, central + 28) == 9 && le16(archive, central + 30) == 0 && le16(archive, central + 32) == 0
+    assert le32(archive, central + 38) == 0o100755 << 16
+    assert le32(archive, central + 42) == 0
+    assert std.text.from_utf8_lossy(archive[central + 46..central + 55]) == "bootstrap"
+    // The end of the central directory, and nothing after it.
+    let end = central + 55
+    assert le32(archive, end) == 0x06054b50 && le16(archive, end + 8) == 1 && le16(archive, end + 10) == 1
+    assert le32(archive, end + 12) == 55 && le32(archive, end + 16) == central && le16(archive, end + 20) == 0
+    assert archive.len() == end + 22
+    // The same file gives the same archive.
+    assert zip_of([ZipEntry { name: "bootstrap", bytes: plain.clone(), mode: 0o755 }])? == archive
+}
+
+test "an archive of several files has each where its directory says, an empty one too" {
+    let archive = zip_of([
+        ZipEntry { name: "bootstrap", bytes: sample(300), mode: 0o755 },
+        ZipEntry { name: "etc/été.txt", bytes: [] },
+        ZipEntry { name: "lib/data.bin", bytes: sample(70_000), mode: 0o17_777 },
+    ])?
+    let end = archive.len() - 22
+    assert le32(archive, end) == 0x06054b50 && le16(archive, end + 8) == 3 && le16(archive, end + 10) == 3
+    let at = le32(archive, end + 16)
+    let names: Vec<str> = []
+    let n: u64 = 0
+    while n < 3 {
+        assert le32(archive, at) == 0x02014b50
+        let name_len = le16(archive, at + 28)
+        let name = std.text.from_utf8_lossy(archive[at + 46..at + 46 + name_len])
+        let offset = le32(archive, at + 42)
+        // The local header says the same as the directory, and the file is behind it.
+        assert le32(archive, offset) == 0x04034b50 && le32(archive, offset + 14) == le32(archive, at + 16)
+        assert le16(archive, offset + 6) == le16(archive, at + 8)
+        let start = offset + 30 + le16(archive, offset + 26)
+        let plain = std.compress.deflate.inflate_raw(archive[start..start + le32(archive, at + 20)], 100_000)?
+        assert plain.len() == le32(archive, at + 24) && std.hash.crc32(plain).to_u64() == le32(archive, at + 16)
+        if name == "etc/été.txt" {
+            // A name that is not ASCII is said to be UTF-8; a file without a mode is 0644.
+            assert le16(archive, at + 8) == 0x0800 && plain.is_empty() && le32(archive, at + 38) == 0o100644 << 16
+        } else {
+            assert le16(archive, at + 8) == 0
+        }
+        // Only the twelve permission bits of a mode are taken.
+        if name == "lib/data.bin" { assert le32(archive, at + 38) == 0o107777 << 16 && plain == sample(70_000) }
+        names.push(name)
+        at += 46 + name_len
+        n += 1
+    }
+    assert at == end
+    assert names == ["bootstrap", "etc/été.txt", "lib/data.bin"]
+    // No file at all is an archive too: its end, alone.
+    let none: Vec<ZipEntry> = []
+    assert zip_of(none)?.len() == 22
+}
+
+test "a name that would be written outside the directory an archive is unpacked into is refused" {
+    for name in ["", "/bootstrap", "bin/", "a//b", "../bootstrap", "a/../b", "./a", "a\\b", "C:a", "a\nb"] {
+        let said = zip_failure([ZipEntry { name: name.clone(), bytes: [] }])
+        assert said != "written" && (name.is_empty() || std.text.contains(said, "is no path of a file in an archive"))
+    }
+    assert zip_failure([ZipEntry { name: "a", bytes: [] }, ZipEntry { name: "b", bytes: [] }, ZipEntry { name: "a", bytes: [] }]) == "an archive has `a` once"
+    assert zip_failure([ZipEntry { name: "a.b-c_d/e f", bytes: [] }]) == "written"
+}

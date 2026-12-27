@@ -1,0 +1,33 @@
+namespace examples.lambda_function
+
+// #region test
+test "the function greets by name, fails one invocation and goes on" {
+    let events: Vec<aws.lambda_runtime.Invocation> = [
+        aws.lambda_runtime.Invocation.of("r1", "{\"rawPath\":\"/hello\",\"queryStringParameters\":{\"name\":\"Ada\"}}"),
+        aws.lambda_runtime.Invocation.of("r2", "{\"rawPath\":\"/fail\"}"),
+        aws.lambda_runtime.Invocation.of("r3", "{\"rawPath\":\"/\"}"),
+    ]
+    provide { aws.lambda_runtime.RuntimeApi.Scripted(events), std.sys.Env.Test, std.sys.Clock.Test } {
+        std.sys.Env.Test.set("GREETING", "hello")
+        serve()?
+        let told = aws.lambda_runtime.Recorded.told()
+        assert told.len() == 3
+        assert told[0].what == "response" && told[0].request_id == "r1"
+        assert told[0].body == "{\"statusCode\":200,\"headers\":{\"content-type\":\"application/json\"},\"body\":\"{\\\"message\\\":\\\"hello Ada\\\",\\\"requestId\\\":\\\"r1\\\",\\\"remainingMs\\\":0}\",\"isBase64Encoded\":false}"
+        assert told[1].what == "error" && std.text.contains(told[1].body, "\"errorType\":\"AskedToFail\"")
+        assert told[2].what == "response" && std.text.contains(told[2].body, "hello world")
+        ()
+    }
+}
+// #endregion test
+
+test "without its variable the function does not start, and Lambda is told why" {
+    provide { aws.lambda_runtime.RuntimeApi.Scripted([aws.lambda_runtime.Invocation.of("r1", "{}")]), std.sys.Env.Test, std.sys.Clock.Test } {
+        let got = try serve()
+        assert got is .Err(_)
+        let told = aws.lambda_runtime.Recorded.told()
+        assert told.len() == 1 && told[0].what == "init-error"
+        assert told[0].body == "{\"errorMessage\":\"config error NoGreeting: the variable GREETING is not set\",\"errorType\":\"NoGreeting\",\"stackTrace\":[]}"
+        ()
+    }
+}

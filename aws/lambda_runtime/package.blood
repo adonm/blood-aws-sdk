@@ -1,0 +1,18 @@
+/// A runtime for AWS Lambda: what a program needs to be a Lambda function on a runtime of
+/// its own (`provided.al2023`). The loop over Lambda's Runtime API, a handler that takes the
+/// event and answers, failures reported as Lambda reads them, and the events of the common
+/// sources as structures. Written by hand.
+///
+/// It talks to the Runtime API itself, over plain HTTP/1.1 on the machine's own address, and
+/// so does not need the AWS Common Runtime: hence `.Net`, and no dependency on `aws.crt`. A
+/// function that calls AWS as well depends on `aws.crt` and on its clients like any program.
+///
+/// `.Process` is what Blood counts the signals of a program under: `RuntimeApi.Graceful`
+/// watches for the SIGTERM Lambda ends a function with. The package starts no program.
+Package {
+    name: "aws.lambda_runtime"
+    version: "1.2.0"
+    caps: [.Clock, .Env, .Random, .Net, .Process]
+    test_caps: [.Scheduler]
+    deps: [Dep { name: "aws", caps: [.Clock, .Env, .Random] }]
+}

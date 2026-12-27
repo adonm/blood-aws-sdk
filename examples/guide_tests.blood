@@ -1226,3 +1226,39 @@ test "a service that takes a bearer token gets it from Call.Bearer" {
     }
 }
 // #endregion test-bearer
+
+// ---------------------------------------------------------------------------------------
+// A Lambda function
+// ---------------------------------------------------------------------------------------
+
+namespace examples.guide.lambda
+
+// #region lambda-test
+test "a batch is sent on, and the message that could not be is the one SQS hands over again" {
+    let batch = "{\"Records\":[{\"messageId\":\"m-1\",\"body\":\"one\"},{\"messageId\":\"m-2\",\"body\":\"two\"}]}"
+    provide {
+        // Lambda: one invocation, then the end of the function.
+        aws.lambda_runtime.RuntimeApi.Scripted([aws.lambda_runtime.Invocation.of("r-1", batch)]),
+        // Amazon SQS: it takes the first message and refuses the second.
+        examples.guide.Scripted([examples.guide.ok("{\"MessageId\":\"sent-1\"}"), examples.guide.refused(400, "AWS.SimpleQueueService.NonExistentQueue")]),
+        aws.sqs.Sqs.Live,
+    } {
+        aws.lambda_runtime.run<aws.lambda_runtime.events.SqsEvent, aws.lambda_runtime.events.SqsBatchResponse>({ event, _ctx =>
+            .Ok(forward("https://sqs.eu-west-1.amazonaws.com/123456789012/next", event))
+        })?
+        let told = aws.lambda_runtime.Recorded.told()
+        assert told.len() == 1 && told[0].what == "response" && told[0].request_id == "r-1"
+        assert told[0].body == "{\"batchItemFailures\":[{\"itemIdentifier\":\"m-2\"}]}"
+        assert examples.guide.Sent.requests().len() == 2
+        ()
+    }
+}
+// #endregion lambda-test
+
+test "a raw handler answers the bytes of an event with bytes" {
+    provide { aws.lambda_runtime.RuntimeApi.Scripted([aws.lambda_runtime.Invocation.of("r-1", "not json at all")]) } {
+        shout()?
+        assert aws.lambda_runtime.Recorded.told()[0].body == "NOT JSON AT ALL"
+        ()
+    }
+}

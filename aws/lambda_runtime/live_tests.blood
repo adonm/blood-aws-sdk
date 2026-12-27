@@ -1,0 +1,285 @@
+namespace aws.lambda_runtime
+
+/// What the server of a test answers one request with.
+priv struct Reply {
+    priv status: u16 = 200
+    priv headers: Vec<aws.Header> = []
+    priv body: str = ""
+    /// Sends the head, the first byte of the body and the rest in three writes.
+    priv pieces: bool = false
+}
+
+priv fn length_in(head: str) -> u64 {
+    for line in head.split("\r\n") {
+        if (try line.find(":")).ok() is .Some(c) {
+            if std.text.eq_ignore_ascii_case(line[0..c].trim(), "content-length") {
+                return (try std.num.parse_u64(line[c + 1..line.len()].trim())).ok() ?? 0
+            }
+        }
+    }
+    0
+}
+
+/// Reads one request off `conn`, whole; nothing when the client closed instead.
+priv fn read_request(conn: std.os.Fd) -> Option<str> needs { std.sys.Net } fails { std.sys.IoError } {
+    let seen = std.bytes.Bytes.new()
+    loop {
+        if head_end(seen.view_of()) is .Some(end) {
+            let head = std.text.from_utf8_lossy(seen.view_range(0, end))
+            if seen.len() >= end + 4 + length_in(head) { return .Some(std.text.from_utf8_lossy(seen.view_of())) }
+        }
+        if std.sys.Net.recv_upto(conn, mut seen, 65_536)? == 0 { return .None }
+    }
+}
+
+priv fn send_reply(conn: std.os.Fd, r: Reply) needs { std.sys.Net } fails { std.sys.IoError } {
+    let head = "HTTP/1.1 ${r.status} Said\r\n"
+    for h in r.headers { head.push("${h.name}: ${h.value}\r\n") }
+    head.push("Content-Length: ${r.body.len()}\r\n\r\n")
+    if r.pieces && r.body.len() > 1 {
+        std.sys.Net.send(conn, head)?
+        std.sys.Net.send(conn, r.body[0..1])?
+        std.sys.Net.send(conn, r.body[1..r.body.len()])?
+    } else {
+        head.push(r.body)
+        std.sys.Net.send(conn, head)?
+    }
+}
+
+priv fn serve_on(conn: std.os.Fd, replies: Vec<Reply>, mut asked: Vec<str>) needs { std.sys.Net } fails { std.sys.IoError } {
+    for r in replies {
+        let .Some(request) = read_request(conn)? else { return }
+        asked.push(request)
+        send_reply(conn, r)?
+    }
+}
+
+/// A Runtime API for one client: it takes one connection, answers a request with each of
+/// `replies` in order and closes. What it was asked comes back, each request whole.
+priv fn serve_script(listener: std.os.Fd, replies: Vec<Reply>) -> Vec<str> needs { std.sys.Net } {
+    let asked: Vec<str> = []
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            let _ = try serve_on(conn, replies, mut asked)
+            std.sys.Net.close(move conn) ?? ()
+        },
+        .Err(_) => {},
+    }
+    asked
+}
+
+priv fn next_reply(id: str, body: str) -> Reply {
+    Reply {
+        headers: [
+            aws.Header { name: "Content-Type", value: "application/json" },
+            aws.Header { name: "Lambda-Runtime-Aws-Request-Id", value: id.clone() },
+            aws.Header { name: "Lambda-Runtime-Deadline-Ms", value: "1542409706888" },
+            aws.Header { name: "Lambda-Runtime-Invoked-Function-Arn", value: "arn:aws:lambda:us-east-2:123456789012:function:custom-runtime" },
+            aws.Header { name: "Lambda-Runtime-Trace-Id", value: "Root=1-5bef4de7-ad49b0e87f6ef6c87fc2e700;Parent=9a9197af755a6419;Sampled=1" },
+        ],
+        body: body.clone(),
+    }
+}
+
+priv fn accepted_reply() -> Reply {
+    Reply { status: 202, body: "{\"status\":\"OK\"}\n" }
+}
+
+/// What one test's client saw: an invocation, and the failures of the calls after it.
+priv struct Seen {
+    priv first: Invocation
+    priv later: Vec<aws.Error> = []
+}
+
+priv fn live_round(endpoint: str) -> Seen needs { std.sys.Net } fails { aws.Error } {
+    provide { RuntimeApi.Live(endpoint) } {
+        let .Some(first) = RuntimeApi.next()? else { fail aws.Error { kind: .Config, code: "Test", message: "Live said the function is to end" } }
+        RuntimeApi.respond(first.context.request_id, std.bytes.of_str("{\"ok\":true}"))?
+        let .Some(second) = RuntimeApi.next()? else { fail aws.Error { kind: .Config, code: "Test", message: "Live said the function is to end" } }
+        RuntimeApi.report(second.context.request_id, Failure { error_message: "no", error_type: "Nope", stack_trace: [] })?
+        // Once an invocation was asked for, a failure to start is not sent: the server would see it.
+        RuntimeApi.init_failed(Failure { error_message: "late", error_type: "Late", stack_trace: [] })?
+        let out = Seen { first }
+        // The server has closed: there is no third invocation.
+        let third = try RuntimeApi.next()
+        if third is .Err(e) { out.later.push(e) }
+        out
+    }
+}
+
+test "the live Runtime API asks for an invocation, answers it, reports a failure, and says when the connection broke" {
+    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let replies: Vec<Reply> = [
+            next_reply("8476a536-e9f4-11e8-9739-2dfe598c3fcd", "{\"a\":1}"),
+            accepted_reply(),
+            Reply { headers: next_reply("second-1", "").headers.clone(), body: "{\"b\":[1,2,3]}", pieces: true },
+            accepted_reply(),
+        ]
+        let asked: Vec<str> = []
+        let outcome = scope {
+            let client: std.tasks.Task<Seen, aws.Error> = fork { live_round(endpoint)? }
+            asked = serve_script(listener, replies)
+            std.tasks.Task.join(move client)
+        }
+        let seen = outcome?
+        let ctx = seen.first.context.clone()
+        assert ctx.request_id == "8476a536-e9f4-11e8-9739-2dfe598c3fcd"
+        assert ctx.deadline.ns == 1_542_409_706_888_000_000
+        assert ctx.invoked_function_arn == "arn:aws:lambda:us-east-2:123456789012:function:custom-runtime"
+        assert ctx.trace_id == "Root=1-5bef4de7-ad49b0e87f6ef6c87fc2e700;Parent=9a9197af755a6419;Sampled=1"
+        assert ctx.client_context == "" && ctx.cognito_identity == "" && ctx.tenant_id == ""
+        assert std.text.from_utf8_lossy(seen.first.payload) == "{\"a\":1}"
+        assert seen.later.len() == 1 && seen.later[0].kind == .Transport && seen.later[0].failed_as(aws.error.CONNECTION_ERROR)
+
+        assert asked.len() == 4
+        assert std.text.starts_with(asked[0], "GET /2018-06-01/runtime/invocation/next HTTP/1.1\r\nHost: ${endpoint}\r\n")
+        assert std.text.starts_with(asked[1], "POST /2018-06-01/runtime/invocation/8476a536-e9f4-11e8-9739-2dfe598c3fcd/response HTTP/1.1\r\n")
+        assert std.text.ends_with(asked[1], "\r\nContent-Length: 11\r\n\r\n{\"ok\":true}")
+        assert std.text.starts_with(asked[2], "GET /2018-06-01/runtime/invocation/next HTTP/1.1\r\n")
+        assert std.text.starts_with(asked[3], "POST /2018-06-01/runtime/invocation/second-1/error HTTP/1.1\r\n")
+        assert std.text.contains(asked[3], "\r\nContent-Type: application/vnd.aws.lambda.error+json\r\n")
+        assert std.text.contains(asked[3], "\r\nLambda-Runtime-Function-Error-Type: Nope\r\n")
+        assert std.text.ends_with(asked[3], "\r\n\r\n{\"errorMessage\":\"no\",\"errorType\":\"Nope\",\"stackTrace\":[]}")
+    }
+}
+
+priv fn fails_to_start(endpoint: str) needs { std.sys.Net } fails { aws.Error } {
+    provide { RuntimeApi.Live(endpoint) } {
+        start({ => .Err(aws.Error { kind: .Config, code: "NoTable", message: "TABLE is not set" }) })?
+    }
+}
+
+test "a failure to start is posted to the Runtime API before any invocation is asked for" {
+    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let asked: Vec<str> = []
+        let outcome = scope {
+            let client: std.tasks.Task<(), aws.Error> = fork { fails_to_start(endpoint)? }
+            asked = serve_script(listener, [accepted_reply(), accepted_reply()])
+            std.tasks.Task.join(move client)
+        }
+        // The failure itself comes back to the program, which ends with it.
+        assert outcome is .Err(_)
+        if outcome is .Err(e) { assert e.code == "NoTable" }
+        assert asked.len() == 1
+        assert std.text.starts_with(asked[0], "POST /2018-06-01/runtime/init/error HTTP/1.1\r\n")
+        assert std.text.contains(asked[0], "\r\nLambda-Runtime-Function-Error-Type: NoTable\r\n")
+        assert std.text.ends_with(asked[0], "\r\n\r\n{\"errorMessage\":\"config error NoTable: TABLE is not set\",\"errorType\":\"NoTable\",\"stackTrace\":[]}")
+    }
+}
+
+priv fn refused_round(endpoint: str) -> Vec<aws.Error> needs { std.sys.Net } fails { aws.Error } {
+    provide { RuntimeApi.Live(endpoint) } {
+        let out: Vec<aws.Error> = []
+        let a = try RuntimeApi.next()
+        if a is .Err(e) { out.push(e) }
+        let b = try RuntimeApi.respond("r-1", std.bytes.of_str("{}"))
+        if b is .Err(e) { out.push(e) }
+        let c = try RuntimeApi.next()
+        if c is .Err(e) { out.push(e) }
+        let d = try RuntimeApi.next()
+        if d is .Err(e) { out.push(e) }
+        // An id that would be another path is refused here, and nothing is sent for it.
+        let f = try RuntimeApi.respond("../../init/error", std.bytes.of_str("{}"))
+        if f is .Err(e) { out.push(e) }
+        out
+    }
+}
+
+test "an answer that refuses, one without an id and one that is no HTTP are failures that say so" {
+    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let replies: Vec<Reply> = [
+            Reply { status: 500, body: "{\"errorMessage\":\"State transition is not allowed\",\"errorType\":\"InvalidStateTransition\"}" },
+            Reply { status: 413, body: "{\"errorType\":\"RequestEntityTooLarge\"}" },
+            Reply { status: 200, body: "{}" },
+            Reply { status: 200, headers: [aws.Header { name: "Transfer-Encoding", value: "chunked" }] },
+        ]
+        let asked: Vec<str> = []
+        let outcome = scope {
+            let client: std.tasks.Task<Vec<aws.Error>, aws.Error> = fork { refused_round(endpoint)? }
+            asked = serve_script(listener, replies)
+            std.tasks.Task.join(move client)
+        }
+        let errors = outcome?
+        assert errors.len() == 5
+        assert errors[0].kind == .Service && errors[0].is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && errors[0].status == 500
+        assert std.text.contains(errors[0].message, "InvalidStateTransition")
+        assert errors[1].is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && errors[1].status == 413
+        assert errors[2].failed_as(aws.error.MALFORMED_RESPONSE) && std.text.contains(errors[2].message, "Lambda-Runtime-Aws-Request-Id")
+        assert errors[3].failed_as(aws.error.MALFORMED_RESPONSE) && std.text.contains(errors[3].message, "chunks")
+        assert errors[4].failed_as(aws.error.INVALID_INPUT)
+        assert asked.len() == 4
+    }
+}
+
+priv fn asks_once(endpoint: str) -> Option<Invocation> needs { std.sys.Net } fails { aws.Error } {
+    provide { RuntimeApi.Live(endpoint) } {
+        RuntimeApi.next()?
+    }
+}
+
+test "where nothing listens, and where the address is none, the layer fails as it is provided" {
+    provide { std.sys.Net.Live } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+        let bound = try std.sys.Net.local_port(listener)
+        std.sys.Net.close(move listener) ?? ()
+        let port = bound?
+        let nobody = try asks_once("127.0.0.1:${port}")
+        assert nobody is .Err(_)
+        if nobody is .Err(e) { assert e.kind == .Transport && e.failed_as(aws.error.CONNECTION_ERROR) }
+        let nowhere = try asks_once("lambda")
+        assert nowhere is .Err(_)
+        if nowhere is .Err(e) { assert e.kind == .Config && e.failed_as(aws.lambda_runtime.error.NO_RUNTIME_API) }
+    }
+}
+
+@derive(std.Json, Default)
+priv struct Count {
+    @std.Json(default: true)
+    priv n: u64
+}
+
+priv fn count_then_end(c: Count) -> Count needs { std.sys.Signals.TestControl } {
+    // Lambda asks the function to end while it works on an invocation.
+    std.sys.Signals.TestControl.inject(.Term)
+    Count { n: c.n + 1 }
+}
+
+test "after a SIGTERM the invocation at hand is answered and no other is asked for" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let replies: Vec<Reply> = [next_reply("r-1", "{\"n\":41}"), accepted_reply(), next_reply("r-2", "{\"n\":1}"), accepted_reply()]
+        let served: u64 = 0
+        let asked: Vec<str> = []
+        let outcome: Result<(), aws.Error> = scope {
+            let server: std.tasks.Task<Vec<str>, std.tasks.NoError> = fork { serve_script(listener, replies) }
+            let ran: Result<(), aws.Error> = try {
+                provide { RuntimeApi.Graceful(endpoint) } {
+                    assert std.sys.Signals.TestControl.is_watching(.Term)
+                    run<Count, Count>({ c, _ctx =>
+                        served += 1
+                        .Ok(count_then_end(c))
+                    })?
+                }
+            }
+            if std.tasks.Task.join(move server) is .Ok(got) { asked = got.clone() }
+            ran
+        }
+        outcome?
+        assert served == 1
+        assert asked.len() == 2
+        assert std.text.starts_with(asked[0], "GET /2018-06-01/runtime/invocation/next ")
+        assert std.text.starts_with(asked[1], "POST /2018-06-01/runtime/invocation/r-1/response ") && std.text.ends_with(asked[1], "\r\n\r\n{\"n\":42}")
+    }
+}

@@ -1,0 +1,156 @@
+namespace aws.lambda_runtime
+
+@derive(std.Json, Default)
+priv struct Ask {
+    @std.Json(default: true)
+    priv name: str
+}
+
+@derive(std.Json, Default)
+priv struct Said {
+    @std.Json(default: true)
+    priv greeting: str
+}
+
+priv fn greet(ask: Ask, ctx: Context) -> Said fails { aws.Error } {
+    if ask.name == "nobody" { fail aws.Error { kind: .Config, code: "NoSuchName", message: "nobody is no name" } }
+    Said { greeting: "hello ${ask.name}, this is ${ctx.request_id}" }
+}
+
+test "the loop answers each event, reports a failure of the handler, and goes on" {
+    let events: Vec<Invocation> = [
+        Invocation.of("r1", "{\"name\":\"Ada\"}"),
+        Invocation.of("r2", "{\"name\":\"nobody\"}"),
+        Invocation.of("r3", "{\"name\":\"Grace\",\"more\":[1,2]}"),
+    ]
+    provide { RuntimeApi.Scripted(events) } {
+        run<Ask, Said>({ ask, ctx => try greet(ask, ctx) })?
+        let told = Recorded.told()
+        assert told.len() == 3
+        assert told[0].what == "response" && told[0].request_id == "r1" && told[0].body == "{\"greeting\":\"hello Ada, this is r1\"}"
+        assert told[1].what == "error" && told[1].request_id == "r2"
+        assert told[1].body == "{\"errorMessage\":\"config error NoSuchName: nobody is no name\",\"errorType\":\"NoSuchName\",\"stackTrace\":[]}"
+        assert told[2].what == "response" && told[2].body == "{\"greeting\":\"hello Grace, this is r3\"}"
+        ()
+    }
+}
+
+test "an event the handler does not read is the failure of its invocation, and the handler is not asked" {
+    provide { RuntimeApi.Scripted([Invocation.of("r1", "[1,2]"), Invocation.of("r2", "not json"), Invocation.of("r3", "{\"name\":\"Ada\"}")]) } {
+        run<Ask, Said>({ ask, ctx => try greet(ask, ctx) })?
+        let told = Recorded.told()
+        assert told.len() == 3
+        assert told[0].what == "error" && std.text.contains(told[0].body, "\"errorType\":\"InvalidEvent\"")
+        assert told[1].what == "error" && std.text.contains(told[1].body, "\"errorType\":\"InvalidEvent\"")
+        // What the handler was asked is answered: only the third.
+        assert told[2].what == "response" && told[2].request_id == "r3"
+        ()
+    }
+}
+
+test "a raw handler gets the bytes of the event and answers with bytes" {
+    provide { RuntimeApi.Scripted([Invocation.of("r1", "ping"), Invocation.of("r2", "fail")]) } {
+        run_raw({ payload, ctx =>
+            let text = std.text.from_utf8_lossy(payload)
+            if text == "fail" { return .Err(aws.Error { kind: .Config, code: "Asked", message: "asked to fail" }) }
+            .Ok(std.bytes.of_str("${text} pong ${ctx.request_id}"))
+        })?
+        let told = Recorded.told()
+        assert told.len() == 2
+        assert told[0].what == "response" && told[0].body == "ping pong r1"
+        assert told[1].what == "error" && std.text.contains(told[1].body, "\"errorType\":\"Asked\"")
+        ()
+    }
+}
+
+priv fn cannot_start() fails { aws.Error } {
+    fail aws.Error { kind: .Config, code: "NoTable", message: "TABLE is not set" }
+}
+
+priv fn serves_then_breaks() needs { RuntimeApi } fails { aws.Error } {
+    run<Ask, Said>({ ask, ctx => try greet(ask, ctx) })?
+    fail aws.Error { kind: .Transport, code: aws.error.CONNECTION_ERROR, message: "gone" }
+}
+
+test "a failure before the first invocation is told to Lambda as a failure to start, a later one is not" {
+    provide { RuntimeApi.Scripted([Invocation.of("r1", "{\"name\":\"Ada\"}")]) } {
+        let got = try start({ => try cannot_start() })
+        assert got is .Err(_)
+        if got is .Err(e) { assert e.code == "NoTable" }
+        let told = Recorded.told()
+        assert told.len() == 1
+        assert told[0].what == "init-error" && told[0].request_id == ""
+        assert told[0].body == "{\"errorMessage\":\"config error NoTable: TABLE is not set\",\"errorType\":\"NoTable\",\"stackTrace\":[]}"
+        ()
+    }
+    provide { RuntimeApi.Scripted([Invocation.of("r1", "{\"name\":\"Ada\"}")]) } {
+        let got = try start({ => try serves_then_breaks() })
+        assert got is .Err(_)
+        let told = Recorded.told()
+        assert told.len() == 1 && told[0].what == "response"
+        ()
+    }
+    provide { RuntimeApi.Scripted([]) } {
+        start({ => .Ok(()) })?
+        assert Recorded.told().is_empty()
+        ()
+    }
+}
+
+test "a failure is the JSON Lambda reads, and is read back" {
+    let f = Failure.of(aws.Error { kind: .Service, code: "Throttled", message: "slow \"down\"", status: 429, request_id: "abc" })
+    assert f.error_type == "Throttled"
+    let text = std.json.encode(f)
+    assert text == "{\"errorMessage\":\"service error Throttled (HTTP 429): slow \\\"down\\\" [request abc]\",\"errorType\":\"Throttled\",\"stackTrace\":[]}"
+    let back: Failure = std.json.decode(text)?
+    assert back.error_message == f.error_message && back.error_type == "Throttled" && back.stack_trace.is_empty()
+}
+
+test "the time left counts down to the deadline and stops at nothing" {
+    provide { std.sys.Clock.Test } {
+        let now = std.sys.Clock.wall().ns
+        let ctx = Context { request_id: "r", deadline: std.time.Timestamp { ns: now + 3_000_000_000 } }
+        assert ctx.remaining().ns / 1_000_000 == 3000
+        std.sys.Clock.Test.advance(std.time.millis(1200))
+        assert ctx.remaining().ns / 1_000_000 == 1800
+        std.sys.Clock.Test.advance(std.time.seconds(5))
+        assert ctx.remaining().ns / 1_000_000 == 0
+        // No deadline at all is no time left, not a count from 1970.
+        assert Context { request_id: "r" }.remaining().ns / 1_000_000 == 0
+        ()
+    }
+}
+
+test "the Runtime API is where the environment says, and nowhere without it" {
+    provide { std.sys.Env.Test } {
+        let none = try endpoint()
+        assert none is .Err(_)
+        if none is .Err(e) { assert e.kind == .Config && e.failed_as(aws.lambda_runtime.error.NO_RUNTIME_API) }
+        std.sys.Env.Test.set("AWS_LAMBDA_RUNTIME_API", "")
+        assert (try endpoint()) is .Err(_)
+        std.sys.Env.Test.set("AWS_LAMBDA_RUNTIME_API", "127.0.0.1:9001")
+        assert endpoint()? == "127.0.0.1:9001"
+        ()
+    }
+}
+
+test "the function is what the environment says of it" {
+    provide { std.sys.Env.Test } {
+        let bare = Function.from_env()
+        assert bare.name == "" && bare.memory_mb == 0
+        std.sys.Env.Test.set("AWS_LAMBDA_FUNCTION_NAME", "orders")
+        std.sys.Env.Test.set("AWS_LAMBDA_FUNCTION_VERSION", "$$LATEST")
+        std.sys.Env.Test.set("AWS_LAMBDA_FUNCTION_MEMORY_SIZE", "512")
+        std.sys.Env.Test.set("AWS_LAMBDA_LOG_GROUP_NAME", "/aws/lambda/orders")
+        std.sys.Env.Test.set("AWS_LAMBDA_LOG_STREAM_NAME", "2026/12/27/[$$LATEST]abc")
+        std.sys.Env.Test.set("AWS_REGION", "eu-west-1")
+        std.sys.Env.Test.set("AWS_LAMBDA_INITIALIZATION_TYPE", "on-demand")
+        let f = Function.from_env()
+        assert f.name == "orders" && f.version == "$$LATEST" && f.memory_mb == 512
+        assert f.log_group == "/aws/lambda/orders" && f.log_stream == "2026/12/27/[$$LATEST]abc"
+        assert f.aws_region == "eu-west-1" && f.initialization_type == "on-demand"
+        std.sys.Env.Test.set("AWS_LAMBDA_FUNCTION_MEMORY_SIZE", "a lot")
+        assert Function.from_env().memory_mb == 0
+        ()
+    }
+}

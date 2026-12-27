@@ -1,0 +1,211 @@
+/// `baws lambda package`: a function for AWS Lambda as the archive Lambda takes, from the
+/// entry point of a program written with `aws.lambda_runtime`.
+///
+/// A function on one of Lambda's "OS-only" runtimes (`provided.al2023`) is a zip archive
+/// with one program in it, named `bootstrap`. The command builds the program with `blood`
+/// for Linux on the processor the function runs on, and writes the archive itself
+/// (zip.blood). Nothing is sent anywhere: the archive is for `aws lambda create-function`,
+/// or whatever else deploys.
+namespace baws
+
+/// What `baws lambda package` was asked for.
+priv struct PackagePlan {
+    priv entry: str = ""
+    /// The processor of the function, as Lambda names its two: `x86_64` or `arm64`.
+    priv arch: str = "x86_64"
+    priv out: str = "function.zip"
+    priv project: str = "."
+    /// Built for this machine and its C library, instead of a program that needs none.
+    priv dynamic: bool = false
+    priv help: bool = false
+}
+
+/// The name Lambda starts in an archive.
+priv const BOOTSTRAP: str = "bootstrap"
+
+/// The most Lambda takes as an archive sent in a request, and the most it unpacks one to.
+priv const LAMBDA_DIRECT_MOST: u64 = 52_428_800
+priv const LAMBDA_UNPACKED_MOST: u64 = 262_144_000
+
+/// Whether `entry` is the name of an entry point as `blood build` takes one: names of
+/// letters, digits and `_`, with a `.` between them.
+priv fn is_entry(entry: str) -> bool {
+    if entry.is_empty() || entry.starts_with(".") || entry.ends_with(".") || std.text.contains(entry, "..") { return false }
+    let i: u64 = 0
+    while i < entry.len() {
+        let c = entry.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.') { return false }
+        i += 1
+    }
+    true
+}
+
+/// The processor of a function, for what `--arch` was given: Lambda's own two names, and
+/// the two others these processors go by.
+priv fn lambda_arch(raw: str) -> Option<str> {
+    match raw {
+        "x86_64" | "amd64" | "x64" => .Some("x86_64"),
+        "arm64" | "aarch64" => .Some("arm64"),
+        _ => .None,
+    }
+}
+
+/// The target `blood build` is given for a program that needs no C library on `arch`.
+priv fn musl_target(arch: str) -> str {
+    if arch == "arm64" { "aarch64-unknown-linux-musl" } else { "x86_64-unknown-linux-musl" }
+}
+
+priv fn plan_package(args: Vec<str>) -> PackagePlan fails { Halt } {
+    let plan = PackagePlan {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if arg == "--help" || arg == "-h" {
+            plan.help = true
+            return plan
+        }
+        if arg == "--dynamic" {
+            plan.dynamic = true
+            continue
+        }
+        let name = ""
+        let value: Option<str> = .None
+        for option in ["--arch", "--out", "--project"] {
+            if arg == option {
+                name = option.clone()
+                if i < args.len() {
+                    value = .Some(args[i].clone())
+                    i += 1
+                }
+            } else if arg.starts_with("${option}=") {
+                name = option.clone()
+                value = .Some(arg[option.len() + 1..].clone())
+            }
+        }
+        if name.is_empty() {
+            if arg.starts_with("-") { fail halt(2, "unknown option `${shown(arg)}`") }
+            if !plan.entry.is_empty() { fail halt(2, "`lambda package` takes one entry point; `${shown(plan.entry)}` and `${shown(arg)}` were given") }
+            if !is_entry(arg) { fail halt(2, "`${shown(arg)}` is no entry point: write it as `blood build` takes it, `app.main`") }
+            plan.entry = arg
+            continue
+        }
+        let .Some(given) = value else { fail halt(2, "`${name}` takes a value") }
+        if given.is_empty() { fail halt(2, "`${name}` takes a value") }
+        match name {
+            "--arch" => {
+                let .Some(arch) = lambda_arch(given) else { fail halt(2, "`--arch` is `x86_64` or `arm64`, the two processors of AWS Lambda; `${shown(given)}` was given") }
+                plan.arch = arch
+            },
+            "--out" => plan.out = given,
+            _ => plan.project = given,
+        }
+    }
+    if plan.entry.is_empty() { fail halt(2, "`lambda package` takes the entry point of the function: `baws lambda package app.main`") }
+    plan
+}
+
+/// The arguments of the `blood build` that makes `program` for `plan`.
+priv fn build_args(plan: PackagePlan, program: str) -> Vec<str> {
+    let args: Vec<str> = ["build", plan.entry.clone(), "--release"]
+    if !plan.dynamic {
+        args.push("--target")
+        args.push(musl_target(plan.arch))
+    }
+    args.push("-o")
+    args.push(program.clone())
+    args
+}
+
+/// Why a program built for this machine cannot be the function of `plan`; empty when it can.
+priv fn dynamic_problem(plan: PackagePlan, m: Machine) -> str {
+    if m.system != .Linux { return "`--dynamic` builds for the machine baws is on, and AWS Lambda runs Linux: without it, the function is built for Linux from here" }
+    if m.processor != plan.arch { return "`--dynamic` builds for the processor baws is on, ${m.processor}, and the function is for ${plan.arch}: run it on a machine with that processor, or leave `--dynamic` out for a program that needs no C library" }
+    ""
+}
+
+/// Builds the function of `plan` in the scratch directory `work` and writes its archive.
+/// Gives the lines that say what was written.
+priv fn package_in(plan: PackagePlan, work: str) -> Vec<str> needs { Tools, std.sys.Fs } fails { Halt } {
+    let program = under(work, BOOTSTRAP)
+    let built = Tools.run(ToolCall { program: "blood", args: build_args(plan, program), cwd: plan.project.clone() })
+    if !built.missing.is_empty() {
+        fail halt(2, "cannot run `blood` (${built.missing}): install Blood first, see https://github.com/anomalyco/blood")
+    }
+    if built.code != 0 {
+        // A program that is linked to the CRT, or to any other library of C, is none that
+        // needs no C library: the linker says so by the names it does not find, and this
+        // says what to do. A machine without a musl to link with is another matter, which
+        // Blood names itself (`musl-dev`, `BLOOD_MUSL_SYSROOT`).
+        let said = all_said(built)
+        let linking = std.text.contains(said, "undefined symbol")
+        let how = if plan.dynamic || !linking { "" } else { "\nbaws: the function is built as a program that needs no C library (`--target ${musl_target(plan.arch)}`). A function that calls AWS through the CRT cannot be one: it is built with `--dynamic`, on Linux with the processor of the function" }
+        fail halt(1, "`blood ${std.text.join(build_args(plan, program), " ")}` failed in `${plan.project}`:\n${said}${how}")
+    }
+    let bytes = try { std.sys.Fs.read(program)? } catch {
+        std.sys.IoError { kind, .. } => fail halt(1, "`blood build` ended well and left no program at `${program}`: ${kind.message()}"),
+    }
+    if bytes.is_empty() { fail halt(1, "`blood build` left an empty program at `${program}`") }
+    let plain = bytes.len()
+    let archive = zip_of([ZipEntry { name: BOOTSTRAP, bytes, mode: 0o755 }])?
+    let size = archive.len()
+    try { std.sys.Fs.write_atomic(plan.out, archive)? } catch {
+        std.sys.IoError { kind, .. } => fail halt(1, "cannot write `${plan.out}`: ${kind.message()}"),
+    }
+    let lines: Vec<str> = [
+        "${plan.out}: `${plan.entry}` as `bootstrap`, for Linux on ${plan.arch}, ${if plan.dynamic { "linked to the C library of this machine" } else { "needing no C library" }} (${plain} bytes, ${size} in the archive)",
+        "It is a function of the runtime `provided.al2023` with the architecture `${plan.arch}`; the handler can be any name.",
+    ]
+    if plan.dynamic { lines.push("The program asks for the C library of this machine, and starts on AWS Lambda only if Lambda's is not older: `provided.al2023` has glibc 2.34.") }
+    if plain > LAMBDA_UNPACKED_MOST { lines.push("The program is more than the ${LAMBDA_UNPACKED_MOST} bytes AWS Lambda unpacks an archive to.") }
+    if size > LAMBDA_DIRECT_MOST { lines.push("The archive is more than the ${LAMBDA_DIRECT_MOST} bytes AWS Lambda takes in a request: it goes through Amazon S3.") }
+    lines
+}
+
+priv fn lambda_package(args: Vec<str>) -> u8 needs { Tools, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Random } fails { Halt } {
+    let plan = plan_package(args)?
+    if plan.help { return print_usage() }
+    let m = Tools.machine()
+    if plan.dynamic {
+        let problem = dynamic_problem(plan, m)
+        if !problem.is_empty() { fail halt(2, problem) }
+    }
+    // Before anything is built: a project that is none builds nothing.
+    let _ = read_project(plan.project)?
+    let work = scratch_dir(m)?
+    let made = try package_in(plan, work)
+    let removed = try std.sys.Fs.remove_tree(work)
+    if removed is .Err(e) { std.sys.Stdio.eprintln("baws: the scratch directory `${work}` could not be removed: ${e.kind.message()}") }
+    let stop = Tools.stopped()
+    if stop != 0 { fail interrupted(stop) }
+    let lines = match made {
+        .Ok(lines) => lines,
+        .Err(e) => fail e,
+    }
+    let printed = try std.sys.Stdio.write_out("${std.text.join(lines, "\n")}\n")
+    if printed.is_ok() { EXIT_OK } else { EXIT_FAILED }
+}
+
+priv fn lambda_command(args: Vec<str>) -> u8 needs { Tools, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Random } fails { Halt } {
+    if args.is_empty() { fail halt(2, "`lambda` takes a command: `baws lambda package ENTRY`\n${USAGE}") }
+    if asks_help(args[0]) { return print_usage() }
+    if args[0] != "package" { fail halt(2, "no command `lambda ${shown(args[0])}`\n${USAGE}") }
+    let rest: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        rest.push(args[i].clone())
+        i += 1
+    }
+    lambda_package(rest)?
+}
+
+priv fn run_lambda(args: Vec<str>) -> u8 needs { Tools, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Random } {
+    let done = try lambda_command(args)
+    match done {
+        .Ok(code) => code,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("baws: ${e.message}")
+            e.code
+        },
+    }
+}

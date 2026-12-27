@@ -1,0 +1,94 @@
+namespace aws.lambda_runtime.events
+
+test "an HTTP API event is read, with what it leaves out and what it sends as null" {
+    let e: ApiGatewayV2HttpRequest = std.json.decode("{\"version\":\"2.0\",\"routeKey\":\"$$default\",\"rawPath\":\"/my/path\",\"rawQueryString\":\"parameter1=value1&parameter1=value2&parameter2=value\",\"cookies\":[\"cookie1\",\"cookie2\"],\"headers\":{\"header1\":\"value1\",\"header2\":\"value1,value2\"},\"queryStringParameters\":{\"parameter1\":\"value1,value2\",\"parameter2\":\"value\"},\"requestContext\":{\"accountId\":\"123456789012\",\"apiId\":\"api-id\",\"authentication\":{\"clientCert\":{\"clientCertPem\":\"CERT_CONTENT\",\"subjectDN\":\"www.example.com\"}},\"authorizer\":{\"jwt\":{\"claims\":{\"claim1\":\"value1\"},\"scopes\":[\"scope1\",\"scope2\"]}},\"domainName\":\"id.execute-api.us-east-1.amazonaws.com\",\"domainPrefix\":\"id\",\"http\":{\"method\":\"POST\",\"path\":\"/my/path\",\"protocol\":\"HTTP/1.1\",\"sourceIp\":\"192.0.2.1\",\"userAgent\":\"agent\"},\"requestId\":\"id\",\"routeKey\":\"$$default\",\"stage\":\"$$default\",\"time\":\"12/Mar/2020:19:03:58 +0000\",\"timeEpoch\":1583348638390},\"body\":\"Hello from Lambda\",\"pathParameters\":{\"parameter1\":\"value1\"},\"isBase64Encoded\":false,\"stageVariables\":{\"stageVariable1\":\"value1\"}}")?
+    assert e.version == "2.0" && e.route_key == "$$default" && e.raw_path == "/my/path"
+    assert e.raw_query_string == "parameter1=value1&parameter1=value2&parameter2=value"
+    assert (e.cookies ?? []).len() == 2
+    assert (e.headers.get("header2") ?? "") == "value1,value2"
+    assert ((e.query_string_parameters ?? Map.new()).get("parameter1") ?? "") == "value1,value2"
+    assert ((e.path_parameters ?? Map.new()).get("parameter1") ?? "") == "value1"
+    assert ((e.stage_variables ?? Map.new()).get("stageVariable1") ?? "") == "value1"
+    let ctx = e.request_context
+    assert ctx.account_id == "123456789012" && ctx.api_id == "api-id" && ctx.domain_prefix == "id"
+    assert ctx.domain_name == "id.execute-api.us-east-1.amazonaws.com" && ctx.request_id == "id"
+    assert ctx.stage == "$$default" && ctx.time == "12/Mar/2020:19:03:58 +0000" && ctx.time_epoch == 1583348638390
+    assert ctx.http.method == "POST" && ctx.http.path == "/my/path" && ctx.http.protocol == "HTTP/1.1"
+    assert ctx.http.source_ip == "192.0.2.1" && ctx.http.user_agent == "agent"
+    assert std.json.encode(ctx.authorizer) == "{\"jwt\":{\"claims\":{\"claim1\":\"value1\"},\"scopes\":[\"scope1\",\"scope2\"]}}"
+    assert (e.body ?? "") == "Hello from Lambda" && !e.is_base64_encoded
+
+    // A function URL and a bare route send less, and say null where there is nothing.
+    let bare: ApiGatewayV2HttpRequest = std.json.decode("{\"version\":\"2.0\",\"routeKey\":\"GET /\",\"rawPath\":\"/\",\"rawQueryString\":\"\",\"headers\":{},\"queryStringParameters\":null,\"pathParameters\":null,\"requestContext\":{\"http\":{\"method\":\"GET\"}},\"isBase64Encoded\":true}")?
+    assert bare.cookies is .None && bare.query_string_parameters is .None && bare.path_parameters is .None
+    assert bare.stage_variables is .None && bare.body is .None && bare.is_base64_encoded
+    assert bare.request_context.http.method == "GET" && bare.request_context.authorizer is .None
+}
+
+test "the answer to an HTTP API is written with what it has" {
+    assert std.json.encode(ApiGatewayV2HttpResponse { status_code: 204 }) == "{\"statusCode\":204,\"isBase64Encoded\":false}"
+    let headers: Map<str, str> = Map.new()
+    headers.insert("content-type", "text/plain")
+    let full = ApiGatewayV2HttpResponse { status_code: 200, headers: .Some(headers), cookies: .Some(["a=b"]), body: .Some("aGk="), is_base64_encoded: true }
+    assert std.json.encode(full) == "{\"statusCode\":200,\"headers\":{\"content-type\":\"text/plain\"},\"cookies\":[\"a=b\"],\"body\":\"aGk=\",\"isBase64Encoded\":true}"
+}
+
+test "an SQS event is read, and its answer names the messages to hand over again" {
+    let e: SqsEvent = std.json.decode("{\"Records\":[{\"messageId\":\"059f36b4-87a3-44ab-83d2-661975830a7d\",\"receiptHandle\":\"AQEBwJnKyrHigUMZj6rYigCgxlaS3SLy0a...\",\"body\":\"Test message.\",\"attributes\":{\"ApproximateReceiveCount\":\"1\",\"SentTimestamp\":\"1545082649183\",\"SenderId\":\"AIDAIENQZJOLO23YVJ4VO\",\"ApproximateFirstReceiveTimestamp\":\"1545082649185\"},\"messageAttributes\":{\"myAttribute\":{\"stringValue\":\"myValue\",\"stringListValues\":[],\"binaryListValues\":[],\"dataType\":\"String\"},\"raw\":{\"binaryValue\":\"aGk=\",\"dataType\":\"Binary\"}},\"md5OfBody\":\"e4e68fb7bd0e697a0ae8f1bb342846b3\",\"eventSource\":\"aws:sqs\",\"eventSourceARN\":\"arn:aws:sqs:us-east-2:123456789012:my-queue\",\"awsRegion\":\"us-east-2\"},{\"messageId\":\"2e1424d4-f796-459a-8184-9c92662be6da\",\"receiptHandle\":\"AQEBzWwaftRI0KuVm4tP+/7q1rGgNqicHq...\",\"body\":\"Test message.\",\"attributes\":{\"ApproximateReceiveCount\":\"1\",\"SentTimestamp\":\"1545082650636\",\"SenderId\":\"AIDAIENQZJOLO23YVJ4VO\",\"ApproximateFirstReceiveTimestamp\":\"1545082650649\"},\"messageAttributes\":{},\"md5OfBody\":\"e4e68fb7bd0e697a0ae8f1bb342846b3\",\"eventSource\":\"aws:sqs\",\"eventSourceARN\":\"arn:aws:sqs:us-east-2:123456789012:my-queue\",\"awsRegion\":\"us-east-2\"}]}")?
+    assert e.records.len() == 2
+    let m = e.records[0].clone()
+    assert m.message_id == "059f36b4-87a3-44ab-83d2-661975830a7d" && m.body == "Test message."
+    assert m.receipt_handle == "AQEBwJnKyrHigUMZj6rYigCgxlaS3SLy0a..." && m.md5_of_body == "e4e68fb7bd0e697a0ae8f1bb342846b3"
+    assert (m.attributes.get("SentTimestamp") ?? "") == "1545082649183" && (m.attributes.get("ApproximateReceiveCount") ?? "") == "1"
+    let attribute = m.message_attributes.get("myAttribute")?
+    assert (attribute.string_value ?? "") == "myValue" && attribute.data_type == "String" && attribute.binary_value is .None
+    let raw = m.message_attributes.get("raw")?
+    assert raw.data_type == "Binary" && (raw.binary_value ?? aws.Blob.from_text("")).to_text()? == "hi"
+    assert m.event_source == "aws:sqs" && m.event_source_arn == "arn:aws:sqs:us-east-2:123456789012:my-queue" && m.aws_region == "us-east-2"
+    assert e.records[1].message_attributes.is_empty()
+
+    let answer = SqsBatchResponse { batch_item_failures: [BatchItemFailure { item_identifier: e.records[1].message_id.clone() }] }
+    assert std.json.encode(answer) == "{\"batchItemFailures\":[{\"itemIdentifier\":\"2e1424d4-f796-459a-8184-9c92662be6da\"}]}"
+    assert std.json.encode(SqsBatchResponse { batch_item_failures: [] }) == "{\"batchItemFailures\":[]}"
+}
+
+test "a notification of S3 is read, its time as an instant" {
+    let e: S3Event = std.json.decode("{\"Records\":[{\"eventVersion\":\"2.1\",\"eventSource\":\"aws:s3\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"1970-01-01T00:00:01.500Z\",\"eventName\":\"ObjectCreated:Put\",\"userIdentity\":{\"principalId\":\"EXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"127.0.0.1\"},\"responseElements\":{\"x-amz-request-id\":\"EXAMPLE123456789\",\"x-amz-id-2\":\"EXAMPLE123/5678abcdefghijklambdaisawesome/mnopqrstuvwxyzABCDEFGH\"},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"testConfigRule\",\"bucket\":{\"name\":\"amzn-s3-demo-bucket\",\"ownerIdentity\":{\"principalId\":\"EXAMPLE\"},\"arn\":\"arn:aws:s3:::amzn-s3-demo-bucket\"},\"object\":{\"key\":\"test%2Fkey\",\"size\":1024,\"eTag\":\"0123456789abcdef0123456789abcdef\",\"sequencer\":\"0A1B2C3D4E5F678901\"}}}]}")?
+    assert e.records.len() == 1
+    let r = e.records[0].clone()
+    assert r.event_version == "2.1" && r.event_source == "aws:s3" && r.aws_region == "us-west-2" && r.event_name == "ObjectCreated:Put"
+    assert r.event_time.ns == 1_500_000_000
+    assert r.user_identity.principal_id == "EXAMPLE" && r.request_parameters.source_ip_address == "127.0.0.1"
+    assert (r.response_elements.get("x-amz-request-id") ?? "") == "EXAMPLE123456789"
+    assert r.s3.schema_version == "1.0" && r.s3.configuration_id == "testConfigRule"
+    assert r.s3.bucket.name == "amzn-s3-demo-bucket" && r.s3.bucket.arn == "arn:aws:s3:::amzn-s3-demo-bucket" && r.s3.bucket.owner_identity.principal_id == "EXAMPLE"
+    assert r.s3.object.key == "test%2Fkey" && (r.s3.object.size ?? 0i64) == 1024
+    assert (r.s3.object.e_tag ?? "") == "0123456789abcdef0123456789abcdef" && r.s3.object.version_id is .None
+    assert r.s3.object.sequencer == "0A1B2C3D4E5F678901"
+
+    // An object that went has no size, and what is written is read back the same.
+    let gone: S3Event = std.json.decode("{\"Records\":[{\"eventName\":\"ObjectRemoved:Delete\",\"eventTime\":\"2026-12-27T07:00:00Z\",\"s3\":{\"object\":{\"key\":\"k\",\"versionId\":\"v1\",\"sequencer\":\"00\"}}}]}")?
+    assert gone.records[0].s3.object.size is .None && (gone.records[0].s3.object.version_id ?? "") == "v1"
+    let again: S3Event = std.json.decode(std.json.encode(e))?
+    assert again.records[0].event_time.ns == 1_500_000_000 && again.records[0].s3.object.key == "test%2Fkey"
+    // The same member twice is refused, as the deriver refuses it.
+    let twice = try std.json.decode<S3Record>("{\"eventName\":\"a\",\"eventName\":\"b\"}")
+    assert twice is .Err(_)
+}
+
+test "an EventBridge event is read, its detail as the JSON it is" {
+    let e: EventBridgeEvent = std.json.decode("{\"version\":\"0\",\"id\":\"53dc4d37-cffa-4f76-80c9-8b7d4a4d2eaa\",\"detail-type\":\"Scheduled Event\",\"source\":\"aws.events\",\"account\":\"123456789012\",\"time\":\"2015-10-08T16:53:06Z\",\"region\":\"us-east-1\",\"resources\":[\"arn:aws:events:us-east-1:123456789012:rule/my-scheduled-rule\"],\"detail\":{}}")?
+    assert e.version == "0" && e.id == "53dc4d37-cffa-4f76-80c9-8b7d4a4d2eaa" && e.detail_type == "Scheduled Event"
+    assert e.source == "aws.events" && e.account == "123456789012" && e.aws_region == "us-east-1"
+    assert e.time.ns == 1_444_323_186_000_000_000
+    assert e.resources.len() == 1 && e.resources[0] == "arn:aws:events:us-east-1:123456789012:rule/my-scheduled-rule"
+    assert std.json.encode(e.detail) == "{}"
+
+    let ec2: EventBridgeEvent = std.json.decode("{\"id\":\"7bf73129\",\"detail-type\":\"EC2 Instance State-change Notification\",\"source\":\"aws.ec2\",\"account\":\"123456789012\",\"time\":\"2021-11-11T21:29:54Z\",\"region\":\"us-east-1\",\"resources\":[],\"detail\":{\"instance-id\":\"i-abcd1111\",\"state\":\"pending\",\"n\":[1,null]},\"new-member\":true}")?
+    assert std.json.encode(ec2.detail) == "{\"instance-id\":\"i-abcd1111\",\"state\":\"pending\",\"n\":[1,null]}"
+    assert ec2.version == "" && ec2.resources.is_empty()
+    let again: EventBridgeEvent = std.json.decode(std.json.encode(ec2))?
+    assert again.detail_type == "EC2 Instance State-change Notification" && again.time.ns == ec2.time.ns
+    let none: EventBridgeEvent = std.json.decode("{}")?
+    assert none.detail is .None && none.time.ns == 0
+}

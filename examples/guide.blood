@@ -970,3 +970,74 @@ pub fn main() -> u8 needs { std.sys.Host } {
     }
 }
 // #endregion wiring-parallel
+
+// ---------------------------------------------------------------------------------------
+// A Lambda function
+// ---------------------------------------------------------------------------------------
+
+namespace examples.guide.lambda
+
+// #region lambda-sqs
+/// A function behind a queue: each message of the batch is sent on to the queue `to`. The
+/// answer names the messages that could not be, and SQS hands only those over again.
+priv fn forward(to: str, event: aws.lambda_runtime.events.SqsEvent) -> aws.lambda_runtime.events.SqsBatchResponse needs { aws.sqs.Sqs } {
+    let failed: Vec<aws.lambda_runtime.events.BatchItemFailure> = []
+    for message in event.records {
+        let sent = try aws.sqs.Sqs.send_message(aws.sqs.SendMessageRequest { queue_url: to.clone(), message_body: message.body.clone() })
+        if sent is .Err(_) { failed.push(aws.lambda_runtime.events.BatchItemFailure { item_identifier: message.message_id.clone() }) }
+    }
+    aws.lambda_runtime.events.SqsBatchResponse { batch_item_failures: failed }
+}
+// #endregion lambda-sqs
+
+// #region lambda-aws
+/// What the function reads once, before its first invocation.
+priv fn queue() -> str needs { std.sys.Env } fails { aws.Error } {
+    let to = std.sys.Env.var("FORWARD_TO") ?? ""
+    if to.is_empty() { fail aws.Error { kind: .Config, code: "NoQueue", message: "the variable FORWARD_TO is not set" } }
+    to
+}
+
+/// The function: what it sets up, then its invocations. The clients are wired once, as in
+/// any program, and every invocation uses them.
+priv fn serve() needs { aws.lambda_runtime.RuntimeApi, aws.Transport, aws.Signer, std.sys.Host } fails { aws.Error } {
+    let config = aws.Config.from_env()?
+    let to = queue()?
+    provide { aws.Call.Live(config), aws.sqs.Sqs.Live } {
+        aws.lambda_runtime.run<aws.lambda_runtime.events.SqsEvent, aws.lambda_runtime.events.SqsBatchResponse>({ event, _ctx =>
+            .Ok(forward(to, event))
+        })?
+    }
+}
+
+/// The CRT is provided here: only `main` can provide a layer that calls C. `serve` runs
+/// inside `start`, so that a failure of what it sets up (no region, no `FORWARD_TO`) is told
+/// to Lambda as a failure to start.
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        provide {
+            aws.lambda_runtime.RuntimeApi.Graceful(aws.lambda_runtime.endpoint()?),
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+        } {
+            aws.lambda_runtime.start({ => try serve() })?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}
+// #endregion lambda-aws
+
+// #region lambda-raw
+/// A function whose event is no JSON structure of this library, and whose answer is text:
+/// the handler gets the bytes of the event and gives the bytes of the answer.
+priv fn shout() needs { aws.lambda_runtime.RuntimeApi } fails { aws.Error } {
+    aws.lambda_runtime.run_raw({ event, _ctx =>
+        .Ok(std.bytes.of_str(std.text.upper(std.text.from_utf8_lossy(event))))
+    })?
+}
+// #endregion lambda-raw

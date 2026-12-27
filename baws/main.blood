@@ -4,6 +4,7 @@
 ///     baws list [TEXT]          the services of the catalog
 ///     baws doctor               what a project needs on this machine, and how to mend it
 ///     baws crt install          the CRT archive of a release, checked, under /usr/local
+///     baws lambda package app.main   a function for AWS Lambda, as the archive Lambda takes
 ///     baws version
 ///
 /// `add` and `list` are the generator's (`aws.codegen.run_as`, codegen/cli.blood): this
@@ -27,6 +28,9 @@ priv const USAGE: str = "usage: baws add SERVICE [--project DIR] [--out DIR] [--
            Asks GitHub whether the release workflow built the archive FILE from that tag. Installs nothing.
        baws crt remove
            Removes the CRT from /usr/local.
+       baws lambda package ENTRY [--arch x86_64|arm64] [--out FILE] [--dynamic] [--project DIR]
+           Builds the entry point ENTRY of the project at DIR for AWS Lambda and writes FILE (default:
+           function.zip), the archive of a function of the runtime provided.al2023. Sends nothing.
        baws version
            This baws, the Blood it is written for, and the models it pins.
        baws help
@@ -298,6 +302,8 @@ priv fn run_version(args: Vec<str>) -> u8 needs { std.sys.Stdio, Tools } {
 ///     doctor   0 nothing to mend, 1 something to mend, 2 usage
 ///     crt      those of scripts/install-crt.sh: 0 installed, verified or removed, 1 refused
 ///              or failed, 2 usage, 3 no archive fits this machine or this release
+///     lambda   0 the archive is written, 1 it could not be built or written, 2 usage, no
+///              project, or no `blood`
 ///     version  0
 ///     help     0; without a command, or with one that is none, the usage and 2
 priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, Tools } {
@@ -330,6 +336,7 @@ priv fn run_command(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
         "doctor" => run_doctor(rest),
         "version" | "--version" => run_version(rest),
         "crt" => run_crt(rest),
+        "lambda" => run_lambda(rest),
         _ => {
             std.sys.Stdio.eprintln("baws: no command `${shown(args[0])}`\n${USAGE}")
             EXIT_USAGE
@@ -338,10 +345,10 @@ priv fn run_command(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std
 }
 
 /// Whether the command `args` start with makes a scratch directory: `add` for a generator
-/// it builds, `crt` for an archive. Those hold a signal that would end them on the spot
+/// it builds, `crt` for an archive, `lambda` for the program of a function. Those hold a signal that would end them on the spot
 /// (`Watched`); the others end as any program does.
 priv fn makes_scratch(args: Vec<str>) -> bool {
-    !args.is_empty() && (args[0] == "add" || args[0] == "crt")
+    !args.is_empty() && (args[0] == "add" || args[0] == "crt" || args[0] == "lambda")
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Signals } {

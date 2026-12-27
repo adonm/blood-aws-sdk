@@ -1,0 +1,127 @@
+/// The little of HTTP/1.1 the Runtime API takes: one connection, one request after the
+/// other, each written whole and answered whole, with a `Content-Length`. Lambda's Runtime
+/// API and its emulator answer that way. Nothing here is for another server.
+namespace aws.lambda_runtime
+
+/// The most bytes the head of an answer may have: its status line and its headers.
+priv const MAX_HEAD: u64 = 65_536
+
+/// The most bytes the body of an answer may have. An event is 6 MB at most as Lambda
+/// documents it; this leaves room, and bounds what a wrong `Content-Length` makes this read.
+priv const MAX_BODY: u64 = 33_554_432
+
+/// An answer of the Runtime API.
+priv struct Answer {
+    priv status: u16 = 0
+    priv headers: Vec<aws.Header> = []
+    priv body: Vec<u8> = []
+}
+
+/// What the head of an answer says: the answer without its body, and how long that is.
+priv struct Head {
+    priv answer: Answer
+    priv length: u64 = 0
+}
+
+priv fn malformed(why: str) -> aws.Error {
+    aws.Error { kind: .Serialization, code: aws.error.MALFORMED_RESPONSE, message: "the Lambda Runtime API answered what is no HTTP/1.1 response this runtime reads: ${why}" }
+}
+
+priv fn broken(e: std.sys.IoError, doing: str) -> aws.Error {
+    aws.Error { kind: .Transport, code: aws.error.CONNECTION_ERROR, message: "the Lambda Runtime API: ${doing}: ${e.kind}" }
+}
+
+priv fn ended(doing: str) -> aws.Error {
+    aws.Error { kind: .Transport, code: aws.error.CONNECTION_ERROR, message: "the Lambda Runtime API: ${doing}: the connection was closed before the answer was whole" }
+}
+
+/// Where the head of an answer ends in `seen`: at the empty line. None while it has not
+/// come.
+priv fn head_end(seen: [u8]) -> Option<u64> {
+    let at = std.bytes.find(seen, 0, seen.len(), "\r\n\r\n")
+    if at < seen.len() { .Some(at) } else { .None }
+}
+
+/// Reads the head of an answer: `text` is what stands before the empty line.
+priv fn parse_head(text: str) -> Head fails { aws.Error } {
+    let out = Head { answer: Answer {} }
+    let has_length = false
+    let first = true
+    for line in text.split("\r\n") {
+        if first {
+            first = false
+            if !line.starts_with("HTTP/1.") { fail malformed("its first line is not a status line") }
+            let parts = line.split(" ")
+            if parts.len() < 2 { fail malformed("its status line has no status") }
+            let status = (try std.num.parse_u16(parts[1])).ok() ?? fail malformed("its status is no number")
+            if status < 100 || status > 599 { fail malformed("its status is ${status}") }
+            out.answer.status = status
+            continue
+        }
+        let colon = (try line.find(":")).ok() ?? fail malformed("a header has no colon")
+        let name = line[0..colon].trim().clone()
+        let value = line[colon + 1..line.len()].trim().clone()
+        if name.is_empty() { fail malformed("a header has no name") }
+        if std.text.eq_ignore_ascii_case(name, "transfer-encoding") { fail malformed("its body comes in chunks (`Transfer-Encoding: ${value}`)") }
+        if std.text.eq_ignore_ascii_case(name, "content-length") {
+            let length = (try std.num.parse_u64(value)).ok() ?? fail malformed("its `Content-Length` is no number")
+            if has_length && length != out.length { fail malformed("it has two `Content-Length` that differ") }
+            if length > MAX_BODY { fail malformed("its body is ${length} bytes, and ${MAX_BODY} is the most that is read") }
+            has_length = true
+            out.length = length
+        }
+        out.answer.headers.push(aws.Header { name, value })
+    }
+    if first { fail malformed("it is empty") }
+    out
+}
+
+/// The request as it is written: its line, its headers, the empty line, and `body`.
+priv fn request_bytes(endpoint: str, method: str, path: str, headers: Vec<aws.Header>, body: [u8]) -> Vec<u8> {
+    let head = "${method} ${path} HTTP/1.1\r\nHost: ${endpoint}\r\nUser-Agent: blood-aws-lambda-runtime/${aws.VERSION}\r\n"
+    for h in headers { head.push("${h.name}: ${h.value}\r\n") }
+    if method != "GET" { head.push("Content-Length: ${body.len()}\r\n") }
+    head.push("\r\n")
+    let out: Vec<u8> = std.bytes.of_str(head)
+    out.push_bytes(body)
+    out
+}
+
+priv fn write_request(conn: std.os.Fd, endpoint: str, method: str, path: str, headers: Vec<aws.Header>, body: [u8]) needs { std.sys.Net } fails { aws.Error } {
+    let sent = try std.sys.Net.send(conn, request_bytes(endpoint, method, path, headers, body))
+    if sent is .Err(e) { fail broken(e, "${method} ${path}") }
+}
+
+priv fn read_more(conn: std.os.Fd, mut seen: std.bytes.Bytes, doing: str) needs { std.sys.Net } fails { aws.Error } {
+    let got = try std.sys.Net.recv_upto(conn, mut seen, 65_536)
+    match got {
+        .Ok(n) => {
+            if n == 0 { fail ended(doing) }
+        },
+        .Err(e) => fail broken(e, doing),
+    }
+}
+
+/// Reads one answer off the connection, whole. Nothing bounds the wait for it: Lambda
+/// answers `next` when there is an invocation, and that is when it comes.
+priv fn read_answer(conn: std.os.Fd, doing: str) -> Answer needs { std.sys.Net } fails { aws.Error } {
+    let seen = std.bytes.Bytes.new()
+    let end: u64 = loop {
+        if head_end(seen.view_of()) is .Some(at) { break at }
+        if seen.len() > MAX_HEAD { fail malformed("its headers are longer than ${MAX_HEAD} bytes") }
+        read_more(conn, mut seen, doing)?
+    }
+    let head = parse_head(std.text.from_utf8_lossy(seen.view_range(0, end)))?
+    let from = end + 4
+    while seen.len() < from + head.length {
+        read_more(conn, mut seen, doing)?
+    }
+    let out = Answer { status: head.answer.status, headers: head.answer.headers.clone() }
+    out.body.push_bytes(seen.view_range(from, from + head.length))
+    out
+}
+
+priv fn exchange(conn: std.os.Fd, endpoint: str, method: str, path: str, headers: Vec<aws.Header>, body: [u8]) -> Answer needs { std.sys.Net } fails { aws.Error } {
+    write_request(conn, endpoint, method, path, headers, body)?
+    read_answer(conn, "${method} ${path}")?
+}

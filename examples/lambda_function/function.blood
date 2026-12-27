@@ -1,0 +1,91 @@
+/// A function for AWS Lambda, written with `aws.lambda_runtime`: it answers the requests of
+/// an HTTP API of API Gateway, or of a function URL, with a greeting.
+///
+///     baws lambda package examples.lambda_function.main
+///
+/// That writes `function.zip`, the code of a function of the runtime `provided.al2023`. The
+/// program is no command to run by hand: Lambda starts it, and it asks Lambda for its
+/// events at the address in `AWS_LAMBDA_RUNTIME_API`. `scripts/check-lambda.sh` runs it
+/// under the emulator AWS publishes for that; nothing here has run on AWS Lambda itself.
+///
+/// It calls no service of AWS, so it needs no CRT and is built as a program without a C
+/// library, for either processor of Lambda.
+namespace examples.lambda_function
+
+// #region settings
+/// What the function reads once, before its first invocation.
+priv struct Settings {
+    priv greeting: str
+}
+
+priv fn settings() -> Settings needs { std.sys.Env } fails { aws.Error } {
+    let greeting = std.sys.Env.var("GREETING") ?? ""
+    if greeting.is_empty() { fail aws.Error { kind: .Config, code: "NoGreeting", message: "the variable GREETING is not set" } }
+    Settings { greeting }
+}
+// #endregion settings
+
+// #region handler
+/// The body of an answer.
+@derive(std.Json, Default)
+priv struct Greeting {
+    priv message: str = ""
+    @std.Json(rename: "requestId")
+    priv request_id: str = ""
+    @std.Json(rename: "remainingMs")
+    priv remaining_ms: i64 = 0
+}
+
+/// One invocation: the request an HTTP API handed over, and what Lambda says of the
+/// invocation. A failure is the failure of this invocation, and the function goes on.
+priv fn answer(settings: Settings, request: aws.lambda_runtime.events.ApiGatewayV2HttpRequest, ctx: aws.lambda_runtime.Context) -> aws.lambda_runtime.events.ApiGatewayV2HttpResponse needs { std.sys.Clock } fails { aws.Error } {
+    if request.raw_path == "/fail" { fail aws.Error { kind: .Config, code: "AskedToFail", message: "the path /fail fails" } }
+    let query = request.query_string_parameters ?? Map.new()
+    let name = query.get("name") ?? "world"
+    let headers: Map<str, str> = Map.new()
+    headers.insert("content-type", "application/json")
+    aws.lambda_runtime.events.ApiGatewayV2HttpResponse {
+        status_code: 200,
+        headers: .Some(headers),
+        body: .Some(std.json.encode(Greeting {
+            message: "${settings.greeting} ${name}",
+            request_id: ctx.request_id.clone(),
+            remaining_ms: ctx.remaining().ns / 1_000_000,
+        })),
+    }
+}
+// #endregion handler
+
+// #region serve
+/// The whole function: what it sets up, then one invocation after the other until Lambda
+/// asks it to end. A failure before the first invocation is told to Lambda as a failure to
+/// start.
+priv fn serve() needs { aws.lambda_runtime.RuntimeApi, std.sys.Env, std.sys.Clock } fails { aws.Error } {
+    aws.lambda_runtime.start({ =>
+        try {
+            let settings = settings()?
+            aws.lambda_runtime.run<aws.lambda_runtime.events.ApiGatewayV2HttpRequest, aws.lambda_runtime.events.ApiGatewayV2HttpResponse>({ request, ctx =>
+                try answer(settings, request, ctx)
+            })?
+        }
+    })?
+}
+
+priv fn live() needs { std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error } {
+    provide { aws.lambda_runtime.RuntimeApi.Graceful(aws.lambda_runtime.endpoint()?) } {
+        serve()?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } {
+    let served = try live()
+    match served {
+        .Ok(_) => 0,
+        .Err(e) => {
+            // Standard error is the log of the function.
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}
+// #endregion serve

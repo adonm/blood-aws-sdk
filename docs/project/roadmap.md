@@ -34,12 +34,18 @@ may still carry an older number in its title. This page is the plan.
 *Issue #11*, which was written for 1.2.0: the move from Blood 0.0.23 to 0.0.25 was released on its own under
 that number, and the rest of the list moved up. Nothing in it may change a program on 1.2.0.
 
-- **A Lambda runtime.** A package to write an AWS Lambda function in Blood: the loop over
-  Lambda's runtime API, a handler that takes the event and answers, and errors reported as Lambda
-  wants them. Typed events for the common sources (API Gateway, SQS, S3, EventBridge) and raw
-  JSON for the rest. `baws` packages the function as one static program named `bootstrap`, in a
-  zip. An example function, run in CI against Lambda's runtime interface emulator, and a guide
-  page.
+- **A Lambda runtime.** *Written, and in the repository; released with 1.3.0.* The package
+  [`aws.lambda_runtime`](/guide/lambda), to write an AWS Lambda function in Blood: the loop over
+  Lambda's Runtime API, a handler that takes the event and answers, and failures reported as
+  Lambda reads them. Typed events for an HTTP API of API Gateway (payload format 2.0), SQS, S3
+  notifications and EventBridge, and raw JSON or bytes for the rest.
+  [`baws lambda package`](/reference/baws#lambda) writes the function as one program named
+  `bootstrap`, in a zip: a program without a C library for a function that calls no service of
+  AWS, and one linked to the machine's glibc for a function that links the CRT, which cannot be
+  the former. An example function is run in CI under the emulator of the Runtime API that AWS
+  publishes, on x86-64 and under QEMU on arm64. **It has not run on AWS Lambda itself**, and
+  the plan has no step that would: the project has no AWS account. Not in it: a REST API
+  (payload format 1.0) and the other sources, response streaming, and the Extensions API.
 - **Generated test layers.** For each client a second layer, where a test scripts the answers and
   reads what was asked: `Sqs.Test` beside `Sqs.Live`. Written by the generator for every service,
   and by `baws add`, with a guide page on testing a program without AWS and without the emulator.

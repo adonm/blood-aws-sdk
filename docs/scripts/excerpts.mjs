@@ -187,6 +187,14 @@ function signatureSource(text, name) {
 }
 const signatures = (file, names) => () => [`// ${file}`, ...names.map((name) => signatureSource(read(file), name))].join('\n')
 
+/** The heads of layers, each on its line: the name, what it takes, what it gives, needs and fails. */
+function layerHeadSource(text, name) {
+  const head = declaration(text, 'layer', name, { doc: false }).split('\n')[0]
+  if (!/\{\s*$/.test(head)) throw new Error(`the head of layer ${name} is not one line`)
+  return head.replace(/\s*\{\s*$/, '')
+}
+const layerHeads = (file, names) => () => [`// ${file}`, ...names.map((name) => layerHeadSource(read(file), name))].join('\n')
+
 /** `name -> parts`: the parts are joined by a blank line. */
 export const SOURCES = {
   // The landing page: what a generated package says, and nothing more.
@@ -437,6 +445,50 @@ export const SOURCES = {
     decl('aws/credentials.blood', 'layer', 'TokenProvider.Static'),
   ],
 
+  // The Lambda runtime, `aws.lambda_runtime`: its service, its functions and layers, what a
+  // handler is given, the events, and the manifest of a function.
+  'lambda-service.blood': [decl('aws/lambda_runtime/runtime.blood', 'service', 'RuntimeApi')],
+  'lambda-functions.blood': [signatures('aws/lambda_runtime/runtime.blood', ['run', 'run_raw', 'start', 'endpoint', 'Context.remaining', 'Failure.of', 'Function.from_env', 'Invocation.of'])],
+  'lambda-layers.blood': [
+    layerHeads('aws/lambda_runtime/live.blood', ['RuntimeApi.Live', 'RuntimeApi.Graceful']),
+    layerHeads('aws/lambda_runtime/scripted.blood', ['RuntimeApi.Scripted']),
+  ],
+  'lambda-failure.blood': [decl('aws/lambda_runtime/runtime.blood', 'struct', 'Failure')],
+  'lambda-scripted.blood': [
+    decl('aws/lambda_runtime/runtime.blood', 'struct', 'Invocation'),
+    decl('aws/lambda_runtime/scripted.blood', 'struct', 'Told'),
+    decl('aws/lambda_runtime/scripted.blood', 'service', 'Recorded'),
+  ],
+  'lambda-codes.blood': [
+    decl('aws/lambda_runtime/error_codes.blood', 'const', 'INVALID_EVENT'),
+    decl('aws/lambda_runtime/error_codes.blood', 'const', 'NO_RUNTIME_API'),
+    decl('aws/lambda_runtime/error_codes.blood', 'const', 'RUNTIME_API_REFUSED'),
+  ],
+  'lambda-events-http.blood': [
+    decl('aws/lambda_runtime/events.blood', 'struct', 'ApiGatewayV2HttpRequest'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'HttpRequestContext'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'HttpDescription'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'ApiGatewayV2HttpResponse'),
+  ],
+  'lambda-events-sqs.blood': [
+    decl('aws/lambda_runtime/events.blood', 'struct', 'SqsEvent'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'SqsMessage'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'SqsMessageAttribute'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'SqsBatchResponse'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'BatchItemFailure'),
+  ],
+  'lambda-events-s3.blood': [
+    decl('aws/lambda_runtime/events.blood', 'struct', 'S3Event'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'S3Record'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'S3Entity'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'S3Bucket'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'S3Object'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'S3Identity'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'S3RequestParameters'),
+  ],
+  'lambda-events-eventbridge.blood': [decl('aws/lambda_runtime/events.blood', 'struct', 'EventBridgeEvent')],
+  'lambda-function-package.blood': [() => read('examples/lambda_function/package.blood').trimEnd()],
+
   // The transfer manager, `aws.s3transfer`: its numbers, its options, what its functions take and
   // answer, and tests that pin down what the guide says of it.
   'transfer-constants.blood': [
@@ -566,6 +618,8 @@ export const TABLES = {
   },
   'crt-options.md': { file: 'aws/crt/crt.blood', struct: 'Options' },
   'upload-options.md': { file: 'aws/upload.blood', struct: 'BodyOptions' },
+  'lambda-context.md': { file: 'aws/lambda_runtime/runtime.blood', struct: 'Context' },
+  'lambda-function.md': { file: 'aws/lambda_runtime/runtime.blood', struct: 'Function' },
   'transfer-upload-options.md': { file: 'aws/s3transfer/transfer.blood', struct: 'UploadOptions' },
   'transfer-download-options.md': { file: 'aws/s3transfer/transfer.blood', struct: 'DownloadOptions' },
   'keys-api.md': {

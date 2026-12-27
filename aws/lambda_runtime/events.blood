@@ -1,0 +1,435 @@
+/// The events of the common sources, as structures a handler takes: an HTTP API of Amazon
+/// API Gateway (payload format 2.0), Amazon SQS, the notifications of Amazon S3, and Amazon
+/// EventBridge. AWS publishes no model of these, so they are written by hand, after the
+/// events AWS documents for each source.
+///
+/// A member AWS sends that a structure does not have is skipped, and one AWS leaves out is
+/// read as empty: an empty text, an empty list, 0, or nothing for an optional one. So an
+/// event of a source that gained a member is still read. For any other event, and for what
+/// these leave out, `E` of `run` is `std.json.Value`, or the handler reads the bytes
+/// (`run_raw`).
+namespace aws.lambda_runtime.events
+
+
+// ---- Amazon API Gateway, HTTP API, payload format 2.0 (also a Lambda function URL)
+
+/// The HTTP request itself, as the `requestContext` of an HTTP API event says it.
+@derive(std.Json, Default)
+pub struct HttpDescription {
+    /// `GET`, `POST`.
+    @std.Json(default: true)
+    pub method: str
+    /// The path, with the stage where the URL has one.
+    @std.Json(default: true)
+    pub path: str
+    /// `HTTP/1.1`.
+    @std.Json(default: true)
+    pub protocol: str
+    /// The address the request came from.
+    @std.Json(rename: "sourceIp", default: true)
+    pub source_ip: str
+    @std.Json(rename: "userAgent", default: true)
+    pub user_agent: str
+}
+
+/// What API Gateway says of the request beside the request: `requestContext`.
+@derive(std.Json, Default)
+pub struct HttpRequestContext {
+    /// The account that owns the API.
+    @std.Json(rename: "accountId", default: true)
+    pub account_id: str
+    @std.Json(rename: "apiId", default: true)
+    pub api_id: str
+    /// The host the request was sent to.
+    @std.Json(rename: "domainName", default: true)
+    pub domain_name: str
+    /// The first label of `domain_name`.
+    @std.Json(rename: "domainPrefix", default: true)
+    pub domain_prefix: str
+    /// The id API Gateway gave the request: not the id of the invocation.
+    @std.Json(rename: "requestId", default: true)
+    pub request_id: str
+    /// The route that matched: `GET /items/{id}`, `$default`.
+    @std.Json(rename: "routeKey", default: true)
+    pub route_key: str
+    @std.Json(default: true)
+    pub stage: str
+    /// When the request came, as API Gateway writes it: `12/Mar/2020:19:03:58 +0000`.
+    @std.Json(default: true)
+    pub time: str
+    /// When the request came, in milliseconds since the Unix epoch.
+    @std.Json(rename: "timeEpoch", default: true)
+    pub time_epoch: i64
+    @std.Json(default: true)
+    pub http: HttpDescription
+    /// What the authorizer of the route said, in the form of that authorizer (`jwt`, `lambda`,
+    /// `iam`); nothing for a route without one.
+    @std.Json(omit_empty: true)
+    pub authorizer: Option<std.json.Value> = .None
+}
+
+/// The event of an HTTP API of Amazon API Gateway with payload format 2.0, and of a Lambda
+/// function URL, which sends the same.
+@derive(std.Json, Default)
+pub struct ApiGatewayV2HttpRequest {
+    /// `2.0`.
+    @std.Json(default: true)
+    pub version: str
+    /// The route that matched.
+    @std.Json(rename: "routeKey", default: true)
+    pub route_key: str
+    /// The path as it was sent.
+    @std.Json(rename: "rawPath", default: true)
+    pub raw_path: str
+    /// The query string as it was sent, without the `?`.
+    @std.Json(rename: "rawQueryString", default: true)
+    pub raw_query_string: str
+    /// The cookies, each as `name=value`.
+    @std.Json(omit_empty: true)
+    pub cookies: Option<Vec<str>> = .None
+    /// The headers, their names in lower case; the values of one sent several times are joined
+    /// with commas.
+    @std.Json(default: true)
+    pub headers: Map<str, str>
+    /// The query parameters; the values of one given several times are joined with commas.
+    @std.Json(rename: "queryStringParameters", omit_empty: true)
+    pub query_string_parameters: Option<Map<str, str>> = .None
+    /// What the variables of the route matched.
+    @std.Json(rename: "pathParameters", omit_empty: true)
+    pub path_parameters: Option<Map<str, str>> = .None
+    @std.Json(rename: "stageVariables", omit_empty: true)
+    pub stage_variables: Option<Map<str, str>> = .None
+    @std.Json(rename: "requestContext", default: true)
+    pub request_context: HttpRequestContext
+    /// The body: as text, or in base64 when `is_base64_encoded` says so.
+    @std.Json(omit_empty: true)
+    pub body: Option<str> = .None
+    /// Whether `body` is base64 of the bytes that were sent.
+    @std.Json(rename: "isBase64Encoded")
+    pub is_base64_encoded: bool = false
+}
+
+/// What a function answers an HTTP API with payload format 2.0, or a function URL.
+@derive(std.Json, Default)
+pub struct ApiGatewayV2HttpResponse {
+    /// The HTTP status: 200.
+    @std.Json(rename: "statusCode", default: true)
+    pub status_code: u16
+    @std.Json(omit_empty: true)
+    pub headers: Option<Map<str, str>> = .None
+    /// Each as a `Set-Cookie` header would hold it.
+    @std.Json(omit_empty: true)
+    pub cookies: Option<Vec<str>> = .None
+    @std.Json(omit_empty: true)
+    pub body: Option<str> = .None
+    /// Whether `body` is base64 of the bytes to send.
+    @std.Json(rename: "isBase64Encoded")
+    pub is_base64_encoded: bool = false
+}
+
+// ---- Amazon SQS
+
+/// One attribute a sender gave a message.
+@derive(std.Json, Default)
+pub struct SqsMessageAttribute {
+    @std.Json(rename: "stringValue", omit_empty: true)
+    pub string_value: Option<str> = .None
+    @std.Json(rename: "binaryValue", omit_empty: true)
+    pub binary_value: Option<aws.Blob> = .None
+    /// `String`, `Number`, `Binary`, or one of them with a label of the sender's.
+    @std.Json(rename: "dataType", default: true)
+    pub data_type: str
+}
+
+/// One message of a batch.
+@derive(std.Json, Default)
+pub struct SqsMessage {
+    /// What a `BatchItemFailure` names the message by.
+    @std.Json(rename: "messageId", default: true)
+    pub message_id: str
+    @std.Json(rename: "receiptHandle", default: true)
+    pub receipt_handle: str
+    @std.Json(default: true)
+    pub body: str
+    @std.Json(rename: "md5OfBody", default: true)
+    pub md5_of_body: str
+    /// What SQS says of the message: `ApproximateReceiveCount`, `SentTimestamp` (milliseconds
+    /// since the Unix epoch, as text), `SenderId`, and for a FIFO queue `MessageGroupId`.
+    @std.Json(default: true)
+    pub attributes: Map<str, str>
+    /// What the sender said of it.
+    @std.Json(rename: "messageAttributes", default: true)
+    pub message_attributes: Map<str, SqsMessageAttribute>
+    /// `aws:sqs`.
+    @std.Json(rename: "eventSource", default: true)
+    pub event_source: str
+    /// The ARN of the queue.
+    @std.Json(rename: "eventSourceARN", default: true)
+    pub event_source_arn: str
+    @std.Json(rename: "awsRegion", default: true)
+    pub aws_region: str
+}
+
+/// A batch of messages from an Amazon SQS queue.
+@derive(std.Json, Default)
+pub struct SqsEvent {
+    @std.Json(rename: "Records", default: true)
+    pub records: Vec<SqsMessage>
+}
+
+/// One message of a batch that was not processed.
+@derive(std.Json, Default)
+pub struct BatchItemFailure {
+    /// The `message_id` of the message.
+    @std.Json(rename: "itemIdentifier", default: true)
+    pub item_identifier: str
+}
+
+/// What a function answers a batch with when its event source mapping reports failures by
+/// item (`ReportBatchItemFailures`): the messages to hand over again. An empty list says the
+/// whole batch is done.
+@derive(std.Json, Default)
+pub struct SqsBatchResponse {
+    @std.Json(rename: "batchItemFailures", default: true)
+    pub batch_item_failures: Vec<BatchItemFailure>
+}
+
+// ---- Amazon S3 event notifications
+
+/// Who: the owner of a bucket, or the caller of the request that made the event.
+@derive(std.Json, Default)
+pub struct S3Identity {
+    @std.Json(rename: "principalId", default: true)
+    pub principal_id: str
+}
+
+/// What S3 says of the request that made the event.
+@derive(std.Json, Default)
+pub struct S3RequestParameters {
+    /// The address the request came from.
+    @std.Json(rename: "sourceIPAddress", default: true)
+    pub source_ip_address: str
+}
+
+/// The bucket an event is about.
+@derive(std.Json, Default)
+pub struct S3Bucket {
+    @std.Json(default: true)
+    pub name: str
+    @std.Json(rename: "ownerIdentity", default: true)
+    pub owner_identity: S3Identity
+    @std.Json(default: true)
+    pub arn: str
+}
+
+/// The object an event is about.
+@derive(std.Json, Default)
+pub struct S3Object {
+    /// The key, URL-encoded as S3 sends it: a blank is `+`, and `test/key` may come as
+    /// `test%2Fkey`. Decode it before it goes into a request.
+    @std.Json(default: true)
+    pub key: str
+    /// The size in bytes; nothing for an event that removes the object.
+    @std.Json(omit_empty: true)
+    pub size: Option<i64> = .None
+    @std.Json(rename: "eTag", omit_empty: true)
+    pub e_tag: Option<str> = .None
+    /// For a bucket with versioning.
+    @std.Json(rename: "versionId", omit_empty: true)
+    pub version_id: Option<str> = .None
+    /// Orders the events of one key: a greater value, compared as hexadecimal, is a later
+    /// event.
+    @std.Json(default: true)
+    pub sequencer: str
+}
+
+/// What the event is about.
+@derive(std.Json, Default)
+pub struct S3Entity {
+    @std.Json(rename: "s3SchemaVersion", default: true)
+    pub schema_version: str
+    /// The id of the notification configuration that matched.
+    @std.Json(rename: "configurationId", default: true)
+    pub configuration_id: str
+    @std.Json(default: true)
+    pub bucket: S3Bucket
+    @std.Json(default: true)
+    pub object: S3Object
+}
+
+/// One event of a notification.
+pub struct S3Record {
+    pub event_version: str
+    /// `aws:s3`.
+    pub event_source: str
+    pub aws_region: str
+    /// When S3 finished the request.
+    pub event_time: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    /// `ObjectCreated:Put`, `ObjectRemoved:Delete`.
+    pub event_name: str
+    /// Who made the request.
+    pub user_identity: S3Identity
+    pub request_parameters: S3RequestParameters
+    /// `x-amz-request-id` and `x-amz-id-2` of the request, for AWS Support.
+    pub response_elements: Map<str, str>
+    pub s3: S3Entity
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for S3Record {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "eventVersion", x.event_version)
+        aws.internal.json_member<str>(mut out, mut at, mut more, "eventSource", x.event_source)
+        aws.internal.json_member<str>(mut out, mut at, mut more, "awsRegion", x.aws_region)
+        aws.internal.json_member<aws.internal.WireDateTime>(mut out, mut at, mut more, "eventTime", aws.internal.Wire.of(x.event_time))
+        aws.internal.json_member<str>(mut out, mut at, mut more, "eventName", x.event_name)
+        aws.internal.json_member<S3Identity>(mut out, mut at, mut more, "userIdentity", x.user_identity)
+        aws.internal.json_member<S3RequestParameters>(mut out, mut at, mut more, "requestParameters", x.request_parameters)
+        aws.internal.json_member<Map<str, str>>(mut out, mut at, mut more, "responseElements", x.response_elements)
+        aws.internal.json_member<S3Entity>(mut out, mut at, mut more, "s3", x.s3)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> S3Record fails { std.json.Bad } {
+        S3Record.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> S3Record fails { std.json.Bad } {
+        let out: S3Record = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        let found: u64 = 0
+        let seen0: u64 = 0
+        loop {
+            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            match key {
+                "eventVersion" => out.event_version = aws.internal.json_field<str>(bytes, mut at, depth, key, found, mut seen0, 0)?,
+                "eventSource" => out.event_source = aws.internal.json_field<str>(bytes, mut at, depth, key, found, mut seen0, 1)?,
+                "awsRegion" => out.aws_region = aws.internal.json_field<str>(bytes, mut at, depth, key, found, mut seen0, 2)?,
+                "eventTime" => out.event_time = aws.internal.Wire.plain(aws.internal.json_field<aws.internal.WireDateTime>(bytes, mut at, depth, key, found, mut seen0, 3)?),
+                "eventName" => out.event_name = aws.internal.json_field<str>(bytes, mut at, depth, key, found, mut seen0, 4)?,
+                "userIdentity" => out.user_identity = aws.internal.json_field<S3Identity>(bytes, mut at, depth, key, found, mut seen0, 5)?,
+                "requestParameters" => out.request_parameters = aws.internal.json_field<S3RequestParameters>(bytes, mut at, depth, key, found, mut seen0, 6)?,
+                "responseElements" => out.response_elements = aws.internal.json_field<Map<str, str>>(bytes, mut at, depth, key, found, mut seen0, 7)?,
+                "s3" => out.s3 = aws.internal.json_field<S3Entity>(bytes, mut at, depth, key, found, mut seen0, 8)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> S3Record fails { std.json.Bad } {
+        std.Default.default()
+    }
+}
+
+impl std.Default for S3Record {
+    fn default() -> S3Record {
+        S3Record {
+            event_version: std.Default.default(),
+            event_source: std.Default.default(),
+            aws_region: std.Default.default(),
+            event_name: std.Default.default(),
+            user_identity: std.Default.default(),
+            request_parameters: std.Default.default(),
+            response_elements: std.Default.default(),
+            s3: std.Default.default(),
+        }
+    }
+}
+
+/// A notification of Amazon S3.
+@derive(std.Json, Default)
+pub struct S3Event {
+    @std.Json(rename: "Records", default: true)
+    pub records: Vec<S3Record>
+}
+
+// ---- Amazon EventBridge
+
+/// An event of Amazon EventBridge: one a rule matched, or one a schedule made.
+pub struct EventBridgeEvent {
+    /// `0`.
+    pub version: str
+    pub id: str
+    /// What kind of event it is, in the words of its source: `Scheduled Event`,
+    /// `EC2 Instance State-change Notification`.
+    pub detail_type: str
+    /// The service or program that made it: `aws.events`, `aws.ec2`.
+    pub source: str
+    pub account: str
+    /// When the event happened, as its source says.
+    pub time: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    /// The region the event is from (`region`).
+    pub aws_region: str
+    /// The ARNs the event is about.
+    pub resources: Vec<str>
+    /// The event itself, in the form of its source.
+    pub detail: Option<std.json.Value> = .None
+}
+
+// Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
+impl std.Json for EventBridgeEvent {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "version", x.version)
+        aws.internal.json_member<str>(mut out, mut at, mut more, "id", x.id)
+        aws.internal.json_member<str>(mut out, mut at, mut more, "detail-type", x.detail_type)
+        aws.internal.json_member<str>(mut out, mut at, mut more, "source", x.source)
+        aws.internal.json_member<str>(mut out, mut at, mut more, "account", x.account)
+        aws.internal.json_member<aws.internal.WireDateTime>(mut out, mut at, mut more, "time", aws.internal.Wire.of(x.time))
+        aws.internal.json_member<str>(mut out, mut at, mut more, "region", x.aws_region)
+        aws.internal.json_member<Vec<str>>(mut out, mut at, mut more, "resources", x.resources)
+        aws.internal.json_member_opt<std.json.Value>(mut out, mut at, mut more, "detail", x.detail)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> EventBridgeEvent fails { std.json.Bad } {
+        EventBridgeEvent.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> EventBridgeEvent fails { std.json.Bad } {
+        let out: EventBridgeEvent = std.Default.default()
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        let found: u64 = 0
+        let seen0: u64 = 0
+        loop {
+            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            match key {
+                "version" => out.version = aws.internal.json_field<str>(bytes, mut at, depth, key, found, mut seen0, 0)?,
+                "id" => out.id = aws.internal.json_field<str>(bytes, mut at, depth, key, found, mut seen0, 1)?,
+                "detail-type" => out.detail_type = aws.internal.json_field<str>(bytes, mut at, depth, key, found, mut seen0, 2)?,
+                "source" => out.source = aws.internal.json_field<str>(bytes, mut at, depth, key, found, mut seen0, 3)?,
+                "account" => out.account = aws.internal.json_field<str>(bytes, mut at, depth, key, found, mut seen0, 4)?,
+                "time" => out.time = aws.internal.Wire.plain(aws.internal.json_field<aws.internal.WireDateTime>(bytes, mut at, depth, key, found, mut seen0, 5)?),
+                "region" => out.aws_region = aws.internal.json_field<str>(bytes, mut at, depth, key, found, mut seen0, 6)?,
+                "resources" => out.resources = aws.internal.json_field<Vec<str>>(bytes, mut at, depth, key, found, mut seen0, 7)?,
+                "detail" => out.detail = aws.internal.json_field<Option<std.json.Value>>(bytes, mut at, depth, key, found, mut seen0, 8)?,
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        out
+    }
+
+    fn absent() -> EventBridgeEvent fails { std.json.Bad } {
+        std.Default.default()
+    }
+}
+
+impl std.Default for EventBridgeEvent {
+    fn default() -> EventBridgeEvent {
+        EventBridgeEvent {
+            version: std.Default.default(),
+            id: std.Default.default(),
+            detail_type: std.Default.default(),
+            source: std.Default.default(),
+            account: std.Default.default(),
+            aws_region: std.Default.default(),
+            resources: std.Default.default(),
+        }
+    }
+}

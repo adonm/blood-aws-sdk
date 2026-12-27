@@ -1,0 +1,157 @@
+/// A zip archive, as AWS Lambda takes the code of a function: written here, so that
+/// `baws lambda package` needs no `zip` on the machine and gives the same archive for the
+/// same files, wherever and whenever it runs.
+namespace baws
+
+/// One file of an archive.
+priv struct ZipEntry {
+    /// Its path in the archive, with `/` between its parts.
+    priv name: str
+    priv bytes: Vec<u8>
+    /// Its permission bits, as Unix has them: `0o755` for a program.
+    priv mode: u32 = 0o644
+}
+
+/// The most a file, and the most an archive, can be in the format written here: the one
+/// without the extension for 64 bits, whose sizes and offsets are 32 bits wide.
+priv const ZIP_MOST: u64 = 0xffff_ffff
+
+/// The date every file is given: 1980-01-01, the first the format has, at midnight. An
+/// archive then says nothing of when it was made.
+priv const ZIP_DATE: u16 = 0x21
+
+/// The method "deflated".
+priv const ZIP_DEFLATED: u16 = 8
+
+/// The version of the format a reader needs: 2.0, the first with "deflated".
+priv const ZIP_NEEDS: u16 = 20
+
+/// Who made the archive: a Unix (3), with version 2.0 of the format. A reader takes the
+/// upper half of a file's external attributes for its Unix mode only from such an archive.
+priv const ZIP_MADE_BY: u16 = 0x0314
+
+priv fn u16le(mut out: Vec<u8>, v: u16) {
+    out.push((v & 0xff).to_u8())
+    out.push((v >> 8).to_u8())
+}
+
+priv fn u32le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xff).to_u8())
+    out.push(((v >> 8) & 0xff).to_u8())
+    out.push(((v >> 16) & 0xff).to_u8())
+    out.push(((v >> 24) & 0xff).to_u8())
+}
+
+/// Why `name` is no path of a file in an archive; empty when it is one. A reader joins the
+/// name to the directory it unpacks into, so nothing that leads out of it is written.
+priv fn zip_name_problem(name: str) -> str {
+    if name.is_empty() { return "a file of an archive has a name" }
+    if name.len() > 0xffff { return "the name of a file of an archive is at most 65535 bytes" }
+    if name.starts_with("/") || name.ends_with("/") { return "`${shown(name)}` is no path of a file in an archive: it starts or ends with `/`" }
+    for part in name.split("/") {
+        if part.is_empty() || part == "." || part == ".." { return "`${shown(name)}` is no path of a file in an archive: a part of it is empty, `.` or `..`" }
+    }
+    let i: u64 = 0
+    while i < name.len() {
+        let c = name.byte(i)
+        if c < ' ' || c == 127 || c == '\\' || c == ':' { return "`${shown(name)}` is no path of a file in an archive: it has a control character, a `\\` or a `:`" }
+        i += 1
+    }
+    ""
+}
+
+/// What is known of an entry once its bytes are in the archive.
+priv struct ZipWritten {
+    priv name: str
+    priv mode: u32
+    priv crc: u32
+    priv packed: u32
+    priv plain: u32
+    priv offset: u32
+}
+
+/// The general purpose flags of an entry: bit 11, "the name is UTF-8", when it is not ASCII.
+priv fn zip_flags(name: str) -> u16 {
+    let i: u64 = 0
+    while i < name.len() {
+        if name.byte(i) >= 128 { return 0x0800 }
+        i += 1
+    }
+    0
+}
+
+/// The zip archive of `entries`, in their order: each deflated, with its Unix mode, and
+/// with the date `ZIP_DATE`. The same entries give the same bytes.
+priv fn zip_of(entries: Vec<ZipEntry>) -> Vec<u8> fails { Halt } {
+    if entries.len() > 0xffff { fail halt(1, "an archive written here has at most 65535 files") }
+    let out: Vec<u8> = []
+    let written: Vec<ZipWritten> = []
+    for entry in entries {
+        let problem = zip_name_problem(entry.name)
+        if !problem.is_empty() { fail halt(1, problem) }
+        for before in written {
+            if before.name == entry.name { fail halt(1, "an archive has `${shown(entry.name)}` once") }
+        }
+        if entry.bytes.len() > ZIP_MOST { fail halt(1, "`${shown(entry.name)}` is ${entry.bytes.len()} bytes: more than the 4294967295 a file of an archive written here can be") }
+        let packed = std.compress.deflate.deflate_level(entry.bytes, 9)
+        if out.len() + packed.len() + entry.name.len() + 30 > ZIP_MOST { fail halt(1, "the archive would be more than the 4294967295 bytes one written here can be") }
+        let w = ZipWritten {
+            name: entry.name.clone(),
+            mode: entry.mode,
+            crc: std.hash.crc32(entry.bytes),
+            packed: packed.len().to_u32(),
+            plain: entry.bytes.len().to_u32(),
+            offset: out.len().to_u32(),
+        }
+        // The local header of the file, and the file.
+        u32le(mut out, 0x04034b50)
+        u16le(mut out, ZIP_NEEDS)
+        u16le(mut out, zip_flags(w.name))
+        u16le(mut out, ZIP_DEFLATED)
+        u16le(mut out, 0)
+        u16le(mut out, ZIP_DATE)
+        u32le(mut out, w.crc)
+        u32le(mut out, w.packed)
+        u32le(mut out, w.plain)
+        u16le(mut out, w.name.len().to_u16())
+        u16le(mut out, 0)
+        out.push_bytes(std.bytes.of_str(w.name))
+        out.push_bytes(packed)
+        written.push(w)
+    }
+    let central = out.len()
+    for w in written {
+        u32le(mut out, 0x02014b50)
+        u16le(mut out, ZIP_MADE_BY)
+        u16le(mut out, ZIP_NEEDS)
+        u16le(mut out, zip_flags(w.name))
+        u16le(mut out, ZIP_DEFLATED)
+        u16le(mut out, 0)
+        u16le(mut out, ZIP_DATE)
+        u32le(mut out, w.crc)
+        u32le(mut out, w.packed)
+        u32le(mut out, w.plain)
+        u16le(mut out, w.name.len().to_u16())
+        // No extra field, no comment, on disk 0, no internal attributes.
+        u16le(mut out, 0)
+        u16le(mut out, 0)
+        u16le(mut out, 0)
+        u16le(mut out, 0)
+        // A regular file (0o100000) with the entry's permission bits.
+        u32le(mut out, (0o100000u32 | (w.mode & 0o7777)) << 16)
+        u32le(mut out, w.offset)
+        out.push_bytes(std.bytes.of_str(w.name))
+    }
+    let size = out.len() - central
+    if out.len() + 22 > ZIP_MOST { fail halt(1, "the archive would be more than the 4294967295 bytes one written here can be") }
+    // The end of the central directory.
+    u32le(mut out, 0x06054b50)
+    u16le(mut out, 0)
+    u16le(mut out, 0)
+    u16le(mut out, written.len().to_u16())
+    u16le(mut out, written.len().to_u16())
+    u32le(mut out, size.to_u32())
+    u32le(mut out, central.to_u32())
+    u16le(mut out, 0)
+    out
+}

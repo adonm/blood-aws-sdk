@@ -1,0 +1,153 @@
+namespace baws
+
+priv fn package_plan_text(args: Vec<str>) -> str {
+    try {
+        let p = plan_package(args)?
+        "entry=${p.entry} arch=${p.arch} out=${p.out} project=${p.project} dynamic=${p.dynamic} help=${p.help}"
+    } catch {
+        Halt { code, message } => "${code}: ${message}",
+    }
+}
+
+test "lambda package reads its entry point and its options, and says what it does not take" {
+    assert package_plan_text(["app.main"]) == "entry=app.main arch=x86_64 out=function.zip project=. dynamic=false help=false"
+    assert package_plan_text(["--arch", "arm64", "app.main", "--out=build/f.zip", "--dynamic", "--project", "../app"]) == "entry=app.main arch=arm64 out=build/f.zip project=../app dynamic=true help=false"
+    assert package_plan_text(["--arch=aarch64", "a_1.B2.main"]) == "entry=a_1.B2.main arch=arm64 out=function.zip project=. dynamic=false help=false"
+    assert package_plan_text(["app.main", "--arch", "amd64"]).starts_with("entry=app.main arch=x86_64 ")
+    // The value of an option is a value, whatever it looks like.
+    assert package_plan_text(["app.main", "--out", "--dynamic"]) == "entry=app.main arch=x86_64 out=--dynamic project=. dynamic=false help=false"
+    assert package_plan_text(["app.main", "-h", "--nothing"]).ends_with("help=true")
+    assert package_plan_text([]) == "2: `lambda package` takes the entry point of the function: `baws lambda package app.main`"
+    assert package_plan_text(["--dynamic"]).starts_with("2: `lambda package` takes the entry point")
+    assert package_plan_text(["app.main", "other.main"]) == "2: `lambda package` takes one entry point; `app.main` and `other.main` were given"
+    assert package_plan_text(["app.main", "--arch", "riscv64"]) == "2: `--arch` is `x86_64` or `arm64`, the two processors of AWS Lambda; `riscv64` was given"
+    assert package_plan_text(["app.main", "--arch"]) == "2: `--arch` takes a value"
+    assert package_plan_text(["app.main", "--out="]) == "2: `--out` takes a value"
+    assert package_plan_text(["app.main", "--zip"]) == "2: unknown option `--zip`"
+    for wrong in ["app/main.blood", ".main", "app.", "app..main", "app main", "app;rm"] {
+        assert package_plan_text([wrong.clone()]) == "2: `${wrong}` is no entry point: write it as `blood build` takes it, `app.main`"
+    }
+}
+
+test "the function is built for Linux without a C library, or for this machine when it is asked" {
+    assert build_args(PackagePlan { entry: "app.main" }, "/w/bootstrap") == ["build", "app.main", "--release", "--target", "x86_64-unknown-linux-musl", "-o", "/w/bootstrap"]
+    assert build_args(PackagePlan { entry: "app.main", arch: "arm64" }, "/w/bootstrap") == ["build", "app.main", "--release", "--target", "aarch64-unknown-linux-musl", "-o", "/w/bootstrap"]
+    assert build_args(PackagePlan { entry: "app.main", arch: "arm64", dynamic: true }, "/w/bootstrap") == ["build", "app.main", "--release", "-o", "/w/bootstrap"]
+    let linux = Machine { system: .Linux, processor: "x86_64" }
+    assert dynamic_problem(PackagePlan { entry: "a.main", dynamic: true }, linux) == ""
+    assert dynamic_problem(PackagePlan { entry: "a.main", arch: "arm64", dynamic: true }, linux).starts_with("`--dynamic` builds for the processor baws is on, x86_64, and the function is for arm64")
+    assert dynamic_problem(PackagePlan { entry: "a.main", arch: "arm64", dynamic: true }, macos_machine()).starts_with("`--dynamic` builds for the machine baws is on, and AWS Lambda runs Linux")
+}
+
+/// The file of the local header at the start of `archive`, unpacked.
+priv fn first_file(archive: [u8]) -> Vec<u8> fails { std.compress.deflate.Error } {
+    let start = 30 + le16(archive, 26)
+    std.compress.deflate.inflate_raw(archive[start..start + le32(archive, 18)], 1_000_000)?
+}
+
+test "what blood built is written as the bootstrap of an archive, and what was written is said" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, FakeTools([answers("blood", "build", "")]) } {
+        std.sys.Fs.make_dir_all("/w")?
+        std.sys.Fs.make_dir_all("/p/out")?
+        std.sys.Fs.write_atomic("/w/bootstrap", sample(4000))?
+        let lines = package_in(PackagePlan { entry: "app.main", arch: "arm64", out: "/p/out/f.zip", project: "/p" }, "/w")?
+        assert ToolLog.calls() == ["blood build app.main --release --target aarch64-unknown-linux-musl -o /w/bootstrap (in /p)"]
+        let archive = std.sys.Fs.read("/p/out/f.zip")?
+        assert lines.len() == 2
+        assert lines[0] == "/p/out/f.zip: `app.main` as `bootstrap`, for Linux on arm64, needing no C library (4000 bytes, ${archive.len()} in the archive)"
+        assert lines[1] == "It is a function of the runtime `provided.al2023` with the architecture `arm64`; the handler can be any name."
+        assert std.text.from_utf8_lossy(archive[30..39]) == "bootstrap" && first_file(archive)? == sample(4000)
+        let central = le32(archive, archive.len() - 6)
+        assert le32(archive, central + 38) == 0o100755 << 16
+
+        // For this machine: no target, and a line on the C library the program asks for.
+        let dynamic = package_in(PackagePlan { entry: "app.main", out: "/p/d.zip", project: "/p", dynamic: true }, "/w")?
+        assert dynamic.len() == 3 && std.text.contains(dynamic[0], "for Linux on x86_64, linked to the C library of this machine")
+        assert dynamic[2].starts_with("The program asks for the C library of this machine")
+        assert ToolLog.calls()[1] == "blood build app.main --release -o /w/bootstrap (in /p)"
+        // An archive that cannot be written is said, with where.
+        let nowhere = try package_in(PackagePlan { entry: "app.main", out: "/none/f.zip", project: "/p" }, "/w")
+        assert nowhere is .Err(_)
+        if nowhere is .Err(e) { assert e.code == 1 && e.message.starts_with("cannot write `/none/f.zip`: ") }
+        ()
+    }
+}
+
+test "a build that fails is said in Blood's own words, and nothing is written" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools([fails_with("blood", "build", 1, "error: native link failed for app.main\nld.lld: error: undefined symbol: __fprintf_chk\n")]) } {
+        lay_out("")?
+        let got = run_captured(["lambda", "package", "app.main", "--project", "/p", "--arch", "arm64", "--out", "/p/f.zip"])
+        assert got.code == 1 && got.out == ""
+        assert got.err.starts_with("baws: `blood build app.main --release --target aarch64-unknown-linux-musl -o /tmp/aws-baws.")
+        assert std.text.contains(got.err, "/bootstrap` failed in `/p`:\nerror: native link failed for app.main\nld.lld: error: undefined symbol: __fprintf_chk\nbaws: the function is built as a program that needs no C library (`--target aarch64-unknown-linux-musl`). A function that calls AWS through the CRT cannot be one: it is built with `--dynamic`")
+        assert !is_there("/p/f.zip")
+        // The scratch directory is gone.
+        let calls = ToolLog.calls()
+        assert calls.len() == 1
+        let at = calls[0].find(" -o ")? + 4
+        let program: str = calls[0][at..calls[0].find(" (in ")?].clone()
+        assert program.ends_with("/bootstrap") && !is_there(above(program))
+        ()
+    }
+    // What is no failure to link is said without a word on the CRT.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools([fails_with("blood", "build", 1, "error: unbound_name: app.main\n")]) } {
+        lay_out("")?
+        let got = run_captured(["lambda", "package", "app.main", "--project", "/p", "--out", "/p/f.zip"])
+        assert got.code == 1 && got.err.ends_with("/bootstrap` failed in `/p`:\nerror: unbound_name: app.main\n")
+        ()
+    }
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools([fails_with("blood", "build", 1, "error: native link failed for app.main\nmissing musl CRT or static libc for aarch64-unknown-linux-musl: install musl-dev (Debian/Ubuntu) or set BLOOD_MUSL_SYSROOT\n")]) } {
+        lay_out("")?
+        let got = run_captured(["lambda", "package", "app.main", "--project", "/p", "--arch", "arm64"])
+        assert got.code == 1 && got.err.ends_with("or set BLOOD_MUSL_SYSROOT\n")
+        ()
+    }
+    // A build that says it went well and left nothing is not an archive of nothing.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools([answers("blood", "build", "")]) } {
+        lay_out("")?
+        let got = run_captured(["lambda", "package", "app.main", "--project", "/p", "--out", "/p/f.zip"])
+        assert got.code == 1 && std.text.contains(got.err, "`blood build` ended well and left no program at `/tmp/aws-baws.")
+        assert !is_there("/p/f.zip")
+        ()
+    }
+}
+
+test "lambda package refuses before it builds: no blood, no project, a machine `--dynamic` is not for, a signal" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools([]) } {
+        lay_out("")?
+        let none = run_captured(["lambda", "package", "app.main", "--project", "/p"])
+        assert none.code == 2 && none.err == "baws: cannot run `blood` (No such file or directory): install Blood first, see https://github.com/anomalyco/blood\n"
+        let nowhere = run_captured(["lambda", "package", "app.main", "--project", "/nowhere"])
+        assert nowhere.code == 2 && nowhere.err.starts_with("baws: no project at `/nowhere`: ")
+        let arm = run_captured(["lambda", "package", "app.main", "--project", "/p", "--dynamic", "--arch", "arm64"])
+        assert arm.code == 2 && arm.err.starts_with("baws: `--dynamic` builds for the processor baws is on, x86_64")
+        assert ToolLog.calls().len() == 1
+        let usage = run_captured(["lambda", "package"])
+        assert usage.code == 2 && usage.err.starts_with("baws: `lambda package` takes the entry point of the function")
+        let bare = run_captured(["lambda"])
+        assert bare.code == 2 && bare.err.starts_with("baws: `lambda` takes a command: `baws lambda package ENTRY`\nusage: baws add ")
+        let other = run_captured(["lambda", "deploy"])
+        assert other.code == 2 && other.err.starts_with("baws: no command `lambda deploy`\nusage: ")
+        let helps: Vec<Vec<str>> = [["lambda", "--help"], ["lambda", "package", "-h"], ["lambda", "help"]]
+        for help in helps {
+            let asked = run_captured(help)
+            assert asked.code == 0 && asked.err == "" && std.text.contains(asked.out, "baws lambda package ENTRY [--arch x86_64|arm64] [--out FILE] [--dynamic] [--project DIR]")
+        }
+        ()
+    }
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeToolsOn(macos_machine(), []) } {
+        lay_out("")?
+        let mac = run_captured(["lambda", "package", "app.main", "--project", "/p", "--dynamic", "--arch", "arm64"])
+        assert mac.code == 2 && mac.err.starts_with("baws: `--dynamic` builds for the machine baws is on, and AWS Lambda runs Linux")
+        ()
+    }
+    // Ctrl-C while Blood builds: the run ends as the signal asks, and leaves no directory.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools([ToolRule { program: "blood", has: "build", ran: ToolRan { code: 255 }, stops: 130 }]) } {
+        lay_out("")?
+        let got = run_captured(["lambda", "package", "app.main", "--project", "/p", "--out", "/p/f.zip"])
+        assert got.code == 130 && got.err == "baws: interrupted: what this run made in the temporary directory is removed\n"
+        assert !is_there("/p/f.zip") && std.sys.Fs.list("/tmp")?.is_empty()
+        assert makes_scratch(["lambda", "package", "app.main"])
+        ()
+    }
+}

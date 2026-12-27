@@ -7,7 +7,8 @@ description: The programs that run end to end against AWS Emulator in CI - what 
 
 The `examples` package holds {{ $facts.examples.length }} programs, each a whole `main` with its
 wiring. CI builds all of them and runs them against AWS Emulator on every push. One more program,
-[`kinesis`](#kinesis), is not in the package: CI generates its client and runs it there too.
+[`kinesis`](#kinesis), is not in the package: CI generates its client and runs it there too. Nor is
+[`lambda_function`](#lambda-function), which is no client of AWS but a function for AWS Lambda.
 
 The first eleven show how the library is used. The six after them are there for what they prove:
 each has the emulator refuse or answer something a unit test can only script, and the last of them,
@@ -477,6 +478,27 @@ AWS_REGION=us-east-1 blood run examples.kinesis.main
 
 ::: details Source
 <<< @/../scripts/emulator/kinesis.blood{blood}
+:::
+
+## lambda_function
+
+*New in 1.3.0.* A function for AWS Lambda, written with
+[`aws.lambda_runtime`](/guide/lambda): it answers the requests of an HTTP API with a greeting.
+It is a package of its own, <SourceLink path="examples/lambda_function" />, outside the
+`examples` package: that one depends on `aws.crt`, and this function is built as a program that
+needs no C library. It is no command to run by hand, since Lambda starts a function:
+
+```sh
+baws lambda package examples.lambda_function.main    # writes function.zip
+scripts/check-lambda.sh                              # packages it and runs it under AWS's emulator
+```
+
+It creates nothing, and calls no service of AWS. CI runs it under the emulator of the Lambda
+Runtime API that AWS publishes; it has not run on AWS Lambda.
+[A Lambda function](/guide/lambda) goes through its source.
+
+::: details Source
+<<< @/../examples/lambda_function/function.blood{blood}
 :::
 
 ## The snippets of this guide
