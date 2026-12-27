@@ -1,0 +1,147 @@
+/// The calls of a program as OpenTelemetry traces and as metrics, for the page of the guide on
+/// telemetry (`docs/guide/telemetry.md`), which includes the parts between `// #region name`
+/// and `// #endregion name`. It is a whole program all the same: it lists the SQS queues of
+/// a region under a span of its own, sends the spans to a collector over OTLP/HTTP, and
+/// prints the metrics in the text format of Prometheus. It only reads.
+///
+///     AWS_REGION=eu-west-1 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 blood run examples.guide_telemetry.main
+///
+/// Without a collector at that address the calls are made all the same, and the program says
+/// that the spans were not taken. It is not one of the example programs CI runs against AWS
+/// Emulator, where there is no collector: CI compiles it.
+namespace examples.guide_telemetry
+
+priv fn failed(what: str) -> aws.Error {
+    aws.Error { kind: .Config, code: "Telemetry", message: what.clone() }
+}
+
+// #region telemetry-work
+/// The work of the program, as one span of its own: `aws.Call.Traced` says that the calls
+/// made under it belong to that span, and `aws.otel.Tracing`, which `main` provides, makes
+/// the span of each call a child of it. The client is provided with `aws.Call.Traced`: a
+/// layer is wired where it is provided, and `Sqs.Live` holds nothing, so that costs nothing.
+priv fn list_queues(mut tracer: otel.Tracer, spans: otel.SharedBatchProcessor) -> u64 needs { aws.Call, std.sys.Clock } fails { aws.Error } {
+    let span = tracer.start_now("list-queues", .Internal)
+    let parent = aws.TraceParent { context: span.context.span }
+    let listed = provide { aws.Call.Traced(parent), aws.sqs.Sqs.Live } {
+        try aws.sqs.Sqs.list_queues(aws.sqs.ListQueuesRequest { max_results: .Some(100) })
+    }
+    if listed is .Err(e) { span.set_status(.Error, e.code) }
+    if span.finish_now() is .Some(done) {
+        let _ = spans.on_end(move done)
+    }
+    match listed {
+        .Ok(page) => (page.queue_urls ?? []).len(),
+        .Err(e) => fail e,
+    }
+}
+// #endregion telemetry-work
+
+// #region telemetry-export
+/// Sends every span that ended to the collector `OTEL_EXPORTER_OTLP_ENDPOINT` names, or to
+/// the one on this machine without it, and returns how many it took. A program that runs
+/// for long does this from a task of its own, every few seconds.
+priv fn export(spans: otel.SharedBatchProcessor) -> u64 needs { http.Client, std.sys.Clock, std.sys.Env } fails { otel.Error } {
+    let exporter = otel.OtlpHttpExporter.new(otel.OtlpHttpConfig.from_env()?)
+    exporter.flush_shared_all(spans)?.exported
+}
+// #endregion telemetry-export
+
+// #region telemetry-lambda
+/// What a handler of `aws.lambda_runtime` does for its event as part of the trace of the
+/// invocation: the calls under `aws.Call.Traced` carry the trace Lambda named, as
+/// `traceparent` and as the `X-Amzn-Trace-Id` it came as.
+priv fn in_the_trace(context: aws.lambda_runtime.Context, table: str) -> u64 needs { aws.Call } fails { aws.Error } {
+    let .Some(parent) = context.trace_parent() else {
+        // Lambda named no trace: the calls are made as they are.
+        return provide { aws.dynamodb.DynamoDb.Live } { items_of(table)? }
+    }
+    provide { aws.Call.Traced(parent), aws.dynamodb.DynamoDb.Live } {
+        items_of(table)?
+    }
+}
+// #endregion telemetry-lambda
+
+priv fn items_of(table: str) -> u64 needs { aws.dynamodb.DynamoDb } fails { aws.Error } {
+    let described = aws.dynamodb.DynamoDb.describe_table(aws.dynamodb.DescribeTableInput { table_name: table.clone() })?
+    if described.table is .Some(found) { (found.item_count ?? 0).to_u64() } else { 0 }
+}
+
+/// What an export failed with, in a few words.
+priv fn why(e: otel.Error) -> str {
+    match e {
+        .Http { detail, status, .. } => if status == 0 { detail.clone() } else { "HTTP ${status}: ${detail}" },
+        .InvalidConfig { detail } => "the settings of the exporter: ${detail}",
+        .Encode { detail } => detail.clone(),
+        .Shutdown => "the exporter was shut down",
+        _ => "the spans could not be written",
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        // #region telemetry-setup
+        // Where the spans wait to be exported, and what the metrics are counted in. The
+        // program makes them, and closes them when it is done.
+        let spans = otel.SharedBatchProcessor.new(otel.Resource.with_service_name("blood-aws-example"))
+        defer otel.SharedBatchProcessor.release(move spans)
+        let registry = metrics.Registry.new()
+        defer registry.close()
+        let made = try aws.metrics.Instruments.register(registry)
+        let .Ok(instruments) = made else { fail failed("the registry has a metric of one of the names already") }
+        defer instruments.close()
+
+        // Two tracers, each with ids of its own: one for the spans of the calls, which
+        // `aws.otel.Tracing` copies and keeps, and one for the spans of the program.
+        let scope = otel.TracerConfig { scope: otel.Scope.new("blood-aws", aws.VERSION) }
+        let for_calls = (try otel.Tracer.new(scope.clone())).ok()
+        let for_program = (try otel.Tracer.new(scope)).ok()
+        let .Some(calls) = for_calls else { fail failed("the system gave no random bytes for the ids of the spans") }
+        let .Some(program) = for_program else { fail failed("the system gave no random bytes for the ids of the spans") }
+
+        let queues = provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            // Under the retry layer: each try is told, and becomes an event of its span.
+            aws.Call.Observed.Attempts,
+            aws.Call.Retry(aws.RetryPolicy {}),
+            // What the calls are told to: the spans, and above them the metrics, which pass
+            // on what they are told.
+            aws.otel.Tracing(calls, spans, aws.otel.Options {}),
+            aws.metrics.Recorded(instruments),
+            // Above the retry layer: a call is one call however often it is tried.
+            aws.Call.Observed(config),
+        } {
+            list_queues(mut program, spans)?
+        }
+        // #endregion telemetry-setup
+        examples.say("${queues} SQS queues in ${config.region_name}")
+
+        // #region telemetry-collector
+        // Blood's HTTP client refuses an address without TLS and an address of a private
+        // network unless it is told otherwise, and a collector is most often both: the
+        // agent on the same machine, or the next container. A program whose collector is
+        // reached over HTTPS on a public address leaves the two as they are.
+        let to_collector = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+        let sent = provide { http.DnsLookup, http.ClientFetch(to_collector) } {
+            try export(spans)
+        }
+        // #endregion telemetry-collector
+        match sent {
+            .Ok(count) => examples.say("the collector took ${count} spans"),
+            .Err(e) => examples.say("the collector took no spans (${why(e)}): is one listening where OTEL_EXPORTER_OTLP_ENDPOINT says?"),
+        }
+        // #region telemetry-metrics
+        // What a scrape of the program would read: the calls, their tries and their failures.
+        examples.say(registry.export_prometheus())
+        // #endregion telemetry-metrics
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

@@ -1,0 +1,297 @@
+namespace aws.otel
+
+// `aws.otel.Tracing` under the layers of the runtime, with a tracer whose ids are seeded and a
+// `aws.Call` that plays a script back: nothing here goes to a network or reads a real clock.
+
+priv struct Tape {
+    sent: Vec<aws.Request>
+    script: Vec<Result<aws.HttpResponse, aws.Error>>
+}
+
+priv shareable service TapeCtl {
+    fn sent() -> Vec<aws.Request>
+}
+
+priv fn new_tape(script: Vec<Result<aws.HttpResponse, aws.Error>>) -> std.sync.Mutex<Tape> {
+    std.sync.Mutex.new(Tape { sent: [], script: script.clone() })
+}
+
+priv fn tape_answer(mut t: Tape, req: aws.Request) -> Result<aws.HttpResponse, aws.Error> {
+    let at = t.sent.len()
+    t.sent.push(req.clone())
+    let i = if at < t.script.len() { at } else { t.script.len() - 1 }
+    t.script[i].clone()
+}
+
+/// A `Call` that plays `script` back, each answer after 40 ms, and remembers what it was sent.
+priv layer Scripted(script: Vec<Result<aws.HttpResponse, aws.Error>>): aws.Call, TapeCtl needs { std.sys.Clock } {
+    let tape: std.sync.Mutex<Tape> = new_tape(script)
+
+    fn send(req: aws.Request) -> aws.HttpResponse fails { aws.Error } {
+        std.sys.Clock.sleep(std.time.millis(40))
+        let answer = tape.with { mut t => tape_answer(mut t, req) }
+        match answer {
+            .Ok(resp) => resp,
+            .Err(e) => fail e,
+        }
+    }
+
+    fn token() -> str fails { aws.Error } {
+        "token-1"
+    }
+
+    fn sent() -> Vec<aws.Request> {
+        tape.with { mut t => t.sent.clone() }
+    }
+}
+
+priv fn ok(request_id: str) -> Result<aws.HttpResponse, aws.Error> {
+    .Ok(aws.HttpResponse { status: 200, headers: [aws.Header { name: "x-amzn-RequestId", value: request_id.clone() }], body: std.bytes.of_str("{}") })
+}
+
+priv fn failed(status: u16, code: str, retryable: bool) -> Result<aws.HttpResponse, aws.Error> {
+    .Err(aws.Error { kind: .Service, code: code.clone(), message: "the message of the service", status, request_id: "r-failed", retryable, headers: [aws.Header { name: "x-amz-id-2", value: "ext-1" }] })
+}
+
+priv fn get_item() -> aws.Request {
+    aws.Request {
+        api: aws.Api { sdk_id: "DynamoDB", endpoint_prefix: "dynamodb", signing_name: "dynamodb", protocol: "awsJson1_0", version: "2012-08-10" },
+        operation: "GetItem",
+        method: "POST",
+        path: "/",
+    }
+}
+
+priv fn config() -> aws.Config {
+    aws.Config { region_name: "eu-west-1" }
+}
+
+priv fn tracer(sampler: otel.Sampler) -> otel.Tracer {
+    otel.Tracer.seeded(otel.TracerConfig { scope: otel.Scope.new("aws.otel.tests", "1.4.0"), sampler }, 42)
+}
+
+priv fn resource() -> otel.Resource {
+    otel.Resource.with_service_name("orders")
+}
+
+/// The attributes of a span or of an event as lines of `key=value`, in their order.
+priv fn written(attributes: Vec<otel.Attribute>) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in attributes {
+        let value = match a.value {
+            .Str(s) => s.clone(),
+            .Int(n) => "${n}",
+            .Bool(b) => "${b}",
+            _ => "?",
+        }
+        out.push("${a.key}=${value}")
+    }
+    out
+}
+
+priv fn header(req: aws.Request, name: str) -> str {
+    aws.find_header(req.headers, name) ?? ""
+}
+
+test "a call that succeeds at its second try is one CLIENT span, named and described as the conventions say" {
+    let spans = otel.SharedBatchProcessor.new(resource())
+    defer otel.SharedBatchProcessor.release(move spans)
+    provide {
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+        Scripted([failed(503, "ServiceUnavailable", true), ok("r-2")]),
+        aws.Call.Observed.Attempts,
+        aws.Call.Retry(aws.RetryPolicy { base_delay_ms: 0 }),
+        Tracing(tracer(otel.Sampler.always_on()), spans, Options {}),
+        aws.Call.Observed(config()),
+    } {
+        std.sys.Clock.Test.advance(std.time.millis(1_000))
+        let _ = aws.Call.send(get_item())?
+        let done = spans.drain_all()
+        assert done.len() == 1
+        let span = done[0].clone()
+        assert span.name == "DynamoDB.GetItem"
+        assert span.kind is .Client
+        assert span.parent_span_id is .None
+        assert span.scope.name == "aws.otel.tests"
+        assert written(span.attributes) == [
+            "rpc.system=aws-api",
+            "rpc.service=DynamoDB",
+            "rpc.method=GetItem",
+            "cloud.region=eu-west-1",
+            "http.response.status_code=200",
+            "aws.request_id=r-2",
+        ]
+        // The call did not fail: its status is left unset, and the try that failed is an
+        // event and no more.
+        assert span.status.code is .Unset
+        assert span.events.len() == 2
+        assert span.events[0].name == "aws.attempt"
+        assert written(span.events[0].attributes) == [
+            "http.response.status_code=503",
+            "aws.request_id=r-failed",
+            "aws.extended_request_id=ext-1",
+            "error.type=ServiceUnavailable",
+            "http.request.resend_count=0",
+        ]
+        assert written(span.events[1].attributes) == ["http.response.status_code=200", "aws.request_id=r-2", "http.request.resend_count=1"]
+        // Two tries of 40 ms, from the second of the clock on.
+        assert span.start_time_unix_nano == 1_000_000_000
+        assert span.end_time_unix_nano == 1_080_000_000
+        assert span.events[0].time_unix_nano == 1_040_000_000 && span.events[1].time_unix_nano == 1_080_000_000
+
+        // Every try carries the context of the span, and nothing else of the trace.
+        let sent = TapeCtl.sent()
+        assert sent.len() == 2
+        // The seeded tracer says of its trace ids that they are random, which is the second flag.
+        let traceparent = "00-${span.context.span.trace_id.to_hex()}-${span.context.span.span_id.to_hex()}-03"
+        assert span.context.span.to_traceparent() == traceparent
+        for r in sent {
+            assert header(r, "traceparent") == traceparent
+            assert header(r, "tracestate") == "" && header(r, "x-amzn-trace-id") == ""
+        }
+    }
+}
+
+test "a call that fails is a span with the status ERROR and error.type, without the message of the failure" {
+    let spans = otel.SharedBatchProcessor.new(resource())
+    defer otel.SharedBatchProcessor.release(move spans)
+    provide {
+        std.sys.Clock.Test,
+        Scripted([failed(400, "ConditionalCheckFailedException", false)]),
+        aws.Call.Observed.Attempts,
+        Tracing(tracer(otel.Sampler.always_on()), spans, Options { attempt_events: false }),
+        aws.Call.Observed(config()),
+    } {
+        assert (try aws.Call.send(get_item())) is .Err(_)
+        let done = spans.drain_all()
+        assert done.len() == 1
+        assert written(done[0].attributes) == [
+            "rpc.system=aws-api",
+            "rpc.service=DynamoDB",
+            "rpc.method=GetItem",
+            "cloud.region=eu-west-1",
+            "http.response.status_code=400",
+            "aws.request_id=r-failed",
+            "aws.extended_request_id=ext-1",
+            "error.type=ConditionalCheckFailedException",
+        ]
+        assert done[0].status.code is .Error
+        assert done[0].status.message == ""
+        // The tries are not recorded when the options say so.
+        assert done[0].events.is_empty()
+    }
+}
+
+test "error.type is the code of the error, the status without one, and _OTHER without either" {
+    assert error_type(aws.TelemetryResult { failed: true, error_code: "Timeout" }) == "Timeout"
+    assert error_type(aws.TelemetryResult { failed: true, status: 403 }) == "403"
+    assert error_type(aws.TelemetryResult { failed: true }) == "_OTHER"
+}
+
+test "the span of a call is a child of the context the call came with, and its own context is what is sent" {
+    let spans = otel.SharedBatchProcessor.new(resource())
+    defer otel.SharedBatchProcessor.release(move spans)
+    let .Some(context) = std.log.SpanContext.parse_traceparent(std.bytes.of_str("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")) else {
+        assert false
+        return
+    }
+    provide {
+        std.sys.Clock.Test,
+        Scripted([ok("r-1")]),
+        Tracing(tracer(otel.Sampler.parent_based(otel.SampleRule.always_off())), spans, Options {}),
+        aws.Call.Observed(config()),
+    } {
+        // Under a span of the program, with what the tracing systems added, and as X-Ray
+        // writes it too.
+        provide { aws.Call.Traced(aws.TraceParent { context, tracestate: "vendor=a", xray: true }) } {
+            let _ = aws.Call.send(get_item())?
+        }
+        // Outside every trace: the sampler of the tracer says no to a root span.
+        let _ = aws.Call.send(get_item())?
+
+        let done = spans.drain_all()
+        assert done.len() == 1
+        let span = done[0].clone()
+        assert span.context.span.trace_id.to_hex() == "4bf92f3577b34da6a3ce929d0e0e4736"
+        assert (span.parent_span_id.map { move id => id.to_hex() } ?? "") == "00f067aa0ba902b7"
+        assert span.context.span.span_id.to_hex() != "00f067aa0ba902b7"
+        assert span.context.trace_state.to_header() == "vendor=a"
+
+        let sent = TapeCtl.sent()
+        assert sent.len() == 2
+        let child = span.context.span.span_id.to_hex()
+        assert header(sent[0], "traceparent") == "00-4bf92f3577b34da6a3ce929d0e0e4736-${child}-01"
+        assert header(sent[0], "tracestate") == "vendor=a"
+        assert header(sent[0], "x-amzn-trace-id") == "Root=1-4bf92f35-77b34da6a3ce929d0e0e4736;Parent=${child};Sampled=1"
+        // A span that is not sampled is not exported, and its context is sent all the same,
+        // saying so: what the service records is not sampled either.
+        let unsampled = header(sent[1], "traceparent")
+        // The flags are 02: the trace id is random, and the trace is not sampled.
+        assert unsampled.len() == 55 && std.text.ends_with(unsampled, "-02")
+        assert header(sent[1], "x-amzn-trace-id") == ""
+    }
+}
+
+test "the ids of the spans are those of the seeded tracer: two runs give the same spans" {
+    let seen: Vec<str> = []
+    for _ in 0..2 {
+        let spans = otel.SharedBatchProcessor.new(resource())
+        defer otel.SharedBatchProcessor.release(move spans)
+        provide {
+            std.sys.Clock.Test,
+            Scripted([ok("r-1")]),
+            Tracing(tracer(otel.Sampler.always_on()), spans, Options { xray: true }),
+            aws.Call.Observed(config()),
+        } {
+            let _ = aws.Call.send(get_item())?
+            let _ = aws.Call.send(get_item())?
+            let sent = TapeCtl.sent()
+            seen.push("${header(sent[0], "traceparent")} ${header(sent[1], "traceparent")} ${header(sent[1], "x-amzn-trace-id")}")
+        }
+        let done = spans.drain_all()
+        assert done.len() == 2
+        // Two calls outside a trace are two traces.
+        assert done[0].context.span.trace_id.to_hex() != done[1].context.span.trace_id.to_hex()
+    }
+    assert seen[0] == seen[1]
+    assert std.text.contains(seen[0], " Root=1-")
+}
+
+test "what is exported has the shape of OTLP: the JSON and the protobuf of the same spans" {
+    let spans = otel.SharedBatchProcessor.new(resource())
+    defer otel.SharedBatchProcessor.release(move spans)
+    provide {
+        std.sys.Clock.Test,
+        Scripted([failed(500, "InternalServerError", false)]),
+        aws.Call.Observed.Attempts,
+        Tracing(tracer(otel.Sampler.always_on()), spans, Options {}),
+        aws.Call.Observed(config()),
+    } {
+        std.sys.Clock.Test.advance(std.time.millis(1_000))
+        assert (try aws.Call.send(get_item())) is .Err(_)
+    }
+    let done = spans.drain_all()
+    assert done.len() == 1
+    let trace_id = done[0].context.span.trace_id.to_hex()
+    let span_id = done[0].context.span.span_id.to_hex()
+    let json = otel.encode_spans_json(resource(), done)
+    // The whole document, as the JSON mapping of OTLP writes it: ids in hexadecimal, times
+    // as strings of nanoseconds, the kind 3 (`SPAN_KIND_CLIENT`), the status code 2
+    // (`STATUS_CODE_ERROR`), and in `flags` the trace flags with the bit that says whether
+    // the parent is known to be remote or not (0x100).
+    let attributes = "{\"key\":\"http.response.status_code\",\"value\":{\"intValue\":\"500\"}},{\"key\":\"aws.request_id\",\"value\":{\"stringValue\":\"r-failed\"}},{\"key\":\"aws.extended_request_id\",\"value\":{\"stringValue\":\"ext-1\"}},{\"key\":\"error.type\",\"value\":{\"stringValue\":\"InternalServerError\"}}"
+    let expected = "{\"resourceSpans\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"orders\"}}]},\"scopeSpans\":[{\"scope\":{\"name\":\"aws.otel.tests\",\"version\":\"1.4.0\"},\"spans\":[{\"traceId\":\"${trace_id}\",\"spanId\":\"${span_id}\",\"flags\":259,\"name\":\"DynamoDB.GetItem\",\"kind\":3,\"startTimeUnixNano\":\"1000000000\",\"endTimeUnixNano\":\"1040000000\",\"attributes\":[{\"key\":\"rpc.system\",\"value\":{\"stringValue\":\"aws-api\"}},{\"key\":\"rpc.service\",\"value\":{\"stringValue\":\"DynamoDB\"}},{\"key\":\"rpc.method\",\"value\":{\"stringValue\":\"GetItem\"}},{\"key\":\"cloud.region\",\"value\":{\"stringValue\":\"eu-west-1\"}},${attributes}],\"events\":[{\"timeUnixNano\":\"1040000000\",\"name\":\"aws.attempt\",\"attributes\":[${attributes},{\"key\":\"http.request.resend_count\",\"value\":{\"intValue\":\"0\"}}]}],\"status\":{\"code\":2}}]}]}]}"
+    assert json == expected
+    assert trace_id.len() == 32 && span_id.len() == 16
+    assert !std.text.contains(json, "the message of the service")
+
+    // The protobuf of the same spans reads back as the same spans.
+    let back = otel.decode_export_trace_request(otel.encode_spans_proto(resource(), done))?
+    assert back.resource_spans.len() == 1 && back.resource_spans[0].scope_spans.len() == 1
+    let read = back.resource_spans[0].scope_spans[0].spans[0].clone()
+    assert read.name == "DynamoDB.GetItem" && read.kind is .Client && read.status.code is .Error
+    assert read.context.span.trace_id.to_hex() == trace_id && read.context.span.span_id.to_hex() == span_id
+    assert written(read.attributes) == written(done[0].attributes)
+    assert read.events.len() == 1 && read.events[0].name == "aws.attempt"
+}

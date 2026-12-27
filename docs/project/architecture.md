@@ -28,6 +28,8 @@ each can be replaced without the others noticing.
 | `aws/crt/` | `aws.crt` | The binding to the CRT: `crt.blood` and `shim.c` | {{ $n($facts.lines.crt_binding) }} of Blood, {{ $n($facts.lines.shim) }} of C |
 | `aws/s3transfer/` | `aws.s3transfer` | A [transfer manager](/guide/s3#transfer-manager) for Amazon S3, written by hand over the generated client. | |
 | `aws/lambda_runtime/` | `aws.lambda_runtime` | A [runtime for AWS Lambda](/guide/lambda), written by hand: the loop over Lambda's Runtime API, and the events of the common sources. It does not use the CRT. New in 1.3.0. | |
+| `aws/otel/` | `aws.otel` | [The calls as OpenTelemetry spans](/guide/telemetry#otel), written by hand on Blood's `otel` package. The hook it writes, `aws.Telemetry`, is in the runtime, which does not depend on `otel`. New in 1.4.0. | |
+| `aws/metrics/` | `aws.metrics` | [The calls as metrics](/guide/telemetry#metrics), written by hand on Blood's `metrics` package. New in 1.4.0. | |
 | `aws/s3/`, `aws/ec2/`, ... | `aws.s3`, ... | {{ $facts.clients.length }} generated clients. Do not edit | {{ $n($facts.lines.clients) }} |
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out | {{ $n($facts.lines.generator) }} |
 | `baws/` | `baws` | [The command-line tool](/reference/baws): `baws add kinesis` in a project of your own, `list`, `doctor`, `crt install`. It carries the generator. New in 1.1.0, and under the compatibility promise from 1.3.0 | {{ $n($facts.lines.baws) }} |

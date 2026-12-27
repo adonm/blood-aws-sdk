@@ -5,8 +5,11 @@ const aws.AUTH_NONE: str = "none"
 const aws.AUTH_SIGV4: str = "sigv4"
 const aws.STREAMING_EVENTS: str = "STREAMING-AWS4-HMAC-SHA256-EVENTS"
 const aws.STREAMING_UNSIGNED_TRAILER: str = "STREAMING-UNSIGNED-PAYLOAD-TRAILER"
+const aws.TRACEPARENT_HEADER: str = "traceparent"
+const aws.TRACESTATE_HEADER: str = "tracestate"
 const aws.UNSIGNED_PAYLOAD: str = "UNSIGNED-PAYLOAD"
 const aws.VERSION: str
+const aws.XRAY_TRACE_HEADER: str = "X-Amzn-Trace-Id"
 const aws.error.BAD_GATEWAY: str = "BadGateway" stable
 const aws.error.BAD_REQUEST: str = "BadRequest" stable
 const aws.error.BAD_WAITER: str = "BadWaiter" diagnostic
@@ -90,6 +93,11 @@ const aws.lambda_runtime.API_VERSION: str = "2018-06-01"
 const aws.lambda_runtime.error.INVALID_EVENT: str = "InvalidEvent"
 const aws.lambda_runtime.error.NO_RUNTIME_API: str = "NoRuntimeApi"
 const aws.lambda_runtime.error.RUNTIME_API_REFUSED: str = "RuntimeApiRefused"
+const aws.metrics.CALL_ATTEMPTS: str = "aws_call_attempts_total"
+const aws.metrics.CALL_DURATION: str = "aws_call_duration_seconds"
+const aws.metrics.CALL_ERRORS: str = "aws_call_errors_total"
+const aws.otel.ATTEMPT_EVENT: str = "aws.attempt"
+const aws.otel.RPC_SYSTEM: str = "aws-api"
 const aws.s3transfer.MAX_PARTS: u64 = 10_000
 const aws.s3transfer.MAX_PART_SIZE: u64 = 5_368_709_120
 const aws.s3transfer.MIN_PART_SIZE: u64 = 5_242_880
@@ -143,6 +151,7 @@ derive aws.lambda_runtime.events.SqsMessage: Default
 derive aws.lambda_runtime.events.SqsMessage: std.Json
 derive aws.lambda_runtime.events.SqsMessageAttribute: Default
 derive aws.lambda_runtime.events.SqsMessageAttribute: std.Json
+derive aws.otel.Options: Copy
 derive aws.s3transfer.ObjectChecksum: Copy
 derive aws.s3transfer.ObjectChecksum: Eq
 enum aws.AccountIdEndpointMode
@@ -252,6 +261,28 @@ field aws.ScriptedEvents.events: Vec<E> = []
 field aws.ScriptedEvents.output: O
 field aws.Streamed.body: Body
 field aws.Streamed.output: O
+field aws.TelemetryAttempt.call: u64
+field aws.TelemetryAttempt.number: u32 = 1
+field aws.TelemetryAttempt.operation: str
+field aws.TelemetryAttempt.paused_ms: u64 = 0
+field aws.TelemetryAttempt.service: str
+field aws.TelemetryCall.begun: bool = false
+field aws.TelemetryCall.id: u64
+field aws.TelemetryCall.operation: str
+field aws.TelemetryCall.parent: Option<TraceParent> = .None
+field aws.TelemetryCall.region_name: str = ""
+field aws.TelemetryCall.service: str
+field aws.TelemetryResult.duration_ns: u64 = 0
+field aws.TelemetryResult.error_code: str = ""
+field aws.TelemetryResult.error_kind: Option<ErrorKind> = .None
+field aws.TelemetryResult.extended_request_id: str = ""
+field aws.TelemetryResult.failed: bool = false
+field aws.TelemetryResult.request_id: str = ""
+field aws.TelemetryResult.retryable: bool = false
+field aws.TelemetryResult.status: u16 = 0
+field aws.TraceParent.context: std.log.SpanContext
+field aws.TraceParent.tracestate: str = ""
+field aws.TraceParent.xray: bool = false
 field aws.UnknownMember.name: str = ""
 field aws.WaitOptions.max_delay_s: Option<u64> = .None
 field aws.WaitOptions.max_wait_s: u64
@@ -365,6 +396,11 @@ field aws.lambda_runtime.events.SqsMessage.receipt_handle: str
 field aws.lambda_runtime.events.SqsMessageAttribute.binary_value: Option<aws.Blob> = .None
 field aws.lambda_runtime.events.SqsMessageAttribute.data_type: str
 field aws.lambda_runtime.events.SqsMessageAttribute.string_value: Option<str> = .None
+field aws.metrics.Instruments.attempts: metrics.CounterVec
+field aws.metrics.Instruments.duration: metrics.HistogramVec
+field aws.metrics.Instruments.errors: metrics.CounterVec
+field aws.otel.Options.attempt_events: bool = true
+field aws.otel.Options.xray: bool = false
 field aws.s3transfer.DownloadOptions.concurrency: u64 = DEFAULT_CONCURRENCY
 field aws.s3transfer.DownloadOptions.range_size: u64 = DEFAULT_PART_SIZE
 field aws.s3transfer.DownloadOptions.verify: bool = true
@@ -422,6 +458,10 @@ fn aws.Streamed.new<O>(move output: O, move body: Body) -> Streamed<O>
 fn aws.Streamed.next<O>(mut s: Streamed<O>) -> Option<Vec<u8>> needs { Call } fails { Error }
 fn aws.Streamed.read<O>(mut s: Streamed<O>, most: u64) -> Option<Vec<u8>> needs { Call } fails { Error }
 fn aws.Streamed.rest<O>(move s: Streamed<O>) -> Vec<u8> needs { Call } fails { Error }
+fn aws.TraceParent.apply(t: TraceParent, mut headers: Vec<Header>)
+fn aws.TraceParent.from_headers(headers: Vec<Header>) -> Option<TraceParent>
+fn aws.TraceParent.from_xray(header: str) -> Option<TraceParent>
+fn aws.TraceParent.xray_header(t: TraceParent) -> str
 fn aws.UnknownMember.is_unset(m: UnknownMember) -> bool
 fn aws.Upload.close<O>(move u: Upload<O>) needs { Call }
 fn aws.Upload.finish<O: RestOutput>(mut u: Upload<O>) -> O needs { Call } fails { Error }
@@ -435,6 +475,7 @@ fn aws.from_epoch_seconds(seconds: i64) -> std.time.Timestamp
 fn aws.is_far_future(t: std.time.Timestamp) -> bool
 fn aws.is_far_past(t: std.time.Timestamp) -> bool
 fn aws.lambda_runtime.Context.remaining(c: Context) -> std.time.Duration needs { std.sys.Clock }
+fn aws.lambda_runtime.Context.trace_parent(c: Context) -> Option<aws.TraceParent>
 fn aws.lambda_runtime.Failure.of(e: aws.Error) -> Failure
 fn aws.lambda_runtime.Function.from_env() -> Function needs { std.sys.Env }
 fn aws.lambda_runtime.Invocation.of(request_id: str, json: str) -> Invocation
@@ -442,6 +483,11 @@ fn aws.lambda_runtime.endpoint() -> str needs { std.sys.Env } fails { aws.Error 
 fn aws.lambda_runtime.run<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws.Error>) needs { RuntimeApi } fails { aws.Error }
 fn aws.lambda_runtime.run_raw(handler: (Vec<u8>, Context) -> Result<Vec<u8>, aws.Error>) needs { RuntimeApi } fails { aws.Error }
 fn aws.lambda_runtime.start(body: () -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error }
+fn aws.metrics.Instruments.close(move i: Instruments)
+fn aws.metrics.Instruments.register(registry: metrics.Registry) -> Instruments fails { metrics.Error }
+fn aws.metrics.error_type(result: aws.TelemetryResult) -> str
+fn aws.otel.error_type(result: aws.TelemetryResult) -> str
+fn aws.otel.span_name(call: aws.TelemetryCall) -> str
 fn aws.s3transfer.download(input: aws.s3.GetObjectRequest, options: DownloadOptions, sink: [u8] -> Result<(), aws.Error>) -> Downloaded needs { aws.s3.S3, std.tasks.Tasks } fails { aws.Error }
 fn aws.s3transfer.download_bytes(input: aws.s3.GetObjectRequest, options: DownloadOptions) -> (Vec<u8>, Downloaded) needs { aws.s3.S3, std.tasks.Tasks } fails { aws.Error }
 fn aws.s3transfer.download_file(input: aws.s3.GetObjectRequest, options: DownloadOptions, path: str) -> Downloaded needs { aws.s3.S3, std.tasks.Tasks, std.sys.Fs } fails { aws.Error }
@@ -462,20 +508,26 @@ layer aws.Call.Bearer.WithProvider(signing_name: str): Call needs { Call, TokenP
 layer aws.Call.Discovery(config: Config): Call needs { Call, Signer, std.sys.Clock }
 layer aws.Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Random, std.sys.Clock }
 layer aws.Call.Logged: Call needs { Call, std.Log, std.sys.Clock }
+layer aws.Call.Observed(config: Config): Call needs { Call, Telemetry, std.sys.Clock }
+layer aws.Call.Observed.Attempts: Call needs { Call, Telemetry, std.sys.Clock }
 layer aws.Call.Offline: Call
 layer aws.Call.Retry(policy: RetryPolicy): Call needs { Call, std.sys.Clock, std.sys.Random }
 layer aws.Call.Retry.Adaptive(policy: RetryPolicy): Call needs { Call, std.sys.Clock, std.sys.Random }
 layer aws.Call.Retry.Simple(policy: RetryPolicy): Call needs { Call, std.sys.Clock }
 layer aws.Call.S3Express(config: Config): Call needs { Call, Signer, std.sys.Clock }
 layer aws.Call.S3Redirect(config: Config): Call needs { Call }
+layer aws.Call.Traced(parent: TraceParent): Call needs { Call }
 layer aws.CredentialsProvider.Static(fixed: Credentials): CredentialsProvider
 layer aws.Signer.SigV4: Signer needs { CredentialsProvider, std.sys.Clock }
+layer aws.Telemetry.Off: Telemetry
 layer aws.TokenProvider.Static(fixed: str): TokenProvider
 layer aws.crt.Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProvider, aws.TokenProvider needs { Native, std.sys.Clock, std.sys.Poll } fails { aws.Error }
 layer aws.crt.Live.WithProvider(options: Options): aws.Transport, aws.Signer needs { Native, aws.CredentialsProvider, std.sys.Clock, std.sys.Poll } fails { aws.Error }
 layer aws.lambda_runtime.RuntimeApi.Graceful(endpoint: str): RuntimeApi needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error }
 layer aws.lambda_runtime.RuntimeApi.Live(endpoint: str): RuntimeApi needs { std.sys.Net } fails { aws.Error }
 layer aws.lambda_runtime.RuntimeApi.Scripted(events: Vec<Invocation>): RuntimeApi, Recorded
+layer aws.metrics.Recorded(instruments: Instruments): aws.Telemetry needs { aws.Telemetry }
+layer aws.otel.Tracing(tracer: otel.Tracer, spans: otel.SharedBatchProcessor, options: Options): aws.Telemetry needs { std.sys.Clock }
 linear struct aws.Body
 linear struct aws.Duplex<I, O, E>
 linear struct aws.Events<O, E>
@@ -502,6 +554,10 @@ op aws.Signer.presign_post(conditions: Vec<PostCondition>, signing_region: str, 
 op aws.Signer.sign(req: HttpRequest, signing_region: str, signing_name: str) -> HttpRequest fails { Error }
 op aws.Signer.sign_s3express(req: HttpRequest, signing_region: str, signing_name: str, session: Credentials) -> HttpRequest fails { Error } { .. }
 op aws.Signer.sign_v4a(req: HttpRequest, region_set: str, signing_name: str) -> HttpRequest fails { Error } { .. }
+op aws.Telemetry.attempt_ended(attempt: TelemetryAttempt, result: TelemetryResult) { .. }
+op aws.Telemetry.attempt_started(attempt: TelemetryAttempt) { .. }
+op aws.Telemetry.call_ended(call: TelemetryCall, result: TelemetryResult) { .. }
+op aws.Telemetry.call_started(call: TelemetryCall) -> Option<TraceParent> { .. }
 op aws.TokenProvider.token() -> str fails { Error }
 op aws.Transport.answer(upload: u64) -> HttpResponse fails { Error } { .. }
 op aws.Transport.begin(req: HttpRequest) -> u64 fails { Error } { .. }
@@ -528,6 +584,7 @@ shareable extern service aws.crt.Native
 shareable service aws.Call
 shareable service aws.CredentialsProvider
 shareable service aws.Signer
+shareable service aws.Telemetry
 shareable service aws.TokenProvider
 shareable service aws.Transport
 struct aws.Api
@@ -547,6 +604,10 @@ struct aws.RetryPolicy
 struct aws.Script<I, O>
 struct aws.ScriptedBody<O>
 struct aws.ScriptedEvents<O, E>
+struct aws.TelemetryAttempt
+struct aws.TelemetryCall
+struct aws.TelemetryResult
+struct aws.TraceParent
 struct aws.UnknownMember
 struct aws.WaitOptions
 struct aws.crt.Options
@@ -572,6 +633,8 @@ struct aws.lambda_runtime.events.SqsBatchResponse
 struct aws.lambda_runtime.events.SqsEvent
 struct aws.lambda_runtime.events.SqsMessage
 struct aws.lambda_runtime.events.SqsMessageAttribute
+struct aws.metrics.Instruments
+struct aws.otel.Options
 struct aws.s3transfer.DownloadOptions
 struct aws.s3transfer.Downloaded
 struct aws.s3transfer.UploadOptions

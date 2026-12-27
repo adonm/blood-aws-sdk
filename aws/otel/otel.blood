@@ -1,0 +1,186 @@
+/// OpenTelemetry traces of the calls: `aws.Telemetry` written on Blood's `otel` package. Every
+/// call of an operation becomes one span, named and described as the OpenTelemetry semantic
+/// conventions for AWS SDK client spans say, and the requests of the call carry the context
+/// of that span. New in 1.4.0.
+namespace aws.otel
+
+/// The value of `rpc.system` on the span of an AWS SDK call.
+pub const RPC_SYSTEM: str = "aws-api"
+
+/// The name of the event a span holds for each try of its call.
+pub const ATTEMPT_EVENT: str = "aws.attempt"
+
+/// How `aws.otel.Tracing` records.
+@derive(Copy)
+pub struct Options {
+    /// Sends the context of each span as `X-Amzn-Trace-Id` too, the header of AWS X-Ray,
+    /// which is the one AWS services read and pass on to what they invoke
+    /// (`aws.TraceParent.xray`). A call whose parent came with that header is sent with it
+    /// whatever this says.
+    pub xray: bool = false
+    /// Records each try of a call as an event of its span (`aws.attempt`), when
+    /// `aws.Call.Observed.Attempts` is provided to tell of them.
+    pub attempt_events: bool = true
+}
+
+/// The span of a call that has not ended.
+priv struct Open {
+    call: u64
+    span: otel.Span
+    /// When the span started, by the wall clock, in nanoseconds since 1970.
+    started_ns: u64
+}
+
+priv struct Recording {
+    tracer: otel.Tracer
+    open: Vec<Open>
+}
+
+priv fn new_recording(tracer: otel.Tracer) -> std.sync.Mutex<Recording> {
+    std.sync.Mutex.new(Recording { tracer: tracer.clone(), open: [] })
+}
+
+priv fn wall_ns() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns < 0 { 0 } else { ns.to_u64() }
+}
+
+/// The parent of a span, as `otel` holds one. A `tracestate` that is not one is left out.
+priv fn parent_context(parent: aws.TraceParent) -> otel.TraceContext {
+    let trace_state = (try otel.parse_tracestate(parent.tracestate)).ok() ?? otel.TraceState.empty()
+    otel.TraceContext { span: parent.context, trace_state }
+}
+
+/// The name of the span of a call: `Service.Operation`, as the AWS API names them
+/// (`DynamoDB.GetItem`, `S3.ListBuckets`).
+pub fn span_name(call: aws.TelemetryCall) -> str {
+    "${call.service}.${call.operation}"
+}
+
+/// What `error.type` says of a failure: the code of the error, or the HTTP status when the
+/// failure has none, as for the error answer of a call that is begun.
+pub fn error_type(result: aws.TelemetryResult) -> str {
+    if !result.error_code.is_empty() { return result.error_code.clone() }
+    if result.status != 0 { return "${result.status}" }
+    "_OTHER"
+}
+
+/// Starts the span of `call` and keeps it until the call ends.
+priv fn Recording.start(mut r: Recording, call: aws.TelemetryCall, xray: bool, now_ns: u64) -> aws.TraceParent {
+    let parent: Option<otel.TraceContext> = if call.parent is .Some(p) { .Some(parent_context(p)) } else { .None }
+    let came_with_xray = if call.parent is .Some(p) { p.xray } else { false }
+    let span = r.tracer.start_span(span_name(call), .Client, parent, now_ns)
+    span.set_str("rpc.system", RPC_SYSTEM)
+    span.set_str("rpc.service", call.service)
+    span.set_str("rpc.method", call.operation)
+    if !call.region_name.is_empty() { span.set_str("cloud.region", call.region_name) }
+    let sent = aws.TraceParent {
+        context: span.context.span,
+        tracestate: span.context.trace_state.to_header(),
+        xray: xray || came_with_xray,
+    }
+    r.open.push(Open { call: call.id, span, started_ns: now_ns })
+    sent
+}
+
+priv fn Recording.at(r: Recording, call: u64) -> Option<u64> {
+    for i in 0..r.open.len() {
+        if r.open[i].call == call { return .Some(i) }
+    }
+    .None
+}
+
+/// What an answer or a failure adds to a span or to the event of a try.
+priv fn outcome_attributes(result: aws.TelemetryResult) -> Vec<otel.Attribute> {
+    let out: Vec<otel.Attribute> = []
+    if result.status != 0 { out.push(otel.Attribute.int("http.response.status_code", result.status.to_i64())) }
+    if !result.request_id.is_empty() { out.push(otel.Attribute.str("aws.request_id", result.request_id)) }
+    if !result.extended_request_id.is_empty() { out.push(otel.Attribute.str("aws.extended_request_id", result.extended_request_id)) }
+    if result.failed { out.push(otel.Attribute.str("error.type", error_type(result))) }
+    out
+}
+
+/// Adds the event of one try to the span of its call, when that span is still open.
+priv fn Recording.tried(mut r: Recording, attempt: aws.TelemetryAttempt, result: aws.TelemetryResult, now_ns: u64) {
+    let .Some(at) = r.at(attempt.call) else { return }
+    let attributes = outcome_attributes(result)
+    // The number of the resend, as HTTP spans count: 0 for the first try.
+    attributes.push(otel.Attribute.int("http.request.resend_count", attempt.number.to_i64() - 1))
+    if attempt.paused_ms != 0 { attributes.push(otel.Attribute.int("aws.attempt.paused_ms", attempt.paused_ms.to_i64())) }
+    r.open[at].span.add_event(ATTEMPT_EVENT, now_ns, move attributes)
+}
+
+/// Ends the span of `call` and returns what is to be exported of it: nothing for a span that
+/// is not sampled, or for a call whose start was not told.
+priv fn Recording.end(mut r: Recording, call: aws.TelemetryCall, result: aws.TelemetryResult) -> Option<otel.SpanData> {
+    let .Some(at) = r.at(call.id) else { return .None }
+    let .Some(open) = (try r.open.remove(at)).ok() else { return .None }
+    let Open { span, started_ns, .. } = open
+    for attribute in outcome_attributes(result) {
+        span.set_attribute(attribute.key, attribute.value.clone())
+    }
+    // A call that succeeds leaves the status unset. One that fails is an error; the message
+    // of the failure is not recorded, since a service can put what it was sent into it.
+    if result.failed { span.set_status(.Error) }
+    span.finish(started_ns + result.duration_ns)
+}
+
+/// Records every call that `aws.Call.Observed` tells of as a span of `tracer`, and hands
+/// each span that ended to `spans`, from where the program exports them
+/// (`otel.OtlpHttpExporter.flush_shared_batch`). Provide it once, beside the layers that are
+/// provided once:
+///
+/// ```blood
+/// provide {
+///     aws.crt.Native,
+///     aws.crt.Live(aws.crt.Options.from_env()),
+///     aws.Call.Live(config),
+///     aws.Call.Observed.Attempts,
+///     aws.Call.Retry(aws.RetryPolicy {}),
+///     aws.otel.Tracing(tracer, spans, aws.otel.Options {}),
+///     aws.Call.Observed(config),
+///     aws.sqs.Sqs.Live,
+/// } { ... }
+/// ```
+///
+/// The span of a call follows the semantic conventions for AWS SDK client spans: its kind is
+/// `CLIENT`, its name `Service.Operation` (`SQS.SendMessage`), and it has `rpc.system`
+/// (`aws-api`), `rpc.service`, `rpc.method`, `cloud.region`, and from the answer
+/// `http.response.status_code`, `aws.request_id` and `aws.extended_request_id`. A call that
+/// fails has the status `ERROR` and `error.type`, the code of its error; one that succeeds,
+/// at whichever try, leaves the status unset. Each try is an event of the span
+/// (`aws.attempt`), with the status, the request id and the error of that try.
+///
+/// The span is a child of the context the call came with, which `aws.Call.Traced` puts on
+/// the calls made for a span of the program, and a root span without one. Its own context is
+/// what every request of the call carries, in `traceparent`, signed with the request. The
+/// sampler of the tracer decides whether a span is recorded; the context is sent either way,
+/// with what the sampler decided.
+///
+/// `tracer` is copied when the layer is provided, and the copy makes the ids of the spans:
+/// two layers provided with the same tracer would give the same ids. `spans` stays the
+/// program's, which releases it when it is done.
+///
+/// It reads the wall clock, for the times of the spans: a `main` that needs `std.sys.Host`
+/// has one.
+pub layer Tracing(tracer: otel.Tracer, spans: otel.SharedBatchProcessor, options: Options): aws.Telemetry needs { std.sys.Clock } {
+    let recording: std.sync.Mutex<Recording> = new_recording(tracer)
+
+    fn call_started(call: aws.TelemetryCall) -> Option<aws.TraceParent> {
+        let now_ns = wall_ns()
+        .Some(recording.with { mut r => r.start(call, options.xray, now_ns) })
+    }
+
+    fn call_ended(call: aws.TelemetryCall, result: aws.TelemetryResult) {
+        let ended = recording.with { mut r => r.end(call, result) }
+        if ended is .Some(data) {
+            let _ = spans.on_end(move data)
+        }
+    }
+
+    fn attempt_ended(attempt: aws.TelemetryAttempt, result: aws.TelemetryResult) {
+        if !options.attempt_events { return }
+        let now_ns = wall_ns()
+        recording.with { mut r => r.tried(attempt, result, now_ns) }
+    }
+}

@@ -76,7 +76,7 @@ const isManifest = (name) => name === 'package.blood'
 /** The source files of the runtime that hold its public surface, in reading order. */
 export function runtimeSources() {
   const order = [
-    'aws.blood', 'config.blood', 'credentials.blood', 'error.blood', 'call.blood', 'retry.blood', 'discovery.blood', 'http.blood',
+    'aws.blood', 'config.blood', 'credentials.blood', 'error.blood', 'call.blood', 'retry.blood', 'telemetry.blood', 'discovery.blood', 'http.blood',
     'pages.blood', 'waiter.blood', 'jmespath.blood', 'stream.blood', 'upload.blood', 'duplex.blood', 'events.blood', 'eventstream.blood',
     'types.blood', 'boxed.blood', 'client.blood', 'json_protocol.blood', 'rest.blood', 'http_value.blood',
     'rest_derive.blood', 'xml.blood', 'xml_value.blood', 'xml_derive.blood', 'xml_protocol.blood', 'sigv4.blood', 'checksum.blood',
@@ -179,6 +179,8 @@ export function repoFacts() {
   const crtAll = files('aws/crt', isBlood)
   const transferAll = exists('aws/s3transfer/package.blood') ? files('aws/s3transfer', isBlood) : []
   const lambdaAll = exists('aws/lambda_runtime/package.blood') ? files('aws/lambda_runtime', isBlood) : []
+  const otelAll = exists('aws/otel/package.blood') ? files('aws/otel', isBlood) : []
+  const metricsAll = exists('aws/metrics/package.blood') ? files('aws/metrics', isBlood) : []
   const codegenAll = files('codegen', isBlood)
   const conformanceAll = exists('conformance/package.blood') ? files('conformance', isBlood) : []
   // The function for AWS Lambda is a package of its own under examples/, and is counted with them.
@@ -194,6 +196,8 @@ export function repoFacts() {
     'aws.crt': testsIn(crtAll),
     'aws.s3transfer': testsIn(transferAll),
     'aws.lambda_runtime': testsIn(lambdaAll),
+    'aws.otel': testsIn(otelAll),
+    'aws.metrics': testsIn(metricsAll),
     'aws.codegen': testsIn(codegenAll),
     examples: testsIn(examplesAll),
     baws: testsIn(bawsAll),

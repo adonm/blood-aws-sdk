@@ -13,6 +13,8 @@ description: The tests behind blood-aws - unit tests, SigV4 test vectors, fuzzin
 | `aws.crt` (the binding) | {{ $n($facts.tests['aws.crt']) }} |
 | `aws.s3transfer` (the transfer manager) | {{ $n($facts.tests['aws.s3transfer']) }} |
 | `aws.lambda_runtime` (the Lambda runtime) | {{ $n($facts.tests['aws.lambda_runtime']) }} |
+| `aws.otel` (the calls as OpenTelemetry spans, new in 1.4.0) | {{ $n($facts.tests['aws.otel']) }} |
+| `aws.metrics` (the calls as metrics, new in 1.4.0) | {{ $n($facts.tests['aws.metrics']) }} |
 | `aws.codegen` (the generator, and the generated clients) | {{ $n($facts.tests['aws.codegen']) }} |
 | `examples` (the snippets of this site, and the function for AWS Lambda) | {{ $n($facts.tests.examples) }} |
 | `baws` (the command-line tool) | {{ $n($facts.tests.baws) }} |

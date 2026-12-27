@@ -541,6 +541,8 @@ writes every one. A fake in a test writes those it needs.
 | `aws/crt/` | `aws.crt` | The binding to the CRT: `shim.c`, and the layers that provide transport, signing and credentials |
 | `aws/s3transfer/` | `aws.s3transfer` | A transfer manager for Amazon S3, written by hand over the generated client. |
 | `aws/lambda_runtime/` | `aws.lambda_runtime` | A runtime for AWS Lambda, written by hand: a Blood program as a Lambda function. Run under AWS's emulator of the Lambda Runtime API, never on AWS Lambda. New in 1.3.0 |
+| `aws/otel/` | `aws.otel` | The calls as OpenTelemetry spans, written by hand on Blood's `otel` package: one CLIENT span for each call, by the semantic conventions for AWS SDKs, and its context on the requests. The runtime has the hook, `aws.Telemetry`, and does not depend on `otel`. Tested offline, sent to no collector. New in 1.4.0 |
+| `aws/metrics/` | `aws.metrics` | The calls as metrics, written by hand on Blood's `metrics` package: a histogram of durations and counters of tries and of errors, as Prometheus text. New in 1.4.0 |
 | `aws/s3/`, `aws/sqs/`, ... | `aws.s3`, `aws.sqs`, ... | The twelve checked-in clients. Generated: do not edit |
 | `aws/s3test/`, `aws/sqstest/`, ... | `aws.s3test`, `aws.sqstest`, ... | The test layer of each checked-in client but Amazon EC2's, `aws.sqs.Sqs.Test`: the client for a test, which answers what the test scripted. Generated: do not edit. New in 1.3.0 |
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out |

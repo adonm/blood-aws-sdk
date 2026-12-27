@@ -31,6 +31,7 @@ program written for 0.7.0 has to change.
 | The binding, package `aws.crt` | `aws.crt.Live`, `aws.crt.Live.WithProvider`, `aws.crt.Options` and `aws.crt.Native` |
 | The transfer manager, package `aws.s3transfer` | All of it |
 | The Lambda runtime, package `aws.lambda_runtime`, new in 1.3.0 | All of it: the service `RuntimeApi` and its three layers, `run`, `run_raw` and `start`, the structures a handler is given, the events of `aws.lambda_runtime.events`, and the values of its three error codes. [What that does not say](#lambda) |
+| Telemetry, packages `aws.otel` and `aws.metrics`, new in 1.4.0 | Their declarations: the layers `aws.otel.Tracing` and `aws.metrics.Recorded`, their settings and the names of the three metrics. Not covered: the types of Blood's `otel` and `metrics` packages they take, which are Blood's to keep, and the names of the attributes and of the event of a span, which follow OpenTelemetry's conventions where those are still in development: [Limits](/project/limits#telemetry) |
 | The {{ $word($facts.clients.length) }} checked-in clients | Every public declaration, under [the rules for generated code](#generated) |
 | A client you generate into your project | The runtime keeps compiling it: [A client in your project](#generated-yours) |
 | Errors | `aws.Error`, its kinds, and [the codes marked stable](#errors) |
@@ -47,10 +48,12 @@ Covered means two things:
 - **Behaviour.** What the reference and the guide say a function, a layer or a setting does, it
   still does. [Behaviour](#behaviour) says where that ends.
 
-The covered declarations of the four hand-written packages are written down, one a line, in
+The covered declarations of the hand-written packages are written down, one a line, in
 <SourceLink path="api/surface.txt" />: 400 lines in 1.0.0, one for each declaration, field,
 variant, operation, derived trait and implementation. 1.3.0 adds 213, of which
-`aws.lambda_runtime` has 183, and changes none of the 400. That file is the list. A declaration that is
+`aws.lambda_runtime` has 183, and changes none of the 400. 1.4.0 adds 63, those of
+[telemetry](/guide/telemetry) in `aws`, `aws.lambda_runtime`, `aws.otel` and `aws.metrics`, and
+changes none. That file is the list. A declaration that is
 not in it is not covered, whatever its `pub` says.
 
 ## The three kinds of release {#releases}
@@ -469,7 +472,7 @@ That is what one maintainer can keep.
 
 | Check | Runs | What it holds |
 |---|---|---|
-| [`scripts/check-surface.sh`](/reference/scripts#check-surface) | In CI, on every push | The covered declarations of `aws`, `aws.crt`, `aws.s3transfer` and `aws.lambda_runtime` are those in `api/surface.txt`, with their modifiers, derived traits, implementations, defaults and the values of constants. A change to one fails the build until the file is changed with it, and the script says which kind of release the change needs. It also fails when a covered signature names a type that is not covered |
+| [`scripts/check-surface.sh`](/reference/scripts#check-surface) | In CI, on every push | The covered declarations of `aws`, `aws.crt`, `aws.s3transfer`, `aws.lambda_runtime`, `aws.otel` and `aws.metrics` are those in `api/surface.txt`, with their modifiers, derived traits, implementations, defaults and the values of constants. A change to one fails the build until the file is changed with it, and the script says which kind of release the change needs. It also fails when a covered signature names a type that is not covered |
 | [`scripts/check-generator-compat.sh`](/reference/scripts#check-generator-compat) | In CI, on every push | Clients written by the generator of the commit under test, and by those of the releases in `api/generator-compat.txt`, type-check against the runtime: 26 clients that reach every name generated code uses. And the clients checked in at each listed release differ from today's only as a release of that kind may. The list holds `v1.0.0`, `v1.1.0` and `v1.2.0`; the tag of each later minor is added in the change that follows its release |
 | [`scripts/check-models-update.sh`](/reference/scripts#check-models-update) | By hand, when the pinned models move. In CI through the check above, and its own test on every push | Whether the update only adds, and so whether it may go in a patch |
 | The test of the names | In `blood test` | The rules that name generated code give the names they gave |

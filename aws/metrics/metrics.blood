@@ -1,0 +1,107 @@
+/// Metrics of the calls: `aws.Telemetry` written on Blood's `metrics` package. How long the
+/// calls take, how many tries they need and how they fail, by service and operation, in a
+/// registry the program exports in the text format of Prometheus or of OpenMetrics. New in
+/// 1.4.0.
+namespace aws.metrics
+
+/// The name of the histogram of how long a call took, in seconds, with every try and every
+/// pause between them. Labels: `service`, `operation` and `error_type`, which is empty for a
+/// call that succeeded.
+pub const CALL_DURATION: str = "aws_call_duration_seconds"
+/// The name of the counter of the tries. Labels: `service` and `operation`.
+pub const CALL_ATTEMPTS: str = "aws_call_attempts_total"
+/// The name of the counter of the calls that failed. Labels: `service`, `operation` and
+/// `error_type`, the code of the error.
+pub const CALL_ERRORS: str = "aws_call_errors_total"
+
+/// What `aws.metrics.Recorded` counts in. The three are handles of Blood's `metrics`
+/// package, which are released by hand: `close` releases them, and what a registry holds of
+/// them stays until the registry is closed.
+pub struct Instruments {
+    /// `CALL_DURATION`.
+    pub duration: metrics.HistogramVec
+    /// `CALL_ATTEMPTS`.
+    pub attempts: metrics.CounterVec
+    /// `CALL_ERRORS`.
+    pub errors: metrics.CounterVec
+}
+
+/// Makes the three instruments in `registry`, under their names and after the prefix of the
+/// registry. The histogram has the buckets of `metrics.default_buckets`, from 5 ms to 10 s.
+/// It fails when the registry has a metric of one of the names already.
+pub fn Instruments.register(registry: metrics.Registry) -> Instruments fails { metrics.Error } {
+    let duration = registry.histogram_vec(CALL_DURATION, "How long a call of an AWS operation took, with its retries, in seconds.", ["service", "operation", "error_type"], metrics.default_buckets())?
+    let second = try registry.counter_vec(CALL_ATTEMPTS, "The tries of the calls of AWS operations.", ["service", "operation"])
+    let attempts = match second {
+        .Ok(made) => made,
+        .Err(e) => {
+            duration.close()
+            fail e
+        },
+    }
+    let third = try registry.counter_vec(CALL_ERRORS, "The calls of AWS operations that failed.", ["service", "operation", "error_type"])
+    let errors = match third {
+        .Ok(made) => made,
+        .Err(e) => {
+            duration.close()
+            attempts.close()
+            fail e
+        },
+    }
+    Instruments { duration, attempts, errors }
+}
+
+/// Releases the three handles.
+pub fn Instruments.close(move i: Instruments) {
+    let Instruments { duration, attempts, errors } = move i
+    duration.close()
+    attempts.close()
+    errors.close()
+}
+
+/// What the label `error_type` says of a failure: the code of the error, or the HTTP status
+/// when the failure has none; empty for what did not fail.
+pub fn error_type(result: aws.TelemetryResult) -> str {
+    if !result.failed { return "" }
+    if !result.error_code.is_empty() { return result.error_code.clone() }
+    if result.status != 0 { return "${result.status}" }
+    "_OTHER"
+}
+
+/// Counts every call that `aws.Call.Observed` tells of in `instruments`: how long it took
+/// and how it failed, and each try of it when `aws.Call.Observed.Attempts` is provided.
+/// What it is told it passes on to the `aws.Telemetry` beneath it, so it goes above
+/// `aws.otel.Tracing`, or above `aws.Telemetry.Off` in a program that records nothing else:
+///
+/// ```blood
+/// provide { ..., aws.Call.Retry(policy), aws.Telemetry.Off, aws.metrics.Recorded(instruments), aws.Call.Observed(config), aws.sqs.Sqs.Live } { ... }
+/// ```
+///
+/// A label is the name of a service or an operation, or the code of an error: values a
+/// service decides, and so as many series as the services called have operations and codes.
+/// `instruments` stays the program's, which closes it when it is done.
+pub layer Recorded(instruments: Instruments): aws.Telemetry needs { aws.Telemetry } {
+    fn call_started(call: aws.TelemetryCall) -> Option<aws.TraceParent> {
+        aws.Telemetry.call_started(call)
+    }
+
+    fn call_ended(call: aws.TelemetryCall, result: aws.TelemetryResult) {
+        let how = error_type(result)
+        let seconds = result.duration_ns.to_f64() / 1_000_000_000.0
+        // The labels are the three the instrument was made with, so neither call fails.
+        instruments.duration.observe([call.service.clone(), call.operation.clone(), how.clone()], seconds) ?? ()
+        if result.failed {
+            instruments.errors.inc([call.service.clone(), call.operation.clone(), how.clone()]) ?? ()
+        }
+        aws.Telemetry.call_ended(call, result)
+    }
+
+    fn attempt_started(attempt: aws.TelemetryAttempt) {
+        instruments.attempts.inc([attempt.service.clone(), attempt.operation.clone()]) ?? ()
+        aws.Telemetry.attempt_started(attempt)
+    }
+
+    fn attempt_ended(attempt: aws.TelemetryAttempt, result: aws.TelemetryResult) {
+        aws.Telemetry.attempt_ended(attempt, result)
+    }
+}

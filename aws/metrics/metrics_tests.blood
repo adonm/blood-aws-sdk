@@ -1,0 +1,160 @@
+namespace aws.metrics
+
+// `aws.metrics.Recorded` under the layers of the runtime, with an `aws.Call` that plays a
+// script back and `std.sys.Clock.Test`, where only a sleep takes time.
+
+priv fn new_at() -> std.sync.Mutex<u64> {
+    std.sync.Mutex.new(0)
+}
+
+priv fn next_of(mut at: u64) -> u64 {
+    at += 1
+    at - 1
+}
+
+/// A `Call` that plays `script` back, each answer after 40 ms; the last answer repeats.
+priv layer Scripted(script: Vec<Result<aws.HttpResponse, aws.Error>>): aws.Call needs { std.sys.Clock } {
+    let at: std.sync.Mutex<u64> = new_at()
+
+    fn send(req: aws.Request) -> aws.HttpResponse fails { aws.Error } {
+        std.sys.Clock.sleep(std.time.millis(40))
+        let i = at.with { mut n => next_of(mut n) }
+        let answer = script[if i < script.len() { i } else { script.len() - 1 }].clone()
+        match answer {
+            .Ok(resp) => resp,
+            .Err(e) => fail e,
+        }
+    }
+
+    fn token() -> str fails { aws.Error } {
+        "token-1"
+    }
+}
+
+priv fn ok() -> Result<aws.HttpResponse, aws.Error> {
+    .Ok(aws.HttpResponse { status: 200 })
+}
+
+priv fn failed(status: u16, code: str, retryable: bool) -> Result<aws.HttpResponse, aws.Error> {
+    .Err(aws.Error { kind: .Service, code: code.clone(), message: "", status, retryable })
+}
+
+priv fn call(operation: str) -> aws.Request {
+    aws.Request {
+        api: aws.Api { sdk_id: "SQS", endpoint_prefix: "sqs", signing_name: "sqs", protocol: "awsJson1_0", version: "2012-11-05" },
+        operation: operation.clone(),
+        method: "POST",
+        path: "/",
+    }
+}
+
+/// An `aws.Telemetry` that counts what reaches it.
+priv shareable service Beneath {
+    fn told() -> u64
+}
+
+priv layer Counting: aws.Telemetry, Beneath {
+    let seen: std.sync.Mutex<u64> = new_at()
+
+    fn call_started(call: aws.TelemetryCall) -> Option<aws.TraceParent> {
+        seen.with { mut n => n += 1 }
+        .None
+    }
+
+    fn call_ended(call: aws.TelemetryCall, result: aws.TelemetryResult) {
+        seen.with { mut n => n += 1 }
+    }
+
+    fn attempt_started(attempt: aws.TelemetryAttempt) {
+        seen.with { mut n => n += 1 }
+    }
+
+    fn attempt_ended(attempt: aws.TelemetryAttempt, result: aws.TelemetryResult) {
+        seen.with { mut n => n += 1 }
+    }
+
+    fn told() -> u64 {
+        seen.with { mut n => n }
+    }
+}
+
+test "the calls, their tries and their failures are counted by service and operation, and passed on" {
+    let registry = metrics.Registry.new()
+    defer registry.close()
+    let instruments = Instruments.register(registry)?
+    defer instruments.close()
+    provide {
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+        Scripted([failed(503, "ServiceUnavailable", true), ok(), failed(400, "QueueDoesNotExist", false)]),
+        aws.Call.Observed.Attempts,
+        aws.Call.Retry(aws.RetryPolicy { base_delay_ms: 0 }),
+        Counting,
+        Recorded(instruments),
+        aws.Call.Observed(aws.Config { region_name: "eu-west-1" }),
+    } {
+        // Two tries of 40 ms and a success, then one try and a failure.
+        assert (try aws.Call.send(call("SendMessage"))) is .Ok(_)
+        assert (try aws.Call.send(call("GetQueueUrl"))) is .Err(_)
+        // Two calls and three tries, each told at its start and at its end.
+        assert Beneath.told() == 10
+    }
+    assert instruments.attempts.get(["SQS", "SendMessage"])? == .Some(2)
+    assert instruments.attempts.get(["SQS", "GetQueueUrl"])? == .Some(1)
+    // A call that succeeded at a later try did not fail.
+    assert instruments.errors.get(["SQS", "SendMessage", "ServiceUnavailable"])? is .None
+    assert instruments.errors.get(["SQS", "GetQueueUrl", "QueueDoesNotExist"])? == .Some(1)
+    let .Some(sent) = instruments.duration.snapshot(["SQS", "SendMessage", ""])? else {
+        assert false
+        return
+    }
+    assert sent.count == 1 && sent.sum == 0.08
+    let .Some(asked) = instruments.duration.snapshot(["SQS", "GetQueueUrl", "QueueDoesNotExist"])? else {
+        assert false
+        return
+    }
+    assert asked.count == 1 && asked.sum == 0.04
+
+    let text = registry.export_prometheus()
+    for line in [
+        "# TYPE aws_call_attempts_total counter",
+        "aws_call_attempts_total{service=\"SQS\",operation=\"GetQueueUrl\"} 1",
+        "aws_call_attempts_total{service=\"SQS\",operation=\"SendMessage\"} 2",
+        "# TYPE aws_call_errors_total counter",
+        "aws_call_errors_total{service=\"SQS\",operation=\"GetQueueUrl\",error_type=\"QueueDoesNotExist\"} 1",
+        "# TYPE aws_call_duration_seconds histogram",
+        "aws_call_duration_seconds_bucket{service=\"SQS\",operation=\"SendMessage\",error_type=\"\",le=\"0.05\"} 0",
+        "aws_call_duration_seconds_bucket{service=\"SQS\",operation=\"SendMessage\",error_type=\"\",le=\"0.1\"} 1",
+        "aws_call_duration_seconds_count{service=\"SQS\",operation=\"SendMessage\",error_type=\"\"} 1",
+        "aws_call_duration_seconds_bucket{service=\"SQS\",operation=\"GetQueueUrl\",error_type=\"QueueDoesNotExist\",le=\"0.05\"} 1",
+    ] {
+        assert std.text.contains(text, "${line}\n")
+    }
+}
+
+test "the instruments go under the prefix of the registry, and a name that is taken is refused" {
+    let registry = metrics.Registry.with_prefix("orders")?
+    defer registry.close()
+    let instruments = Instruments.register(registry)?
+    defer instruments.close()
+    assert registry.len() == 3
+    // A second set in the same registry is refused, and leaves the registry as it was.
+    let again = try Instruments.register(registry)
+    match again {
+        .Ok(second) => {
+            second.close()
+            assert false
+        },
+        .Err(e) => assert e is .DuplicateMetric,
+    }
+    assert registry.len() == 3
+    let _ = instruments.attempts.inc(["SQS", "SendMessage"])?
+    assert std.text.contains(registry.export_prometheus(), "orders_aws_call_attempts_total{service=\"SQS\",operation=\"SendMessage\"} 1\n")
+}
+
+test "the label of a failure is the code of the error, or the status, and empty for a success" {
+    assert error_type(aws.TelemetryResult {}) == ""
+    assert error_type(aws.TelemetryResult { failed: true, error_code: "Timeout" }) == "Timeout"
+    assert error_type(aws.TelemetryResult { failed: true, status: 403 }) == "403"
+    assert error_type(aws.TelemetryResult { failed: true }) == "_OTHER"
+}

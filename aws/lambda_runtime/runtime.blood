@@ -34,6 +34,24 @@ pub fn Context.remaining(c: Context) -> std.time.Duration needs { std.sys.Clock 
     std.time.nanos((c.deadline.ns - now).to_u64())
 }
 
+/// The trace the invocation is part of, as a trace context: what `trace_id` names, the trace
+/// and the segment of Lambda the function runs under, and whether the trace is sampled.
+/// `.None` when Lambda sent no header, or one that names no parent. New in 1.4.0.
+///
+/// It is the parent of what the function does for the event. Around the calls of the
+/// handler, `aws.Call.Traced` sends it on to the services, as `traceparent` and as the
+/// `X-Amzn-Trace-Id` it came as, and under `aws.Call.Observed` it is the parent of the span
+/// of each call:
+///
+/// ```blood
+/// if context.trace_parent() is .Some(parent) {
+///     provide { aws.Call.Traced(parent), aws.sqs.Sqs.Live } { ... }
+/// }
+/// ```
+pub fn Context.trace_parent(c: Context) -> Option<aws.TraceParent> {
+    aws.TraceParent.from_xray(c.trace_id)
+}
+
 /// One invocation as the Runtime API hands it over: what Lambda says of it, and the event.
 pub struct Invocation {
     pub context: Context

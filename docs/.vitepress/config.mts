@@ -117,6 +117,7 @@ const guide = [
       { text: 'Calling services', link: '/guide/calling-services' },
       { text: 'Errors', link: '/guide/errors' },
       { text: 'Retries, logging, your own layer', link: '/guide/retries-logging' },
+      { text: 'Telemetry: traces and metrics', link: '/guide/telemetry' },
       { text: 'Pagination and parallel calls', link: '/guide/pagination-concurrency' },
       { text: 'Idempotency tokens', link: '/guide/idempotency' },
       { text: 'Amazon S3', link: '/guide/s3' },

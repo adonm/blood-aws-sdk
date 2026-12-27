@@ -132,7 +132,7 @@ Depending on what you touched:
 
 | You changed | Also run |
 |---|---|
-| A public declaration of `aws`, `aws.crt`, `aws.s3transfer` or `aws.lambda_runtime` | `scripts/check-surface.sh`. It fails when the declarations differ from `api/surface.txt`: read [Compatibility](/project/compatibility#rules) before you run it with `--update` |
+| A public declaration of `aws`, `aws.crt`, `aws.s3transfer`, `aws.lambda_runtime`, `aws.otel` or `aws.metrics` | `scripts/check-surface.sh`. It fails when the declarations differ from `api/surface.txt`: read [Compatibility](/project/compatibility#rules) before you run it with `--update` |
 | Something that reads bytes a service sends | `scripts/fuzz.sh TARGET 90s`, for the targets that reach it |
 | The C shim, `aws/crt/shim.c` | `scripts/check-shim.sh` |
 | The generator, `codegen/` | `scripts/generate.sh MODELS_DIR`, and commit what it writes |

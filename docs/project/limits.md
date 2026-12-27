@@ -94,6 +94,41 @@ The limits of these parts:
 - **`aws.s3control` does not fill `account_id` from an ARN**, and ignores `s3_accelerate`:
   [S3 Control](/guide/endpoints#s3-control).
 
+## Telemetry has met no collector {#telemetry}
+
+*New in 1.4.0.* [Telemetry](/guide/telemetry) is tested offline, and that is all:
+
+- **No span was sent to an OpenTelemetry Collector or to a tracing backend.** The tests hold what
+  `aws.otel` records against the JSON and the protobuf of OTLP, by value, with a tracer whose ids
+  are seeded. [The program of the guide](/guide/telemetry#example) was run once, by hand, against
+  two local stand-ins written for it: one that answers as SQS, and one that takes what is posted
+  to `/v1/traces` and answers 200. It got the spans as JSON and as protobuf. That a collector takes
+  them, and that a backend shows them as it shows those of an AWS SDK, nothing has shown. CI
+  compiles that program and does not run it.
+- **No AWS service has read a header.** That `traceparent` and `tracestate` are signed and
+  `X-Amzn-Trace-Id` is not is tested against the signer of this library, and a request with a
+  signed `traceparent` has not met AWS, nor AWS Emulator. That AWS X-Ray takes the
+  `X-Amzn-Trace-Id` that `aws.TraceParent` writes was not tried; X-Ray refuses a trace id whose
+  first eight digits are no time, which an id made at random is not.
+- **The trace header of Lambda is read from its documented form.** `Context.trace_parent` is tested
+  with the header AWS's documentation of the Runtime API shows. No invocation of AWS Lambda gave
+  one, and the emulator of the Runtime API sends none worth the name.
+- **The semantic conventions were read, not checked by a tool.** The names of the attributes are
+  those of the conventions for AWS SDK client spans as they stood in December 2026, where they
+  are marked as in development: they may change, and `aws.otel` with them, in a minor version.
+  The event `aws.attempt` and its `aws.attempt.paused_ms` are this library's own.
+- **The hook sees a call as `aws.Call` does**: not its input, not the decoding of its answer, not
+  the body of an answer that is read as it arrives. [What the hook does not
+  see](/guide/telemetry#hook-limits). So `aws.otel` records no attribute of one service
+  (`aws.dynamodb.table_names`, `aws.s3.bucket`), and a call whose answer cannot be decoded is a
+  span without an error.
+- **`aws.otel` brings Blood's `otel`, `http` and `tls` packages into a build**, with the
+  capabilities they ask for (`.Fs`, `.Net`, `.Process`, `.Scheduler`), and a project has to write
+  the grants for them. They are Blood's, pre-alpha as Blood is, and no part of this library's
+  promise. The runtime depends on none of them.
+- **The metrics are not OpenTelemetry's.** `aws.metrics` writes Prometheus text through Blood's
+  `metrics` package, under names of its own.
+
 ## Blood is pre-alpha {#blood}
 
 Blood itself is early pre-alpha and makes no compatibility promise. This was written against Blood

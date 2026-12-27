@@ -311,6 +311,11 @@ def derived(attrs):
     return out
 
 
+# The packages of Blood's own repository whose types the hand-written packages name in what
+# they promise: `aws.otel` takes an `otel.Tracer`, `aws.metrics` holds a `metrics.CounterVec`.
+BLOOD_PACKAGES = ('otel', 'metrics')
+
+
 def surface(root, patterns, promise=True):
     """(the lines of the surface, the promised signatures that name a type that is not promised).
 
@@ -320,7 +325,9 @@ def surface(root, patterns, promise=True):
     a function of a trait or service), which then leaves alone. A type of a checked-in
     generated package (`aws.s3.X`, known by its `aws/s3/service.blood`) is neither listed nor
     a finding: the promise for generated code covers it, and check-models-update.sh compares
-    it. Without `promise` every `pub` declaration is listed, as for a generated package."""
+    it. Nor is a type of one of Blood's own packages (`BLOOD_PACKAGES`), which is Blood's to
+    keep, as std is. Without `promise` every `pub` declaration is listed, as for a generated
+    package."""
     files = sorted(f for pattern in patterns for f in glob.glob(os.path.join(root, pattern))
                    if not f.endswith('_tests.blood') and not f.endswith('/package.blood'))
     generated = {'aws.' + os.path.basename(os.path.dirname(f))
@@ -379,7 +386,7 @@ def surface(root, patterns, promise=True):
                     continue
             else:
                 full = '.'.join(chain)
-                if chain[0] == 'std' or full in consts:
+                if chain[0] == 'std' or chain[0] in BLOOD_PACKAGES or full in consts:
                     continue
                 if '.'.join(chain[:-1]) in generated:
                     continue

@@ -328,6 +328,9 @@ Whatever the layer:
 
 ## Logging
 
+For spans and metrics of the calls, and for a layer that is told of each try, see
+[Telemetry](/guide/telemetry), new in 1.4.0.
+
 `aws.Call.Logged` writes one line for each call through `std.Log`:
 
 <<< @/.vitepress/excerpts/call-logged.blood

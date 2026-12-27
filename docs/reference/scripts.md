@@ -956,8 +956,10 @@ Checks that the public declarations [the compatibility promise covers](/project/
 are those written down in <SourceLink path="api/surface.txt" />, and that none of them names a type
 that is not covered. CI runs it on every push, and its `--self-test` too.
 
-The surface is every `pub` declaration of the hand-written packages, `aws`, `aws.crt` and
-`aws.s3transfer`, one fact a line, sorted. Left out is what is support:
+The surface is every `pub` declaration of the hand-written packages, `aws`, `aws.crt`,
+`aws.s3transfer`, `aws.lambda_runtime`, `aws.otel` and `aws.metrics`, one fact a line, sorted. A
+type of Blood's `otel` or `metrics` package in a signature is no finding: like a type of std, it
+is Blood's to keep. Left out is what is support:
 
 - a declaration whose doc comment starts with `Support.`;
 - a field of a structure, a variant of an enum, or a function of a trait or a service, whose own

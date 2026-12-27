@@ -449,10 +449,30 @@ export const SOURCES = {
     decl('aws/credentials.blood', 'layer', 'TokenProvider.Static'),
   ],
 
+  // Telemetry, new in 1.4.0: the service and its layers in `aws`, and the two packages that
+  // write it on Blood's `otel` and `metrics`.
+  'telemetry-service.blood': [decl('aws/telemetry.blood', 'service', 'Telemetry', { doc: false })],
+  'telemetry-layers.blood': [layerHeads('aws/telemetry.blood', ['Call.Observed', 'Call.Observed.Attempts', 'Call.Traced'])],
+  'trace-parent.blood': [
+    decl('aws/telemetry.blood', 'struct', 'TraceParent', { doc: false }),
+    signatures('aws/telemetry.blood', ['TraceParent.from_xray', 'TraceParent.from_headers', 'TraceParent.apply', 'TraceParent.xray_header']),
+  ],
+  'telemetry-otel.blood': [
+    decl('aws/otel/otel.blood', 'struct', 'Options'),
+    layerHeads('aws/otel/otel.blood', ['Tracing']),
+  ],
+  'telemetry-metrics.blood': [
+    decl('aws/metrics/metrics.blood', 'struct', 'Instruments', { doc: false }),
+    signatures('aws/metrics/metrics.blood', ['Instruments.register', 'Instruments.close']),
+    layerHeads('aws/metrics/metrics.blood', ['Recorded']),
+  ],
+  'test-telemetry-otel.blood': [test('aws/otel/otel_tests.blood', 'a call that succeeds at its second try is one CLIENT span, named and described as the conventions say')],
+  'lambda-trace-parent.blood': [signatures('aws/lambda_runtime/runtime.blood', ['Context.trace_parent'])],
+
   // The Lambda runtime, `aws.lambda_runtime`: its service, its functions and layers, what a
   // handler is given, the events, and the manifest of a function.
   'lambda-service.blood': [decl('aws/lambda_runtime/runtime.blood', 'service', 'RuntimeApi')],
-  'lambda-functions.blood': [signatures('aws/lambda_runtime/runtime.blood', ['run', 'run_raw', 'start', 'endpoint', 'Context.remaining', 'Failure.of', 'Function.from_env', 'Invocation.of'])],
+  'lambda-functions.blood': [signatures('aws/lambda_runtime/runtime.blood', ['run', 'run_raw', 'start', 'endpoint', 'Context.remaining', 'Context.trace_parent', 'Failure.of', 'Function.from_env', 'Invocation.of'])],
   'lambda-layers.blood': [
     layerHeads('aws/lambda_runtime/live.blood', ['RuntimeApi.Live', 'RuntimeApi.Graceful']),
     layerHeads('aws/lambda_runtime/scripted.blood', ['RuntimeApi.Scripted']),
@@ -623,6 +643,9 @@ export const TABLES = {
   'crt-options.md': { file: 'aws/crt/crt.blood', struct: 'Options' },
   'upload-options.md': { file: 'aws/upload.blood', struct: 'BodyOptions' },
   'lambda-context.md': { file: 'aws/lambda_runtime/runtime.blood', struct: 'Context' },
+  'telemetry-call.md': { file: 'aws/telemetry.blood', struct: 'TelemetryCall' },
+  'telemetry-attempt.md': { file: 'aws/telemetry.blood', struct: 'TelemetryAttempt' },
+  'telemetry-result.md': { file: 'aws/telemetry.blood', struct: 'TelemetryResult' },
   'lambda-function.md': { file: 'aws/lambda_runtime/runtime.blood', struct: 'Function' },
   'transfer-upload-options.md': { file: 'aws/s3transfer/transfer.blood', struct: 'UploadOptions' },
   'transfer-download-options.md': { file: 'aws/s3transfer/transfer.blood', struct: 'DownloadOptions' },

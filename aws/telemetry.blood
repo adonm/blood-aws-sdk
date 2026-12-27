@@ -1,0 +1,522 @@
+/// Telemetry of the calls: a service a program can be told of every call and every try
+/// through (`aws.Telemetry`), the layers that tell it (`aws.Call.Observed`,
+/// `aws.Call.Observed.Attempts`), and the trace context a request carries to the service
+/// (`aws.TraceParent`, `aws.Call.Traced`). New in 1.4.0.
+///
+/// Nothing here knows OpenTelemetry: the package `aws.otel` is `aws.Telemetry` written on
+/// Blood's `otel` package, and a program can write the service on anything else.
+namespace aws
+
+/// The header of the W3C Trace Context that names the span a request belongs to.
+pub const TRACEPARENT_HEADER: str = "traceparent"
+/// The header of the W3C Trace Context that carries what the tracing systems add.
+pub const TRACESTATE_HEADER: str = "tracestate"
+/// The header AWS X-Ray reads the trace of a request from, and the one AWS services pass on.
+pub const XRAY_TRACE_HEADER: str = "X-Amzn-Trace-Id"
+
+/// The span a request belongs to: what the request tells the service of the trace it is part
+/// of, so that what the service records of the request is found under the caller's span.
+///
+/// `aws.Call.Traced` puts one on every call under it, and `aws.Telemetry.call_started`
+/// answers with the one of the call it was told of. The headers are set before the request
+/// is signed: `traceparent` and `tracestate` are signed with the other headers of the call,
+/// and `X-Amzn-Trace-Id` is one of the headers a signature leaves out, since a proxy may
+/// rewrite it, as the AWS SDKs leave it out.
+pub struct TraceParent {
+    /// The trace, the span that is the parent of what the service does, and whether the
+    /// trace is sampled: what `traceparent` says.
+    pub context: std.log.SpanContext
+    /// The value of `tracestate`, as it is sent; empty for none.
+    pub tracestate: str = ""
+    /// Sends the context as `X-Amzn-Trace-Id` too, the header of AWS X-Ray, which is the one
+    /// AWS services read and hand on to what they invoke. The trace id is written the way
+    /// X-Ray writes one, so X-Ray takes it only when its first eight digits are a time, as
+    /// the ids X-Ray and Lambda give are.
+    pub xray: bool = false
+}
+
+/// The value of `X-Amzn-Trace-Id` for the context:
+/// `Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=1`.
+pub fn TraceParent.xray_header(t: TraceParent) -> str {
+    // 32 hexadecimal digits: the first eight are the time, in X-Ray's ids.
+    let hex = t.context.trace_id.to_hex()
+    let sampled = if t.context.is_sampled() { "1" } else { "0" }
+    "Root=1-${hex[0..8]}-${hex[8..hex.len()]};Parent=${t.context.span_id.to_hex()};Sampled=${sampled}"
+}
+
+/// The context an `X-Amzn-Trace-Id` header names, with `xray` set: the header Lambda gives a
+/// function with each event (`aws.lambda_runtime.Context.trace_id`), or the one a service
+/// passed on. `.None` for a header without a `Root` of the form `1-8 digits-24 digits` or
+/// without a `Parent` of 16 digits, in hexadecimal and not all zero. The parts may come in
+/// any order, with spaces around them, and what else the header holds (`Lineage`, `Self`) is
+/// not read. Only `Sampled=1` is a sampled trace.
+pub fn TraceParent.from_xray(header: str) -> Option<TraceParent> {
+    let trace: Option<std.log.TraceId> = .None
+    let span: Option<std.log.SpanId> = .None
+    let sampled = false
+    for part in std.text.split(header, ";") {
+        let .Some(pair) = (try std.text.split_once(part, "=")).ok() else { continue }
+        let key = pair.before.trim()
+        let value = pair.after.trim()
+        if key == "Root" {
+            let pieces = std.text.split(value, "-")
+            if pieces.len() != 3 || pieces[0] != "1" || pieces[1].len() != 8 || pieces[2].len() != 24 { return .None }
+            trace = std.log.TraceId.from_hex("${pieces[1]}${pieces[2]}")
+        } else if key == "Parent" {
+            span = std.log.SpanId.from_hex(value)
+        } else if key == "Sampled" {
+            sampled = value == "1"
+        }
+    }
+    let .Some(trace_id) = trace else { return .None }
+    let .Some(span_id) = span else { return .None }
+    let flags: u8 = if sampled { 1 } else { 0 }
+    .Some(TraceParent { context: std.log.SpanContext { trace_id, span_id, flags, is_remote: true }, xray: true })
+}
+
+/// The context `headers` name: that of `traceparent` with what `tracestate` holds, and `xray`
+/// set when there is an `X-Amzn-Trace-Id` beside it; or, without a `traceparent`, the context
+/// of `X-Amzn-Trace-Id` (`from_xray`). `.None` when neither names one.
+pub fn TraceParent.from_headers(headers: Vec<Header>) -> Option<TraceParent> {
+    let xray = find_header(headers, XRAY_TRACE_HEADER)
+    let .Some(text) = find_header(headers, TRACEPARENT_HEADER) else {
+        return if xray is .Some(header) { TraceParent.from_xray(header) } else { .None }
+    }
+    let .Some(context) = std.log.SpanContext.parse_traceparent(std.bytes.of_str(text.trim())) else { return .None }
+    .Some(TraceParent { context, tracestate: find_header(headers, TRACESTATE_HEADER) ?? "", xray: xray is .Some(_) })
+}
+
+/// Puts the context on `headers`: `traceparent`, `tracestate` when there is one, and
+/// `X-Amzn-Trace-Id` when `xray` says so. A header of one of these names that is there
+/// already is replaced where it stands, so a request never carries two.
+pub fn TraceParent.apply(t: TraceParent, mut headers: Vec<Header>) {
+    set_header(mut headers, TRACEPARENT_HEADER, t.context.to_traceparent())
+    if !t.tracestate.is_empty() { set_header(mut headers, TRACESTATE_HEADER, t.tracestate) }
+    if t.xray { set_header(mut headers, XRAY_TRACE_HEADER, t.xray_header()) }
+}
+
+/// `req` with the context among its headers. It copies the request, body included, as every
+/// layer does that changes the request it is lent.
+priv fn with_trace(req: Request, trace: TraceParent) -> Request {
+    let out = req.clone()
+    trace.apply(mut out.headers)
+    // A header does not say whether the span it names is of this program.
+    out.attempt.parent_local = !trace.context.is_remote
+    out
+}
+
+/// Sends every call under it as part of one trace: each request carries `parent` in its
+/// headers (`traceparent`, and what `TraceParent` says besides). Provide it around the calls
+/// that are made for one span, anywhere above `aws.Call.Live`:
+///
+/// ```blood
+/// provide { aws.Call.Traced(aws.TraceParent { context }) } {
+///     aws.sqs.Sqs.send_message(...)?
+/// }
+/// ```
+///
+/// Every try of a call carries the same headers, and each try is signed with them. A call
+/// that is begun (an upload, a call that goes both ways) carries them too. A presigned URL
+/// and a presigned form do not: whoever sends such a request later is not in this trace, and
+/// a header that was signed into the URL would have to be sent with it.
+///
+/// A layer is wired where it is provided: a client that was provided outside this block
+/// sends through the `aws.Call` it found there, and does not pass through this layer. So the
+/// layers of the clients are provided with it, which costs nothing, since they hold nothing:
+/// `provide { aws.Call.Traced(parent), aws.sqs.Sqs.Live } { ... }`.
+///
+/// Under `aws.Call.Observed` this context is not what is sent: it is told to `aws.Telemetry`
+/// as the parent of the call (`TelemetryCall.parent`), and what the telemetry answers with,
+/// the span it started for the call, takes its place on the request.
+pub layer Call.Traced(parent: TraceParent): Call needs { Call } {
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        Call.send(with_trace(req, parent))?
+    }
+
+    fn begin(req: Request) -> u64 fails { Error } {
+        Call.begin(with_trace(req, parent))?
+    }
+
+    fn begin_events(req: Request) -> EventsBegun fails { Error } {
+        Call.begin_events(with_trace(req, parent))?
+    }
+    ..
+}
+
+/// Support. What the layers of this package write on a request for `aws.Call.Observed.Attempts`
+/// to read (`Request.attempt`): which observed call the request is a try of, which try, and
+/// how long the retry layer paused before it. A retry layer of a program's own that wants its
+/// tries told to `aws.Telemetry` sets `number` and `paused_ms` on the request of each try,
+/// and leaves `call` as it found it.
+@derive(Copy)
+pub struct Attempt {
+    /// The number `aws.Call.Observed` gave the call (`TelemetryCall.id`); 0 for a call that
+    /// is not observed.
+    pub call: u64 = 0
+    /// Which try of the call this request is, from 1, as the retry layer counts; 0 when no
+    /// retry layer said, which is the one try of a call that is not sent again.
+    pub number: u32 = 0
+    /// The pause before this try, in milliseconds: what the retry layer slept after the try
+    /// before. 0 for a first try.
+    pub paused_ms: u64 = 0
+    /// Whether the context `aws.Call.Traced` put among the headers names a span of this
+    /// program (`SpanContext.is_remote` was false), which the headers do not say.
+    pub parent_local: bool = false
+}
+
+/// One call of an operation, as `aws.Telemetry` is told of it.
+pub struct TelemetryCall {
+    /// A number for the call, from 1: each call under one `provide` of `aws.Call.Observed`
+    /// has its own, and what is told of the call and of its tries carries it.
+    pub id: u64
+    /// The service, by the name the AWS SDKs call it (`Api.sdk_id`): `DynamoDB`, `S3`.
+    pub service: str
+    /// The operation's name in the model: `GetItem`.
+    pub operation: str
+    /// The region the call is made in: `Config.region_name`, or the region of the bucket for
+    /// a call that `aws.Call.S3Redirect` sends there. Empty when the settings name none.
+    pub region_name: str = ""
+    /// The call is begun (`Call.begin`, `Call.begin_events`): its body is written after the
+    /// request went out. Such a call is sent once, and none of its tries is told.
+    pub begun: bool = false
+    /// The trace context the request of the call came with: the one `aws.Call.Traced` put on
+    /// it above `aws.Call.Observed`, read back from its headers (`TraceParent.from_headers`).
+    /// It is the span the call is made for, and so the parent of a span that a layer starts
+    /// for the call. `.None` for a call outside every trace.
+    pub parent: Option<TraceParent> = .None
+}
+
+/// One try of a call, as `aws.Telemetry` is told of it.
+pub struct TelemetryAttempt {
+    /// The call this is a try of: `TelemetryCall.id`.
+    pub call: u64
+    /// `TelemetryCall.service`.
+    pub service: str
+    /// `TelemetryCall.operation`.
+    pub operation: str
+    /// Which try, from 1.
+    pub number: u32 = 1
+    /// The pause the retry layer made before this try, in milliseconds; 0 for a first try.
+    pub paused_ms: u64 = 0
+}
+
+/// How a call or one try of it ended.
+pub struct TelemetryResult {
+    /// How long it took, in nanoseconds, by `std.sys.Clock.now`: for a try, until the answer
+    /// or the failure was in hand; for a call, with every try and every pause between them.
+    pub duration_ns: u64 = 0
+    /// The HTTP status of the answer; 0 when none came.
+    pub status: u16 = 0
+    /// The id the service gave the request (`x-amzn-requestid`, `x-amz-request-id`); empty
+    /// when it gave none.
+    pub request_id: str = ""
+    /// The second id Amazon S3 gives a request (`x-amz-id-2`); empty when there is none.
+    pub extended_request_id: str = ""
+    /// It failed: what follows says how. A call that succeeded at a later try did not fail.
+    pub failed: bool = false
+    /// `Error.kind` of the failure. `.None` for the error response of a call that is begun,
+    /// whose answer is read by whoever began it.
+    pub error_kind: Option<ErrorKind> = .None
+    /// `Error.code` of the failure: the code the service sent, or one of the client's own
+    /// (`aws.error.TIMEOUT`). `aws.error.CANCELLED` for a call that was begun and closed
+    /// before its answer. Empty for the error response of a call that is begun.
+    pub error_code: str = ""
+    /// `Error.retryable` of the failure.
+    pub retryable: bool = false
+}
+
+/// What a program is told of its calls through: when each call of an operation starts and
+/// ends, and each try of it. It is the place to record traces and metrics from. The package
+/// `aws.otel` writes it on Blood's `otel` package; a layer of a program's own gives the
+/// operations it wants, since each has a body here that does nothing.
+///
+/// Nothing calls it unless `aws.Call.Observed` is provided, which tells of the calls, and
+/// `aws.Call.Observed.Attempts`, which tells of the tries:
+///
+/// ```blood
+/// provide {
+///     aws.crt.Native,
+///     aws.crt.Live(aws.crt.Options.from_env()),
+///     aws.Call.Live(config),
+///     aws.Call.Observed.Attempts,
+///     aws.Call.Retry(aws.RetryPolicy {}),
+///     MyTelemetry,
+///     aws.Call.Observed(config),
+///     aws.sqs.Sqs.Live,
+/// } { ... }
+/// ```
+///
+/// The operations fail with nothing: what records a call cannot fail it. They are called on
+/// the task that makes the call, between its steps, so one that waits holds the call up.
+pub shareable service Telemetry {
+    /// A call starts. The answer is the trace context the requests of the call carry, as
+    /// `aws.Call.Traced` puts one on them: the span a layer started for the call. `.None`
+    /// leaves the requests as they are.
+    fn call_started(call: TelemetryCall) -> Option<TraceParent> { .None }
+
+    /// The call ended: its answer is in hand, with its status and its headers, or it failed.
+    /// The body of an answer that is read as it arrives comes afterwards, and so does what
+    /// decoding the answer finds wrong: neither is part of `result`.
+    fn call_ended(call: TelemetryCall, result: TelemetryResult) {}
+
+    /// One try of a call is about to be sent.
+    fn attempt_started(attempt: TelemetryAttempt) {}
+
+    /// The try ended, with an answer or with a failure a later try may get past.
+    fn attempt_ended(attempt: TelemetryAttempt, result: TelemetryResult) {}
+}
+
+/// An `aws.Telemetry` that records nothing: for a program that provides `aws.Call.Observed`
+/// whatever its settings and turns the recording off in some.
+pub layer Telemetry.Off: Telemetry {}
+
+/// A call that was begun under `aws.Call.Observed` and has not answered yet.
+priv struct ObservedBegun {
+    upload: u64
+    call: TelemetryCall
+    started: u64
+}
+
+priv struct Observing {
+    /// The number of the last call.
+    last: u64
+    begun: Vec<ObservedBegun>
+}
+
+/// The most calls that are begun and remembered until they answer or are closed. A call past
+/// that number is sent all the same, and its end is told when it is begun.
+priv const OBSERVED_BEGUN_MOST: u64 = 1024
+
+priv fn new_observing() -> std.sync.Mutex<Observing> {
+    std.sync.Mutex.new(Observing { last: 0, begun: [] })
+}
+
+priv fn Observing.next(mut o: Observing) -> u64 {
+    o.last += 1
+    o.last
+}
+
+priv fn Observing.take(mut o: Observing, upload: u64) -> Option<ObservedBegun> {
+    for i in 0..o.begun.len() {
+        if o.begun[i].upload == upload { return (try o.begun.remove(i)).ok() }
+    }
+    .None
+}
+
+/// The ids of the request an answer or an error names, from its headers.
+priv fn request_id_in(headers: Vec<Header>) -> str {
+    find_header(headers, "x-amzn-requestid") ?? (find_header(headers, "x-amzn-request-id") ?? (find_header(headers, "x-amz-request-id") ?? ""))
+}
+
+priv fn result_failed(e: Error, duration_ns: u64) -> TelemetryResult {
+    TelemetryResult {
+        duration_ns,
+        status: e.status,
+        request_id: if e.request_id.is_empty() { request_id_in(e.headers) } else { e.request_id.clone() },
+        extended_request_id: find_header(e.headers, "x-amz-id-2") ?? "",
+        failed: true,
+        error_kind: .Some(e.kind),
+        error_code: e.code.clone(),
+        retryable: e.retryable,
+    }
+}
+
+/// What an answer in hand says, whatever its status: the answer of a call that is begun is
+/// an answer when it is an error too.
+priv fn result_answered(resp: HttpResponse, duration_ns: u64) -> TelemetryResult {
+    TelemetryResult {
+        duration_ns,
+        status: resp.status,
+        request_id: request_id_in(resp.headers),
+        extended_request_id: find_header(resp.headers, "x-amz-id-2") ?? "",
+        failed: resp.status < 200 || resp.status >= 300,
+    }
+}
+
+/// How one `Call.send` of `req` ended. An answer of success to a call marked
+/// `Request.late_errors` is a failure when its body is an error document, as it is for a
+/// retry layer.
+priv fn result_of(req: Request, result: Result<HttpResponse, Error>, duration_ns: u64) -> TelemetryResult {
+    match result {
+        .Err(e) => result_failed(e, duration_ns),
+        .Ok(resp) => {
+            let said = result_answered(resp, duration_ns)
+            if req.late_errors {
+                if aws.internal.late_error(resp) is .Some(e) {
+                    said.failed = true
+                    said.error_kind = .Some(e.kind)
+                    said.error_code = e.code.clone()
+                    said.retryable = e.retryable
+                }
+            }
+            said
+        }
+    }
+}
+
+priv fn observed_call(id: u64, config: Config, req: Request, begun: bool) -> TelemetryCall {
+    let region_name = if req.bucket_region is .Some(there) { there.name.clone() } else { config.region_name.clone() }
+    let parent = TraceParent.from_headers(req.headers).map { move found =>
+        let read = move found
+        read.context.is_remote = !req.attempt.parent_local
+        read
+    }
+    TelemetryCall { id, service: req.api.sdk_id.clone(), operation: req.operation.clone(), region_name, begun, parent }
+}
+
+/// `req` as the request of the observed call `id`, with the trace context the telemetry
+/// answered with.
+priv fn observed_request(req: Request, id: u64, trace: Option<TraceParent>) -> Request {
+    let out = req.clone()
+    out.attempt.call = id
+    if trace is .Some(parent) { parent.apply(mut out.headers) }
+    out
+}
+
+priv fn observed_send(state: std.sync.Mutex<Observing>, config: Config, req: Request) -> HttpResponse needs { Call, Telemetry, std.sys.Clock } fails { Error } {
+    let call = observed_call(state.with { mut o => o.next() }, config, req, false)
+    let started = std.sys.Clock.now()
+    let marked = observed_request(req, call.id, Telemetry.call_started(call))
+    let result = try Call.send(marked)
+    Telemetry.call_ended(call, result_of(req, result, std.sys.Clock.now() - started))
+    aws.internal.outcome(move result)?
+}
+
+/// Tells the start of a call that is begun, and returns the request to begin.
+priv fn observed_begin(state: std.sync.Mutex<Observing>, config: Config, req: Request) -> (TelemetryCall, Request) needs { Telemetry } {
+    let call = observed_call(state.with { mut o => o.next() }, config, req, true)
+    let marked = observed_request(req, call.id, Telemetry.call_started(call))
+    (call, marked)
+}
+
+/// What became of beginning the call: a failure is its end, and a call that is begun is
+/// remembered until it answers or is closed.
+priv fn observed_begun(state: std.sync.Mutex<Observing>, call: TelemetryCall, started: u64, upload: Result<u64, Error>) needs { Telemetry, std.sys.Clock } {
+    match upload {
+        .Err(e) => Telemetry.call_ended(call, result_failed(e, std.sys.Clock.now() - started)),
+        .Ok(number) => {
+            let kept = state.with { mut o =>
+                if o.begun.len() >= OBSERVED_BEGUN_MOST {
+                    false
+                } else {
+                    o.begun.push(ObservedBegun { upload: number, call: call.clone(), started })
+                    true
+                }
+            }
+            // Too many calls are open at once to remember one more: its end is told now.
+            if !kept { Telemetry.call_ended(call, TelemetryResult { duration_ns: std.sys.Clock.now() - started }) }
+        }
+    }
+}
+
+/// Tells the end of the call `upload` when it is one that was begun here and has not ended.
+priv fn observed_answered(state: std.sync.Mutex<Observing>, upload: u64, result: Result<HttpResponse, Error>) needs { Telemetry, std.sys.Clock } {
+    let .Some(was) = state.with { mut o => o.take(upload) } else { return }
+    let took = std.sys.Clock.now() - was.started
+    match result {
+        .Ok(resp) => Telemetry.call_ended(was.call, result_answered(resp, took)),
+        .Err(e) => Telemetry.call_ended(was.call, result_failed(e, took)),
+    }
+}
+
+/// Tells `aws.Telemetry` of every call under it: its start, and its end with the status, the
+/// ids of the request, the error and how long it took. Provide it above the retry layer, so
+/// that a call is one call however often it is tried, and `aws.Call.Observed.Attempts` under
+/// the retry layer to have the tries told as well. `config` is where the region comes from.
+///
+/// ```blood
+/// provide { ..., aws.Call.Live(config), aws.Call.Observed.Attempts, aws.Call.Retry(policy), MyTelemetry, aws.Call.Observed(config), aws.sqs.Sqs.Live } { ... }
+/// ```
+///
+/// What `Telemetry.call_started` answers with is put on the requests of the call as
+/// `aws.Call.Traced` puts it, before they are signed, in the place of a context the request
+/// came with, which the telemetry is told as the parent of the call.
+///
+/// A call ends when its answer is in hand or it failed: the body of an answer that is read
+/// as it arrives (`aws.Streamed`, `aws.Events`) comes after that, and a failure to decode an
+/// answer is found above this layer, so neither is told. A call that is begun (an upload, a
+/// call that goes both ways) starts when it is begun and ends when its answer comes
+/// (`finish`, `answer`) or when it is closed without one, which is told as
+/// `aws.error.CANCELLED`. Presigning sends nothing and is not told.
+///
+/// It copies each request once, body included, to mark it and to give it the headers of the
+/// trace, and reads the clock twice for a call.
+pub layer Call.Observed(config: Config): Call needs { Call, Telemetry, std.sys.Clock } {
+    let state: std.sync.Mutex<Observing> = new_observing()
+
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        observed_send(state, config, req)?
+    }
+
+    fn begin(req: Request) -> u64 fails { Error } {
+        let started = std.sys.Clock.now()
+        let (call, marked) = observed_begin(state, config, req)
+        let upload = try Call.begin(marked)
+        observed_begun(state, call, started, upload)
+        match upload {
+            .Ok(number) => number,
+            .Err(e) => fail e,
+        }
+    }
+
+    fn begin_events(req: Request) -> EventsBegun fails { Error } {
+        let started = std.sys.Clock.now()
+        let (call, marked) = observed_begin(state, config, req)
+        let begun = try Call.begin_events(marked)
+        match begun {
+            .Ok(events) => {
+                observed_begun(state, call, started, .Ok(events.upload))
+                events
+            }
+            .Err(e) => {
+                observed_begun(state, call, started, .Err(e.clone()))
+                fail e
+            }
+        }
+    }
+
+    fn finish(upload: u64) -> HttpResponse fails { Error } {
+        let result = try Call.finish(upload)
+        observed_answered(state, upload, result)
+        aws.internal.outcome(move result)?
+    }
+
+    fn answer(upload: u64) -> HttpResponse fails { Error } {
+        let result = try Call.answer(upload)
+        observed_answered(state, upload, result)
+        aws.internal.outcome(move result)?
+    }
+
+    fn close(stream: u64) {
+        // A call that is closed before its answer was given up.
+        observed_answered(state, stream, .Err(Error { kind: .Transport, code: aws.error.CANCELLED, message: "the call was closed before its answer" }))
+        Call.close(stream)
+    }
+    ..
+}
+
+/// Tells `aws.Telemetry` of every try of the calls `aws.Call.Observed` observes: provide it
+/// under the retry layer, next to `aws.Call.Live`. A request that is not part of an observed
+/// call passes through untouched, and so does a call that is begun, which is sent once.
+///
+/// Which try a request is and how long the retry layer paused before it is what the retry
+/// layers of this package write on the request (`Request.attempt`). Without a retry layer
+/// above it, every call has one try.
+pub layer Call.Observed.Attempts: Call needs { Call, Telemetry, std.sys.Clock } {
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        if req.attempt.call == 0 { return Call.send(req)? }
+        let attempt = TelemetryAttempt {
+            call: req.attempt.call,
+            service: req.api.sdk_id.clone(),
+            operation: req.operation.clone(),
+            number: if req.attempt.number == 0 { 1 } else { req.attempt.number },
+            paused_ms: req.attempt.paused_ms,
+        }
+        Telemetry.attempt_started(attempt)
+        let started = std.sys.Clock.now()
+        let result = try Call.send(req)
+        Telemetry.attempt_ended(attempt, result_of(req, result, std.sys.Clock.now() - started))
+        aws.internal.outcome(move result)?
+    }
+    ..
+}

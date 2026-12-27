@@ -227,8 +227,10 @@ priv fn set_header(mut headers: Vec<Header>, name: str, value: str) {
 /// Makes `req` one try of its call: it gets the two headers the SDKs send with every try, the
 /// id of the call and which try it is. They are set before the layers beneath sign, so they
 /// are signed like any other header of the call. They are set by name: the next try, and a
-/// retry layer beneath this one, replace them and never send two.
+/// retry layer beneath this one, replace them and never send two. Which try it is goes on the
+/// request as well (`Request.attempt`), for `Call.Observed.Attempts`: that is not sent.
 priv fn mark_attempt(mut req: Request, invocation: str, attempt: u32, max_attempts: u32) {
+    req.attempt.number = attempt
     if !invocation.is_empty() { set_header(mut req.headers, "amz-sdk-invocation-id", invocation) }
     set_header(mut req.headers, "amz-sdk-request", "attempt=${attempt}; max=${max_attempts}")
 }
@@ -280,6 +282,7 @@ priv fn send_with(state: std.sync.Mutex<RetryState>, policy: RetryPolicy, adapti
         let .Some(taken) = state.with { mut s => s.take(at, cost) } else { break aws.internal.outcome(move result)? }
         let pause = policy.pause_ms(attempt - 1, entropy(), failure.asked_ms)
         std.sys.Clock.sleep(std.time.millis(pause.to_i64()))
+        trying.attempt.paused_ms = pause
         continue(attempt + 1, taken)
     }
 }
@@ -353,12 +356,20 @@ pub layer Call.Retry.Adaptive(policy: RetryPolicy): Call needs { Call, std.sys.C
 /// between its calls, and for a test that counts sleeps.
 pub layer Call.Retry.Simple(policy: RetryPolicy): Call needs { Call, std.sys.Clock } {
     fn send(req: Request) -> HttpResponse fails { Error } {
+        // The first try is the request as it came. A later one is a copy that says which try
+        // it is and how long the pause before it was (`Request.attempt`), which is not sent.
+        let result = try Call.send(req)
+        let failure = aws.internal.failure_of(req, result)
+        if !failure.retryable || policy.max_attempts <= 1 { return aws.internal.outcome(move result)? }
+        let trying = req.clone()
         loop (attempt: u32 = 1) {
-            let result = try Call.send(req)
-            let failure = aws.internal.failure_of(req, result)
-            if !failure.retryable || attempt >= policy.max_attempts { break aws.internal.outcome(move result)? }
             let pause = policy.simple_delay_ms(attempt, std.sys.Clock.now())
             std.sys.Clock.sleep(std.time.millis(pause.to_i64()))
+            trying.attempt.number = attempt + 1
+            trying.attempt.paused_ms = pause
+            let again = try Call.send(trying)
+            let failed = aws.internal.failure_of(req, again)
+            if !failed.retryable || attempt + 1 >= policy.max_attempts { break aws.internal.outcome(move again)? }
             continue(attempt + 1)
         }
     }

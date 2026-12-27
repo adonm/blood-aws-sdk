@@ -1,0 +1,506 @@
+namespace aws
+
+// `aws.TraceParent`, `Call.Traced`, and what `Call.Observed` and `Call.Observed.Attempts`
+// tell `aws.Telemetry`. The clock is `std.sys.Clock.Test`, where only a sleep takes time.
+
+/// The example of the W3C Trace Context.
+priv const TM_TRACEPARENT: str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+
+priv fn tm_parent() -> TraceParent fails { Error } {
+    let .Some(context) = std.log.SpanContext.parse_traceparent(std.bytes.of_str(TM_TRACEPARENT)) else {
+        fail Error { kind: .Config, code: "Test", message: "the traceparent of the test is not one" }
+    }
+    TraceParent { context }
+}
+
+priv shareable service TmCtl {
+    fn lines() -> Vec<str>
+}
+
+priv fn new_tm_lines() -> std.sync.Mutex<Vec<str>> {
+    std.sync.Mutex.new([])
+}
+
+priv fn tm_result(r: TelemetryResult) -> str {
+    let ms = r.duration_ns / 1_000_000
+    let kind = if r.error_kind is .Some(k) { k.name() } else { "-" }
+    "${ms}ms status=${r.status} id=${r.request_id} id2=${r.extended_request_id} failed=${r.failed} kind=${kind} code=${r.error_code} retryable=${r.retryable}"
+}
+
+/// An `aws.Telemetry` that writes down what it is told, and answers the start of every call
+/// with `trace`.
+priv layer TmSeen(trace: Option<TraceParent>): Telemetry, TmCtl {
+    let seen: std.sync.Mutex<Vec<str>> = new_tm_lines()
+
+    fn call_started(call: TelemetryCall) -> Option<TraceParent> {
+        let line = "call ${call.id} ${call.service}.${call.operation} in ${call.region_name} begun=${call.begun}"
+        if call.parent is .Some(parent) { line.push(" under ${parent.context.span_id.to_hex()}${if parent.context.is_remote { " of elsewhere" } else { "" }}") }
+        seen.with { mut s => s.push(line) }
+        trace.clone()
+    }
+
+    fn call_ended(call: TelemetryCall, result: TelemetryResult) {
+        let line = "call ${call.id} ended ${tm_result(result)}"
+        seen.with { mut s => s.push(line) }
+    }
+
+    fn attempt_started(attempt: TelemetryAttempt) {
+        let line = "try ${attempt.number} of ${attempt.call} ${attempt.service}.${attempt.operation} paused=${attempt.paused_ms}"
+        seen.with { mut s => s.push(line) }
+    }
+
+    fn attempt_ended(attempt: TelemetryAttempt, result: TelemetryResult) {
+        let line = "try ${attempt.number} of ${attempt.call} ended ${tm_result(result)}"
+        seen.with { mut s => s.push(line) }
+    }
+
+    fn lines() -> Vec<str> {
+        seen.with { mut s => s.clone() }
+    }
+}
+
+priv fn tm_answered() -> Result<HttpResponse, Error> {
+    .Ok(HttpResponse { status: 200, headers: [Header { name: "x-amzn-RequestId", value: "r-2" }, Header { name: "x-amz-id-2", value: "ext-2" }], body: std.bytes.of_str("{}") })
+}
+
+test "an X-Ray header is read into a trace context and written back" {
+    // The header of the Lambda documentation.
+    let lambda = "Root=1-5bef4de7-ad49b0e87f6ef6c87fc2e700;Parent=9a9197af755a6419;Sampled=1"
+    let .Some(read) = TraceParent.from_xray(lambda) else {
+        assert false
+        return
+    }
+    assert read.context.trace_id.to_hex() == "5bef4de7ad49b0e87f6ef6c87fc2e700"
+    assert read.context.span_id.to_hex() == "9a9197af755a6419"
+    assert read.context.is_sampled() && read.context.is_remote && read.xray && read.tracestate.is_empty()
+    assert read.context.to_traceparent() == "00-5bef4de7ad49b0e87f6ef6c87fc2e700-9a9197af755a6419-01"
+    assert read.xray_header() == lambda
+
+    // The header of the X-Ray documentation, with what a load balancer adds, in another order.
+    let .Some(passed) = TraceParent.from_xray("Self=1-67891234-12456789abcdef012345678; Sampled=0 ;Parent=53995c3f42cd8ad8;Root=1-5759e988-bd862e3fe1be46a994272793;Lineage=a87bd80c:1|68fd508a:5") else {
+        assert false
+        return
+    }
+    assert passed.context.trace_id.to_hex() == "5759e988bd862e3fe1be46a994272793"
+    assert passed.context.span_id.to_hex() == "53995c3f42cd8ad8"
+    assert !passed.context.is_sampled()
+    assert passed.xray_header() == "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=0"
+
+    // A decision that is left open is not a sampled trace.
+    let .Some(open) = TraceParent.from_xray("Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=?") else {
+        assert false
+        return
+    }
+    assert !open.context.is_sampled()
+}
+
+test "a header that names no trace or no parent is no trace context" {
+    let none: Vec<str> = [
+        "",
+        "Sampled=1",
+        // No parent: there is no span to be the child of.
+        "Root=1-5759e988-bd862e3fe1be46a994272793;Sampled=1",
+        "Parent=53995c3f42cd8ad8;Sampled=1",
+        // Not version 1, not three parts, not the lengths, not hexadecimal, all zero.
+        "Root=2-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8",
+        "Root=1-5759e988bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8",
+        "Root=1-5759e98-8bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8",
+        "Root=1-5759e988-bd862e3fe1be46a99427279z;Parent=53995c3f42cd8ad8",
+        "Root=1-00000000-000000000000000000000000;Parent=53995c3f42cd8ad8",
+        "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=0000000000000000",
+        "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad",
+        "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=xyz",
+    ]
+    for header in none {
+        assert TraceParent.from_xray(header) is .None
+    }
+}
+
+test "a trace context is put on headers once" {
+    let parent = tm_parent()?
+    let headers: Vec<Header> = [Header { name: "TraceParent", value: "old" }, Header { name: "x-kept", value: "1" }]
+    parent.apply(mut headers)
+    assert headers == [Header { name: "TraceParent", value: TM_TRACEPARENT }, Header { name: "x-kept", value: "1" }]
+
+    let full = TraceParent { context: parent.context, tracestate: "vendor=a,other=b", xray: true }
+    full.apply(mut headers)
+    full.apply(mut headers)
+    assert headers == [
+        Header { name: "TraceParent", value: TM_TRACEPARENT },
+        Header { name: "x-kept", value: "1" },
+        Header { name: "tracestate", value: "vendor=a,other=b" },
+        Header { name: "X-Amzn-Trace-Id", value: "Root=1-4bf92f35-77b34da6a3ce929d0e0e4736;Parent=00f067aa0ba902b7;Sampled=1" },
+    ]
+}
+
+test "Call.Traced: traceparent and tracestate are signed, X-Amzn-Trace-Id is sent unsigned, a presigned URL has none" {
+    let parent = tm_parent()?
+    let traced = TraceParent { context: parent.context, tracestate: "vendor=a", xray: true }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumNet(HttpResponse { status: 200 }, 0), Call.Live(sum_config()), Call.Traced(traced) } {
+        let call = Request { api: presign_api(), operation: "List", method: "GET", path: "/things", headers: [], body: [] }
+        let _ = Call.send(call)?
+        let sent = SumCtl.sent()
+        assert sent.len() == 1
+        assert sent[0].header("traceparent") == .Some(TM_TRACEPARENT)
+        assert sent[0].header("tracestate") == .Some("vendor=a")
+        assert sent[0].header("x-amzn-trace-id") == .Some("Root=1-4bf92f35-77b34da6a3ce929d0e0e4736;Parent=00f067aa0ba902b7;Sampled=1")
+        let authorization = sent[0].header("authorization") ?? ""
+        assert std.text.contains(authorization, ";traceparent;tracestate;")
+        assert !std.text.contains(authorization, "x-amzn-trace-id")
+
+        // Nobody is in the trace when the URL is used, and a signed header would have to be
+        // sent with it.
+        let url = Call.presign(call, 60)?
+        assert std.text.ends_with(unsigned_part(url.url)?, "&X-Amz-SignedHeaders=host")
+        assert url.headers.is_empty()
+    }
+}
+
+test "Call.Observed tells a call, and Call.Observed.Attempts each try under the retry layer" {
+    provide {
+        std.sys.Clock.Test,
+        RtDice(0),
+        RtScripted([rt_asked("x-amz-retry-after", "250"), tm_answered()]),
+        TmSeen(.None),
+        Call.Observed.Attempts,
+        Call.Retry(RetryPolicy {}),
+        Call.Observed(Config { region_name: "eu-west-1" }),
+    } {
+        assert rt_try("Demo") == "ok"
+        assert rt_try("Other") == "ok"
+        assert TmCtl.lines() == [
+            "call 1 Demo.Do in eu-west-1 begun=false",
+            "try 1 of 1 Demo.Do paused=0",
+            "try 1 of 1 ended 0ms status=503 id=r-1 id2= failed=true kind=service code=ServiceUnavailable retryable=true",
+            "try 2 of 1 Demo.Do paused=250",
+            "try 2 of 1 ended 0ms status=200 id=r-2 id2=ext-2 failed=false kind=- code= retryable=false",
+            // The call took its two tries and the pause between them, and did not fail.
+            "call 1 ended 250ms status=200 id=r-2 id2=ext-2 failed=false kind=- code= retryable=false",
+            "call 2 Other.Do in eu-west-1 begun=false",
+            "try 1 of 2 Other.Do paused=0",
+            "try 1 of 2 ended 0ms status=200 id=r-2 id2=ext-2 failed=false kind=- code= retryable=false",
+            "call 2 ended 0ms status=200 id=r-2 id2=ext-2 failed=false kind=- code= retryable=false",
+        ]
+        // Nothing of the mark is sent: the requests carry the headers of the retry layer only.
+        for r in RtCtl.sent() {
+            let names: Vec<str> = []
+            for h in r.headers { names.push(h.name.clone()) }
+            assert names == ["amz-sdk-invocation-id", "amz-sdk-request"]
+        }
+    }
+}
+
+test "the tries of Call.Retry.Simple and Call.Retry.Adaptive are numbered, and a call that fails says how" {
+    provide {
+        std.sys.Clock.Test,
+        RtScripted([rt_failed(503, "ServiceUnavailable"), rt_timeout(), rt_failed(400, "ValidationException")]),
+        TmSeen(.None),
+        Call.Observed.Attempts,
+        Call.Retry.Simple(RetryPolicy { base_delay_ms: 100, max_attempts: 5 }),
+        Call.Observed(Config { region_name: "us-east-1" }),
+    } {
+        assert rt_try("Demo") == "ValidationException"
+        let lines = TmCtl.lines()
+        assert lines.len() == 8
+        assert lines[0] == "call 1 Demo.Do in us-east-1 begun=false"
+        assert lines[1] == "try 1 of 1 Demo.Do paused=0"
+        assert lines[2] == "try 1 of 1 ended 0ms status=503 id=r-1 id2= failed=true kind=service code=ServiceUnavailable retryable=true"
+        // The pauses of this layer are jittered by the clock: what is told is what was slept.
+        assert std.text.starts_with(lines[3], "try 2 of 1 Demo.Do paused=") && lines[3] != "try 2 of 1 Demo.Do paused=0"
+        assert lines[4] == "try 2 of 1 ended 0ms status=0 id= id2= failed=true kind=transport code=Timeout retryable=true"
+        assert std.text.starts_with(lines[5], "try 3 of 1 Demo.Do paused=")
+        assert lines[6] == "try 3 of 1 ended 0ms status=400 id=r-1 id2= failed=true kind=service code=ValidationException retryable=false"
+        let ms = rt_ms()
+        assert ms > 0
+        assert lines[7] == "call 1 ended ${ms}ms status=400 id=r-1 id2= failed=true kind=service code=ValidationException retryable=false"
+    }
+    provide {
+        std.sys.Clock.Test,
+        RtDice(0),
+        RtScripted([rt_failed(503, "ServiceUnavailable"), rt_ok()]),
+        TmSeen(.None),
+        Call.Observed.Attempts,
+        Call.Retry.Adaptive(RetryPolicy {}),
+        Call.Observed(Config { region_name: "us-east-1" }),
+    } {
+        assert rt_try("Demo") == "ok"
+        let lines = TmCtl.lines()
+        assert lines.len() == 6
+        assert lines[1] == "try 1 of 1 Demo.Do paused=0"
+        assert lines[3] == "try 2 of 1 Demo.Do paused=0"
+    }
+}
+
+test "without a retry layer a call has one try, and the layers alone tell what they can" {
+    // Both layers and no retry layer.
+    provide { std.sys.Clock.Test, RtScripted([rt_failed(404, "NotFound")]), TmSeen(.None), Call.Observed.Attempts, Call.Observed(Config { region_name: "" }) } {
+        assert rt_try("Demo") == "NotFound"
+        assert TmCtl.lines() == [
+            "call 1 Demo.Do in  begun=false",
+            "try 1 of 1 Demo.Do paused=0",
+            "try 1 of 1 ended 0ms status=404 id=r-1 id2= failed=true kind=service code=NotFound retryable=false",
+            "call 1 ended 0ms status=404 id=r-1 id2= failed=true kind=service code=NotFound retryable=false",
+        ]
+    }
+    // The tries of a call nobody observes are not told: the request passes through.
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_failed(503, "ServiceUnavailable"), rt_ok()]), TmSeen(.None), Call.Observed.Attempts, Call.Retry(RetryPolicy {}) } {
+        assert rt_try("Demo") == "ok"
+        assert TmCtl.lines().is_empty()
+        assert RtCtl.sent().len() == 2
+    }
+    // The calls alone.
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_failed(503, "ServiceUnavailable"), rt_ok()]), TmSeen(.None), Call.Retry(RetryPolicy {}), Call.Observed(Config { region_name: "eu-west-1" }) } {
+        assert rt_try("Demo") == "ok"
+        assert TmCtl.lines() == [
+            "call 1 Demo.Do in eu-west-1 begun=false",
+            "call 1 ended 0ms status=200 id= id2= failed=false kind=- code= retryable=false",
+        ]
+    }
+    // `Telemetry.Off` records nothing, and the call is what it was.
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_failed(503, "ServiceUnavailable"), rt_ok()]), Telemetry.Off, Call.Observed.Attempts, Call.Retry(RetryPolicy {}), Call.Observed(Config { region_name: "eu-west-1" }) } {
+        assert rt_try("Demo") == "ok"
+        assert RtCtl.sent().len() == 2
+    }
+}
+
+test "the trace context the telemetry answers with is on every try, and replaces the one of Call.Traced above" {
+    let parent = tm_parent()?
+    let .Some(outer) = TraceParent.from_xray("Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=1") else {
+        assert false
+        return
+    }
+    provide {
+        std.sys.Clock.Test,
+        RtDice(0),
+        RtScripted([rt_failed(503, "ServiceUnavailable"), rt_ok()]),
+        TmSeen(.Some(parent)),
+        Call.Observed.Attempts,
+        Call.Retry(RetryPolicy {}),
+        Call.Observed(Config { region_name: "eu-west-1" }),
+        Call.Traced(TraceParent { context: outer.context }),
+    } {
+        assert rt_try("Demo") == "ok"
+        // The context of `Call.Traced` is the parent the telemetry is told.
+        assert TmCtl.lines()[0] == "call 1 Demo.Do in eu-west-1 begun=false under 53995c3f42cd8ad8 of elsewhere"
+        let sent = RtCtl.sent()
+        assert sent.len() == 2
+        for r in sent {
+            let found: Vec<str> = []
+            for h in r.headers {
+                if h.name == "traceparent" { found.push(h.value.clone()) }
+            }
+            assert found == [TM_TRACEPARENT]
+        }
+    }
+}
+
+test "a call to a bucket in another region is told with the region it goes to" {
+    provide { std.sys.Clock.Test, RtScripted([rt_ok()]), TmSeen(.None), Call.Observed(Config { region_name: "eu-west-1" }) } {
+        let call = rt_call("S3")
+        call.bucket = "there"
+        call.bucket_region = .Some(BucketRegion { bucket: "there", name: "us-west-2" })
+        let _ = Call.send(call)?
+        assert TmCtl.lines()[0] == "call 1 S3.Do in us-west-2 begun=false"
+    }
+}
+
+priv struct TmWire {
+    begun: Vec<Request>
+    closed: Vec<u64>
+}
+
+priv shareable service TmWireCtl {
+    fn begun() -> Vec<Request>
+    fn closed() -> Vec<u64>
+}
+
+priv fn new_tm_wire() -> std.sync.Mutex<TmWire> {
+    std.sync.Mutex.new(TmWire { begun: [], closed: [] })
+}
+
+priv fn tm_begin(mut w: TmWire, req: Request) -> u64 {
+    w.begun.push(req.clone())
+    w.begun.len() + 40
+}
+
+/// A `Call` that begins every call under the numbers 41, 42 and so on, and answers each with
+/// `status` when it is finished or asked for its answer. A call named `Refused` is not begun.
+priv layer TmBegins(status: u16): Call, TmWireCtl needs { std.sys.Clock } {
+    let wire: std.sync.Mutex<TmWire> = new_tm_wire()
+
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        HttpResponse { status: 200 }
+    }
+
+    fn token() -> str fails { Error } {
+        "token-1"
+    }
+
+    fn uploads() -> bool {
+        true
+    }
+
+    fn begin(req: Request) -> u64 fails { Error } {
+        if req.operation == "Refused" { fail Error { kind: .Config, code: aws.error.INVALID_REQUEST, message: "refused" } }
+        wire.with { mut w => tm_begin(mut w, req) }
+    }
+
+    fn begin_events(req: Request) -> EventsBegun fails { Error } {
+        if req.operation == "Refused" { fail Error { kind: .Config, code: aws.error.INVALID_REQUEST, message: "refused" } }
+        EventsBegun { upload: wire.with { mut w => tm_begin(mut w, req) }, chain: EventChain {} }
+    }
+
+    fn finish(upload: u64) -> HttpResponse fails { Error } {
+        std.sys.Clock.sleep(std.time.millis(30))
+        HttpResponse { status, headers: [Header { name: "x-amz-request-id", value: "up-${upload}" }] }
+    }
+
+    fn answer(upload: u64) -> HttpResponse fails { Error } {
+        if status == 0 { fail Error { kind: .Transport, code: aws.error.CONNECTION_ERROR, message: "reset", retryable: true } }
+        HttpResponse { status, headers: [Header { name: "x-amz-request-id", value: "up-${upload}" }] }
+    }
+
+    fn close(stream: u64) {
+        wire.with { mut w => w.closed.push(stream) }
+    }
+
+    fn begun() -> Vec<Request> {
+        wire.with { mut w => w.begun.clone() }
+    }
+
+    fn closed() -> Vec<u64> {
+        wire.with { mut w => w.closed.clone() }
+    }
+}
+
+test "a call that is begun starts when it is begun and ends with its answer, or when it is closed" {
+    let parent = tm_parent()?
+    provide { std.sys.Clock.Test, TmBegins(200), TmSeen(.Some(parent)), Call.Observed.Attempts, Call.Observed(Config { region_name: "eu-west-1" }) } {
+        // An upload: begun, finished, closed.
+        let upload = Call.begin(rt_call("S3"))?
+        assert upload == 41
+        let answer = Call.finish(upload)?
+        assert answer.status == 200
+        Call.close(upload)
+        // A call that goes both ways: its answer comes while it is written.
+        let events = Call.begin_events(rt_call("Transcribe"))?
+        let _ = Call.answer(events.upload)?
+        Call.close(events.upload)
+        // A call that is given up before its answer.
+        let dropped = Call.begin(rt_call("S3"))?
+        Call.close(dropped)
+        // A call that is not begun at all.
+        let refused = rt_call("S3")
+        refused.operation = "Refused"
+        assert (try Call.begin(refused)) is .Err(_)
+        assert (try Call.begin_events(refused)) is .Err(_)
+        // Closing what was never begun here tells nothing.
+        Call.close(99)
+
+        assert TmCtl.lines() == [
+            "call 1 S3.Do in eu-west-1 begun=true",
+            "call 1 ended 30ms status=200 id=up-41 id2= failed=false kind=- code= retryable=false",
+            "call 2 Transcribe.Do in eu-west-1 begun=true",
+            "call 2 ended 0ms status=200 id=up-42 id2= failed=false kind=- code= retryable=false",
+            "call 3 S3.Do in eu-west-1 begun=true",
+            "call 3 ended 0ms status=0 id= id2= failed=true kind=transport code=Cancelled retryable=false",
+            "call 4 S3.Refused in eu-west-1 begun=true",
+            "call 4 ended 0ms status=0 id= id2= failed=true kind=config code=InvalidRequest retryable=false",
+            "call 5 S3.Refused in eu-west-1 begun=true",
+            "call 5 ended 0ms status=0 id= id2= failed=true kind=config code=InvalidRequest retryable=false",
+        ]
+        // The request that is begun carries the trace and the number of its call.
+        let begun = TmWireCtl.begun()
+        assert begun.len() == 3
+        assert find_header(begun[0].headers, "traceparent") == .Some(TM_TRACEPARENT)
+        assert find_header(begun[1].headers, "traceparent") == .Some(TM_TRACEPARENT)
+        assert begun[0].attempt.call == 1 && begun[1].attempt.call == 2
+        // Every close is passed on.
+        assert TmWireCtl.closed() == [41, 42, 43, 99]
+    }
+}
+
+test "the error answer of a call that is begun is its failure, and so is an answer that does not come" {
+    provide { std.sys.Clock.Test, TmBegins(403), TmSeen(.None), Call.Observed(Config { region_name: "eu-west-1" }) } {
+        let upload = Call.begin(rt_call("S3"))?
+        let answer = Call.finish(upload)?
+        assert answer.status == 403
+        assert TmCtl.lines()[1] == "call 1 ended 30ms status=403 id=up-41 id2= failed=true kind=- code= retryable=false"
+    }
+    provide { std.sys.Clock.Test, TmBegins(0), TmSeen(.None), Call.Observed(Config { region_name: "eu-west-1" }) } {
+        let events = Call.begin_events(rt_call("Transcribe"))?
+        assert (try Call.answer(events.upload)) is .Err(_)
+        Call.close(events.upload)
+        let lines = TmCtl.lines()
+        assert lines.len() == 2
+        assert lines[1] == "call 1 ended 0ms status=0 id= id2= failed=true kind=transport code=ConnectionError retryable=true"
+    }
+}
+
+test "an error document in an answer of success is the failure of a call marked late_errors" {
+    let document = "<Error><Code>InternalError</Code><Message>try again</Message><RequestId>late-1</RequestId></Error>"
+    provide { std.sys.Clock.Test, RtScripted([.Ok(HttpResponse { status: 200, body: std.bytes.of_str(document) })]), TmSeen(.None), Call.Observed.Attempts, Call.Observed(Config { region_name: "eu-west-1" }) } {
+        let call = rt_call("S3")
+        call.late_errors = true
+        let _ = Call.send(call)?
+        let lines = TmCtl.lines()
+        assert lines[2] == "try 1 of 1 ended 0ms status=200 id= id2= failed=true kind=service code=InternalError retryable=true"
+        assert lines[3] == "call 1 ended 0ms status=200 id= id2= failed=true kind=service code=InternalError retryable=true"
+    }
+}
+
+test "a trace context is read from headers: traceparent first, X-Amzn-Trace-Id without one" {
+    let both: Vec<Header> = [
+        Header { name: "X-Amzn-Trace-Id", value: "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=1" },
+        Header { name: "Traceparent", value: TM_TRACEPARENT },
+        Header { name: "tracestate", value: "vendor=a" },
+    ]
+    let .Some(w3c) = TraceParent.from_headers(both) else {
+        assert false
+        return
+    }
+    assert w3c.context.to_traceparent() == TM_TRACEPARENT && w3c.tracestate == "vendor=a" && w3c.xray
+
+    let .Some(xray) = TraceParent.from_headers([both[0].clone()]) else {
+        assert false
+        return
+    }
+    assert xray.context.span_id.to_hex() == "53995c3f42cd8ad8" && xray.xray
+
+    assert TraceParent.from_headers([]) is .None
+    assert TraceParent.from_headers([Header { name: "traceparent", value: "00-zz-zz-01" }, both[0].clone()]) is .None
+}
+
+test "a layer is wired where it is provided: Call.Traced reaches the clients provided with it" {
+    let parent = tm_parent()?
+    provide { RtScripted([rt_ok()]), Demo.Live } {
+        // The client outside sends through the `Call` outside.
+        provide { Call.Traced(parent) } {
+            Demo.reset()?
+        }
+        provide { Call.Traced(parent), Demo.Live } {
+            Demo.reset()?
+        }
+        let sent = RtCtl.sent()
+        assert sent.len() == 2
+        assert find_header(sent[0].headers, "traceparent") is .None
+        assert find_header(sent[1].headers, "traceparent") == .Some(TM_TRACEPARENT)
+    }
+}
+
+test "a parent that is a span of this program is told as one, and one that came from elsewhere as that" {
+    let remote = tm_parent()?
+    assert remote.context.is_remote
+    let local = remote.clone()
+    local.context.is_remote = false
+    provide { std.sys.Clock.Test, RtScripted([rt_ok()]), TmSeen(.None), Call.Observed(Config { region_name: "eu-west-1" }) } {
+        provide { Call.Traced(local) } {
+            assert (try Call.send(rt_call("Demo"))) is .Ok(_)
+        }
+        provide { Call.Traced(remote) } {
+            assert (try Call.send(rt_call("Demo"))) is .Ok(_)
+        }
+        assert TmCtl.lines()[0] == "call 1 Demo.Do in eu-west-1 begun=false under 00f067aa0ba902b7"
+        assert TmCtl.lines()[2] == "call 2 Demo.Do in eu-west-1 begun=false under 00f067aa0ba902b7 of elsewhere"
+    }
+}

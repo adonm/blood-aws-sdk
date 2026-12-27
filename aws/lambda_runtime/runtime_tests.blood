@@ -279,3 +279,32 @@ test "the function is what the environment says of it" {
         ()
     }
 }
+
+test "the trace header of an invocation is a trace context: the trace, the parent and the sampling" {
+    // The header of Lambda's own documentation of the Runtime API.
+    let sampled = Context { request_id: "r-1", trace_id: "Root=1-5bef4de7-ad49b0e87f6ef6c87fc2e700;Parent=9a9197af755a6419;Sampled=1" }
+    let .Some(parent) = sampled.trace_parent() else {
+        assert false
+        return
+    }
+    assert parent.context.trace_id.to_hex() == "5bef4de7ad49b0e87f6ef6c87fc2e700"
+    assert parent.context.span_id.to_hex() == "9a9197af755a6419"
+    assert parent.context.is_sampled() && parent.context.is_remote
+    assert parent.context.to_traceparent() == "00-5bef4de7ad49b0e87f6ef6c87fc2e700-9a9197af755a6419-01"
+    // It goes on to the services as it came, too.
+    assert parent.xray && parent.xray_header() == sampled.trace_id
+
+    // A header of the same form that is not sampled, with a part beside the three that is not read.
+    let unsampled = Context { request_id: "r-2", trace_id: "Root=1-67e2f7c2-1c5a2b9e3d4f5a6b7c8d9e0f;Parent=4c721bf33e3caf8f;Sampled=0;Lineage=1:a1b2c3d4:0" }
+    let .Some(off) = unsampled.trace_parent() else {
+        assert false
+        return
+    }
+    assert off.context.to_traceparent() == "00-67e2f7c21c5a2b9e3d4f5a6b7c8d9e0f-4c721bf33e3caf8f-00"
+    assert off.xray_header() == "Root=1-67e2f7c2-1c5a2b9e3d4f5a6b7c8d9e0f;Parent=4c721bf33e3caf8f;Sampled=0"
+
+    // No header, and a header without a parent.
+    assert (Context { request_id: "r-3" }).trace_parent() is .None
+    assert (Context { request_id: "r-4", trace_id: "Root=1-5bef4de7-ad49b0e87f6ef6c87fc2e700;Sampled=1" }).trace_parent() is .None
+    assert (Context { request_id: "r-5", trace_id: "not a header" }).trace_parent() is .None
+}

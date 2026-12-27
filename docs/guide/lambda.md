@@ -242,8 +242,10 @@ the function has to say.
 - **A second try.** A request to the Runtime API that fails is not sent again. Unless it is an
   answer Lambda refuses, which is the failure of its invocation, the failure ends `run`, the
   program ends, and Lambda starts another.
-- **AWS X-Ray.** The tracing header of an invocation is in `Context.trace_id`; nothing is done
-  with it, and `_X_AMZN_TRACE_ID` is not set.
+- **AWS X-Ray.** The tracing header of an invocation is in `Context.trace_id`, and since 1.4.0
+  `Context.trace_parent()` reads it into a trace context that the calls of the handler can
+  carry: [Telemetry, in a Lambda function](/guide/telemetry#lambda). The runtime itself does
+  nothing with it: it writes no segment, and `_X_AMZN_TRACE_ID` is not set.
 - **A stack trace** in a failure: `stackTrace` is always empty.
 - **An event of more than 32 MiB**, which is refused as a malformed answer. AWS documents 6 MB as
   the most an invocation carries.
