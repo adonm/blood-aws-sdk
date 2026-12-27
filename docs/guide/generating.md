@@ -108,7 +108,7 @@ Some directories are refused, with status 4, and nothing is written then:
 For a program outside this repository the client is written as a namespace of the program's own
 package. [`baws`](/reference/baws), one program that carries the generator, does it without a
 clone: `baws add kms` in the project, or `baws add kms --project ../app`. It is there from 1.1.0
-on, and experimental. [In a project of your own](/guide/your-project#any-service) has that and the
+on. [In a project of your own](/guide/your-project#any-service) has that and the
 same command run from a clone or through `scripts/add-client.sh`.
 
 ### The services {#list}

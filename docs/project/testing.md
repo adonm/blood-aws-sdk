@@ -18,7 +18,8 @@ description: The tests behind blood-aws - unit tests, SigV4 test vectors, fuzzin
 | `baws` (the command-line tool) | {{ $n($facts.tests.baws) }} |
 
 1.0.0 had 1,220 tests. What 1.1.0 added is mostly the tests of `baws`, and 1.2.0 adds none. What
-1.3.0 adds so far is the tests of the Lambda runtime and of `baws lambda package`.
+1.3.0 adds is the tests of the Lambda runtime and of `baws lambda package`, of the generated test
+layers and `aws.Script`, of the tokens for a database and of S3 presigned POST.
 
 With the other checks:
 

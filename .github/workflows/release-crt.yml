@@ -11,7 +11,7 @@ name: Release the CRT archives
 # scripts and the pins it uses are the ones of the tag, never those of a branch. It can be
 # run again by hand for a tag that has a release, should the first run fail:
 #
-#   gh workflow run release-crt.yml --ref v1.2.0
+#   gh workflow run release-crt.yml --ref v1.3.0
 #
 # The ref has to be the tag: what is built is signed as built from the ref of the run, and
 # the installers ask for the tag. A run started by hand on a BRANCH is therefore no release
@@ -29,16 +29,16 @@ name: Release the CRT archives
 # decides: delete the file from the release, and SHA256SUMS with it, and run again.
 #
 # What cannot be mended after a tag. The file that runs is this file as the tag has it, and
-# so are the scripts: a mistake in them found after v1.2.0 was tagged cannot be corrected
-# for v1.2.0, whatever is pushed to a branch afterwards. The signature names the tag
-# (refs/tags/v1.2.0), this file's path and the commit, and the installer of that tag asks
-# for exactly those, so archives built any other way are not taken as v1.2.0's, and moving
+# so are the scripts: a mistake in them found after v1.3.0 was tagged cannot be corrected
+# for v1.3.0, whatever is pushed to a branch afterwards. The signature names the tag
+# (refs/tags/v1.3.0), this file's path and the commit, and the installer of that tag asks
+# for exactly those, so archives built any other way are not taken as v1.3.0's, and moving
 # the tag would break every `--source-digest` and every project that pinned it. The way out
-# is the next version. So try it first, and only then tag v1.2.0: with a dry run of the
-# commit that is to become v1.2.0, and, when what a dry run leaves out has changed, on a tag
-# that is allowed to fail as well: publish a pre-release v1.2.0-rc.1 from that commit, see
-# this workflow attach and `scripts/install-crt.sh --prebuilt --version v1.2.0-rc.1
-# --attestation require` and `scripts/install-baws.sh --version v1.2.0-rc.1` install
+# is the next version. So try it first, and only then tag v1.3.0: with a dry run of the
+# commit that is to become v1.3.0, and, when what a dry run leaves out has changed, on a tag
+# that is allowed to fail as well: publish a pre-release v1.3.0-rc.1 from that commit, see
+# this workflow attach and `scripts/install-crt.sh --prebuilt --version v1.3.0-rc.1
+# --attestation require` and `scripts/install-baws.sh --version v1.3.0-rc.1` install
 # (docs/project/contributing.md, "The rehearsal", has the commands). Attestations cannot be
 # deleted by this workflow either: those of such a pre-release stay, under the name of its
 # tag.
@@ -49,8 +49,8 @@ name: Release the CRT archives
 #
 #   - the four archives and the four programs are built by the same jobs, from an empty
 #     cache, under a version no release has: `v`, aws.VERSION of the commit and
-#     `-dryrun.N`, N being the number of the run (v1.2.0-dryrun.7). It is a version in the
-#     form the installers take, so each baws has to say `baws 1.2.0` as for the tag;
+#     `-dryrun.N`, N being the number of the run (v1.3.0-dryrun.7). It is a version in the
+#     form the installers take, so each baws has to say `baws 1.3.0` as for the tag;
 #   - the files are held against the SHA-256 their build jobs gave, SHA256SUMS is written
 #     as a release publishes it, and the archive and the baws of the runner's system are
 #     installed from those files by the scripts of the branch (`dry_sums`, `dry_installs`);
@@ -76,17 +76,16 @@ name: Release the CRT archives
 #
 # The tag and the version. A release is tagged `v` and the version `aws.VERSION` carries, and
 # `baws version` prints that version. The first job holds the tag against it, and every baws
-# is run and has to say it, before anything is signed: v1.2.0 and the rehearsal v1.2.0-rc.1
-# both take `baws 1.2.0`. A tag in a form the installers of baws do not take (build metadata
+# is run and has to say it, before anything is signed: v1.3.0 and the rehearsal v1.3.0-rc.1
+# both take `baws 1.3.0`. A tag in a form the installers of baws do not take (build metadata
 # after a `+`) is refused at the first job as well.
 #
-# Windows, and baws there, is best effort. Blood calls its toolchain for Windows
-# experimental. A baws for Windows that cannot be built, or does not run on a second
-# machine, does not hold back the release: the four archives and the three other programs
-# are signed and attached, SHA256SUMS has seven lines, and the run says so three times: a
-# warning of the job that failed, a warning of `compare`, and a paragraph in the summary of
-# `publish` with the sentence the release notes then need. Nothing else is best effort: the
-# archive for Windows, and everything for Linux and macOS, ends the run when it fails.
+# Nothing is best effort. From 1.3.0 baws.exe is a required file of a release, as the three
+# other programs and the four archives are: SHA256SUMS has eight lines. A baws for Windows
+# that cannot be built, or does not run on a second machine, ends the run before anything
+# is signed, as any other file does. Until 1.2.0 it was left out with a warning
+# (`windows_baws_best_effort` of crt-archives.yml, which this file no longer sets). A run
+# that failed for a runner's sake is finished by re-running its failed jobs.
 #
 # What each job may do:
 #   tag       reads the tag, the release, aws/aws.blood of the checkout and the history of
@@ -160,25 +159,25 @@ jobs:
             echo "::error::this run is for $GITHUB_REF ($GITHUB_REF_TYPE), by $GITHUB_EVENT_NAME: a release is for a tag, and a dry run is started by hand on a branch"
             exit 1
           fi
-          echo "::notice title=A dry run::This run is for the branch $GITHUB_REF_NAME, not for a tag: it builds and checks what a release builds, signs nothing and publishes nothing. For a release: gh workflow run release-crt.yml --ref v1.2.0"
+          echo "::notice title=A dry run::This run is for the branch $GITHUB_REF_NAME, not for a tag: it builds and checks what a release builds, signs nothing and publishes nothing. For a release: gh workflow run release-crt.yml --ref v1.3.0"
       - name: The ref is a version tag
         if: github.ref_type == 'tag'
         run: |
           if [ "$GITHUB_REF_TYPE" != tag ]; then
-            echo "::error::this run is for $GITHUB_REF, which is no tag. Start it for the tag of a release: gh workflow run release-crt.yml --ref v1.2.0"
+            echo "::error::this run is for $GITHUB_REF, which is no tag. Start it for the tag of a release: gh workflow run release-crt.yml --ref v1.3.0"
             exit 1
           fi
           # As scripts/install-crt.sh and scripts/package-crt.sh read a version.
           if ! printf '%s\n' "$GITHUB_REF_NAME" |
             grep -E -q -x 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?'; then
-            echo "::error::the tag $GITHUB_REF_NAME is not a version: v1.2.0, or v1.2.0-rc.1"
+            echo "::error::the tag $GITHUB_REF_NAME is not a version: v1.3.0, or v1.3.0-rc.1"
             exit 1
           fi
           # As scripts/install-baws.sh, scripts/install-baws.ps1 and scripts/package-baws.sh
           # read one, which is narrower: a baws under another name could not be installed.
           if ! printf '%s\n' "$GITHUB_REF_NAME" |
             grep -E -q -x 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?'; then
-            echo "::error::the tag $GITHUB_REF_NAME is not a version the installers of baws take: v1.2.0, or v1.2.0-rc.1, with nothing after a + and no second hyphen"
+            echo "::error::the tag $GITHUB_REF_NAME is not a version the installers of baws take: v1.3.0, or v1.3.0-rc.1, with nothing after a + and no second hyphen"
             exit 1
           fi
           # The installers ask GitHub for a file signed by this workflow, by this path, at
@@ -277,8 +276,7 @@ jobs:
       # Each baws has to say the version of the tag; in a dry run, the version the tag of
       # this commit would name.
       tag: true
-      # See the top of this file.
-      windows_baws_best_effort: true
+      # windows_baws_best_effort is not set: baws.exe is required (see the top of this file).
 
   # An asset of a release is what users have checked sums of, and an attestation cannot be
   # taken back. So where the release carries a file already, this run has to have built
@@ -314,14 +312,13 @@ jobs:
       # The same step, word for word, opens the four jobs that follow the building. It
       # writes $RUNNER_TEMP/built, which is SHA256SUMS as this run has to publish it: for
       # each system the archive, then the baws, each with the SHA-256 its build job gave. A
-      # baws counts when it was built and ran on a second machine. The one for Windows may
-      # be missing (see the top of this file): its name then goes to $RUNNER_TEMP/left-out.
+      # baws counts when it was built and ran on a second machine. None may be missing, the
+      # one for Windows included (see the top of this file).
       # $VERSION is the name of the tag, and in a dry run the version it builds under.
       - &built
         name: What this run built
         run: |
           : > "$RUNNER_TEMP/built"
-          : > "$RUNNER_TEMP/left-out"
           for platform in linux-x86_64 linux-arm64 macos-arm64 windows-x86_64; do
             file=blood-aws-crt-$VERSION-$platform.tar.gz
             name=BUILT_${platform//-/_}
@@ -341,9 +338,6 @@ jobs:
             ran=${!name}
             if [[ $sum =~ ^[0-9a-f]{64}$ ]] && [ "$ran" = true ]; then
               echo "$sum  $file" >> "$RUNNER_TEMP/built"
-            elif [ "$platform" = windows-x86_64 ]; then
-              echo "$file" >> "$RUNNER_TEMP/left-out"
-              echo "::warning title=No baws for Windows in $VERSION::$file was not built, or did not run on a second machine (SHA-256 '$sum', ran '$ran'): the jobs \"Build baws\" and \"baws runs where nothing was built\" for Windows say why. It is best effort: the release goes on without it, SHA256SUMS will not name it, and the release notes have to say so."
             else
               echo "::error::$file was not built, or did not run on a second machine (SHA-256 '$sum', ran '$ran'). Nothing was signed and nothing was attached."
               exit 1
@@ -369,8 +363,7 @@ jobs:
             fi
           done < "$RUNNER_TEMP/built"
           # The sums that are published name what is published: they are these, or this
-          # run would sign a file they do not name (a baws for Windows that an earlier run
-          # could not build, say).
+          # run would sign a file they do not name.
           if grep -q -x -F SHA256SUMS "$RUNNER_TEMP/assets"; then
             gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS --dir "$RUNNER_TEMP/there"
             if ! cmp -s "$RUNNER_TEMP/built" "$RUNNER_TEMP/there/SHA256SUMS"; then
@@ -380,8 +373,8 @@ jobs:
             fi
             echo "SHA256SUMS is attached already, the same file"
           fi
-          # And nothing of these names that this run did not build: a baws for Windows of
-          # an earlier run, where this one built none, would stay without a line in the sums.
+          # And nothing of these names that this run did not build: it would stay without a
+          # line in the sums.
           stray=$(grep -E -x '(blood-aws-crt-|baws-).*' "$RUNNER_TEMP/assets" | grep -v -x -F -f <(cut -c67- "$RUNNER_TEMP/built") || true)
           if [ -n "$stray" ]; then
             echo "::error::the release $GITHUB_REF_NAME carries what this run did not build: $(echo "$stray" | tr '\n' ' '). Nothing was signed and nothing was attached. Delete it from the release, and SHA256SUMS with it, and run this again; or re-run the failed jobs of the run that built it."
@@ -438,14 +431,6 @@ jobs:
           cd "$RUNNER_TEMP/release"
           # The sums of an earlier try of this job, when it is run again: they are written anew.
           rm -f SHA256SUMS
-          # A baws for Windows that was built and did not run is an artifact still: it is
-          # not signed and goes no further.
-          while read -r file; do
-            if [ -e "$file" ]; then
-              echo "$file is left out: it did not run"
-              rm -f "$file"
-            fi
-          done < "$RUNNER_TEMP/left-out"
           ls -l
           # One file for each line, and nothing else, goes into the sums.
           while read -r built file; do
@@ -525,9 +510,6 @@ jobs:
         name: The files are the ones the build jobs made, and the sums are theirs
         run: |
           cd "$RUNNER_TEMP/release"
-          while read -r file; do
-            rm -f "$file"
-          done < "$RUNNER_TEMP/left-out"
           ls -l
           # The sums that were signed are the list of this run, line for line.
           cmp "$RUNNER_TEMP/built" SHA256SUMS
@@ -708,17 +690,6 @@ jobs:
             echo "gh attestation verify baws-$GITHUB_REF_NAME-linux-x86_64 --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release-crt.yml --source-ref refs/tags/$GITHUB_REF_NAME --source-digest $GITHUB_SHA --deny-self-hosted-runners"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ -s "$RUNNER_TEMP/left-out" ]; then
-            {
-              echo
-              echo "### No \`baws\` for Windows in $GITHUB_REF_NAME"
-              echo
-              echo "\`$(cat "$RUNNER_TEMP/left-out")\` could not be built, or did not run: it is not attached and \`SHA256SUMS\` does not name it. Everything else is attached. Add this to the release notes:"
-              echo
-              echo "> This release carries no prebuilt \`baws\` for Windows: the bootstrap \`scripts/install-baws.ps1\` finds none for $GITHUB_REF_NAME. On Windows, build it in a clone of the tag: \`blood build baws.main --release -o baws.exe\`."
-            } >> "$GITHUB_STEP_SUMMARY"
-            echo "::warning title=No baws for Windows in $GITHUB_REF_NAME::$(cat "$RUNNER_TEMP/left-out") is not attached: the summary of this job has the sentence the release notes need."
-          fi
 
   # ---- A dry run: the two jobs that stand for compare, attest, installs and publish. ----
   #
@@ -816,11 +787,3 @@ jobs:
             echo
             echo "Not tried, because it needs a tag and a release: the signing (attestations), what the installers ask GitHub about it (\`scripts/install-crt.sh --provenance\`, \`--attestation require\`, \`gh attestation verify\`), the comparison with what a release carries already, and the attaching. When those changed since the last release, rehearse on a pre-release as well: docs/project/contributing.md, \"The rehearsal\"."
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ -s "$RUNNER_TEMP/left-out" ]; then
-            {
-              echo
-              echo "### No \`baws\` for Windows in this dry run"
-              echo
-              echo "\`$(cat "$RUNNER_TEMP/left-out")\` could not be built, or did not run. A release of this commit would go on without it, and its notes would have to say so: the jobs \"Build baws\" and \"baws runs where nothing was built\" for Windows say why."
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi

@@ -176,13 +176,13 @@ The mode reads no other file of the repository. The script alone is enough, as a
 standard input of `sh`:
 
 ```sh
-sh install-crt.sh --prebuilt --version v1.2.0
-sh -s -- --prebuilt --version v1.2.0 < install-crt.sh
+sh install-crt.sh --prebuilt --version v1.3.0
+sh -s -- --prebuilt --version v1.3.0 < install-crt.sh
 ```
 
 | Option | What it does |
 |---|---|
-| `--version TAG` | The tag of the release, `v1.2.0` or `v1.2.0-rc.1`. Required, and not guessed |
+| `--version TAG` | The tag of the release, `v1.3.0` or `v1.3.0-rc.1`. Required, and not guessed |
 | `--attestation auto` | The default. The build provenance is checked when `gh` is installed and `gh auth status` succeeds. Otherwise the install goes ahead on the SHA-256 alone |
 | `--attestation require` | Stops when the provenance cannot be checked |
 | `--attestation skip` | Never asks GitHub |
@@ -268,7 +268,7 @@ install-crt.sh: nothing was installed. Build the CRT from source instead, in a c
 ### Into a clone, with `--vendor` {#install-crt-vendor}
 
 ```sh
-scripts/install-crt.sh --prebuilt --version v1.2.0 --vendor
+scripts/install-crt.sh --prebuilt --version v1.3.0 --vendor
 ```
 
 The archive, checked as above, is unpacked into `aws/crt/vendor` of the checkout the script is in,
@@ -307,8 +307,8 @@ longer counts it among the system directories a package may name, and stops with
 ## `package-crt.sh` {#package-crt}
 
 ```sh
-scripts/package-crt.sh v1.2.0 OUT            # pack aws/crt/vendor (or $CRT_PREFIX) as it is
-scripts/package-crt.sh --build v1.2.0 OUT    # build the way a release does, then pack
+scripts/package-crt.sh v1.3.0 OUT            # pack aws/crt/vendor (or $CRT_PREFIX) as it is
+scripts/package-crt.sh --build v1.3.0 OUT    # build the way a release does, then pack
 ```
 
 Packs a built CRT into the archive that `install-crt.sh --prebuilt` installs. It writes
@@ -349,11 +349,11 @@ too. `--build` needs what `build-crt.sh` needs.
 ## `check-prebuilt.sh` {#check-prebuilt}
 
 ```sh
-scripts/package-crt.sh v1.2.0 OUT
-scripts/check-prebuilt.sh OUT v1.2.0                # the installer, into scratch directories
-scripts/check-prebuilt.sh --install OUT v1.2.0      # and the archive under /usr/local, for real
-scripts/check-prebuilt.sh --install OUT v1.2.0 github:OWNER/NAME COMMIT
-scripts/check-prebuilt.sh --baws PROGRAM [--install] OUT v1.2.0   # the same, for a built baws
+scripts/package-crt.sh v1.3.0 OUT
+scripts/check-prebuilt.sh OUT v1.3.0                # the installer, into scratch directories
+scripts/check-prebuilt.sh --install OUT v1.3.0      # and the archive under /usr/local, for real
+scripts/check-prebuilt.sh --install OUT v1.3.0 github:OWNER/NAME COMMIT
+scripts/check-prebuilt.sh --baws PROGRAM [--install] OUT v1.3.0   # the same, for a built baws
 ```
 
 Checks the archive that `package-crt.sh` made for this machine, and the installer that takes it.
@@ -484,7 +484,8 @@ has to say:
 | An event of an HTTP API, with a name in its query | Status 200 and a greeting by that name, with the id of the invocation and a time left that is not 0 |
 | The same for the path the handler fails | The error of that invocation, with the handler's code as `errorType` |
 | An event that is no HTTP request | The error of that invocation, `InvalidEvent` |
-| An event of an HTTP API again | Status 200: the function went on, and the four events were answered by one process |
+| An event of an HTTP API of 8,096 bytes, then one of 1,000,096 bytes | Status 200 and the event's name, byte for byte: the emulator sends an event over about 2 KB in chunks |
+| An event of an HTTP API again | Status 200: the function went on, and the six events were answered by one process |
 | A SIGTERM, to the function while it waits | The function ends with the status 0, as the emulator's log says it |
 | An event, to a function started without the variable it needs | The failure to start, with its type and its message |
 
@@ -1097,7 +1098,7 @@ With `--out DIR`, the directory holds what was found:
 | File | What it holds |
 |---|---|
 | `state` | `current`: the pin is the latest commit, or no model changed since. `moved` otherwise |
-| `class` | For `moved`. `same`: the checked-in clients come out as they are. `adds`: the update only adds. `breaking`: it changes or removes. `failed`: the generator refuses one of the newer models, the clients only gained something and the workspace no longer type-checks, or the comparison cannot read what was generated. The text has the end of the log |
+| `class` | For `moved`. `same`: the checked-in clients come out as they are. `adds`: the update only adds. `breaking`: it changes or removes. `gone`: a service this repository has a client of is no longer among the models, and the generator was not run. `failed`: the generator refuses one of the newer models, the clients only gained something and the workspace no longer type-checks, or the comparison cannot read what was generated. The text has the end of the log |
 | `checks` | For `moved`. `no` when the clients were written and the workspace did not type-check with them: code of this repository names something that went. `breaking` then stands, and the text has the end of the log |
 | `title` | `AWS models moved: <pinned> → <latest>`, seven digits of each commit |
 | `body.md` | The text of the issue: both commits, the services and operations before and after, the verdict, what `check-models-update.sh` printed, the models that changed, and the commands that take the update |
@@ -1203,18 +1204,18 @@ status 1 and the difference when the file is stale.
 *New in 1.1.0.*
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.2.0/scripts/install-baws.sh | sh -s -- --version v1.2.0
-scripts/install-baws.sh --version v1.2.0     # the same, from a clone
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.3.0/scripts/install-baws.sh | sh -s -- --version v1.3.0
+scripts/install-baws.sh --version v1.3.0     # the same, from a clone
 ```
 
 ```powershell
-$f = Join-Path $env:TEMP 'install-baws-v1.2.0.ps1'; try { irm https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.2.0/scripts/install-baws.ps1 -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f -Version v1.2.0 } catch { throw }
+$f = Join-Path $env:TEMP 'install-baws-v1.3.0.ps1'; try { irm https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.3.0/scripts/install-baws.ps1 -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f -Version v1.3.0 } catch { throw }
 ```
 
 The line for PowerShell saves the script under a name of its own in the temporary directory and
 runs that file in a PowerShell of its own with `-ExecutionPolicy Bypass`: a Windows as it is
 installed runs no script file. When the download fails, nothing is run. In a clone:
-`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-baws.ps1 -Version v1.2.0`.
+`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-baws.ps1 -Version v1.3.0`.
 
 Install [`baws`](/reference/baws#install) from the program a release carries for this system. No
 Blood, no clone and no build are needed. `--version vX.Y.Z` (`-Version` in PowerShell) is required
@@ -1276,18 +1277,18 @@ the last step answers: it names the repository, the release workflow, the tag an
 nothing. `baws.exe` needs the Visual C++ runtime (`VCRUNTIME140.dll`), which the Visual Studio
 Build Tools bring.
 
-A release whose workflow could not build a `baws` for Windows carries none, and its `SHA256SUMS` has
-no line for it: `install-baws.ps1` then ends with status 1 and says so. The notes of such a release
-say it too. A release before 1.1.0 carries no `baws` at all: both scripts say so where `SHA256SUMS`
+From 1.3.0 a release is not published without a `baws` for Windows. In 1.1.0 and 1.2.0 it was
+best effort: for a release whose `SHA256SUMS` has no line for it, `install-baws.ps1` ends with
+status 1 and says so. A release before 1.1.0 carries no `baws` at all: both scripts say so where `SHA256SUMS`
 has no line for the program, or there is no such file. See [the release
 workflow](/project/contributing#release-crt).
 
 To check by hand who built a program that was downloaded, with the commit of the tag as well:
 
 ```sh
-gh attestation verify baws-v1.2.0-linux-x86_64 --repo guizmaii-opensource/blood-aws \
+gh attestation verify baws-v1.3.0-linux-x86_64 --repo guizmaii-opensource/blood-aws \
   --signer-workflow guizmaii-opensource/blood-aws/.github/workflows/release-crt.yml \
-  --source-ref refs/tags/v1.2.0 --deny-self-hosted-runners
+  --source-ref refs/tags/v1.3.0 --deny-self-hosted-runners
 ```
 
 ## `check-install-baws.sh` {#check-install-baws}
@@ -1358,7 +1359,7 @@ words is checked there. The releases are directories it makes, read through `BAW
   workflow and the tag. With `--baws PROGRAM` the installed program is run.
 - **What it has to refuse**, with status 1, leaving nothing and leaving a `baws.exe` that was there
   as it was: a program that is another than `SHA256SUMS` lists; `SHA256SUMS` without a line for
-  it, which is what a release without a `baws` for Windows looks like, with two, or with one that
+  it, with two, or with one that
   is no SHA-256; a release without the program or without `SHA256SUMS`. A refused run makes
   no directory.
 - **A `baws.exe` that is there** is replaced by a good install, and nothing is left beside it.
@@ -1379,7 +1380,7 @@ Copies `PROGRAM`, which `blood build baws.main --release` wrote on this machine,
 `OUT/baws-VERSION-PLATFORM`, where the platform is the one of this machine as the installers name
 it, with `.exe` after it on Windows. It prints the line of `SHA256SUMS` for that file. The file is
 the program byte for byte: nothing is packed, stripped or signed. `VERSION` has the form the
-installers take, `v1.2.0` or `v1.2.0-rc.1`; anything else is status 2. The job that builds `baws`
+installers take, `v1.3.0` or `v1.3.0-rc.1`; anything else is status 2. The job that builds `baws`
 for a release calls it, and CI does on every push.
 
 ## `check-baws-runs.sh` {#check-baws-runs}
@@ -1388,15 +1389,15 @@ for a release calls it, and CI does on every push.
 
 ```sh
 scripts/check-baws-runs.sh PROGRAM                # `version` is held against the checkout
-scripts/check-baws-runs.sh PROGRAM --tag v1.2.0   # and against the tag of a release
+scripts/check-baws-runs.sh PROGRAM --tag v1.3.0   # and against the tag of a release
 ```
 
 Runs a built `baws` in an empty directory, with an empty home and a bare environment:
 
 - `PROGRAM version` says `baws X.Y.Z`, the `aws.VERSION` of the checkout, and the Blood that
   `workspace.blood` pins.
-- With `--tag`, that version is also the one the tag names: `v1.2.0` and its rehearsal
-  `v1.2.0-rc.1` both name 1.2.0. A tag of another version ends with status 1.
+- With `--tag`, that version is also the one the tag names: `v1.3.0` and its rehearsal
+  `v1.3.0-rc.1` both name 1.3.0. A tag of another version ends with status 1.
 - `PROGRAM list sqs` prints the line of Amazon SQS.
 - Nothing was written into the directory or the home.
 
@@ -1409,7 +1410,7 @@ that did not build it, before anything is signed.
 
 ```sh
 scripts/brew-formula.sh VERSION [SHA256SUMS-file]
-scripts/brew-formula.sh v1.2.0 > Formula/baws.rb     # in a clone of the tap
+scripts/brew-formula.sh v1.3.0 > Formula/baws.rb     # in a clone of the tap
 ```
 
 Prints the Homebrew formula of `baws` for a release: the class `Baws`, with one address and one
@@ -1424,8 +1425,8 @@ over HTTPS alone. With `BAWS_REPOSITORY` another repository is asked.
   `bin` as `baws` and makes it executable.
 - There is no `baws` for a Mac with an Intel processor: Blood has no toolchain for that system.
   The formula loads there, and its `install` ends with a line that says so.
-- For a pre-release the formula's test asks for the version the program names: 1.2.0 for
-  `v1.2.0-rc.1`. A formula of a pre-release is for a rehearsal, not for the tap.
+- For a pre-release the formula's test asks for the version the program names: 1.3.0 for
+  `v1.3.0-rc.1`. A formula of a pre-release is for a rehearsal, not for the tap.
 
 | Status | Meaning |
 |---|---|

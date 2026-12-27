@@ -38,7 +38,7 @@ once, where the program starts:
   {{ $facts.native_functions }} functions. See [The C shim](/reference/shim).
 - **A generator**, written in Blood, that turns the Smithy model of a service into a package of
   declarations. See [Generating a service](/guide/generating).
-- **`baws`, a command-line tool**, new in 1.1.0 and experimental: `baws add kinesis` writes the
+- **`baws`, a command-line tool**, new in 1.1.0: `baws add kinesis` writes the
   client of a service into a project of your own, `baws doctor` says what the project needs on
   its machine, and `baws crt install` installs the CRT from a release. It needs no Blood and no
   clone. See [`baws`](/reference/baws).
@@ -87,7 +87,8 @@ It is young, and the language under it is early pre-alpha:
 - It runs on Linux and macOS. On Windows it builds and passes its tests inside a clone of this
   repository, and a program of your own cannot depend on it yet. The CRT is built from source by a
   script, or taken from [the archive of a release](/guide/your-project#crt-archive).
-- [`baws`](/reference/baws) is experimental in 1.2.0 too and outside the compatibility promise.
+- Of [`baws`](/reference/baws) the commands, options and exit statuses are promised from 1.3.0;
+  what it prints is not.
 
 [Limits](/project/limits) has the whole list, and [Roadmap](/project/roadmap) what separates it from
 an SDK you would run in production.

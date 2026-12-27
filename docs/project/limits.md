@@ -12,7 +12,7 @@ is missing, most important first. [Roadmap](/project/roadmap) says what each wou
 ## Not verified against AWS itself {#not-verified}
 
 No signed request has been accepted by AWS itself with real credentials: the project was built without
-any. That holds for 1.2.0 as it did for 1.0.0. AWS Emulator, AWS's own local emulator, stands in for AWS: that is a
+any. That holds for 1.3.0 as it did for 1.0.0. AWS Emulator, AWS's own local emulator, stands in for AWS: that is a
 decision of the project, and not a proof that AWS answers the same.
 
 The signer is checked against AWS's published test vectors and against the emulator, which
@@ -846,7 +846,7 @@ SQS](/project/testing#not-verified). Three things are different there:
   package root`. CI tried it with the CRT installed under the drive's root, and the link was turned
   down. So no place the CRT is put makes a program outside a clone link there. A package inside a
   clone of this repository links: the clone has `aws/crt/vendor`.
-  `scripts/install-crt.sh --prebuilt --version v1.2.0 --vendor` fills
+  `scripts/install-crt.sh --prebuilt --version v1.3.0 --vendor` fills
   that directory from the release's archive, in Git Bash, without CMake or a C build. That is the
   one use of the archive on Windows.
 - **The CRT rests on Windows's own TLS and cryptography**, Schannel and BCrypt, in place of s2n-tls
@@ -971,14 +971,14 @@ GitHub attestation of where each was built. `scripts/install-crt.sh --prebuilt`
 
 [`baws`](/reference/baws), the command-line tool, is new in 1.1.0:
 
-- **It is experimental, and outside the promise.** Its commands, its options, its exit statuses
-  and what it prints can change in a minor release:
-  [what is not covered](/project/compatibility#not-covered). The scripts it stands in for,
-  `add-client.sh` and `install-crt.sh`, stay through 1.x.
-- **The program for Windows is best effort in a release.** Blood calls its toolchain for Windows
-  experimental. A release whose run could not build `baws.exe`, or could not run it, is
-  published without it, and its notes say so. `baws.exe` needs the Visual C++ runtime
-  (`VCRUNTIME140.dll`).
+- **What it prints is outside the promise.** Its commands, its options and its exit statuses are
+  [covered from 1.3.0](/project/compatibility#baws); its text is for people and can change in a
+  minor release, and so can the bootstraps and the Homebrew formula. The scripts it stands in
+  for, `add-client.sh` and `install-crt.sh`, stay through 1.x.
+- **The program for Windows is built with a toolchain Blood calls experimental.** From 1.3.0 a
+  release is not published without `baws.exe`; what it does there is tested in CI and
+  [has not been run on Windows by hand](/reference/baws#windows). `baws.exe` needs the Visual C++
+  runtime (`VCRUNTIME140.dll`).
 - **There is no `baws` for a Mac with an Intel processor**: Blood has no toolchain for that
   system.
 - **A project on another release builds that generator from source.** `baws` carries the

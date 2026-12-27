@@ -1,14 +1,15 @@
 ---
 title: Roadmap
-description: What 1.0.0 is and what it is not, what 1.1.0 and 1.2.0 add, what 1.3.0 is to bring, what each release before held, and what remains - a request accepted by AWS itself, HTTP/2 against a service, and what waits on Blood and on aws-c-http.
+description: What 1.0.0 is and what it is not, what 1.1.0, 1.2.0 and 1.3.0 add, what 1.4.0 is to bring, what each release before held, and what remains - a request accepted by AWS itself, HTTP/2 against a service, and what waits on Blood and on aws-c-http.
 ---
 
 # Roadmap
 
-1.2.0 is the version these pages describe. 1.0.0 was the first that
+1.3.0 is the version these pages describe. 1.0.0 was the first that
 [promises to keep programs compiling](/project/compatibility), 1.1.0 was the first minor
-release under that promise, and 1.2.0 is the one that follows Blood to 0.0.25. It is not the end
-of the list: [1.3.0](#planned-1-3-0) is planned, and
+release under that promise, 1.2.0 is the one that follows Blood to 0.0.25, and 1.3.0 adds a
+runtime for AWS Lambda and a test layer for each client. It is not the end
+of the list: [1.4.0](#planned-1-4-0) is planned, and
 [What remains](#what-remains) says what separates blood-aws from an SDK you would run in production
 without a second thought. Nothing to come has a date.
 
@@ -22,38 +23,78 @@ without a second thought. Nothing to come has a date.
 | 1.0.0 | The promise: a public API that was reviewed and is written down, a policy on what a version may change, fuzzing, and every protocol against AWS's emulator | <a :href="$facts.repository + '/issues/9'" target="_blank" rel="noreferrer">#9</a>, but for what is said [below](#not-in-1-0-0). Released |
 | 1.1.0 | `baws`, the project's command-line tool, in every release and experimental; a generated client records its generator | Released. No program on 1.0.0 has anything to change: [below](#released-1-1-0) |
 | 1.2.0 | Blood 0.0.25 | Released. A program moves to Blood 0.0.25 with it, and changes nothing else: [below](#released-1-2-0) |
-| 1.3.0 | A Lambda runtime, generated test layers, signing utilities, and upkeep | <a :href="$facts.repository + '/issues/11'" target="_blank" rel="noreferrer">#11</a>, planned: [below](#planned-1-3-0) |
+| 1.3.0 | A Lambda runtime, a generated test layer for each client, tokens for a database, S3 presigned POST, and `baws` under the promise | <a :href="$facts.repository + '/issues/11'" target="_blank" rel="noreferrer">#11</a>, but for what moved to 1.4.0. Released. No program on 1.2.0 has anything to change: [below](#released-1-3-0) |
+| 1.4.0 | OpenTelemetry, newer models of AWS, more of Lambda, and what 1.3.0 left | <a :href="$facts.repository + '/issues/12'" target="_blank" rel="noreferrer">#12</a>, planned: [below](#planned-1-4-0) |
 
 The plan has fewer releases than it had. The issues were written when this work was planned as more
 versions, and what was left moved up twice: 0.5.0 was released as one version where four were
 planned, and 0.6.0 holds what issues #6 and #7 list, where each had a version of its own. An issue
 may still carry an older number in its title. This page is the plan.
 
-## Planned for 1.3.0 {#planned-1-3-0}
+## Planned for 1.4.0 {#planned-1-4-0}
 
-*Issue #11*, which was written for 1.2.0: the move from Blood 0.0.23 to 0.0.25 was released on its own under
-that number, and the rest of the list moved up. Nothing in it may change a program on 1.2.0.
+*Issue #12.* Nothing in it may change a program on 1.3.0.
 
-- **A Lambda runtime.** *Written, and in the repository; released with 1.3.0.* The package
-  [`aws.lambda_runtime`](/guide/lambda), to write an AWS Lambda function in Blood: the loop over
-  Lambda's Runtime API, a handler that takes the event and answers, and failures reported as
-  Lambda reads them. Typed events for an HTTP API of API Gateway (payload format 2.0), SQS, S3
-  notifications and EventBridge, and raw JSON or bytes for the rest.
-  [`baws lambda package`](/reference/baws#lambda) writes the function as one program named
-  `bootstrap`, in a zip: a program without a C library for a function that calls no service of
-  AWS, and one linked to the machine's glibc for a function that links the CRT, which cannot be
-  the former. An example function is run in CI under the emulator of the Runtime API that AWS
-  publishes, on x86-64 and under QEMU on arm64. **It has not run on AWS Lambda itself**, and
-  the plan has no step that would: the project has no AWS account. Not in it: a REST API
-  (payload format 1.0) and the other sources, response streaming, and the Extensions API.
-- **Generated test layers.** For each client a second layer, where a test scripts the answers and
-  reads what was asked: `Sqs.Test` beside `Sqs.Live`. Written by the generator for every service,
-  and by `baws add`, with a guide page on testing a program without AWS and without the emulator.
-- **Signing utilities.** RDS IAM authentication tokens, CloudFront signed URLs and signed
-  cookies, and S3 presigned POST.
-- **Upkeep.** A daily job that checks AWS's models for updates and says what changed. The checks
-  of the repository written in Blood where Blood can do it, in place of the shell scripts. And
-  `baws` under the compatibility promise, with `baws.exe` required in a release.
+- **OpenTelemetry.** A hook in the runtime that is told of each call and of each attempt of it,
+  and the `traceparent` header sent with a request when a trace is under way. A package
+  `aws.otel`, written on Blood's own `otel` package, that makes spans of what the hook is told,
+  and counts and timings through Blood's `metrics`. In a Lambda function, the trace header that
+  Lambda gives an invocation (X-Ray's) as the parent of the function's spans.
+- **Newer models of AWS.** The pinned commit of AWS's API models moved forward, and the
+  checked-in clients generated from it, with what [the daily look at them](/reference/scripts#watch-models)
+  found.
+- **More of Lambda.** Response streaming, the Extensions API, and typed events for more sources.
+- **A signer for Amazon CloudFront.** Signed URLs and signed cookies. It was planned for 1.3.0.
+- **Tokens for Amazon ElastiCache**, as [those for a database](/guide/credentials#database-tokens)
+  are made, if there is a reference to hold their signatures against. It was planned for 1.3.0.
+- **More of the repository's checks in Blood**, in place of the shell scripts, where Blood can do
+  it. It was planned for 1.3.0.
+- **`brew install` in CI.** The formula of `baws` is written and read back by
+  `scripts/check-brew-formula.sh`, which plays Homebrew; no job installs it with Homebrew itself.
+
+## Released in 1.3.0 {#released-1-3-0}
+
+*Issue #11.* 1.3.0 changes nothing a program on 1.2.0 names: <SourceLink path="api/surface.txt" />
+has 213 lines more and none less or changed. [From 1.2.0 to 1.3.0](/guide/upgrading#to-1-3-0) is
+the whole move. It is written for Blood 0.0.25, as 1.2.0 is.
+
+- **A Lambda runtime.** The package [`aws.lambda_runtime`](/guide/lambda), to write an AWS Lambda
+  function in Blood: the loop over Lambda's Runtime API, a handler that takes the event and
+  answers, and failures reported as Lambda reads them. Typed events for an HTTP API of API
+  Gateway (payload format 2.0), SQS, S3 notifications and EventBridge, and raw JSON or bytes for
+  the rest. [`baws lambda package`](/reference/baws#lambda) writes the function as one program
+  named `bootstrap`, in a zip: a program without a C library for a function that calls no service
+  of AWS, and one linked to the machine's glibc for a function that links the CRT, which cannot
+  be the former. An example function is run in CI under the emulator of the Runtime API that AWS
+  publishes, on x86-64 and under QEMU on arm64. **It has not run on AWS Lambda itself**: the
+  project has no AWS account. Not in it: a REST API (payload format 1.0) and the other sources,
+  response streaming, and the Extensions API.
+- **A generated test layer for each client.** A second layer, where a test scripts the answers
+  and reads what was asked: `Sqs.Test` beside `Sqs.Live`, over `aws.Script`.
+  [The test layer of a client](/guide/testing#test-layer) is the guide. `--test` on `baws add`, on
+  `aws.codegen add` and on `scripts/generate.sh` writes it. The checked-in clients have theirs as
+  packages of their own (`aws.sqstest`), Amazon EC2 excepted: its layer alone triples the time of
+  a cold check, and `baws add ec2 --test` writes it into a project that wants it.
+- **Tokens for a database.** `aws.tokens.rds`, `aws.tokens.dsql` and `aws.tokens.dsql_admin` sign
+  the token Amazon RDS and Aurora DSQL take for a password:
+  [A token for a database](/guide/credentials#database-tokens). Their tests hold botocore's
+  expected signatures.
+- **S3 presigned POST.** `aws.s3.presign.post_object` signs the form of an upload from a browser:
+  [An upload from a browser](/guide/s3#presigned-post).
+- **`baws` is under the compatibility promise**, and no longer experimental: its commands, its
+  options and its exit statuses, as [its page](/reference/baws) documents them.
+  [What the promise covers](/project/compatibility#baws) says it exactly. `baws.exe` is a required
+  file of a release: the release workflow ends without signing anything when it cannot be built
+  or does not run.
+- **Upkeep.** A [dry run of the release workflow](/project/contributing#release-crt), started by
+  hand on a branch, builds and checks what a release builds and publishes nothing. A workflow
+  looks every day at AWS's models and keeps one issue open with what a newer commit would do to
+  the checked-in clients: [`watch-models.sh`](/reference/scripts#watch-models).
+
+What 1.3.0 leaves, of what issue #11 listed: the signer for Amazon CloudFront, tokens for Amazon
+ElastiCache, and more of the repository's checks in Blood. They are [planned for 1.4.0](#planned-1-4-0).
+And no release carries a `baws` for a Mac with an Intel processor: Blood has no toolchain for
+that system.
 
 ## Released in 1.2.0 {#released-1-2-0}
 
@@ -90,7 +131,7 @@ of 1.0.0, and the checked-in clients declare what they declared.
   archives of the CRT. On Linux it is one static file, and the same bytes at each build.
   [Three ways to get it](/reference/baws#install): the bootstrap of the release, Homebrew, and
   from source.
-- **It is experimental.** `baws`, its bootstraps and its formula are
+- **It was experimental.** `baws`, its bootstraps and its formula were
   [outside the promise](/project/compatibility#not-covered) in 1.1.0. The scripts it stands
   beside are covered as before.
 - **A generated client records its generator**: one comment line in `service.blood`, with the
@@ -100,9 +141,9 @@ of 1.0.0, and the checked-in clients declare what they declared.
   `api/generator-compat.txt` lists `v1.0.0`, `v1.1.0` and `v1.2.0`, and CI builds clients with the generator
   of each against the runtime of each push.
 
-What 1.1.0 leaves, for `baws`: the program for Windows is best effort in a release, no release
-carries one for a Mac with an Intel processor, and it is experimental: a later minor release
-brings it under the promise. And the Blood that builds it is pinned by the SHA-256 of its
+What 1.1.0 left, for `baws`: the program for Windows was best effort in a release, no release
+carries one for a Mac with an Intel processor, and it was experimental:
+[1.3.0](#released-1-3-0) brought it under the promise and made `baws.exe` a required file. And the Blood that builds it is pinned by the SHA-256 of its
 archives, in the commit of the tag, and [not proven further](/reference/baws#install): Blood's
 releases carry no attestation to ask. Everything under
 [What remains](#what-remains) is as 1.0.0 left it.
@@ -549,7 +590,7 @@ the transfer manager does not do.
 
 ## The main risk
 
-Blood itself: pre-alpha, with an FFI and a capability model that may change. 1.2.0 is written for
+Blood itself: pre-alpha, with an FFI and a capability model that may change. 1.3.0 is written for
 Blood {{ $facts.blood_version }}, and [a minor version follows Blood](/project/compatibility#blood)
 when it refuses code it took, with what a program has to change. The split used here
 limits the exposure. The FFI surface is {{ $facts.native_functions }} C functions, the generated

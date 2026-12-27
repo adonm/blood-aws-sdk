@@ -38,7 +38,8 @@
 # usr/lib/aarch64-linux-musl/crt1.o: the unpacked musl-dev of Debian or Ubuntu for arm64),
 # given to that one build as its BLOOD_MUSL_SYSROOT, and run by qemu-aarch64-static or
 # qemu-aarch64 under the same emulator. Without one of the two that part is left out, and
-# said; with --arm64 it has to run.
+# said; with --arm64 it has to run. The link also needs the compiler's files for arm64
+# (crtbeginT.o, libgcc): libgcc-13-dev-arm64-cross on Ubuntu 24.04.
 #
 # It needs Linux, blood on PATH or in ~/.blood/bin, curl, unzip, awk, sed, tr and cmp. LAMBDA_CHECK_PORT
 # (default 9871) and the port after it must be free on 127.0.0.1.

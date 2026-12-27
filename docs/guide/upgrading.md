@@ -6,7 +6,8 @@ description: Every change a program written for blood-aws 0.7.0 has to make for 
 # Upgrading
 
 From 0.7.0 to 1.0.0, which is most of this page, [from 1.0.0 to 1.1.0](#to-1-1-0), which asks
-for nothing, and [from 1.1.0 to 1.2.0](#to-1-2-0), which asks for a newer Blood. A program on
+for nothing, [from 1.1.0 to 1.2.0](#to-1-2-0), which asks for a newer Blood, and
+[from 1.2.0 to 1.3.0](#to-1-3-0), which asks for nothing again. A program on
 [a release before 0.7.0](#before-0-7) has more to read, at the end.
 
 1.0.0 is the first version that [promises to keep programs compiling](/project/compatibility).
@@ -23,7 +24,8 @@ listed under [behaviour](#behaviour).
 
 A program that is on 1.0.0 already has nothing to change for 1.1.0:
 [From 1.0.0 to 1.1.0](#to-1-1-0), near the end of this page. From there
-[to 1.2.0](#to-1-2-0) it moves to Blood 0.0.25.
+[to 1.2.0](#to-1-2-0) it moves to Blood 0.0.25, and [to 1.3.0](#to-1-3-0) it changes the tag
+and nothing else.
 
 ## Move to the new version {#move}
 
@@ -467,6 +469,63 @@ Blood 0.0.25 is a patch release of 0.0.24 with no migration rules of its own: a 
 goes through those of 0.0.24. `blood rewrite --to 0.0.25 --from 0.0.23` runs them, shows what they
 would change in a project, and writes nothing without `--apply`: [Moving your project to Blood
 0.0.25](/guide/your-project#blood-0-0-25) has more.
+
+## From 1.2.0 to 1.3.0 {#to-1-3-0}
+
+Nothing breaks. A program on 1.2.0 compiles against 1.3.0 as it is, and 1.3.0 is written for
+Blood 0.0.25, as 1.2.0 is. <SourceLink path="api/surface.txt" /> has 213 lines more than in
+1.2.0, and no line of 1.2.0 is gone or changed.
+
+1. Write `v1.3.0` where `package.blood` says `v1.2.0`, in the line of every package of blood-aws:
+   the packages are released together and [do not mix](/guide/your-project).
+2. Fetch, and check.
+
+```sh
+blood pkg lock
+blood check
+```
+
+What stays as it was:
+
+- **Blood.** 0.0.25, and the pin of your project.
+- **The checked-in clients.** One line of each changed, the comment in `service.blood` that
+  [records the generator](/reference/generated-packages), which now says 1.3.0. `aws.s3` has one
+  function more, `aws.s3.presign.post_object`. No declaration changed.
+- **Clients you generated into your project.** Those the generators of 1.0.0, 1.1.0 and 1.2.0
+  wrote compile against the runtime of 1.3.0 as they are:
+  [a check in CI](/project/compatibility#generated-yours) builds them with the three generators.
+  Generating one again is optional.
+- **The CRT.** The libraries, their pins, the patch and the C file are those of 1.2.0. An installed
+  CRT of 1.2.0 serves a program on 1.3.0; a clone at the tag takes the archive of `v1.3.0`.
+- **`baws`** has every command, option and exit status of 1.2.0, with the same meaning.
+
+One thing to read, for a layer of your own that wraps `aws.Call` or `aws.Signer` and does not end
+in `..`: each of the two services has one operation more, `presign_post`, with a body that fails
+as `NoPresigning`. Such a layer compiles as before, and answers a presigned POST with that
+failure and not with the layer underneath. [End the layer in `..`](/project/compatibility#your-side)
+and it passes the call on.
+
+What is new:
+
+- **A runtime for AWS Lambda.** The package [`aws.lambda_runtime`](/guide/lambda): a Blood
+  program as a Lambda function, with typed events for an HTTP API of API Gateway, SQS, S3 and
+  EventBridge. [`baws lambda package`](/reference/baws#lambda) writes the zip that Lambda takes.
+  It was run under the emulator of the Lambda Runtime API that AWS publishes, on x86-64 and
+  arm64, and never on AWS Lambda itself.
+- **A test layer for each client.** `aws.sqs.Sqs.Test` answers what a test scripted and records
+  the requests it was given: [The test layer of a client](/guide/testing#test-layer). The layers
+  of the checked-in clients are packages of their own, `aws.sqstest` for `aws.sqs`, which a
+  project adds among its `test_deps`. Amazon EC2 has none checked in. For a client in your
+  project, `baws add <service> --test` writes the layer as one more file of the client.
+- **Tokens for a database.** `aws.tokens.rds`, `aws.tokens.dsql` and `aws.tokens.dsql_admin`:
+  [A token for a database](/guide/credentials#database-tokens).
+- **S3 presigned POST.** `aws.s3.presign.post_object`:
+  [An upload from a browser](/guide/s3#presigned-post).
+- **`baws` is under the compatibility promise.** It was experimental in 1.1.0 and 1.2.0. From
+  1.3.0 its commands, their options and their exit statuses are
+  [covered](/project/compatibility#baws), and `baws.exe` is a required file of a release. What
+  it prints is not covered. To move `baws` itself, install the one of `v1.3.0`:
+  [Getting it](/reference/baws#install).
 
 ## From a release before 0.7.0 {#before-0-7}
 

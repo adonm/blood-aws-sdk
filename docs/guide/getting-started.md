@@ -37,7 +37,7 @@ There are three ways, and each gives the same program:
 
 ```sh
 # The bootstrap of the release: needs no Blood and no clone
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.2.0/scripts/install-baws.sh | sh -s -- --version v1.2.0
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.3.0/scripts/install-baws.sh | sh -s -- --version v1.3.0
 
 # Or Homebrew, on macOS (arm64) and Linux (x86-64 and arm64)
 brew install guizmaii-opensource/tap/baws
@@ -56,12 +56,12 @@ is no `baws` for a Mac with an Intel processor: Blood has no toolchain for that 
 baws version
 ```
 
-::: info Experimental
-`baws` is experimental in {{ $facts.library_version }} and outside
-[the compatibility promise](/project/compatibility#not-covered): its commands and what it prints
-can change in a minor release. The two scripts it stands for,
+::: info Under the promise from 1.3.0
+The commands of `baws`, their options and their exit statuses are under
+[the compatibility promise](/project/compatibility#baws) from 1.3.0; what it prints is not. The
+two scripts it stands for,
 [`scripts/install-crt.sh --prebuilt`](/reference/scripts#install-crt) and
-[`scripts/add-client.sh`](/reference/scripts#add-client), remain and are covered by the promise.
+[`scripts/add-client.sh`](/reference/scripts#add-client), remain and are covered as well.
 [In a project of your own](/guide/your-project) shows the same steps with them.
 :::
 
@@ -71,7 +71,7 @@ The library binds AWS's C libraries, the AWS Common Runtime (CRT). Each release 
 built, as an archive for each system:
 
 ```sh
-baws crt install --version v1.2.0
+baws crt install --version v1.3.0
 ```
 
 Write no `sudo` in front. `baws` fetches the archive of your system, checks it as you, and then
@@ -178,7 +178,7 @@ under `/usr/local` and whether it is the one the project's binding is built on, 
 `finding` ends with the command that mends it, and the exit status is 1 when there is one:
 
 ```text
-finding: the project does not depend on the runtime: it has no `package.lock`: blood pkg add github:guizmaii-opensource/blood-aws@v1.2.0 --path aws --caps Clock,Env,Random
+finding: the project does not depend on the runtime: it has no `package.lock`: blood pkg add github:guizmaii-opensource/blood-aws@v1.3.0 --path aws --caps Clock,Env,Random
 ```
 
 With nothing to mend, the last line is `ok: nothing to mend`. [`baws doctor`](/reference/baws#doctor)

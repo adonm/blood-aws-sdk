@@ -37,6 +37,7 @@ program written for 0.7.0 has to change.
 | The package manifests | The names of the packages, and the capabilities each one asks for |
 | The environment | The variables in [Environment variables](/reference/environment) that the library reads, and what each means |
 | The generator | Its commands, their options and their exit statuses |
+| `baws`, the command-line tool, from 1.3.0 | Its commands, their options and their exit statuses, as [its page](/reference/baws) documents them, and that a release carries it for four systems: [`baws`](#baws) |
 | The scripts a program's author runs | The names, the options and the exit statuses of `install-crt.sh`, `build-crt.sh`, `add-client.sh`, `fetch-models.sh` and `generate.sh` |
 | Where the CRT is installed | `/usr/local/include/blood-aws-crt` and `/usr/local/lib/blood-aws-crt` |
 
@@ -48,8 +49,8 @@ Covered means two things:
 
 The covered declarations of the four hand-written packages are written down, one a line, in
 <SourceLink path="api/surface.txt" />: 400 lines in 1.0.0, one for each declaration, field,
-variant, operation, derived trait and implementation. `aws.lambda_runtime` adds 183 in 1.3.0, and
-changes none of the 400. That file is the list. A declaration that is
+variant, operation, derived trait and implementation. 1.3.0 adds 213, of which
+`aws.lambda_runtime` has 183, and changes none of the 400. That file is the list. A declaration that is
 not in it is not covered, whatever its `pub` says.
 
 ## The three kinds of release {#releases}
@@ -150,7 +151,7 @@ runs the same comparison on every push, in the job of
 listed in <SourceLink path="api/generator-compat.txt" /> it compares the clients checked in at
 that release with those of the commit under test, and fails on a difference that changes or
 removes when the two have the same minor version. The list holds `v1.0.0`, `v1.1.0` and `v1.2.0`, so the clients of every
-later commit are compared with those of each of the two releases. The script's own test of the comparison
+later commit are compared with those of each of the three releases. The script's own test of the comparison
 runs in CI as well.
 
 A member follows its model: a required member is a plain field, an optional one an `Option`, an
@@ -186,7 +187,7 @@ then on, and it is not generated again when you move to a newer release.
   of any earlier release of that major wrote. You can move the runtime without generating again.
   [`scripts/check-generator-compat.sh`](/reference/scripts#check-generator-compat) checks it in
   CI, for the releases listed in <SourceLink path="api/generator-compat.txt" />. The list holds
-  `v1.0.0`, the first release of the major, and `v1.1.0`: code written by the generator of 0.7.0
+  `v1.0.0`, the first release of the major, `v1.1.0` and `v1.2.0`: code written by the generator of 0.7.0
   or earlier is not kept compiling.
 - **Generating again can change it.** A later generator reads later models. What it writes can
   differ in the ways a minor allows for a checked-in client, whatever the kind of the release.
@@ -273,12 +274,12 @@ These may change in any release:
 ## When Blood moves {#blood}
 
 Each release names one version of Blood, in <SourceLink path="workspace.blood" />, and is built
-and tested with that one. 1.2.0 is written for Blood {{ $facts.blood_version }}. A release is
+and tested with that one. 1.3.0 is written for Blood {{ $facts.blood_version }}. A release is
 promised for the Blood it names and for no other.
 
 | Release | Written for |
 |---|---|
-| 1.2.0 | Blood 0.0.25 |
+| 1.3.0, 1.2.0 | Blood 0.0.25 |
 | 1.1.0, 1.0.0 | Blood 0.0.23 |
 
 1.2.0 is the first release that followed a Blood this way. Blood 0.0.24 began to refuse two lines
@@ -358,6 +359,36 @@ Linux with musl and macOS on x86-64 among them, is not supported.
 - **One patch to aws-c-http is carried**, a check that is missing upstream:
   [Limits](/project/limits#http). It goes when a release of aws-c-http has the check.
 
+## `baws` {#baws}
+
+[`baws`](/reference/baws) was experimental in 1.1.0 and 1.2.0. From 1.3.0 its command line is
+covered, as the generator's and the scripts' are. A script or a CI job written against the
+`baws` of one release keeps working with the `baws` of every later release of the same major
+version.
+
+Covered:
+
+- **The commands**: `add`, `list`, `doctor`, `crt install`, `crt verify`, `crt remove`,
+  `lambda package`, `version` and `help`. None is removed or renamed.
+- **Their options**, as [the page of `baws`](/reference/baws) documents them: the name of each,
+  whether it takes a value, and what it means. None is removed or renamed, and none changes its
+  meaning.
+- **Their exit statuses**, as the same page documents them for each command. A status keeps the
+  meaning it has.
+- **That a release carries it.** Each release has `baws-<version>-linux-x86_64`, `-linux-arm64`,
+  `-macos-arm64` and `-windows-x86_64.exe`, each with a line in `SHA256SUMS` and under the
+  attestation of the release. `baws.exe` is a required file from 1.3.0: the release workflow
+  signs and attaches nothing when one of the four cannot be built or does not run on a second
+  machine. In 1.1.0 and 1.2.0 the one for Windows was best effort.
+
+A minor may add a command, an option, and a finding of `baws doctor`. A patch fixes.
+
+Not covered: what `baws` prints, which is for people, as for the scripts and the generator; the
+bytes of the archive `baws lambda package` writes; the bootstraps and the formula, and what
+`aws.codegen` declares for `baws`, which [What is not covered](#not-covered) lists. What is said
+of `baws` [on Windows](/reference/baws#windows) and of a Mac with an Intel processor, for which no
+release carries a `baws`, is as its page says: the promise adds no system.
+
 ## Support {#maintained}
 
 **Only the latest release is maintained.**
@@ -408,16 +439,14 @@ That is what one maintainer can keep.
   for those [listed above](#covered). The text is for people.
 - **The scripts for contributors**, the fuzzing and the three checks of this page among them, and
   the caches under `~/.cache/blood-aws`.
-- **[`baws`](/reference/baws), the command-line tool.** It is new in 1.1.0 and experimental in 1.2.0 too,
-  outside this promise: its commands, options and exit statuses may change in a minor release.
-  A later minor release brings it in. So may what `aws.codegen` declares for it: `run_as`, `Front`, `RuntimeCheck`,
-  `models_commit`, `client_note`, `ClientNote`, `generator_note` and `GeneratorNote`. So may the
-  ways `baws` is installed, new in 1.1.0 as well: the bootstraps `scripts/install-baws.sh` and
-  `scripts/install-baws.ps1`, `scripts/brew-formula.sh` and the Homebrew formula it writes, and
-  the names of the programs a release carries. The scripts `baws` stands beside are not affected:
+- **Of [`baws`](/reference/baws), what is not its command line.** Its commands, options and
+  exit statuses are [covered from 1.3.0](#baws). What it prints is not, nor are the bytes of the
+  archive that `baws lambda package` writes. Nor is what `aws.codegen` declares for it: `run_as`,
+  `Front`, `RuntimeCheck`, `models_commit`, `client_note`, `ClientNote`, `generator_note` and
+  `GeneratorNote`. Nor are the ways `baws` is installed: the bootstraps `scripts/install-baws.sh`
+  and `scripts/install-baws.ps1`, and `scripts/brew-formula.sh` with the Homebrew formula it
+  writes. They may change in a minor release. The scripts `baws` stands beside are not affected:
   `add-client.sh` and `install-crt.sh` are [covered](#covered) as before, and stay through 1.x.
-- **`baws lambda package`**, new in 1.3.0, as the rest of `baws`: its options, its exit statuses,
-  what it prints, and the bytes of the archive it writes.
 - **That a function runs on AWS Lambda.** <a id="lambda"></a>The promise for `aws.lambda_runtime`
   is the one for any package: a program that uses it keeps compiling, and what its reference says
   a declaration does, it still does. It has been run under the emulator of the Lambda Runtime API
@@ -427,7 +456,7 @@ That is what one maintainer can keep.
   added in a minor release, with a default, and one AWS stops sending stays, and is read as empty.
 - **The line a generated client records its generator in**, new in 1.1.0: the
   `// Generator: aws.codegen ...` comment in [`service.blood`](/reference/generated-packages).
-  Neither its presence nor its format is covered in 1.2.0. It is a comment: no program compiles
+  Neither its presence nor its format is covered. It is a comment: no program compiles
   differently for it.
 - **The examples, the tests and `aws.conformance`.** `examples.Traced` is a layer of the examples.
 - **The behaviours listed as [not specified](#unspecified).**
@@ -441,7 +470,7 @@ That is what one maintainer can keep.
 | Check | Runs | What it holds |
 |---|---|---|
 | [`scripts/check-surface.sh`](/reference/scripts#check-surface) | In CI, on every push | The covered declarations of `aws`, `aws.crt`, `aws.s3transfer` and `aws.lambda_runtime` are those in `api/surface.txt`, with their modifiers, derived traits, implementations, defaults and the values of constants. A change to one fails the build until the file is changed with it, and the script says which kind of release the change needs. It also fails when a covered signature names a type that is not covered |
-| [`scripts/check-generator-compat.sh`](/reference/scripts#check-generator-compat) | In CI, on every push | Clients written by the generator of the commit under test, and by those of the releases in `api/generator-compat.txt`, type-check against the runtime: 26 clients that reach every name generated code uses. And the clients checked in at each listed release differ from today's only as a release of that kind may. The list holds `v1.0.0` and `v1.1.0`; the tag of each later minor is added in the change that follows its release |
+| [`scripts/check-generator-compat.sh`](/reference/scripts#check-generator-compat) | In CI, on every push | Clients written by the generator of the commit under test, and by those of the releases in `api/generator-compat.txt`, type-check against the runtime: 26 clients that reach every name generated code uses. And the clients checked in at each listed release differ from today's only as a release of that kind may. The list holds `v1.0.0`, `v1.1.0` and `v1.2.0`; the tag of each later minor is added in the change that follows its release |
 | [`scripts/check-models-update.sh`](/reference/scripts#check-models-update) | By hand, when the pinned models move. In CI through the check above, and its own test on every push | Whether the update only adds, and so whether it may go in a patch |
 | The test of the names | In `blood test` | The rules that name generated code give the names they gave |
 | [`scripts/check-consumer.sh`](/reference/scripts#check-consumer) | In CI, on Linux and macOS | A program outside the workspace that depends on the packages from Git is built and run |

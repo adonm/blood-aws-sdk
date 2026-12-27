@@ -47,11 +47,11 @@ A clone at the tag of a release can take the same libraries from the release's a
 this build, with no CMake and no C build. On Windows it is run in Git Bash:
 
 ```sh
-scripts/install-crt.sh --prebuilt --version v1.2.0 --vendor
+scripts/install-crt.sh --prebuilt --version v1.3.0 --vendor
 ```
 
 It checks the archive and unpacks it into `aws/crt/vendor`;
-[`baws crt install --version v1.2.0 --vendor`](/reference/baws#crt) does the same. The archive has
+[`baws crt install --version v1.3.0 --vendor`](/reference/baws#crt) does the same. The archive has
 to be of the libraries the checkout pins, so a clone of the `main` branch that has moved its pins
 builds from source. [In a project of your own](/guide/your-project#crt-archive) says what is
 checked and for which systems there is an archive.
@@ -232,13 +232,13 @@ first release it did so for, after [the rehearsal](#rehearsal) below.
 
 <SourceLink path=".github/workflows/release-crt.yml" /> runs when a release is published, a
 pre-release too, and for its tag. It can be started again by hand for a tag that has a release:
-`gh workflow run release-crt.yml --ref v1.2.0`. From 1.3.0, a run started by hand on a branch is
+`gh workflow run release-crt.yml --ref v1.3.0`. From 1.3.0, a run started by hand on a branch is
 [a dry run](#rehearsal): it builds and checks what a release builds, and publishes nothing.
 Before, such a run stopped at its first job.
 
 | Job | For a tag | In a dry run | What it does |
 |---|---|---|---|
-| The run is for a tag, or is a dry run | runs | runs | For a tag: the ref is a version tag in the form the installers of `baws` take, the version it names is `aws.VERSION` of its commit, that commit is part of the default branch, and the tag has a release. In a dry run: the run was started by hand on a branch, and the version it builds under is `v`, `aws.VERSION` and `-dryrun.N`, as `v1.2.0-dryrun.7` |
+| The run is for a tag, or is a dry run | runs | runs | For a tag: the ref is a version tag in the form the installers of `baws` take, the version it names is `aws.VERSION` of its commit, that commit is part of the default branch, and the tag has a release. In a dry run: the run was started by hand on a branch, and the version it builds under is `v`, `aws.VERSION` and `-dryrun.N`, as `v1.3.0-dryrun.7` |
 | Archives | runs | runs | The four jobs of <SourceLink path=".github/workflows/crt-archives.yml" /> above, for the four systems, macOS included, without any cache: the Blood that builds `baws` is installed afresh. Each `baws` has to say the version of the tag, and in a dry run the version its tag would name |
 | Nothing that is published would be replaced | runs | skipped | Before anything is signed: where the release already carries one of the files, or `SHA256SUMS`, this run has to have built that very file, and the release may carry no archive or `baws` this run did not build. It runs no code of the repository |
 | Sign where the archives and baws were built | runs | skipped | Compares each file with the SHA-256 its build job gave, writes one `SHA256SUMS` for the archives and the programs, and stores a GitHub artifact attestation for each file. It runs no code of the repository |
@@ -252,11 +252,10 @@ text a release runs. What decides the kind is the ref alone: a tag, or a branch.
 
 What is strict and what is not:
 
-- Everything for Linux and macOS, and the archive for Windows, ends the run when it fails.
-- `baws` for Windows is best effort, for a release only. When it cannot be built, or does not run
-  on the second machine, the other seven files are signed and attached, `SHA256SUMS` has seven
-  lines, and the run says so in warnings and in the summary of the last job, which holds the
-  sentence the release notes then need. In CI the same jobs decide the run.
+- Everything ends the run when it fails, on every system. From 1.3.0 that holds for `baws` for
+  Windows too: `baws.exe` is a required file of a release, and when it cannot be built, or does
+  not run on the second machine, nothing is signed and nothing is attached. In 1.1.0 and 1.2.0
+  it was best effort, and such a release would have had seven files.
 - A run that failed is finished with `gh run rerun RUN --failed`, which keeps what its build jobs
   made. A new run for the same tag builds other bytes on macOS and Windows, and stops before it
   signs anything when the release already carries a file: a person then deletes that file and
@@ -284,7 +283,7 @@ dry run does not ask that its commit be part of the default branch. It builds th
 and the four programs from an empty cache, as a release does, runs every check of them, writes
 `SHA256SUMS` and installs the archive and `baws` of the runner's system from those files. The
 summary of its last job has the sums. The files are artifacts of the run for seven days, under
-the version `v1.2.0-dryrun.N`:
+the version `v1.3.0-dryrun.N`:
 
 ```sh
 gh run download RUN --repo guizmaii-opensource/blood-aws --dir dry-run
@@ -305,11 +304,11 @@ rehearse on a pre-release as well, as every release before 1.3.0 was rehearsed.
 
 **The fallback: a pre-release.** Publish a pre-release from the commit that is to be released.
 The commit has to be on the default branch already: the first job refuses a tag, a rehearsal's
-too, whose commit is not part of it. For 1.2.0:
+too, whose commit is not part of it. For 1.3.0:
 
 ```sh
-gh release create v1.2.0-rc.1 --repo guizmaii-opensource/blood-aws --target COMMIT --prerelease \
-  --title "blood-aws 1.2.0-rc.1 (rehearsal)" --notes "A rehearsal of the release workflow. Not a release."
+gh release create v1.3.0-rc.1 --repo guizmaii-opensource/blood-aws --target COMMIT --prerelease \
+  --title "blood-aws 1.3.0-rc.1 (rehearsal)" --notes "A rehearsal of the release workflow. Not a release."
 gh run watch --repo guizmaii-opensource/blood-aws \
   "$(gh run list --repo guizmaii-opensource/blood-aws --workflow release-crt.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
 ```
@@ -317,23 +316,23 @@ gh run watch --repo guizmaii-opensource/blood-aws \
 Then check, on a machine with `gh` logged in:
 
 ```sh
-gh release view v1.2.0-rc.1 --repo guizmaii-opensource/blood-aws --json assets --jq '.assets[].name'
-scripts/install-crt.sh --prebuilt --version v1.2.0-rc.1 --attestation require
-BAWS_INSTALL_DIR="$PWD/rc-bin" scripts/install-baws.sh --version v1.2.0-rc.1
-rc-bin/baws version        # baws 1.2.0
-scripts/brew-formula.sh v1.2.0-rc.1 > /tmp/baws.rb && ruby -c /tmp/baws.rb
+gh release view v1.3.0-rc.1 --repo guizmaii-opensource/blood-aws --json assets --jq '.assets[].name'
+scripts/install-crt.sh --prebuilt --version v1.3.0-rc.1 --attestation require
+BAWS_INSTALL_DIR="$PWD/rc-bin" scripts/install-baws.sh --version v1.3.0-rc.1
+rc-bin/baws version        # baws 1.3.0
+scripts/brew-formula.sh v1.3.0-rc.1 > /tmp/baws.rb && ruby -c /tmp/baws.rb
 ```
 
 and run the `gh attestation verify` line the installer printed. The list has nine names: four
 archives, four programs and `SHA256SUMS`; eight when the run warned that there is no `baws` for
-Windows. On Windows, [the line for PowerShell](/reference/baws#install) with `v1.2.0-rc.1` in the
+Windows. On Windows, [the line for PowerShell](/reference/baws#install) with `v1.3.0-rc.1` in the
 three places it names the version.
 
 Afterwards delete the pre-release and its tag. The attestations stay, under the name of the
 pre-release's tag, and cannot be deleted by the workflow:
 
 ```sh
-gh release delete v1.2.0-rc.1 --repo guizmaii-opensource/blood-aws --cleanup-tag --yes
+gh release delete v1.3.0-rc.1 --repo guizmaii-opensource/blood-aws --cleanup-tag --yes
 ```
 
 How it is put together:
@@ -458,9 +457,8 @@ Blood has no registry, so a release is a tag of this repository: `v` and the ver
    ````
 
    [The release workflow](#release-crt) starts by itself and attaches the archives, the programs
-   and `SHA256SUMS`. When it ends, read the summary of its last job. If it says that there is no
-   `baws` for Windows, add the sentence it gives to the notes (`gh release edit vX.Y.Z --notes-file
-   NOTES.md`): the release has seven files and its `SHA256SUMS` seven lines.
+   and `SHA256SUMS`. When it ends, read the summary of its last job: the release has eight
+   files and its `SHA256SUMS` eight lines.
 
 5. CI runs once more for the tag, and this time `scripts/check-consumer.sh` also fetches the packages
    by the tag's name, which is the command [In a project of your own](/guide/your-project#from-git)

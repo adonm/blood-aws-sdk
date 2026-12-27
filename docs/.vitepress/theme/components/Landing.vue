@@ -384,7 +384,7 @@ const mapping = [
         <p class="lead">
           Install Blood and <a :href="withBase('/reference/baws')"><code>baws</code></a>, the project's command-line
           tool, written in Blood. It installs the AWS Common Runtime from a release and writes the client of any service
-          into your project: no clone, and no C build. It is experimental in {{ facts.library_version }}.
+          into your project: no clone, and no C build.
         </p>
         <p class="lead">
           Or clone the repository, build the runtime from source, and run {{ facts.examples.length }} example programs

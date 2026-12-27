@@ -47,7 +47,8 @@ name: CRT archives
 #               `version`, which for a tag has to name the tag's version, and `list sqs`.
 #
 # Windows. Blood calls its toolchain for Windows experimental. With
-# `windows_baws_best_effort` (a release, whose workflow cannot be mended once it is tagged)
+# `windows_baws_best_effort` (1.1.0 and 1.2.0 set it; from 1.3.0 baws.exe is a
+# required file of a release, and no caller sets it)
 # the two jobs of baws for Windows, and the steps of `check` that build and run baws there,
 # do not decide the run: a baws for Windows that cannot be built or does not run is said
 # with a warning, its outputs stay empty, and the caller goes on without it. Everything
@@ -57,7 +58,7 @@ on:
   workflow_call:
     inputs:
       version:
-        description: The version the archives are named after, as a tag is written (v1.2.0).
+        description: The version the archives are named after, as a tag is written (v1.3.0).
         type: string
         required: true
       revision:
@@ -81,16 +82,16 @@ on:
       tag:
         description: >-
           Whether `version` is a tag of this repository, as for a release, or stands for
-          one, as in a dry run of a release (v1.2.0-dryrun.7). Each baws then has to say the
-          version the tag names (`baws 1.2.0` for v1.2.0 and for v1.2.0-rc.1), or its job
+          one, as in a dry run of a release (v1.3.0-dryrun.7). Each baws then has to say the
+          version the tag names (`baws 1.3.0` for v1.3.0 and for v1.3.0-rc.1), or its job
           fails. CI has no tag, and holds `baws version` against the checkout alone.
         type: boolean
         default: false
       windows_baws_best_effort:
         description: >-
           Whether a baws for Windows that cannot be built, or does not run, is said and left
-          out rather than failing the run. For a release: the other programs and the archives
-          are not held back by it. Never for CI, which is where it has to be seen.
+          out rather than failing the run. The releases 1.1.0 and 1.2.0 set it. From 1.3.0 no
+          caller does: baws.exe is a required file of a release. Never for CI.
         type: boolean
         default: false
     outputs:

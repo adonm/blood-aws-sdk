@@ -30,7 +30,7 @@ each can be replaced without the others noticing.
 | `aws/lambda_runtime/` | `aws.lambda_runtime` | A [runtime for AWS Lambda](/guide/lambda), written by hand: the loop over Lambda's Runtime API, and the events of the common sources. It does not use the CRT. New in 1.3.0. | |
 | `aws/s3/`, `aws/ec2/`, ... | `aws.s3`, ... | {{ $facts.clients.length }} generated clients. Do not edit | {{ $n($facts.lines.clients) }} |
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out | {{ $n($facts.lines.generator) }} |
-| `baws/` | `baws` | [The command-line tool](/reference/baws): `baws add kinesis` in a project of your own, `list`, `doctor`, `crt install`. It carries the generator. New in 1.1.0 and experimental | {{ $n($facts.lines.baws) }} |
+| `baws/` | `baws` | [The command-line tool](/reference/baws): `baws add kinesis` in a project of your own, `list`, `doctor`, `crt install`. It carries the generator. New in 1.1.0, and under the compatibility promise from 1.3.0 | {{ $n($facts.lines.baws) }} |
 | `conformance/` | `aws.conformance` | A program that runs the endpoint tests the models carry, on the models and on the generated packages | {{ $n($facts.lines.conformance) }} |
 | `examples/` | `examples` | {{ $facts.examples.length }} runnable programs, and the snippets of this site | {{ $n($facts.lines.examples) }} |
 | `scripts/` | | Building the CRT, generating, fuzzing, and the checks | |

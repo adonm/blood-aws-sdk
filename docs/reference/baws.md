@@ -5,7 +5,7 @@ description: The command-line tool of blood-aws - generating the client of a ser
 
 # `baws`
 
-*New in 1.1.0, and experimental.* `baws` is one program that does what
+*New in 1.1.0. Under the compatibility promise since 1.3.0.* `baws` is one program that does what
 [`scripts/add-client.sh`](/reference/scripts#add-client) does for a project outside this repository,
 without building a generator first, that looks at what such a project needs on its machine, and that
 installs the CRT archive of a release as [`scripts/install-crt.sh
@@ -21,11 +21,12 @@ baws lambda package app.main   # a function for AWS Lambda, as the archive Lambd
 baws version
 ```
 
-::: warning Experimental in 1.2.0
-`baws` is experimental in 1.2.0 as it was in 1.1.0, outside
-[the compatibility promise](/project/compatibility#not-covered): its commands, its options, its
-exit statuses and what it prints may change in a minor release. A later minor release brings it
-in. It is built and run in CI on Linux x86-64 and arm64, macOS and Windows; the suite
+::: info Under the promise from 1.3.0
+`baws` was experimental in 1.1.0 and 1.2.0. From 1.3.0 its commands, their options and their
+exit statuses, as this page documents them, are under
+[the compatibility promise](/project/compatibility#baws): a minor release may add to them, and
+removes, renames and redefines none. What `baws` prints is for people and is not covered. It is
+built and run in CI on Linux x86-64 and arm64, macOS and Windows; the suite
 that generates a client into a project runs on Linux and macOS. The scripts it stands beside are
 unchanged, and they are covered: `add-client.sh` and `install-crt.sh` stay through 1.x.
 :::
@@ -35,8 +36,8 @@ unchanged, and they are covered: `add-client.sh` and `install-crt.sh` stay throu
 A release from 1.1.0 on carries a prebuilt `baws` for each system it carries an archive of the CRT
 for: `baws-<version>-linux-x86_64`, `-linux-arm64`, `-macos-arm64` and `-windows-x86_64.exe`, each
 with a line in the release's `SHA256SUMS`. There are three ways to get it: the bootstrap of the
-release, Homebrew, and from source. Whichever way it comes, `baws` is experimental in 1.2.0 and
-outside [the compatibility promise](/project/compatibility#not-covered). There is no
+release, Homebrew, and from source. The bootstraps and the formula are
+[outside the compatibility promise](/project/compatibility#not-covered). There is no
 `baws` for a Mac with an Intel processor: Blood has no toolchain for that system.
 
 **The bootstrap of the release.** It needs no Blood and no clone. The version is required, and is
@@ -44,13 +45,13 @@ the tag of a release: there is no "latest", so the line installs the same progra
 year.
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.2.0/scripts/install-baws.sh | sh -s -- --version v1.2.0
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.3.0/scripts/install-baws.sh | sh -s -- --version v1.3.0
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
-$f = Join-Path $env:TEMP 'install-baws-v1.2.0.ps1'; try { irm https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.2.0/scripts/install-baws.ps1 -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f -Version v1.2.0 } catch { throw }
+$f = Join-Path $env:TEMP 'install-baws-v1.3.0.ps1'; try { irm https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.3.0/scripts/install-baws.ps1 -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f -Version v1.3.0 } catch { throw }
 ```
 
 The line saves the bootstrap under a name of its own in your temporary directory and runs that
@@ -76,9 +77,9 @@ machine, where `baws version` has to name the version of the tag, and gets a Git
 attestation before it is attached. To ask GitHub who built a program you downloaded:
 
 ```sh
-gh attestation verify baws-v1.2.0-linux-x86_64 --repo guizmaii-opensource/blood-aws \
+gh attestation verify baws-v1.3.0-linux-x86_64 --repo guizmaii-opensource/blood-aws \
   --signer-workflow guizmaii-opensource/blood-aws/.github/workflows/release-crt.yml \
-  --source-ref refs/tags/v1.2.0 --deny-self-hosted-runners
+  --source-ref refs/tags/v1.3.0 --deny-self-hosted-runners
 ```
 
 What the attestation says is which workflow built the file, from which commit, on whose machine.
@@ -93,9 +94,10 @@ that does not say is who built Blood: the sums were taken from Blood's release w
 written, and trusting `baws` includes trusting that release of Blood, as building it from source
 with the same Blood does.
 
-The program for Windows is best effort: Blood calls its toolchain for Windows experimental, and a
-release whose run could not build `baws.exe`, or could not run it, is published without it. Its
-notes then say so, `SHA256SUMS` has no line for it, and `install-baws.ps1` ends with status 1.
+From 1.3.0 `baws.exe` is a required file of a release: a run that cannot build it, or cannot run
+it on a second machine, signs and attaches nothing. In 1.1.0 and 1.2.0 the program for Windows
+was best effort, because Blood calls its toolchain for Windows experimental: for a release whose
+`SHA256SUMS` has no line for it, `install-baws.ps1` ends with status 1.
 
 On Windows `baws.exe` needs the Visual C++ runtime (`VCRUNTIME140.dll`). The Visual Studio Build
 Tools, which Blood itself needs there, bring it, and so does Microsoft's Visual C++
@@ -324,7 +326,7 @@ The three are [`scripts/install-crt.sh`](/reference/scripts#install-crt) `--preb
 `--provenance` and `--remove`, written again in Blood: the same options under the same names, the
 same environment, the same checks in the same order, the same exit statuses, and the same last
 line. Where [the guide](/guide/your-project#crt-archive) writes
-`scripts/install-crt.sh --prebuilt --version v1.2.0`, `baws crt install --version v1.2.0` does the
+`scripts/install-crt.sh --prebuilt --version v1.3.0`, `baws crt install --version v1.3.0` does the
 same, and needs no clone and no script.
 
 | Option | Meaning |
@@ -381,7 +383,7 @@ refused as by the script: such a manifest is one `baws` does not read (status 1)
 name no archive (status 3).
 
 The version is a tag, `vX.Y.Z` or `vX.Y.Z-rc.N`. `baws` refuses a number written with a zero
-in front (`v09.9.9`, `v1.01.0`, `v1.2.0-rc.01`), which is the tag of no release; the script takes any
+in front (`v09.9.9`, `v1.01.0`, `v1.3.0-rc.01`), which is the tag of no release; the script takes any
 digits there, and then finds no such release.
 
 The temporary directory is made in `TMPDIR` (`TEMP` on Windows), or in `/tmp`. A `TMPDIR` that
@@ -509,7 +511,9 @@ What the build needs is Blood's to say, and `baws` passes its words on:
   Ubuntu, or the directory `BLOOD_MUSL_SYSROOT` names, which has `usr/lib/x86_64-linux-musl` or
   `usr/lib/aarch64-linux-musl` with `crt1.o` and `libc.a` in it.
 - **For arm64 on x86-64**, a musl for aarch64 in such a directory. CI unpacks the `musl-dev`
-  package Ubuntu builds for arm64 and names it in `BLOOD_MUSL_SYSROOT` for that one build.
+  package Ubuntu builds for arm64 and names it in `BLOOD_MUSL_SYSROOT` for that one build. The
+  linker also needs the compiler's files for arm64, `crtbeginT.o` and `libgcc`: the package
+  `libgcc-13-dev-arm64-cross` on Ubuntu 24.04.
 - **From macOS or Windows** it has not been tried.
 - **A program that links C**, the CRT above all, does not link this way: the linker does not find
   what only glibc has. `baws` then adds a line that names `--dynamic`.
