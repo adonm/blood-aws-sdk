@@ -148,10 +148,16 @@ class Baws < Formula
 
   # The files of a release are the programs themselves, one for each system.
   on_macos do
-    # For every Mac, so that the formula loads on one with an Intel processor too:
-    # \`install\` says there that no release carries a baws for it.
-    url "$base/baws-$tag-macos-arm64"
-    sha256 "$macos_arm64"
+    on_arm do
+      url "$base/baws-$tag-macos-arm64"
+      sha256 "$macos_arm64"
+    end
+    # The same file for a Mac with an Intel processor, so that the formula loads there:
+    # \`install\` says on that Mac that no release carries a baws for it.
+    on_intel do
+      url "$base/baws-$tag-macos-arm64"
+      sha256 "$macos_arm64"
+    end
   end
 
   on_linux do

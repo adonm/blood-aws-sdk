@@ -92,12 +92,21 @@ for platform in macos-arm64 linux-x86_64 linux-arm64; do
   [ "$after" = "sha256\"$(sum_of "baws $platform")\"" ] ||
     fail "the formula does not give baws-v1.1.0-$platform its SHA-256 after its address: '$after'"
 done
-[ "$(grep -c 'url "' "$formula")" -eq 3 ] || fail "the formula has not three addresses"
-[ "$(grep -c 'sha256 "' "$formula")" -eq 3 ] || fail "the formula has not three sums"
+# Four of each for three programs: the one for macOS stands twice, once for each processor
+# (Homebrew's style takes no address in on_macos itself), and a Mac with an Intel processor
+# is told at the install that no release carries a baws for it.
+[ "$(grep -c 'url "' "$formula")" -eq 4 ] || fail "the formula has not four addresses"
+[ "$(grep -c 'sha256 "' "$formula")" -eq 4 ] || fail "the formula has not four sums"
+[ "$(grep -c "url \"$base/baws-v1.1.0-macos-arm64\"" "$formula")" -eq 2 ] ||
+  fail "the formula does not give the program for macOS to both processors"
+[ "$(grep 'url "' "$formula" | sort -u | wc -l | tr -d ' ')" -eq 3 ] || fail "the formula has not three programs"
+if grep -B 1 'url "' "$formula" | grep -q -e 'on_macos do' -e 'on_linux do'; then
+  fail "the formula gives an address in on_macos or on_linux itself, which Homebrew's style refuses"
+fi
 if grep -q -e "$(sum_of "baws windows-x86_64")" -e windows -e blood-aws-crt "$formula"; then
   fail "the formula names what is not for Homebrew: baws for Windows, or an archive of the CRT"
 fi
-say "a release: three addresses, each with its SHA-256, and nothing of Windows or of the CRT"
+say "a release: three programs, each with its SHA-256, and nothing of Windows or of the CRT"
 
 # 2. A pre-release, and another repository.
 sums v1.1.0-rc.1 "$work/rc"
@@ -106,7 +115,7 @@ BAWS_REPOSITORY=someone/somewhere "$script" v1.1.0-rc.1 "$work/rc" >"$work/rc.rb
 grep -q -x '  version "1.1.0-rc.1"' "$work/rc.rb" || fail "a pre-release: the version is not the tag's"
 grep -q -x -F '    assert_match "1.1.0", shell_output("#{bin}/baws version")' "$work/rc.rb" ||
   fail "a pre-release: the test does not ask for the version the program names"
-[ "$(grep -c -F 'url "https://github.com/someone/somewhere/releases/download/v1.1.0-rc.1/baws-v1.1.0-rc.1-' "$work/rc.rb")" -eq 3 ] ||
+[ "$(grep -c -F 'url "https://github.com/someone/somewhere/releases/download/v1.1.0-rc.1/baws-v1.1.0-rc.1-' "$work/rc.rb")" -eq 4 ] ||
   fail "another repository is not in every address"
 say "a pre-release of another repository: its tag in every address, and the test asks for 1.1.0"
 

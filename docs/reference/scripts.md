@@ -1306,8 +1306,10 @@ scripts/check-brew-formula.sh
 Checks `brew-formula.sh` on a `SHA256SUMS` it makes, with the eight lines a release has. Nothing
 is fetched.
 
-- The formula has three addresses, each followed by the SHA-256 of that very program, and nothing
-  of Windows or of the CRT.
+- The formula has the three programs, each address followed by the SHA-256 of that very program,
+  and nothing of Windows or of the CRT. The program for macOS stands twice, once for each
+  processor, and no address stands in `on_macos` or `on_linux` itself: Homebrew's style refuses
+  one there.
 - It is refused, and nothing is printed, when the line of one of the three programs is missing,
   is there twice, or holds no SHA-256; a version that is none is status 2.
 - When `ruby` is installed, the formula is valid Ruby (`ruby -c`), and it is run against a
