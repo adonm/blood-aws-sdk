@@ -3,7 +3,8 @@ name: CRT archives
 # Builds the AWS Common Runtime the way a release does, packs it for each system
 # (scripts/package-crt.sh --build), and checks the archive and the installer that takes it
 # (scripts/check-prebuilt.sh --install): what must be refused is refused, and a program
-# outside the workspace links against the installed archive and runs. Then the archive is
+# outside the workspace links against the installed archive and runs; then the same with
+# `baws crt` in place of the script (--baws). Then the archive is
 # unpacked into the clone (--vendor), and an example is built on it and speaks to AWS: on
 # Windows that is all an archive is for, nothing being installed outside a clone there. It
 # publishes nothing:
@@ -198,14 +199,56 @@ jobs:
           else
             scripts/check-prebuilt.sh --install "$RUNNER_TEMP/crt" "$VERSION"
           fi
+      # The same with `baws crt install`, `crt verify` and `crt remove` in place of the
+      # script (scripts/check-prebuilt.sh --baws). baws links no CRT, so building it brings
+      # none into this job. On Windows the step does not decide the job yet: baws has run
+      # these commands on no Windows before this workflow, and until a run has shown them
+      # there a failure is said and the release goes on, with the script, which is checked.
+      - name: Build baws, and run it where there is nothing
+        id: baws
+        uses: ./.github/actions/baws
+        with:
+          out: ${{ runner.temp }}/baws
+      - name: baws refuses what the installer refuses, installs the archive, and a program links against it
+        continue-on-error: ${{ runner.os == 'Windows' }}
+        env:
+          BAWS: ${{ steps.baws.outputs.program }}
+          REVISION: ${{ inputs.revision }}
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            scripts/check-prebuilt.sh --baws "$BAWS" "$RUNNER_TEMP/crt" "$VERSION"
+          elif [ -n "$REVISION" ]; then
+            scripts/check-prebuilt.sh --baws "$BAWS" --install "$RUNNER_TEMP/crt" "$VERSION" "github:$GITHUB_REPOSITORY" "$REVISION"
+          else
+            scripts/check-prebuilt.sh --baws "$BAWS" --install "$RUNNER_TEMP/crt" "$VERSION"
+          fi
+      # --vendor with baws, held against --vendor with the script in the step below: the two
+      # directories have to be the same files, on every system. It is moved away, so that the
+      # script fills a clone that has none. On Windows a baws that fails here is said, as above.
+      - name: baws unpacks the archive into aws/crt/vendor of the clone
+        id: baws_vendor
+        continue-on-error: ${{ runner.os == 'Windows' }}
+        env:
+          BAWS: ${{ steps.baws.outputs.program }}
+        run: |
+          test ! -e aws/crt/vendor
+          # Whatever comes of it, the step below finds a clone without one.
+          trap 'rm -rf aws/crt/vendor' EXIT
+          rm -rf "$RUNNER_TEMP/vendor-of-baws"
+          "$BAWS" crt install --vendor --version "$VERSION" --from "$RUNNER_TEMP/crt" --attestation skip
+          test -f aws/crt/vendor/MANIFEST.txt
+          mv aws/crt/vendor "$RUNNER_TEMP/vendor-of-baws"
       # --vendor: the archive in place of scripts/build-crt.sh, in this clone, which has built
       # no CRT and by now has none installed. On Windows this is the one use of the archive.
       - name: The archive is unpacked into aws/crt/vendor of the clone
+        env:
+          OF_BAWS: ${{ steps.baws_vendor.outcome == 'success' && format('{0}/vendor-of-baws', runner.temp) || '' }}
         run: |
           test ! -e aws/crt/vendor
           scripts/install-crt.sh --prebuilt --version "$VERSION" --vendor --from "$RUNNER_TEMP/crt" --attestation skip
           test -f aws/crt/vendor/MANIFEST.txt
           test -z "$(find aws/crt/vendor -maxdepth 1 -name '.built-*')"
+          if [ -n "$OF_BAWS" ]; then diff -r "$OF_BAWS" aws/crt/vendor; fi
       # The one exchange over TLS that needs no account: with AWS itself.
       - name: A program of the clone links against it and sends one request to the real Amazon SQS
         env:

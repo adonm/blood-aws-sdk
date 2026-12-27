@@ -338,6 +338,7 @@ scripts/package-crt.sh v1.0.0 OUT
 scripts/check-prebuilt.sh OUT v1.0.0                # the installer, into scratch directories
 scripts/check-prebuilt.sh --install OUT v1.0.0      # and the archive under /usr/local, for real
 scripts/check-prebuilt.sh --install OUT v1.0.0 github:OWNER/NAME COMMIT
+scripts/check-prebuilt.sh --baws PROGRAM [--install] OUT v1.0.0   # the same, for a built baws
 ```
 
 Checks the archive that `package-crt.sh` made for this machine, and the installer that takes it.
@@ -366,6 +367,15 @@ With `--install`, which is not for Windows, the archive is then installed for re
 of the check. [`check-consumer.sh`](#check-consumer), with the arguments that follow the version,
 builds and runs a program outside the workspace on the archive. Afterwards what was installed
 before is put back, or the archive is removed again. CI passes `--install`.
+
+*New in 1.1.0.* With `--baws PROGRAM` every attempt is made with
+[`baws crt install`, `crt verify` and `crt remove`](/reference/baws#crt) in place of the script,
+and has to end with the same status and the same words behind the name of the program. The
+archives the check packs are then packed as ustar, as a release's are: `baws` reads no other
+format. What only the script has is left out and said in a line each: copying a build of the
+clone under `/usr/local`, `CRT_PREFIX`, and the script on the standard input of `sh`. In their
+place `--vendor` outside a clone and without a version are tried. Without the option the check is
+what it was. CI runs both.
 
 ## `check-consumer.sh` {#check-consumer}
 

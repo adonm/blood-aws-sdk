@@ -1,0 +1,253 @@
+namespace baws
+
+/// One entry of an archive a test writes: its name, what it is as a header says it, and
+/// for a plain file what it holds.
+priv struct TarItem {
+    priv name: str
+    priv kind: u8 = '0'
+    priv body: str = ""
+    /// What a link points to.
+    priv link: str = ""
+    priv mode: str = "0000644"
+}
+
+priv fn put_text(mut block: Vec<u8>, at: u64, text: str) {
+    let i: u64 = 0
+    while i < text.len() {
+        block[at + i] = text.byte(i)
+        i += 1
+    }
+}
+
+/// `n` in octal, `width` digits of it.
+priv fn octal(n: u64, width: u64) -> str {
+    let digits: Vec<u8> = []
+    let left = n
+    while digits.len() < width {
+        digits.push('0' + (left % 8).to_u8())
+        left = left / 8
+    }
+    let out: Vec<u8> = []
+    let i = width
+    while i > 0 {
+        i -= 1
+        out.push(digits[i])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Writes the checksum of the header that the first 512 bytes of `block` are into it, as tar counts it.
+priv fn seal(mut block: Vec<u8>) {
+    put_text(mut block, 148, "        ")
+    let sum: u64 = 0
+    let i: u64 = 0
+    while i < 512 {
+        sum += block[i].to_u64()
+        i += 1
+    }
+    put_text(mut block, 148, octal(sum, 6))
+    block[154] = 0
+    block[155] = ' '
+}
+
+/// The ustar header of `item`, which claims `size` bytes: a name above 100 bytes is cut
+/// at a `/`, and what is before it goes into the prefix, as tar does it.
+priv fn tar_header(item: TarItem, size: u64) -> Vec<u8> {
+    let block: Vec<u8> = []
+    while block.len() < 512 {
+        block.push(0)
+    }
+    let name = item.name.clone()
+    let prefix = ""
+    if name.len() > 100 {
+        let cut = name.len() - 101
+        while cut < name.len() && name.byte(cut) != '/' {
+            cut += 1
+        }
+        prefix = name[0..cut].clone()
+        name = name[cut + 1..].clone()
+    }
+    put_text(mut block, 0, name)
+    put_text(mut block, 100, item.mode)
+    put_text(mut block, 108, "0000000")
+    put_text(mut block, 116, "0000000")
+    put_text(mut block, 124, octal(size, 11))
+    put_text(mut block, 136, "00000000000")
+    block[156] = item.kind
+    put_text(mut block, 157, item.link)
+    put_text(mut block, 257, "ustar")
+    put_text(mut block, 263, "00")
+    put_text(mut block, 345, prefix)
+    seal(mut block)
+    block
+}
+
+/// The entries of `items`, each with its bytes behind its header, and no end.
+priv fn tar_entries(items: Vec<TarItem>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for item in items {
+        for b in tar_header(item, item.body.len()) {
+            out.push(b)
+        }
+        if item.kind == '0' {
+            for b in std.bytes.of_str(item.body) {
+                out.push(b)
+            }
+            while out.len() % 512 != 0 {
+                out.push(0)
+            }
+        }
+    }
+    out
+}
+
+priv fn zeros(mut out: Vec<u8>, n: u64) {
+    let i: u64 = 0
+    while i < n {
+        out.push(0)
+        i += 1
+    }
+}
+
+/// The archive of `items`: their entries and the two blocks of zeros that end it.
+priv fn tar_of(items: Vec<TarItem>) -> Vec<u8> {
+    let out = tar_entries(items)
+    zeros(mut out, 1024)
+    out
+}
+
+priv fn file_item(name: str, body: str) -> TarItem {
+    TarItem { name: name.clone(), body: body.clone() }
+}
+
+/// Why `bytes` are no archive the reader takes; empty when it takes them.
+priv fn refused(bytes: Vec<u8>) -> str {
+    let read = try read_ustar(bytes.view_of())
+    match read {
+        .Ok(_) => "",
+        .Err(e) => e.why,
+    }
+}
+
+priv const LONG_NAME: str = "blood-aws-crt-v1.0.0-linux-x86_64/include/openssl/a-directory-of-some-length/and-another-one-below-it/experimental/kem_deterministic_api.h"
+
+test "the reader gives the entries of a ustar archive: names, sizes, and where the bytes are" {
+    let bytes = tar_of([file_item("base/MANIFEST.txt", "one\n"), file_item(LONG_NAME, ""), TarItem { name: "base/lib/libx.a", body: "0123456789", mode: "0006777" }])
+    let entries = read_ustar(bytes.view_of())?
+    assert entries.len() == 3
+    assert entries[0].name == "base/MANIFEST.txt" && entries[0].size == 4 && entries[0].at == 512 && is_plain(entries[0])
+    assert std.text.from_utf8_lossy(bytes[entries[0].at..entries[0].at + entries[0].size]) == "one\n"
+    // A name above 100 bytes is in two fields of the header, and comes back whole.
+    assert LONG_NAME.len() > 100 && entries[1].name == LONG_NAME && entries[1].size == 0
+    assert entries[2].name == "base/lib/libx.a" && entries[2].size == 10 && entries[2].mode == 3583
+    assert std.text.from_utf8_lossy(bytes[entries[2].at..entries[2].at + 10]) == "0123456789"
+    // Zeros to the end of a record of 20 blocks, as tar pads an archive, are its end still.
+    zeros(mut bytes, 10240 - bytes.len() % 10240)
+    assert read_ustar(bytes.view_of())?.len() == 3
+    // An archive with no entry is one.
+    let none: Vec<TarItem> = []
+    assert read_ustar(tar_of(none).view_of())?.is_empty()
+}
+
+test "the reader says what an entry is, and reads no bytes behind a link, a device, a directory or a pipe" {
+    let items: Vec<TarItem> = [
+        TarItem { name: "base/hard", kind: '1', link: "base/lib/libx.a", body: "claimed" },
+        TarItem { name: "base/soft", kind: '2', link: "/etc/passwd" },
+        TarItem { name: "base/char", kind: '3' },
+        TarItem { name: "base/block", kind: '4' },
+        TarItem { name: "base/dir/", kind: '5', mode: "0006777" },
+        TarItem { name: "base/pipe", kind: '6' },
+        file_item("base/after", "x"),
+    ]
+    let entries = read_ustar(tar_of(items).view_of())?
+    assert entries.len() == 7
+    let kinds: Vec<u8> = []
+    for entry in entries {
+        kinds.push(entry.kind)
+    }
+    assert kinds == ['1', '2', '3', '4', '5', '6', '0']
+    assert !is_plain(entries[0]) && !is_plain(entries[1]) && !is_plain(entries[4]) && !is_plain(entries[5]) && is_plain(entries[6])
+    // The hard link claims seven bytes, and has none: the next header follows its own.
+    assert entries[0].size == 7 && entries[1].name == "base/soft"
+    // An entry of a kind this does not know (a pax header, `x`) has its bytes, and is no plain file.
+    let pax = tar_entries([TarItem { name: "PaxHeader", kind: 'x' }])
+    zeros(mut pax, 1024)
+    let read = read_ustar(pax.view_of())?
+    assert read.len() == 1 && !is_plain(read[0])
+}
+
+test "the reader refuses what is cut short: no end, one block of zeros, an entry without its bytes" {
+    let none: Vec<u8> = []
+    assert refused(none) == "its length is no number of 512-byte blocks"
+    let entries = tar_entries([file_item("base/a", "x")])
+    assert refused(entries) == "it ends without the two blocks of zeros that end an archive"
+    let one = entries.clone()
+    zeros(mut one, 512)
+    assert refused(one) == "it ends without the two blocks of zeros that end an archive"
+    let ragged = tar_of([file_item("base/a", "x")])
+    ragged.push(0)
+    assert refused(ragged) == "its length is no number of 512-byte blocks"
+    // A header that claims 2000 bytes, and one block behind it.
+    let short: Vec<u8> = tar_header(file_item("base/a", ""), 2000)
+    zeros(mut short, 512)
+    assert refused(short) == "it ends inside an entry"
+    // The same with the end where the bytes should be: the zeros are taken for the entry.
+    zeros(mut short, 1024)
+    assert refused(short) == "it ends inside an entry"
+}
+
+test "the reader refuses a header that is not ustar's, one whose checksum does not hold, and a number that is not octal" {
+    let good = tar_of([file_item("base/a", "x")])
+    assert refused(good) == ""
+    // GNU tar's own header: `ustar`, two blanks and a NUL.
+    let gnu = good.clone()
+    put_text(mut gnu, 257, "ustar  ")
+    gnu[264] = 0
+    seal(mut gnu)
+    assert refused(gnu) == "a header is not a ustar header"
+    let old = good.clone()
+    put_text(mut old, 257, "tar  ")
+    seal(mut old)
+    assert refused(old) == "a header is not a ustar header"
+    // One byte of the name changed, and the checksum left as it was.
+    let changed = good.clone()
+    changed[5] = 'b'
+    assert refused(changed) == "the checksum of a header does not hold"
+    // A size that is no octal number; and one in base 256, as GNU tar writes a large one.
+    let nine = good.clone()
+    put_text(mut nine, 124, "00000000009")
+    seal(mut nine)
+    assert refused(nine) == "a header has a number that is not octal"
+    let binary = good.clone()
+    binary[124] = 128
+    seal(mut binary)
+    assert refused(binary) == "a header has a number that is not octal"
+    let blank = good.clone()
+    put_text(mut blank, 124, "           ")
+    seal(mut blank)
+    assert refused(blank) == "a header has a number that is not octal"
+    // A name with something behind its end.
+    let hidden = good.clone()
+    hidden[10] = 'x'
+    seal(mut hidden)
+    assert refused(hidden) == "a header has bytes behind the end of a name"
+}
+
+test "the reader refuses what follows the end of an archive, and what follows the bytes of an entry" {
+    let trailing = tar_of([file_item("base/a", "x")])
+    for b in tar_entries([file_item("base/hidden", "y")]) {
+        trailing.push(b)
+    }
+    assert refused(trailing) == "something follows the end of the archive"
+    // One block of zeros, then an entry: tar reads on, this does not.
+    let lone = tar_entries([file_item("base/a", "x")])
+    zeros(mut lone, 512)
+    for b in tar_of([file_item("base/b", "y")]) {
+        lone.push(b)
+    }
+    assert refused(lone) == "something follows the end of the archive"
+    // A byte in what fills the last block of an entry.
+    let padded = tar_of([file_item("base/a", "x")])
+    padded[512 + 100] = 'z'
+    assert refused(padded) == "something follows the bytes of an entry"
+}

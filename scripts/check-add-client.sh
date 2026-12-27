@@ -371,7 +371,10 @@ if [ -n "$baws" ]; then
   expect 2 "does not depend on the runtime yet" no_clone kinesis --project "$work/bare"
   expect 2 "no package.lock in" no_clone kinesis --project "$work/bare" --build-generator
   expect 2 "an address that is none" no_clone kinesis --project "$work/odd" --build-generator
-  expect 2 "\`crt\` comes in a later release" generator crt install
+  # `crt` installs the CRT of a release since 1.1.0 (scripts/check-prebuilt.sh --baws is its
+  # check). Here only that it is a command, with a version that is none: that is said before
+  # anything is fetched, and nothing of this machine's CRT is touched.
+  expect 2 "'later' is not a version" generator crt install --version later
 else
   expect 0 "usage: add-client.sh SERVICE [OPTIONS]" no_clone --help
   # And its own, before anything is built: no lock file, and a lock file whose address would

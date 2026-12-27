@@ -323,7 +323,7 @@ test "doctor finds a CRT that is not installed, is of another system, or is not 
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(all_tools()) } {
         lay_good()?
         let install = crt_install_line(aws.VERSION)
-        assert install == "curl -fsSLO https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v${aws.VERSION}/scripts/install-crt.sh && sh install-crt.sh --prebuilt --version v${aws.VERSION}"
+        assert install == "baws crt install --version v${aws.VERSION}"
         // One file changed, then one gone as well.
         std.sys.Fs.write_atomic("${CRT_LIB}/libaws-c-auth.a", "!<arch>\nanother\n")?
         assert the_finding(examined()?) == "1 of the 3 files of the CRT under /usr/local are not what its manifest lists; the first: `${CRT_LIB}/libaws-c-auth.a` is not the file its manifest lists: ${install}"
@@ -417,7 +417,7 @@ test "doctor finds the runtime and the binding at two commits" {
 }
 
 test "an installed CRT of another release is a note when it is the same CRT, and a finding when it is another" {
-    let install = "curl -fsSLO https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v${aws.VERSION}/scripts/install-crt.sh && sh install-crt.sh --prebuilt --version v${aws.VERSION}"
+    let install = "baws crt install --version v${aws.VERSION}"
     let start = "the CRT under /usr/local is that of v0.7.0, and the project has the binding of ${aws.VERSION}"
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(all_tools()) } {
         lay_good()?

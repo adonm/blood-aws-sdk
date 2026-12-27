@@ -1,0 +1,66 @@
+/// What root runs. `baws crt install` and `baws crt remove` write under /usr/local with one
+/// command each, `/bin/sh` with one of the two texts below, through `sudo` where the places
+/// are root's. The texts are those of `scripts/install-crt.sh` (`COMMIT` and `REMOVE`
+/// there, between the lines `# baws: begin` and `# baws: end`), byte for byte: that script
+/// says what each does and why it is written as it is. A test (crt_tests.blood) reads the
+/// script and fails when the two differ, so a change is made in both or in neither.
+namespace baws
+
+/// `sh -c ROOT_COMMIT sh STAGE INCLUDE LIB OWNER`: STAGE/include and STAGE/lib become INCLUDE
+/// and LIB, replaced whole, as 0755 directories and 0644 files of OWNER (nobody's change
+/// when that is empty). An interrupted run leaves the install that was there.
+priv const ROOT_COMMIT: str = r#"
+set -eu
+umask 022
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+stage=$1 include=$2 lib=$3 owner=$4
+tag=$$
+new_include=
+new_lib=
+finished=no
+include_moved=no
+lib_moved=no
+back() {
+  [ "$finished" = no ] || return 0
+  if [ "$include_moved" = yes ]; then rm -rf "$include"; fi
+  if [ -e "$include.old.$tag" ]; then mv "$include.old.$tag" "$include"; fi
+  if [ "$lib_moved" = yes ]; then rm -rf "$lib"; fi
+  if [ -e "$lib.old.$tag" ]; then mv "$lib.old.$tag" "$lib"; fi
+  if [ -n "$new_include" ]; then rm -rf "$new_include"; fi
+  if [ -n "$new_lib" ]; then rm -rf "$new_lib"; fi
+}
+trap back EXIT
+trap "exit 130" INT
+trap "exit 143" TERM HUP
+mkdir -p "${include%/*}" "${lib%/*}"
+rm -rf "$include".new.* "$include".old.* "$lib".new.* "$lib".old.*
+new_include=$(mktemp -d "$include.new.XXXXXXXX")
+new_lib=$(mktemp -d "$lib.new.XXXXXXXX")
+cp -R "$stage/include/." "$new_include/"
+cp -R "$stage/lib/." "$new_lib/"
+if [ -n "$(find "$new_include" "$new_lib" ! -type f ! -type d | head -n 1)" ]; then
+  echo "install-crt.sh: what was prepared holds something that is neither a file nor a directory" >&2
+  exit 1
+fi
+if [ -n "$owner" ]; then chown -R "$owner" "$new_include" "$new_lib"; fi
+chmod -R a-st "$new_include" "$new_lib"
+find "$new_include" "$new_lib" -type d -exec chmod u=rwx,go=rx {} +
+find "$new_include" "$new_lib" -type f -exec chmod u=rw,go=r {} +
+if [ -e "$include" ] || [ -L "$include" ]; then mv "$include" "$include.old.$tag"; fi
+include_moved=yes
+mv "$new_include" "$include"
+if [ -e "$lib" ] || [ -L "$lib" ]; then mv "$lib" "$lib.old.$tag"; fi
+lib_moved=yes
+mv "$new_lib" "$lib"
+finished=yes
+rm -rf "$include.old.$tag" "$lib.old.$tag"
+"#
+
+/// `sh -c ROOT_REMOVE sh INCLUDE LIB`: both go, with what an interrupted install left beside them.
+priv const ROOT_REMOVE: str = r#"
+set -eu
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+rm -rf "$1" "$2" "$1".new.* "$1".old.* "$2".new.* "$2".old.*
+"#

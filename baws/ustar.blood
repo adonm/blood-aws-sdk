@@ -1,0 +1,134 @@
+/// A reader of tar archives in the one format `scripts/package-crt.sh` writes: POSIX ustar.
+/// It reads the whole of an archive that is in memory and gives its entries, or says that
+/// this is no such archive. It is strict where a general tar is lenient, because what it
+/// reads was downloaded: every header has the ustar magic and a checksum that holds, every
+/// number is plain octal, every entry's bytes are there, and the archive ends with two
+/// blocks of zeros and nothing but zeros after them. It makes nothing on the disk and
+/// follows nothing: what an entry is (a file, a link, a device) is for its caller to judge.
+namespace baws
+
+priv const TAR_BLOCK: u64 = 512
+
+/// One entry of an archive.
+priv struct TarEntry {
+    /// Its name: the header's prefix and name, as they are written.
+    priv name: str
+    /// What it is, as the header says it: `'0'` or 0 for a plain file, `'1'` a hard link,
+    /// `'2'` a symbolic link, `'3'` and `'4'` devices, `'5'` a directory, `'6'` a pipe.
+    priv kind: u8
+    /// The size its header claims.
+    priv size: u64
+    /// Its permission bits, as the header says them.
+    priv mode: u64
+    /// Where its bytes start in the archive; `size` of them are there for a plain file.
+    priv at: u64
+}
+
+/// Why bytes are not an archive this reads.
+priv struct NotUstar {
+    priv why: str
+}
+
+priv fn not_ustar(why: str) -> NotUstar {
+    NotUstar { why: why.clone() }
+}
+
+/// Whether the entry is a plain file.
+priv fn is_plain(entry: TarEntry) -> bool {
+    entry.kind == '0' || entry.kind == 0
+}
+
+/// Whether an entry of this kind has bytes of its own behind its header. Links, devices,
+/// directories and pipes have none, whatever size their header gives.
+priv fn carries_bytes(kind: u8) -> bool {
+    !(kind >= '1' && kind <= '6')
+}
+
+/// The text of a field: its bytes up to the first NUL, and nothing but NULs after it.
+priv fn tar_text(block: [u8], at: u64, len: u64) -> str fails { NotUstar } {
+    let end = at
+    while end < at + len && block[end] != 0 {
+        end += 1
+    }
+    let i = end
+    while i < at + len {
+        if block[i] != 0 { fail not_ustar("a header has bytes behind the end of a name") }
+        i += 1
+    }
+    std.text.from_utf8_lossy(block[at..end])
+}
+
+/// The number of a field: octal digits, with blanks before them and blanks or NULs behind.
+priv fn tar_octal(block: [u8], at: u64, len: u64) -> u64 fails { NotUstar } {
+    let i = at
+    while i < at + len && block[i] == ' ' {
+        i += 1
+    }
+    let digits: u64 = 0
+    let n: u64 = 0
+    while i < at + len && block[i] >= '0' && block[i] <= '7' {
+        n = n * 8 + (block[i] - '0').to_u64()
+        digits += 1
+        i += 1
+    }
+    // Eleven digits are 8 GiB: no number of a header is longer.
+    if digits == 0 || digits > 11 { fail not_ustar("a header has a number that is not octal") }
+    while i < at + len {
+        if block[i] != 0 && block[i] != ' ' { fail not_ustar("a header has a number that is not octal") }
+        i += 1
+    }
+    n
+}
+
+priv fn all_zero(bytes: [u8]) -> bool {
+    for b in bytes {
+        if b != 0 { return false }
+    }
+    true
+}
+
+/// The entries of the archive `bytes`, in its order.
+priv fn read_ustar(bytes: [u8]) -> Vec<TarEntry> fails { NotUstar } {
+    let entries: Vec<TarEntry> = []
+    if bytes.len() == 0 || bytes.len() % TAR_BLOCK != 0 { fail not_ustar("its length is no number of 512-byte blocks") }
+    let at: u64 = 0
+    loop {
+        if at + TAR_BLOCK > bytes.len() { fail not_ustar("it ends without the two blocks of zeros that end an archive") }
+        let block = bytes[at..at + TAR_BLOCK]
+        if all_zero(block) {
+            // The end: a second block of zeros, and zeros to the end of the last record.
+            if at + 2 * TAR_BLOCK > bytes.len() { fail not_ustar("it ends without the two blocks of zeros that end an archive") }
+            if !all_zero(bytes[at..bytes.len()]) { fail not_ustar("something follows the end of the archive") }
+            return entries
+        }
+        // "ustar", a NUL, and the version "00": what POSIX writes, and no other tar's header.
+        let magic: [u8; 8] = ['u', 's', 't', 'a', 'r', 0, '0', '0']
+        let m: u64 = 0
+        while m < 8 {
+            if block[257 + m] != magic[m] { fail not_ustar("a header is not a ustar header") }
+            m += 1
+        }
+        let sum: u64 = 0
+        let i: u64 = 0
+        while i < TAR_BLOCK {
+            sum += if i >= 148 && i < 156 { 32u64 } else { block[i].to_u64() }
+            i += 1
+        }
+        if tar_octal(block, 148, 8)? != sum { fail not_ustar("the checksum of a header does not hold") }
+        let name = tar_text(block, 0, 100)?
+        let prefix = tar_text(block, 345, 155)?
+        let size = tar_octal(block, 124, 12)?
+        let mode = tar_octal(block, 100, 8)?
+        let kind = block[156]
+        at += TAR_BLOCK
+        let entry = TarEntry { name: if prefix.is_empty() { name } else { "${prefix}/${name}" }, kind, size, mode, at }
+        if carries_bytes(kind) {
+            let blocks = (size + TAR_BLOCK - 1) / TAR_BLOCK
+            if blocks > (bytes.len() - at) / TAR_BLOCK { fail not_ustar("it ends inside an entry") }
+            // What fills the last block of an entry is zeros.
+            if !all_zero(bytes[at + size..at + blocks * TAR_BLOCK]) { fail not_ustar("something follows the bytes of an entry") }
+            at += blocks * TAR_BLOCK
+        }
+        entries.push(entry)
+    }
+}

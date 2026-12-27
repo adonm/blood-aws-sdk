@@ -1,20 +1,22 @@
 ---
 title: baws
-description: The command-line tool of blood-aws - generating the client of a service into a project, listing the catalog, and checking what a project needs on its machine, with the options, the exit statuses, and which generator writes a client for which release of the runtime.
+description: The command-line tool of blood-aws - generating the client of a service into a project, listing the catalog, checking what a project needs on its machine, and installing the CRT archive of a release, with the options, the exit statuses, and which generator writes a client for which release of the runtime.
 ---
 
 # `baws`
 
 *New in 1.1.0, and experimental.* `baws` is one program that does what
 [`scripts/add-client.sh`](/reference/scripts#add-client) does for a project outside this
-repository, without building a generator first, and that looks at what such a project needs on its
-machine. It is written in Blood (<SourceLink path="baws" />, the package `baws`) and carries the
+repository, without building a generator first, that looks at what such a project needs on its
+machine, and that installs the CRT archive of a release as
+[`scripts/install-crt.sh --prebuilt`](/reference/scripts#install-crt) does. It is written in Blood (<SourceLink path="baws" />, the package `baws`) and carries the
 generator of its own release.
 
 ```sh
 baws add kinesis          # the client of a service, into the project here
 baws list kin             # the services of the catalog with `kin` in a name
 baws doctor               # what the project needs on this machine, and how to mend it
+baws crt install          # the CRT archive of the release the project pins, checked, under /usr/local
 baws version
 ```
 
@@ -45,7 +47,8 @@ blood build baws.main --release -o baws --target x86_64-unknown-linux-musl
 That is one static file of about 2 MB. CI builds it twice, the second time from an empty cache, and
 the two have to be the same bytes. `baws` needs no Blood and no `~/.blood` to start: `version` and
 `list` run in an empty directory with an empty environment. `add` runs `curl` to download a model
-and `blood` to check what it wrote, and both are looked for on the `PATH`.
+and `blood` to check what it wrote, and both are looked for on the `PATH`. What `crt` runs is
+[listed below](#crt-programs).
 
 ## Which generator writes the client {#version-rule}
 
@@ -188,6 +191,125 @@ and not on the `PATH` is looked for under `~/.blood/bin` on Linux and macOS only
 Which system this is, `baws` reads once, and its tests hand it each of the three: what is
 described here is tested on every system the tests run on. It has not been run on Windows by hand.
 
+## `baws crt` {#crt}
+
+```text
+baws crt install [--version vX.Y.Z] [--vendor] [--from DIR] [--sha256 HEX]
+                 [--attestation auto|require|skip] [--source-digest COMMIT] [--project DIR]
+baws crt verify FILE [--version vX.Y.Z] [--source-digest COMMIT] [--project DIR]
+baws crt remove
+```
+
+The three are [`scripts/install-crt.sh`](/reference/scripts#install-crt) `--prebuilt`,
+`--provenance` and `--remove`, written again in Blood: the same options under the same names, the
+same environment, the same checks in the same order, the same exit statuses, and the same last
+line. Where [the guide](/guide/your-project#crt-archive) writes
+`scripts/install-crt.sh --prebuilt --version v1.0.0`, `baws crt install --version v1.0.0` does the
+same, and needs no clone and no script.
+
+| Option | Meaning |
+|---|---|
+| `--version vX.Y.Z` | The release. In a project it may be left out: it is then the tag the project's `package.lock` has `aws.crt` at (or `aws`), and the first line printed says so. Elsewhere, and for a project that pins a branch or a commit, it has to be given |
+| `--vendor` | Unpack into `aws/crt/vendor` of a clone of this repository instead of installing: the clone in the current directory, or at `--project DIR` |
+| `--from DIR` | Take the archive and `SHA256SUMS` from a directory instead of the release |
+| `--sha256 HEX` | The archive has to have this SHA-256 as well |
+| `--attestation auto\|require\|skip` | Whether the build provenance is asked for: [as the script](/guide/your-project#crt-archive) |
+| `--source-digest COMMIT` | The commit the tag has to have been when the archive was built; it makes provenance required |
+| `--project DIR` | The project `--version` is read from, and with `--vendor` the clone. The script has no such option: it is a file of the clone it fills |
+
+`CRT_REPOSITORY` and `CRT_INSTALL_ROOT` are read [as the script reads them](/reference/environment#read-by-the-scripts).
+
+| Status | Meaning |
+|---|---|
+| 0 | Installed, verified or removed |
+| 1 | Refused: the message ends with `nothing was installed.` |
+| 2 | The arguments were wrong, `--version` could not be told, or `CRT_INSTALL_ROOT` is no full path |
+| 3 | There is no archive for this machine, or for this release: build the CRT from source |
+
+### What `crt install` checks {#crt-checks}
+
+In this order, and it stops at the first that fails:
+
+1. The archive of this system and `SHA256SUMS` are fetched with `curl`, over HTTPS alone, also
+   after a redirect, and no larger than 64 MiB and 64 KiB. They go into a temporary directory
+   only you can read.
+2. The SHA-256 of the archive is the one `SHA256SUMS` has for its name, once, and the one given
+   with `--sha256`.
+3. The build provenance, with `gh attestation verify` and the script's arguments: the workflow
+   `release-crt.yml` of the repository, the tag, GitHub's own runners, and the commit when one is
+   given. `auto` installs unchecked where there is no `gh` or it is not logged in, and says so in
+   capitals in the last line; `require` stops there; `skip` asks nothing.
+4. The archive itself, read in memory before a single file is written. It has to be a gzip stream
+   of one member that holds a ustar archive and nothing behind it, of at most 200 MiB and 2000
+   entries. Every entry has to be a plain file under the one directory named after the archive:
+   no link of either kind, no device, no pipe, no directory, no absolute name, no `..`, no name
+   twice. A file may be a header under `include/`, a library `lib/*.a` (`lib/*.lib` for Windows),
+   a licence under `licenses/`, or `MANIFEST.txt`.
+5. The manifest: it is for this version and this system, it lists every file with its SHA-256 and
+   no other, and the glibc or the macOS it names is not newer than this machine's.
+
+`baws` reads the archive with a reader of its own (<SourceLink path="baws/ustar.blood" />), not
+with `tar`. It is stricter than the script in what it takes for an archive: a header that is not
+ustar (GNU's and pax's own formats among them), a checksum that does not hold, bytes behind the
+end of the archive or of the gzip stream are all refused as `is not a gzipped tar archive`. A
+release's archives are packed as ustar. On macOS and Windows two names that differ in case alone
+are refused too.
+
+### The step as root {#crt-sudo}
+
+Everything above runs as you. Then the checked files are laid out in the temporary directory, and
+one command puts them in place: `/bin/sh` with a fixed text, which copies them beside the two
+directories, makes them root's with modes 0755 and 0644, and moves both into place, or puts back
+what was there. The text is the script's, word for word
+(<SourceLink path="baws/crt_root.blood" />; a test holds the two together).
+
+- As root, it is run as it is.
+- Where both places, or the directories they would be made in, are yours to write, it is run as
+  it is as well, and what is installed is yours: the line that ends the install says whose it is.
+- Otherwise it is run through `sudo`, once: `sudo /usr/bin/env -i /bin/sh -c TEXT ...`, with an
+  empty environment. A line starting `== sudo, for` comes first. Write no `sudo` in front of
+  `baws`: nothing else runs as root, and no byte of the archive is read by root before it was
+  checked.
+
+A `WARNING` follows when a directory the CRT was put in is not root's alone to write, with the
+script's words. An install that fails at any point leaves what was there; `crt remove` runs the
+script's other text the same way, and takes both directories away.
+
+### `crt verify` {#crt-verify}
+
+Asks GitHub who built one archive, a file you name, and installs nothing: the question an install
+asks, required. Status 0 says the workflow of the repository built it from the tag; 1 that GitHub
+has no such proof, that `gh` is missing, or that it is not logged in. It is the script's
+`--provenance`, and it is there on Windows too.
+
+### What `crt` runs {#crt-programs}
+
+Blood's standard library reads and writes files, hashes and inflates. For the rest `baws` runs
+programs of the machine: `curl`; `gh`; `getconf GNU_LIBC_VERSION` on Linux and `sw_vers` on macOS;
+`id`, `test -w` and `ls -ldn` to tell whose the places are; `/bin/sh`, and `sudo` where it is
+needed; `find` with `chmod` for `--vendor`, so that the modes do not follow your umask. No `tar`,
+no `gzip`, no `sha256sum`.
+
+### Where it differs from the script {#crt-differs}
+
+- `--version` has a default in a project, and `--project` exists.
+- With `--vendor` the pins of the clone are read from the table in its `scripts/build-crt.sh`,
+  which `baws` does not run.
+- The script's first mode, copying a CRT that `build-crt.sh` built in the clone under
+  `/usr/local` (`sudo scripts/install-crt.sh`, `CRT_PREFIX`), stays the script's.
+- A message starts with `baws:` where the script's starts with `install-crt.sh:`, and a usage
+  error prints the usage of `baws`.
+- Interrupted with Ctrl-C, `baws` leaves its temporary directory, which holds copies of the
+  archive and nothing of yours; the script removes its own. The step as root undoes itself in
+  both.
+
+### On Windows {#crt-windows}
+
+As [with the script](/project/limits#platform): nothing is installed outside a clone there, so
+`crt install` without `--vendor` and `crt remove` end with status 1 and say so, and
+`crt install --vendor` and `crt verify` are what exists. No program of a Unix is asked for there.
+It has not been run on Windows by hand.
+
 ## `baws version` and `baws help` {#version}
 
 `baws version` prints four things: the release this `baws` is of, the Blood it is written for, the
@@ -195,9 +317,6 @@ commit of AWS's models repository its catalog describes, and the line that insta
 version. `baws help`, `-h` and `--help` print the usage, after a command as well. All end with
 status 0. Without a command, or with one `baws` does not have, the usage goes to standard error
 and the status is 2.
-
-`baws crt` is named and does nothing yet: installing the CRT comes to `baws` in a later release,
-and until then it is [`install-crt.sh`](/reference/scripts#install-crt).
 
 ## How it is checked {#checked}
 
@@ -209,5 +328,12 @@ and until then it is [`install-crt.sh`](/reference/scripts#install-crt).
   `doctor` carries against `build-crt.sh` and the patches; `check-add-client.sh` runs it.
 - [`scripts/check-add-client.sh --baws PROGRAM`](/reference/scripts#check-add-client) runs the
   suite of `add-client.sh` with a built `baws` in its place, in CI on Linux and macOS.
+- [`scripts/check-prebuilt.sh --baws PROGRAM`](/reference/scripts#check-prebuilt) runs the suite
+  of `install-crt.sh --prebuilt` with a built `baws` in its place: every archive the script has to
+  refuse, the sums, the provenance with a `gh` that is played, the decisions about `sudo` with a
+  `sudo` that is played, and with `--install` the install under `/usr/local` for real. In CI on
+  Linux x86-64 and arm64 and on macOS; on Windows it runs and does not decide the job yet. The
+  same workflow holds `aws/crt/vendor` as `baws` fills it against the one the script fills.
+- A test holds the two texts root runs against those of `install-crt.sh`, byte for byte.
 - CI builds it on the four systems and runs `version` and `list sqs` in an empty directory with an
   empty environment (<SourceLink path=".github/actions/baws/action.yml" />).

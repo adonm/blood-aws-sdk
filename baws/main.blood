@@ -3,6 +3,7 @@
 ///     baws add kinesis          the client of a service, into the project here
 ///     baws list [TEXT]          the services of the catalog
 ///     baws doctor               what a project needs on this machine, and how to mend it
+///     baws crt install          the CRT archive of a release, checked, under /usr/local
 ///     baws version
 ///
 /// `add` and `list` are the generator's (`aws.codegen.run_as`, codegen/cli.blood): this
@@ -18,6 +19,14 @@ priv const USAGE: str = "usage: baws add SERVICE [--project DIR] [--out DIR] [--
            The services of the catalog, or those whose name holds TEXT.
        baws doctor [--project DIR]
            Looks at what the project at DIR needs on this machine, and says how to mend what is missing.
+       baws crt install [--version vX.Y.Z] [--vendor] [--from DIR] [--sha256 HEX]
+                        [--attestation auto|require|skip] [--source-digest COMMIT] [--project DIR]
+           Installs the CRT archive of the release vX.Y.Z under /usr/local, checked; with --vendor,
+           into aws/crt/vendor of the clone at DIR. Without --version: the tag the project at DIR pins.
+       baws crt verify FILE [--version vX.Y.Z] [--source-digest COMMIT] [--project DIR]
+           Asks GitHub whether the release workflow built the archive FILE from that tag. Installs nothing.
+       baws crt remove
+           Removes the CRT from /usr/local.
        baws version
            This baws, the Blood it is written for, and the models it pins.
        baws help
@@ -237,6 +246,8 @@ priv fn run_version(args: Vec<str>) -> u8 needs { std.sys.Stdio, Tools } {
 ///              6 written and `blood check` did not pass (codegen/cli.blood)
 ///     list     0, 1 the catalog could not be read, 2 usage or no service of that name
 ///     doctor   0 nothing to mend, 1 something to mend, 2 usage
+///     crt      those of scripts/install-crt.sh: 0 installed, verified or removed, 1 refused
+///              or failed, 2 usage, 3 no archive fits this machine or this release
 ///     version  0
 ///     help     0; without a command, or with one that is none, the usage and 2
 priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, Tools } {
@@ -256,10 +267,7 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Pro
         "list" => run_list(rest),
         "doctor" => run_doctor(rest),
         "version" | "--version" => run_version(rest),
-        "crt" => {
-            std.sys.Stdio.eprintln("baws: `crt` comes in a later release. Until then scripts/install-crt.sh installs the CRT: ${GUIDE}")
-            EXIT_USAGE
-        },
+        "crt" => run_crt(rest),
         _ => {
             std.sys.Stdio.eprintln("baws: no command `${shown(args[0])}`\n${USAGE}")
             EXIT_USAGE

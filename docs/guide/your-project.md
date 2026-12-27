@@ -99,6 +99,10 @@ the two directories are yours to write (Homebrew on an Intel Mac, a member of th
 Debian), it does not ask, and what it installs is then yours, not root's: its last lines say whose
 it is, and warn when others than root can write where it was put.
 
+*New in 1.1.0, and experimental:* [`baws crt install`](/reference/baws#crt) does the same without
+the script: the same checks, the same one command through `sudo`, the same last line. In a project
+it reads the version from `package.lock`.
+
 `--version` is the tag your project depends on. It is not guessed: the C file of `aws.crt` at that
 tag is compiled against these headers. The script needs `curl`, `tar`, `gzip`, and `sha256sum` or
 `shasum`.

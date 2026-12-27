@@ -188,6 +188,18 @@ jobs:
           else
             scripts/check-prebuilt.sh --install "$RUNNER_TEMP/crt" v0.0.0
           fi
+      # The same check with `baws crt install`, `crt verify` and `crt remove` where it runs
+      # the script: every refusal, and the install under /usr/local through sudo.
+      - name: baws refuses what the installer refuses, installs the archive, and a program links against it
+        if: runner.os == 'macOS'
+        env:
+          BAWS: ${{ steps.baws.outputs.program }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            scripts/check-prebuilt.sh --baws "$BAWS" --install "$RUNNER_TEMP/crt" v0.0.0 "github:$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          else
+            scripts/check-prebuilt.sh --baws "$BAWS" --install "$RUNNER_TEMP/crt" v0.0.0
+          fi
       # On Windows the client is generated in the checkout, as a package of the workspace.
       # This is the job's last step, and it removes what it wrote.
       - name: The client of a service is generated in the checkout

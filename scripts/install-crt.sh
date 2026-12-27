@@ -314,6 +314,7 @@ at_least() {
 # old install deleted: a run that is interrupted leaves the install that was there, both
 # directories of it, and one that is not leaves the new one. What an interrupted run of
 # before left beside them goes first.
+# baws: begin COMMIT (baws/crt_root.blood holds this text too, and a test of baws holds the two together)
 # shellcheck disable=SC2016
 COMMIT='
 set -eu
@@ -362,8 +363,10 @@ mv "$new_lib" "$lib"
 finished=yes
 rm -rf "$include.old.$tag" "$lib.old.$tag"
 '
+# baws: end COMMIT
 
 # REMOVE INCLUDE LIB: both go, with what an interrupted install left beside them.
+# baws: begin REMOVE (as COMMIT above)
 # shellcheck disable=SC2016
 REMOVE='
 set -eu
@@ -371,6 +374,7 @@ PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 rm -rf "$1" "$2" "$1".new.* "$1".old.* "$2".new.* "$2".old.*
 '
+# baws: end REMOVE
 
 # as_owner TEXT ARGUMENT...: runs one of the two, as you where the places are yours to
 # replace, and through sudo where they are not. Its last argument is whose the install

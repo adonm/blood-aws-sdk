@@ -44,7 +44,7 @@ priv fn blood_install_line(m: Machine, version: str) -> str {
 
 /// The command that installs the CRT of the release `release` under `/usr/local`.
 priv fn crt_install_line(release: str) -> str {
-    "curl -fsSLO ${RAW}/v${release}/scripts/install-crt.sh && sh install-crt.sh --prebuilt --version v${release}"
+    "baws crt install --version v${release}"
 }
 
 /// The command that installs the program `name` on the machine `m`.
@@ -208,12 +208,17 @@ priv fn listed_files(manifest: str) -> Option<Vec<Listed>> {
     .Some(out)
 }
 
-/// Where the installer puts the file `path` of an archive: the headers in one place, the
-/// libraries and beside them the licences in the other.
+/// Where the installer puts the file `path` of an archive, with the headers going to
+/// `include` and the libraries to `lib`: the licences and the manifest go beside the libraries.
+priv fn placed_path(include: str, lib: str, path: str) -> str {
+    if path.starts_with("include/") { return "${include}/${path[8..].clone()}" }
+    if path.starts_with("lib/") { return "${lib}/${path[4..].clone()}" }
+    "${lib}/${path}"
+}
+
+/// Where the file `path` of an archive is once that is installed under `/usr/local`.
 priv fn installed_path(path: str) -> str {
-    if path.starts_with("include/") { return "${CRT_INCLUDE}/${path[8..].clone()}" }
-    if path.starts_with("lib/") { return "${CRT_LIB}/${path[4..].clone()}" }
-    "${CRT_LIB}/${path}"
+    placed_path(CRT_INCLUDE, CRT_LIB, path)
 }
 
 priv fn sha256_hex(bytes: [u8]) -> str {
@@ -233,30 +238,51 @@ priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-/// What `ls -ldn` says of the two places and of the directories they are in, as
-/// `scripts/install-crt.sh` reads it: who owns them, and who else can write there.
-priv fn check_crt_owners(mut r: Report) needs { Tools } {
-    let ran = Tools.run(ToolCall { program: "ls", args: ["-ldn", CRT_INCLUDE, CRT_LIB, "/usr/local/include", "/usr/local/lib"] })
-    if !passed(ran) { return }
-    for line in std.text.lines(ran.out) {
+/// One line of `ls -ldn`: the modes as `ls` writes them, the numbers of the owner and the
+/// group, and the place.
+priv struct LsRow {
+    priv mode: str
+    priv uid: str
+    priv gid: str
+    priv place: str
+}
+
+/// The lines of what `ls -ldn` printed that are lines of a place.
+priv fn ls_rows(out: str) -> Vec<LsRow> {
+    let rows: Vec<LsRow> = []
+    for line in std.text.lines(out) {
         let words: Vec<str> = []
         for w in std.text.split(line, " ") {
             if !w.is_empty() { words.push(w.clone()) }
         }
         if words.len() < 9 || words[0].len() < 10 { continue }
-        let place = words[words.len() - 1].clone()
-        let mode = words[0].clone()
-        let uid = words[2].clone()
-        if place == CRT_INCLUDE || place == CRT_LIB {
-            if uid != "0" { warning(mut r, "`${place}` belongs to uid ${shown(uid)}, not to root: that user can replace what every build on this machine compiles and links", "sudo chown -R 0:0 ${place}") }
+        rows.push(LsRow { mode: words[0].clone(), uid: words[2].clone(), gid: words[3].clone(), place: words[words.len() - 1].clone() })
+    }
+    rows
+}
+
+/// Why a directory with these modes, of this owner, is not root's alone to write, as
+/// `scripts/install-crt.sh` says it; empty when it is.
+priv fn open_to(row: LsRow) -> str {
+    let why = if row.uid != "0" { "belongs to uid ${shown(row.uid)}" } else { "" }
+    // As ls writes modes: the sixth character is the group's w, the ninth everybody's.
+    let open = if row.mode.byte(8) == 'w' { "can be written by everybody" } else if row.mode.byte(5) == 'w' { "can be written by its group (gid ${shown(row.gid)})" } else { "" }
+    if !why.is_empty() && !open.is_empty() { "${why} and ${open}" } else { "${why}${open}" }
+}
+
+/// What `ls -ldn` says of the two places and of the directories they are in, as
+/// `scripts/install-crt.sh` reads it: who owns them, and who else can write there.
+priv fn check_crt_owners(mut r: Report) needs { Tools } {
+    let ran = Tools.run(ToolCall { program: "ls", args: ["-ldn", CRT_INCLUDE, CRT_LIB, "/usr/local/include", "/usr/local/lib"] })
+    if !passed(ran) { return }
+    for row in ls_rows(ran.out) {
+        if row.place == CRT_INCLUDE || row.place == CRT_LIB {
+            if row.uid != "0" { warning(mut r, "`${row.place}` belongs to uid ${shown(row.uid)}, not to root: that user can replace what every build on this machine compiles and links", "sudo chown -R 0:0 ${row.place}") }
             continue
         }
-        let why = if uid != "0" { "belongs to uid ${shown(uid)}" } else { "" }
-        // As ls writes modes: the sixth character is the group's w, the ninth everybody's.
-        let open = if mode.byte(8) == 'w' { "can be written by everybody" } else if mode.byte(5) == 'w' { "can be written by its group (gid ${shown(words[3])})" } else { "" }
-        let both = if !why.is_empty() && !open.is_empty() { "${why} and ${open}" } else { "${why}${open}" }
+        let both = open_to(row)
         if !both.is_empty() {
-            warning(mut r, "`${place}` ${both}: whoever can write there can replace blood-aws-crt in it, and with it what every build on this machine compiles and links, whoever owns the files", "sudo chown 0:0 ${place} && sudo chmod go-w ${place}")
+            warning(mut r, "`${row.place}` ${both}: whoever can write there can replace blood-aws-crt in it, and with it what every build on this machine compiles and links, whoever owns the files", "sudo chown 0:0 ${row.place} && sudo chmod go-w ${row.place}")
         }
     }
 }

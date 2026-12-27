@@ -6,6 +6,17 @@
 #   scripts/check-prebuilt.sh OUT v1.0.0                # the installer, into scratch directories
 #   scripts/check-prebuilt.sh --install OUT v1.0.0      # and the archive under /usr/local, for real
 #   scripts/check-prebuilt.sh --install OUT v1.0.0 github:OWNER/NAME COMMIT
+#   scripts/check-prebuilt.sh --baws PROGRAM [--install] OUT v1.0.0 [...]
+#
+# With --baws PROGRAM the same is asked of `baws crt install`, `baws crt verify` and `baws crt
+# remove` (baws/crt.blood), which are this installer's --prebuilt, --provenance and --remove
+# in a program: every attempt below is made with PROGRAM in place of the script, and has to
+# end with the same status and the same words. What only the script has is then left out,
+# and said: an install from a build of this machine (CRT_PREFIX), the script on the standard
+# input of sh, and what scripts/build-crt.sh does with a directory. `baws` reads the tar
+# itself, and reads the one format scripts/package-crt.sh writes, ustar: the archives this
+# check packs for it are written in that format, where the tar of the system has another
+# of its own by default.
 #
 # Without --install nothing outside a temporary directory is touched: every install goes
 # into a directory of its own (CRT_INSTALL_ROOT), or with --vendor into a scratch copy of
@@ -52,17 +63,27 @@
 # is removed again. CI passes --install.
 set -eu
 
+usage() {
+  echo "usage: check-prebuilt.sh [--baws PROGRAM] [--install] DIR VERSION [REPOSITORY COMMIT|TAG]" >&2
+  exit 2
+}
 real=no
-if [ "${1:-}" = "--install" ]; then
-  real=yes
+baws=''
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --install) real=yes ;;
+    --baws)
+      [ "$#" -ge 2 ] || usage
+      baws=$2
+      shift
+      ;;
+    *) break ;;
+  esac
   shift
-fi
+done
 case $# in
   2 | 4) ;;
-  *)
-    echo "usage: check-prebuilt.sh [--install] DIR VERSION [REPOSITORY COMMIT|TAG]" >&2
-    exit 2
-    ;;
+  *) usage ;;
 esac
 dir=$(CDPATH='' cd -- "$1" && pwd -P)
 version=$2
@@ -70,6 +91,24 @@ shift 2
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 install=$ROOT/scripts/install-crt.sh
+# What is asked, and how each thing is asked of it: the script, or with --baws the program.
+# $prebuilt, $provenance and $remove are words of a command, and are written without quotes.
+if [ -n "$baws" ]; then
+  [ -f "$baws" ] || { echo "check-prebuilt.sh: --baws: no such program: $baws" >&2; exit 2; }
+  tool=$(CDPATH='' cd -- "$(dirname -- "$baws")" && pwd -P)/${baws##*/}
+  prebuilt='crt install'
+  provenance='crt verify'
+  remove='crt remove'
+  named=baws
+  only_vendor='on Windows only crt install --version vX.Y.Z --vendor exists'
+else
+  tool=$install
+  prebuilt=--prebuilt
+  provenance=--provenance
+  remove=--remove
+  named='install-crt.sh'
+  only_vendor='on Windows only --prebuilt --version vX.Y.Z --vendor exists'
+fi
 
 case "$(uname -s) $(uname -m)" in
   "Linux x86_64") platform=linux-x86_64 ;;
@@ -131,7 +170,7 @@ expect() {
     cat "$work/out" >&2
     exit 1
   fi
-  say "$3: status $got, \"$(grep -e "$2" "$work/out" | head -n 1 | sed 's/^install-crt.sh: //; s/^== //' | cut -c1-110)\""
+  say "$3: status $got, \"$(grep -e "$2" "$work/out" | head -n 1 | sed "s/^$named: //; s/^== //" | cut -c1-110)\""
 }
 
 # next_root: a directory that is not there yet, in $root, for one install.
@@ -149,9 +188,14 @@ mkdir -p "$clone/scripts" "$clone/aws/crt"
 cp "$install" "$ROOT/scripts/build-crt.sh" "$clone/scripts/"
 cp "$ROOT/aws/crt/shim.c" "$clone/aws/crt/"
 cp -R "$ROOT/aws/crt/patches" "$clone/aws/crt/patches"
-# into_clone ARGUMENTS...: the installer of the copy, with --prebuilt --vendor.
+# into_clone ARGUMENTS...: the installer of the copy, with --prebuilt --vendor; with --baws
+# the program, told where the copy is.
 into_clone() {
-  run "$clone/scripts/install-crt.sh" --prebuilt --vendor "$@"
+  if [ -n "$baws" ]; then
+    run "$tool" crt install --vendor --project "$clone" "$@"
+  else
+    run "$clone/scripts/install-crt.sh" --prebuilt --vendor "$@"
+  fi
 }
 
 # attempt STATUS TEXT WHAT -- ARGUMENTS...: the installer, into a root of its own or, on
@@ -165,7 +209,8 @@ attempt() {
     into_clone "$@"
   else
     next_root
-    run env CRT_INSTALL_ROOT="$root" "$install" --prebuilt "$@"
+    # shellcheck disable=SC2086
+    run env CRT_INSTALL_ROOT="$root" "$tool" $prebuilt "$@"
   fi
   expect "$status" "$text" "$what"
   if [ "$status" -ne 0 ] && [ -e "$root" ]; then
@@ -200,14 +245,22 @@ pack() {
     cd "$work/$1.tree"
     find . ! -type d | sed 's|^\./||' | LC_ALL=C sort >"$work/$1.list"
     if [ -f "$work/$1.more" ]; then cat "$work/$1.more" >>"$work/$1.list"; fi
+    # shellcheck disable=SC2086
     if tar --version 2>/dev/null | grep -q 'GNU tar'; then
-      tar -cf - -P --no-recursion -T "$work/$1.list"
+      tar -cf - $format -P --no-recursion -T "$work/$1.list"
     else
-      tar -cf - -P -n -T "$work/$1.list"
+      tar -cf - $format -P -n -T "$work/$1.list"
     fi
   ) | gzip >"$work/$1/${2:-$archive}"
   sums "$work/$1"
 }
+# The format the archives of this check are packed in: the one of this system's tar, which
+# the script reads whatever it is; for baws the one a release is packed in, as
+# scripts/package-crt.sh names it to each tar.
+format=''
+if [ -n "$baws" ]; then
+  if tar --version 2>/dev/null | grep -q 'GNU tar'; then format=--format=ustar; else format='--format ustar'; fi
+fi
 # kind NAME LETTER: the archive $work/NAME has an entry of that kind (as tar -tv begins its
 # line). Where this system could not make one, there is nothing to try.
 kind() {
@@ -357,7 +410,8 @@ repacked renamed
 mv "$work/renamed.tree/$base" "$work/renamed.tree/blood-aws-crt-v999.0.0-$platform"
 (
   cd "$work/renamed.tree"
-  find . ! -type d | sed 's|^\./||' | LC_ALL=C sort | tar -cf - -T -
+  # shellcheck disable=SC2086
+  find . ! -type d | sed 's|^\./||' | LC_ALL=C sort | tar -cf - $format -T -
 ) | gzip >"$work/renamed/blood-aws-crt-v999.0.0-$platform.tar.gz"
 sums "$work/renamed"
 attempt 1 "says it is of $version, not of v999.0.0" "an archive that is of another version" -- --version v999.0.0 --from "$work/renamed" --attestation skip
@@ -441,12 +495,14 @@ commit=0123456789abcdef0123456789abcdef01234567
   if grep -q 'NOT CHECKED' "$work/out"; then fail "a gh that verifies: and yet it says NOT CHECKED"; fi
   attempt 0 "at commit $commit" "a gh that verifies, asked for the commit too" -- --version "$version" --from "$dir" --source-digest "$commit"
   # The same question, about any archive, without an install: what the release workflow asks.
-  run "$install" --provenance "$dir/$archive" --version "$version" --source-digest "$commit"
+  # shellcheck disable=SC2086
+  run "$tool" $provenance "$dir/$archive" --version "$version" --source-digest "$commit"
   expect 0 "build provenance: built by" "--provenance, with that gh"
 )
 (
   PATH="$work/gh-no:$PATH"
-  run "$install" --provenance "$dir/$archive" --version "$version"
+  # shellcheck disable=SC2086
+  run "$tool" $provenance "$dir/$archive" --version "$version"
   expect 1 "GitHub has no proof" "--provenance, with a gh that finds no attestation"
 )
 # What was asked: an install, an install with the commit, --provenance with the commit. All
@@ -573,39 +629,53 @@ else
 fi
 # scripts/build-crt.sh clears a directory for its build only when that holds the manifest of
 # an archive and nothing it built itself. Both times it stops before it fetches anything.
-for kind_of in other both; do
-  mkdir -p "$work/prefix-$kind_of/include" "$work/prefix-$kind_of/lib" "$work/prefix-$kind_of/licenses"
-  echo keep >"$work/prefix-$kind_of/include/keep.h"
-  if [ "$kind_of" = other ]; then
-    echo "the manifest of something else" >"$work/prefix-$kind_of/MANIFEST.txt"
-    text="is not the manifest of an archive of the CRT"
-    what="scripts/build-crt.sh, into a directory with a MANIFEST.txt of something else"
-  else
-    cp "$tree/MANIFEST.txt" "$work/prefix-$kind_of/MANIFEST.txt"
-    : >"$work/prefix-$kind_of/.built-aws-c-common"
-    text="and a build of this machine"
-    what="scripts/build-crt.sh, into a directory with the manifest of an archive and a build"
-  fi
-  run env CRT_PREFIX="$work/prefix-$kind_of" CRT_WORK_DIR="$work/crt-work" "$ROOT/scripts/build-crt.sh"
-  expect 1 "$text" "$what"
-  if [ ! -f "$work/prefix-$kind_of/include/keep.h" ] || [ ! -d "$work/prefix-$kind_of/lib" ] ||
-    [ ! -d "$work/prefix-$kind_of/licenses" ] || [ ! -f "$work/prefix-$kind_of/MANIFEST.txt" ]; then
-    fail "$what: it stopped, and yet something was deleted"
-  fi
-done
-run sh -c 'cd "$1" && sh -s -- --prebuilt --vendor --version "$2" --from "$3" --attestation skip <scripts/install-crt.sh' sh "$clone" "$version" "$dir"
-expect 2 "cannot tell which checkout" "--vendor, with the script on the standard input of sh"
-run "$clone/scripts/install-crt.sh" --vendor
-expect 2 "usage:" "--vendor without --prebuilt"
+if [ -n "$baws" ]; then
+  say "scripts/build-crt.sh and a directory that holds a manifest: not tried, it is no matter of baws"
+  say "--vendor, with the script on the standard input of sh: not tried, baws is no script"
+  # baws installs nothing but an archive, so --vendor alone is an install without a version.
+  run "$tool" crt install --vendor --project "$clone"
+  expect 2 "version is needed" "--vendor, and no version in a clone, which pins none"
+  run "$tool" crt install --vendor --project "$work" --version "$version" --from "$dir" --attestation skip
+  expect 2 "is not a checkout of the repository" "--vendor, in a directory that is no clone"
+else
+  for kind_of in other both; do
+    mkdir -p "$work/prefix-$kind_of/include" "$work/prefix-$kind_of/lib" "$work/prefix-$kind_of/licenses"
+    echo keep >"$work/prefix-$kind_of/include/keep.h"
+    if [ "$kind_of" = other ]; then
+      echo "the manifest of something else" >"$work/prefix-$kind_of/MANIFEST.txt"
+      text="is not the manifest of an archive of the CRT"
+      what="scripts/build-crt.sh, into a directory with a MANIFEST.txt of something else"
+    else
+      cp "$tree/MANIFEST.txt" "$work/prefix-$kind_of/MANIFEST.txt"
+      : >"$work/prefix-$kind_of/.built-aws-c-common"
+      text="and a build of this machine"
+      what="scripts/build-crt.sh, into a directory with the manifest of an archive and a build"
+    fi
+    run env CRT_PREFIX="$work/prefix-$kind_of" CRT_WORK_DIR="$work/crt-work" "$ROOT/scripts/build-crt.sh"
+    expect 1 "$text" "$what"
+    if [ ! -f "$work/prefix-$kind_of/include/keep.h" ] || [ ! -d "$work/prefix-$kind_of/lib" ] ||
+      [ ! -d "$work/prefix-$kind_of/licenses" ] || [ ! -f "$work/prefix-$kind_of/MANIFEST.txt" ]; then
+      fail "$what: it stopped, and yet something was deleted"
+    fi
+  done
+  run sh -c 'cd "$1" && sh -s -- --prebuilt --vendor --version "$2" --from "$3" --attestation skip <scripts/install-crt.sh' sh "$clone" "$version" "$dir"
+  expect 2 "cannot tell which checkout" "--vendor, with the script on the standard input of sh"
+  run "$clone/scripts/install-crt.sh" --vendor
+  expect 2 "usage:" "--vendor without --prebuilt"
 
+fi
 if [ "$on_windows" = yes ]; then
   # Nothing but --vendor: no install from the archive, none from a build, nothing to remove.
-  run "$install" --prebuilt --version "$version" --from "$dir" --attestation skip
-  expect 1 "on Windows only --prebuilt --version vX.Y.Z --vendor exists" "--prebuilt without --vendor"
-  run "$install"
-  expect 1 "on Windows only --prebuilt --version vX.Y.Z --vendor exists" "an install from a build"
-  run "$install" --remove
-  expect 1 "on Windows only --prebuilt --version vX.Y.Z --vendor exists" "--remove"
+  # shellcheck disable=SC2086
+  run "$tool" $prebuilt --version "$version" --from "$dir" --attestation skip
+  expect 1 "$only_vendor" "--prebuilt without --vendor"
+  if [ -z "$baws" ]; then
+    run "$install"
+    expect 1 "$only_vendor" "an install from a build"
+  fi
+  # shellcheck disable=SC2086
+  run "$tool" $remove
+  expect 1 "$only_vendor" "--remove"
   say "ok: the installer refuses what it must and unpacks what the archive holds into aws/crt/vendor of a checkout."
   say "No program was built on the archive: unpack it into this clone and build one"
   exit 0
@@ -617,7 +687,7 @@ fi
 mkdir "$work/dash" "$work/dash/-r"
 cp "$dir/$archive" "$dir/SHA256SUMS" "$work/dash/-r/"
 next_root
-run sh -c 'cd "$1" && CRT_INSTALL_ROOT="$2" "$3" --prebuilt --version "$4" --from -r --attestation skip' sh "$work/dash" "$root" "$install" "$version"
+run sh -c 'cd "$1" && CRT_INSTALL_ROOT="$2" "$3" $5 --version "$4" --from -r --attestation skip' sh "$work/dash" "$root" "$tool" "$version" "$prebuilt"
 expect 0 "installed the headers" "--from -r, a directory of that name"
 
 # 14. What a good install leaves is what the archive holds: the same bytes, file for file,
@@ -630,7 +700,8 @@ echo stale >"$root/usr/local/lib/blood-aws-crt.old.456/libold.a"
 # And a link beside them, under a name of the kind the copy once went to: nothing goes there.
 mkdir "$work/elsewhere"
 ln -s "$work/elsewhere" "$root/usr/local/lib/blood-aws-crt.new.$$"
-run env CRT_INSTALL_ROOT="$root" "$install" --prebuilt --version "$version" --from "$dir" --attestation skip
+# shellcheck disable=SC2086
+run env CRT_INSTALL_ROOT="$root" "$tool" $prebuilt --version "$version" --from "$dir" --attestation skip
 expect 0 "build provenance: NOT CHECKED: --attestation skip was given" "the archive as it is, over an older install and what an interrupted one left"
 last "--attestation skip"
 [ -z "$(ls -A "$work/elsewhere")" ] || fail "the archive as it is: something was copied through a link left beside the place"
@@ -684,25 +755,30 @@ find "$work/loose.tree" -type f -exec chmod 6777 {} +
 pack loose
 if gzip -dc <"$work/loose/$archive" | tar -tvf - | grep -q '^-rws'; then
   next_root
-  run sh -c 'umask 000 && CRT_INSTALL_ROOT="$1" "$2" --prebuilt --version "$3" --from "$4" --attestation skip' sh "$root" "$install" "$version" "$work/loose"
+  run sh -c 'umask 000 && CRT_INSTALL_ROOT="$1" "$2" $5 --version "$3" --from "$4" --attestation skip' sh "$root" "$tool" "$version" "$work/loose" "$prebuilt"
   expect 0 "installed the headers" "umask 000 and an archive whose files are 6777"
   same "$root" "umask 000 and an archive whose files are 6777"
   modes "$root" "umask 000 and an archive whose files are 6777"
 else
   say "an archive whose files are 6777: not tried, this tar kept no such modes"
 fi
-find "$work/loose.tree" -exec chmod 6777 {} +
-next_root
-run sh -c 'umask 000 && CRT_INSTALL_ROOT="$1" CRT_PREFIX="$2" "$3"' sh "$root" "$work/loose.tree/$base" "$install"
-expect 0 "installed the headers" "umask 000 and a build whose files and directories are 6777"
-same "$root" "umask 000 and a build whose files and directories are 6777"
-modes "$root" "umask 000 and a build whose files and directories are 6777"
+if [ -n "$baws" ]; then
+  say "an install from a build of this machine (CRT_PREFIX): not tried, that is the script's alone"
+else
+  find "$work/loose.tree" -exec chmod 6777 {} +
+  next_root
+  run sh -c 'umask 000 && CRT_INSTALL_ROOT="$1" CRT_PREFIX="$2" "$3"' sh "$root" "$work/loose.tree/$base" "$install"
+  expect 0 "installed the headers" "umask 000 and a build whose files and directories are 6777"
+  same "$root" "umask 000 and a build whose files and directories are 6777"
+  modes "$root" "umask 000 and a build whose files and directories are 6777"
+fi
 
 # Directories that their group can write, as /usr/local is on Debian (root:staff, 2775).
 next_root
 mkdir -p "$root/usr/local/include" "$root/usr/local/lib"
 chmod 2775 "$root/usr/local/include" "$root/usr/local/lib"
-run env CRT_INSTALL_ROOT="$root" "$install" --prebuilt --version "$version" --from "$dir" --attestation skip
+# shellcheck disable=SC2086
+run env CRT_INSTALL_ROOT="$root" "$tool" $prebuilt --version "$version" --from "$dir" --attestation skip
 expect 0 "WARNING: $root/usr/local/include .*can be written by its group" "the warning for a directory its group can write"
 grep -q "WARNING: $root/usr/local/lib .*can be written by its group" "$work/out" ||
   fail "the warning for a directory its group can write: nothing about usr/local/lib"
@@ -710,14 +786,16 @@ last "the warning for a directory its group can write"
 same "$root" "directories their group can write"
 
 # A build named by a relative path that begins like an option.
-mkdir "$work/dash-prefix"
-cp -R "$tree" "$work/dash-prefix/-r"
-next_root
-run sh -c 'cd "$1" && CRT_INSTALL_ROOT="$2" CRT_PREFIX=-r "$3"' sh "$work/dash-prefix" "$root" "$install"
-expect 0 "installed the headers" "CRT_PREFIX=-r, a build in a directory of that name"
-same "$root" "CRT_PREFIX=-r"
-run env CRT_INSTALL_ROOT="$work/root-none" CRT_PREFIX="$work/no-such-build" "$install"
-expect 1 "no built CRT at $work/no-such-build" "CRT_PREFIX that names no directory"
+if [ -z "$baws" ]; then
+  mkdir "$work/dash-prefix"
+  cp -R "$tree" "$work/dash-prefix/-r"
+  next_root
+  run sh -c 'cd "$1" && CRT_INSTALL_ROOT="$2" CRT_PREFIX=-r "$3"' sh "$work/dash-prefix" "$root" "$install"
+  expect 0 "installed the headers" "CRT_PREFIX=-r, a build in a directory of that name"
+  same "$root" "CRT_PREFIX=-r"
+  run env CRT_INSTALL_ROOT="$work/root-none" CRT_PREFIX="$work/no-such-build" "$install"
+  expect 1 "no built CRT at $work/no-such-build" "CRT_PREFIX that names no directory"
+fi
 
 # When sudo is asked for: replacing a place is a rename in the directory it is in, so that
 # one decides, and the place itself for what is in it. sudo is played by a script that
@@ -741,19 +819,23 @@ if [ "$(id -u)" -ne 0 ]; then
   next_root
   (
     PATH="$work/sudo:$PATH"
-    run env CRT_INSTALL_ROOT="$root" "$install" --prebuilt --version "$version" --from "$dir" --attestation skip
+    # shellcheck disable=SC2086
+    run env CRT_INSTALL_ROOT="$root" "$tool" $prebuilt --version "$version" --from "$dir" --attestation skip
     expect 0 "installed the headers" "places that are yours, and the directories they are in"
     [ ! -e "$work/sudo/asked" ] || fail "places that are yours, and the directories they are in: sudo was asked"
     # Yours, in directories that are not yours to write.
     chmod a-w "$root/usr/local/include" "$root/usr/local/lib"
-    run env CRT_INSTALL_ROOT="$root" "$install" --prebuilt --version "$version" --from "$dir" --attestation skip
+    # shellcheck disable=SC2086
+    run env CRT_INSTALL_ROOT="$root" "$tool" $prebuilt --version "$version" --from "$dir" --attestation skip
     asked "an install over places that are yours, in directories you cannot write"
     chmod a-w "$root/usr/local/include" "$root/usr/local/lib"
-    run env CRT_INSTALL_ROOT="$root" "$install" --remove
+    # shellcheck disable=SC2086
+    run env CRT_INSTALL_ROOT="$root" "$tool" $remove
     asked "--remove of places that are yours, in directories you cannot write"
     # Not yours to write, in directories that are.
     chmod a-w "$root/usr/local/lib/blood-aws-crt"
-    run env CRT_INSTALL_ROOT="$root" "$install" --prebuilt --version "$version" --from "$dir" --attestation skip
+    # shellcheck disable=SC2086
+    run env CRT_INSTALL_ROOT="$root" "$tool" $prebuilt --version "$version" --from "$dir" --attestation skip
     asked "an install over a place you cannot write, in a directory that is yours"
   )
 fi
@@ -761,7 +843,7 @@ fi
 # A build with a link in it is not installed.
 repacked linked
 ln -s /etc/passwd "$work/linked.tree/$base/include/passwd.h" 2>/dev/null || :
-if [ -L "$work/linked.tree/$base/include/passwd.h" ]; then
+if [ -z "$baws" ] && [ -L "$work/linked.tree/$base/include/passwd.h" ]; then
   next_root
   run env CRT_INSTALL_ROOT="$root" CRT_PREFIX="$work/linked.tree/$base" "$install"
   expect 1 "neither a file nor a directory" "a build (CRT_PREFIX) with a symbolic link in it"
@@ -777,16 +859,25 @@ mkdir "$work/piped"
 } >"$work/piped/sh"
 chmod +x "$work/piped/sh"
 next_root
-run sh -c 'cd "$1" && CRT_INSTALL_ROOT="$2" sh -s -- --prebuilt --version "$3" --from "$4" --attestation skip <"$5"' sh "$work/piped" "$root" "$version" "$dir" "$install"
-expect 0 "installed the headers" "the script on the standard input of sh"
-same "$root" "the script on the standard input of sh"
-[ ! -e "$work/piped/ran" ] || fail "the script on the standard input of sh: the program sh of the directory was run"
-run sh -c 'cd "$1" && CRT_INSTALL_ROOT="$2" sh -s <"$3"' sh "$work/piped" "$work/root-none" "$install"
-expect 2 "cannot tell which checkout" "the script on the standard input of sh, for a build of a checkout it is not in"
+if [ -n "$baws" ]; then
+  # The program, started in that directory: the sh it runs is /bin/sh.
+  run sh -c 'cd "$1" && CRT_INSTALL_ROOT="$2" "$5" crt install --version "$3" --from "$4" --attestation skip' sh "$work/piped" "$root" "$version" "$dir" "$tool"
+  expect 0 "installed the headers" "baws, started in a directory with a program called sh"
+  same "$root" "baws, started in a directory with a program called sh"
+  [ ! -e "$work/piped/ran" ] || fail "baws, started in a directory with a program called sh: that program was run"
+else
+  run sh -c 'cd "$1" && CRT_INSTALL_ROOT="$2" sh -s -- --prebuilt --version "$3" --from "$4" --attestation skip <"$5"' sh "$work/piped" "$root" "$version" "$dir" "$install"
+  expect 0 "installed the headers" "the script on the standard input of sh"
+  same "$root" "the script on the standard input of sh"
+  [ ! -e "$work/piped/ran" ] || fail "the script on the standard input of sh: the program sh of the directory was run"
+  run sh -c 'cd "$1" && CRT_INSTALL_ROOT="$2" sh -s <"$3"' sh "$work/piped" "$work/root-none" "$install"
+  expect 2 "cannot tell which checkout" "the script on the standard input of sh, for a build of a checkout it is not in"
+fi
 
 # 16. --remove takes all of it away, with what an interrupted install left.
 mkdir "$root/usr/local/lib/blood-aws-crt.new.789"
-run env CRT_INSTALL_ROOT="$root" "$install" --remove
+# shellcheck disable=SC2086
+run env CRT_INSTALL_ROOT="$root" "$tool" $remove
 expect 0 "removed" "--remove"
 if [ -n "$(find "$root/usr/local/include" "$root/usr/local/lib" -mindepth 1 | head -n 1)" ]; then
   fail "--remove: something is left:" "$(find "$root/usr/local/include" "$root/usr/local/lib" -mindepth 1 | head -n 5)"
@@ -833,7 +924,11 @@ restore() {
 replaced=yes
 # Read from the standard input of sh, beside the program called sh: where /usr/local is
 # root's, this is the run in which the old installer handed that program to sudo.
-(cd "$work/piped" && sh -s -- --prebuilt --version "$version" --from "$dir" --attestation skip <"$install")
+if [ -n "$baws" ]; then
+  (cd "$work/piped" && "$tool" crt install --version "$version" --from "$dir" --attestation skip)
+else
+  (cd "$work/piped" && sh -s -- --prebuilt --version "$version" --from "$dir" --attestation skip <"$install")
+fi
 [ ! -e "$work/piped/ran" ] || fail "--install: the program sh of the directory was run"
 same "" "--install"
 modes "" "--install"

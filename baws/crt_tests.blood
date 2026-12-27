@@ -1,0 +1,1230 @@
+namespace baws
+
+/// The files of an archive of the CRT for Linux and macOS, each with what it holds, in the
+/// order of their names.
+priv fn unix_files() -> Vec<(str, str)> {
+    [("include/aws/common/common.h", "#pragma once\n"), ("lib/libaws-c-auth.a", "!<arch>\nauth\n"), ("lib/libaws-c-common.a", "!<arch>\ncommon\n"), ("licenses/aws-c-auth/LICENSE", "Apache License\n")]
+}
+
+priv const V: str = "v1.0.0"
+
+priv fn linux() -> Machine {
+    Machine { system: .Linux, processor: "x86_64" }
+}
+
+/// The directory an archive of `version` for `system` unpacks to.
+priv fn base_of(version: str, system: str) -> str {
+    "blood-aws-crt-${version}-${system}"
+}
+
+/// The manifest of an archive of `version` for `system` that holds `files`, built from the
+/// libraries this release builds, as scripts/package-crt.sh writes it.
+priv fn manifest_for(version: str, system: str, files: Vec<(str, str)>) -> str {
+    let out = "blood-aws-crt-manifest: 1\nversion: ${version}\nplatform: ${system}\ncommit: 85dbec34b7a5b6dae474a131cae3ff406459f467\npacked-by: ci\nshim: ${sha256_hex(std.bytes.of_str("shim\n"))}  aws/crt/shim.c\n${pinned_lines()}glibc-min: 2.34\nglibc-min-because: __libc_start_main\nmacos-min: 14.0\n"
+    for file in files {
+        out.push("file: ${sha256_hex(std.bytes.of_str(file.1))}  ${file.0}\n")
+    }
+    out
+}
+
+/// The entries of an archive with this manifest and these files.
+priv fn items_of(base: str, manifest: str, files: Vec<(str, str)>) -> Vec<TarItem> {
+    let items: Vec<TarItem> = [file_item("${base}/MANIFEST.txt", manifest)]
+    for file in files {
+        items.push(file_item("${base}/${file.0}", file.1))
+    }
+    items
+}
+
+/// A good archive of `version` for `system`: its entries.
+priv fn good_items(version: str, system: str) -> Vec<TarItem> {
+    items_of(base_of(version, system), manifest_for(version, system, unix_files()), unix_files())
+}
+
+priv fn gz(items: Vec<TarItem>) -> Vec<u8> {
+    std.compress.gzip.compress(tar_of(items).view_of())
+}
+
+/// What `check_archive` says of the archive `packed` of v1.0.0 on Linux: the message it
+/// refuses it with, or `ok` and the number of its files.
+priv fn checked_on(m: Machine, packed: Vec<u8>, bounds: Bounds) -> str {
+    let done = try check_archive(packed.view_of(), "a.tar.gz", base_of(V, platform_of(m)), V, m, bounds)
+    match done {
+        .Ok(checked) => "ok ${checked.files.len()}",
+        .Err(e) => "${e.code}: ${e.message}",
+    }
+}
+
+priv fn checked(items: Vec<TarItem>) -> str {
+    checked_on(linux(), gz(items), Bounds {})
+}
+
+/// The message of a refusal that starts with `line`.
+priv fn refusal(line: str) -> str {
+    "1: ${line}\nbaws: nothing was installed."
+}
+
+priv fn sum_of(text: str) -> str {
+    sha256_hex(std.bytes.of_str(text))
+}
+
+/// What is said of an archive for Linux with the usual files and this manifest.
+priv fn with_manifest(manifest: str) -> str {
+    checked(items_of(base_of(V, LINUX), manifest, unix_files()))
+}
+
+/// The entries of a good archive for Linux, and `more` behind them.
+priv fn with_more(more: Vec<TarItem>) -> Vec<TarItem> {
+    let items = good_items(V, LINUX)
+    for item in more {
+        items.push(item.clone())
+    }
+    items
+}
+
+/// A good archive for Linux whose files are `files`, each as its manifest lists it.
+priv fn listed_items(files: Vec<(str, str)>) -> Vec<TarItem> {
+    items_of(base_of(V, LINUX), manifest_for(V, LINUX, files), files)
+}
+
+test "an archive of plain files under its directory, each as its manifest lists it, is taken" {
+    assert checked(good_items(V, LINUX)) == "ok 5"
+    // On macOS the archive of macOS; on Windows one whose libraries are `.lib`.
+    assert checked_on(macos_machine(), gz(good_items(V, "macos-arm64")), Bounds {}) == "ok 5"
+    let windows: Vec<(str, str)> = [("include/aws/common/common.h", "#pragma once\n"), ("lib/aws-c-auth.lib", "lib\n")]
+    let system = "windows-x86_64"
+    assert checked_on(windows_machine(), gz(items_of(base_of(V, system), manifest_for(V, system, windows), windows)), Bounds {}) == "ok 3"
+    // The libraries of another system are no libraries there.
+    assert checked_on(windows_machine(), gz(good_items(V, system)), Bounds {}) == refusal("a.tar.gz holds a file that is no header, no library (lib/*.lib) and no licence:\nbaws:     lib/libaws-c-auth.a")
+}
+
+test "what is no gzipped tar archive is refused: other bytes, a tar cut short, bytes behind its end" {
+    let no_gzip = "1: a.tar.gz is not a gzipped tar archive\nbaws: nothing was installed."
+    assert checked_on(linux(), std.bytes.of_str("not an archive"), Bounds {}) == no_gzip
+    let none: Vec<u8> = []
+    assert checked_on(linux(), none, Bounds {}) == no_gzip
+    // A gzip stream cut short.
+    let whole = gz(good_items(V, LINUX))
+    let half: Vec<u8> = []
+    let i: u64 = 0
+    while i < whole.len() / 2 {
+        half.push(whole[i])
+        i += 1
+    }
+    assert checked_on(linux(), half, Bounds {}) == no_gzip
+    // Gzip of something that is no tar; of a tar without its end; of one with an entry behind its end.
+    assert checked_on(linux(), std.compress.gzip.compress(std.bytes.of_str("hello").view_of()), Bounds {}) == no_gzip
+    assert checked_on(linux(), std.compress.gzip.compress(tar_entries(good_items(V, LINUX)).view_of()), Bounds {}) == no_gzip
+    let behind = tar_of(good_items(V, LINUX))
+    for b in tar_entries([file_item("${base_of(V, LINUX)}/include/planted.h", "x")]) {
+        behind.push(b)
+    }
+    assert checked_on(linux(), std.compress.gzip.compress(behind.view_of()), Bounds {}) == no_gzip
+    // A header whose checksum does not hold.
+    let changed = tar_of(good_items(V, LINUX))
+    changed[20] = 'X'
+    assert checked_on(linux(), std.compress.gzip.compress(changed.view_of()), Bounds {}) == no_gzip
+    // An archive with no entry at all.
+    let empty: Vec<TarItem> = []
+    assert checked(empty) == no_gzip
+}
+
+test "an archive with a name that leads out of its directory is refused: beside it, through .., absolute" {
+    let outside = refusal("a.tar.gz holds files outside ${base_of(V, LINUX)}/")
+    assert checked(with_more([file_item("beside", "x")])) == outside
+    assert checked(with_more([file_item("${base_of(V, LINUX)}/../../dotdot.file", "x")])) == outside
+    assert checked(with_more([file_item("${base_of(V, LINUX)}/include/..", "x")])) == outside
+    assert checked(with_more([file_item("/tmp/absolute.file", "x")])) == outside
+    assert checked(with_more([file_item("${base_of(V, LINUX)}-other/include/a.h", "x")])) == outside
+    // The directory itself, and names with an empty part or a `.` for one, are no plain names.
+    let unplain = refusal("a.tar.gz holds a name with more than letters, digits, '.', '_', '+', '-' and '/' in it")
+    assert checked(with_more([file_item("${base_of(V, LINUX)}/", "x")])) == unplain
+    assert checked(with_more([file_item("${base_of(V, LINUX)}/include//a.h", "x")])) == unplain
+    assert checked(with_more([file_item("${base_of(V, LINUX)}/include/./a.h", "x")])) == unplain
+    assert checked(with_more([file_item("${base_of(V, LINUX)}/include/a b.h", "x")])) == unplain
+    assert checked(with_more([file_item("${base_of(V, LINUX)}/include/a\nb.h", "x")])) == unplain
+    assert checked(with_more([file_item("${base_of(V, LINUX)}/include/é.h", "x")])) == unplain
+}
+
+test "an archive with anything but plain files in it is refused: a link of either kind, a device, a pipe, a directory" {
+    let unplain = refusal("a.tar.gz holds something that is not a plain file")
+    let base = base_of(V, LINUX)
+    assert checked(with_more([TarItem { name: "${base}/include/elsewhere", kind: '2', link: "nowhere" }])) == unplain
+    assert checked(with_more([TarItem { name: "${base}/lib/zz-again.a", kind: '1', link: "${base}/lib/libaws-c-auth.a" }])) == unplain
+    assert checked(with_more([TarItem { name: "${base}/include/pipe", kind: '6' }])) == unplain
+    assert checked(with_more([TarItem { name: "${base}/include/tty", kind: '3' }])) == unplain
+    assert checked(with_more([TarItem { name: "${base}/include/disk", kind: '4' }])) == unplain
+    // A directory, here with modes of its own (6777): the archive of a release has none.
+    assert checked(with_more([TarItem { name: "${base}/include/", kind: '5', mode: "0006777" }])) == unplain
+    assert checked(with_more([TarItem { name: "${base}/PaxHeader", kind: 'x' }])) == unplain
+    // A link that comes first is refused before any name is looked at.
+    let first: Vec<TarItem> = [TarItem { name: "/etc/cron.d/x", kind: '2', link: "/tmp/x" }]
+    for item in good_items(V, LINUX) {
+        first.push(item.clone())
+    }
+    assert checked(first) == unplain
+}
+
+test "an archive above the bounds is refused: too many entries, too many bytes once unpacked" {
+    let files = unix_files()
+    let n: u64 = 0
+    while n < 20 {
+        files.push(("include/many/h${n}.h", ""))
+        n += 1
+    }
+    let many = gz(listed_items(files))
+    assert checked_on(linux(), many, Bounds { entries: 25 }) == "ok 25"
+    assert checked_on(linux(), many, Bounds { entries: 24 }) == refusal("a.tar.gz holds 25 entries, more than 24: not what a release holds")
+    // The bytes are counted while they are unpacked, and it stops at the bound.
+    let size = tar_of(good_items(V, LINUX)).len()
+    let exact = gz(good_items(V, LINUX))
+    assert checked_on(linux(), exact, Bounds { unpacked: size }) == "ok 5"
+    assert checked_on(linux(), exact, Bounds { unpacked: size - 1 }) == refusal("a.tar.gz unpacks to more than ${size - 1} bytes: not what a release holds")
+    // The bounds of a release: 200 MiB in 2000 entries, as scripts/install-crt.sh has them.
+    assert Bounds {}.unpacked == 209_715_200 && Bounds {}.entries == 2000 && MAX_ARCHIVE == 67_108_864 && MAX_SUMS == 65_536
+}
+
+test "an archive that does not hold what its manifest lists is refused" {
+    let base = base_of(V, LINUX)
+    // A file the manifest does not list.
+    assert checked(with_more([file_item("${base}/include/planted.h", "int planted;\n")])) == refusal("a.tar.gz does not hold what its manifest lists. Where they differ (name, SHA-256;\nbaws:     '<' is the manifest, '>' is what the archive holds):\n    > include/planted.h ${sum_of("int planted;\n")}")
+    // A header that was changed.
+    let edited = good_items(V, LINUX)
+    edited[1].body = "#pragma once\n/* changed */\n"
+    assert checked(edited) == refusal("a.tar.gz does not hold what its manifest lists. Where they differ (name, SHA-256;\nbaws:     '<' is the manifest, '>' is what the archive holds):\n    < include/aws/common/common.h ${sum_of("#pragma once\n")}\n    > include/aws/common/common.h ${sum_of("#pragma once\n/* changed */\n")}")
+    // A file the manifest lists and the archive does not hold.
+    let lacking: Vec<TarItem> = []
+    for item in good_items(V, LINUX) {
+        if !item.name.ends_with("/LICENSE") { lacking.push(item.clone()) }
+    }
+    assert checked(lacking) == refusal("a.tar.gz does not hold what its manifest lists. Where they differ (name, SHA-256;\nbaws:     '<' is the manifest, '>' is what the archive holds):\n    < licenses/aws-c-auth/LICENSE ${sum_of("Apache License\n")}")
+    // At most four lines say where.
+    let planted: Vec<TarItem> = []
+    for name in ["a", "b", "c", "d", "e", "f"] {
+        planted.push(file_item("${base}/include/${name}.h", ""))
+    }
+    let said = checked(with_more(planted))
+    assert std.text.lines(said).len() == 7 && std.text.contains(said, "> include/d.h ") && !std.text.contains(said, "include/e.h")
+    // A file beside include, lib and licenses; a library in a directory; a library of another system.
+    assert checked(with_more([file_item("${base}/run-me", "x")])) == refusal("a.tar.gz holds a file that is no header, no library (lib/*.a) and no licence:\nbaws:     run-me")
+    assert checked(with_more([file_item("${base}/lib/below/libx.a", "x")])) == refusal("a.tar.gz holds a file that is no header, no library (lib/*.a) and no licence:\nbaws:     lib/below/libx.a")
+    assert checked(with_more([file_item("${base}/lib/x.so", "x")])) == refusal("a.tar.gz holds a file that is no header, no library (lib/*.a) and no licence:\nbaws:     lib/x.so")
+    // The same name twice, and a name that is a file in one entry and a directory in another.
+    assert checked(with_more([file_item("${base}/include/aws/common/common.h", "#pragma once\n")])) == refusal("a.tar.gz holds a name twice")
+    assert checked(with_more([file_item("${base}/include/aws/common/common.h/below.h", "x")])) == refusal("a.tar.gz does not unpack")
+    assert checked(with_more([file_item("${base}/include/aws", "x")])) == refusal("a.tar.gz does not unpack")
+    // Headers and licences, each as the manifest lists it, and no library.
+    let bare: Vec<(str, str)> = [("include/aws/common/common.h", "#pragma once\n"), ("licenses/aws-c-auth/LICENSE", "Apache License\n")]
+    assert checked(listed_items(bare)) == refusal("a.tar.gz holds no lib/libaws-c-auth.a: it is not an archive of the CRT's libraries for this system")
+}
+
+test "two names that differ by capital letters alone are one file on macOS and on Windows, and are refused there" {
+    let files = unix_files()
+    files.push(("include/aws/common/Common.h", "#pragma twice\n"))
+    assert checked(listed_items(files)) == "ok 6"
+    let system = "macos-arm64"
+    let on_macos = gz(items_of(base_of(V, system), manifest_for(V, system, files), files))
+    assert checked_on(macos_machine(), on_macos, Bounds {}) == refusal("a.tar.gz holds a name twice, for a disk that does not tell capital letters from small ones")
+}
+
+test "an archive whose manifest is missing, of another kind, of another version or of another system is refused" {
+    let base = base_of(V, LINUX)
+    let none: Vec<TarItem> = []
+    for item in good_items(V, LINUX) {
+        if !item.name.ends_with("MANIFEST.txt") { none.push(item.clone()) }
+    }
+    assert checked(none) == refusal("a.tar.gz has no MANIFEST.txt")
+    let good = manifest_for(V, LINUX, unix_files())
+    assert with_manifest(std.text.replace(good, "blood-aws-crt-manifest: 1\n", "blood-aws-crt-manifest: 2\n")) == refusal("a.tar.gz has a manifest this baws does not read")
+    assert with_manifest("the manifest of something else\n") == refusal("a.tar.gz has a manifest this baws does not read")
+    assert with_manifest(manifest_for("v999.0.0", LINUX, unix_files())) == refusal("a.tar.gz says it is of v999.0.0, not of v1.0.0")
+    assert with_manifest(manifest_for(V, "linux-arm64", unix_files())) == refusal("a.tar.gz says it is for linux-arm64, not for linux-x86_64")
+    // A line for a file that is not a sum, two blanks and a plain name.
+    let unread = refusal("the manifest of a.tar.gz has a line for a file that this baws does not read")
+    assert with_manifest("${good}file: ${sha256_hex(std.bytes.of_str("x"))}  include/a b.h\n") == unread
+    assert with_manifest("${good}file: abc  include/a.h\n") == unread
+    assert with_manifest("${good}file: ${sha256_hex(std.bytes.of_str("x"))} include/a.h\n") == unread
+    // A file listed twice is one more than the archive holds.
+    assert with_manifest("${good}file: ${sha256_hex(std.bytes.of_str("#pragma once\n"))}  include/aws/common/common.h\n").starts_with("1: a.tar.gz does not hold what its manifest lists.")
+    // Nothing but a manifest.
+    let alone: Vec<(str, str)> = []
+    assert checked(items_of(base, manifest_for(V, LINUX, alone), alone)) == refusal("a.tar.gz holds nothing but a manifest")
+}
+
+// ---- The commands, on a disk that is simulated, with tools that are played.
+
+priv fn tape_note(mut t: ToolTape, line: str) {
+    t.calls.push(line.clone())
+}
+
+/// The files under `dir`, as paths below it, in the order of their names.
+priv fn files_under(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let walked = try std.fs_ops.walk_dir(dir)
+    let .Ok(entries) = walked else { return out }
+    for entry in entries {
+        if !entry.is_dir && entry.path.starts_with("${dir}/") { out.push(entry.path[dir.len() + 1..].clone()) }
+    }
+    sorted(out)
+}
+
+/// `FakeToolsOn`, with two things a played tool cannot do without the disk. A `curl` that
+/// is asked for an address ending in the name of one of `served` writes that file where
+/// `-o` says and answers 200. And when `/bin/sh` is run, alone or through `sudo`, on a
+/// directory `stage`, what that holds then is written down: the directory, as
+/// `prepared in DIR`, and its files, as `staged: A B C`.
+priv layer CrtTools(machine: Machine, rules: Vec<ToolRule>, served: Vec<(str, Vec<u8>)>): Tools, ToolLog needs { std.sys.Fs } {
+    let tape: std.sync.Mutex<ToolTape> = new_tool_tape(rules)
+
+    fn run(call: ToolCall) -> ToolRan {
+        if call.program == "curl" && call.args.len() > 4 {
+            let url = call.args[call.args.len() - 1].clone()
+            let to = ""
+            let i: u64 = 0
+            while i + 1 < call.args.len() {
+                if call.args[i] == "-o" { to = call.args[i + 1].clone() }
+                i += 1
+            }
+            for file in served {
+                if url.ends_with("/${file.0}") {
+                    tape.with { mut t => tape_note(mut t, call_line(call)) }
+                    let _ = try std.sys.Fs.write_atomic(to, file.1.view_of())
+                    return ToolRan { out: "200" }
+                }
+            }
+        }
+        let at: u64 = if call.program == "/bin/sh" { 3 } else if call.program == "sudo" { 6 } else { 0 }
+        if at != 0 && call.args.len() > at && call.args[at].ends_with("/stage") {
+            let stage = call.args[at].clone()
+            let files = files_under(stage)
+            tape.with { mut t => tape_note(mut t, "prepared in ${stage[0..stage.len() - 6].clone()}") }
+            tape.with { mut t => tape_note(mut t, "staged: ${std.text.join(files, " ")}") }
+        }
+        tape.with { mut t => tape_answer(mut t, call) }
+    }
+
+    fn calls() -> Vec<str> {
+        tape.with { mut t => t.calls.clone() }
+    }
+
+    fn machine() -> Machine {
+        Machine { system: machine.system, processor: machine.processor.clone() }
+    }
+}
+
+/// What `ls -ldn` prints of a directory with these modes and this owner.
+priv fn ls_line(mode: str, uid: str, gid: str, place: str) -> str {
+    "${mode} 3 ${uid} ${gid} 4096 Dec 26 09:30 ${place}\n"
+}
+
+/// The tools of a Linux machine with glibc 2.39, for the user 1000 (`me`), to whom the two
+/// places and the directories they are in belong: nothing needs `sudo`. `first` goes
+/// before them, and so answers in their place.
+priv fn crt_tools(first: Vec<ToolRule>) -> Vec<ToolRule> {
+    let rules: Vec<ToolRule> = []
+    for rule in first {
+        rules.push(rule.clone())
+    }
+    rules.push(answers("getconf", "GNU_LIBC_VERSION", "glibc 2.39\n"))
+    rules.push(answers("sw_vers", "-productVersion", "15.2\n"))
+    rules.push(answers("curl", "--version", "curl 8.5.0\n"))
+    rules.push(answers("id", "-un", "me\n"))
+    rules.push(answers("id", "-u", "1000\n"))
+    rules.push(answers("test", "-w", ""))
+    rules.push(answers("/bin/sh", "", ""))
+    rules.push(answers("find", "chmod", ""))
+    rules.push(answers("ls", "-ldn ${CRT_INCLUDE} ${CRT_LIB}", "${ls_line("drwxr-xr-x", "1000", "1000", CRT_INCLUDE)}${ls_line("drwxr-xr-x", "1000", "1000", CRT_LIB)}"))
+    rules.push(answers("ls", "-ldn /usr/local/include", ls_line("drwxr-xr-x", "0", "0", "/usr/local/include")))
+    rules.push(answers("ls", "-ldn /usr/local/lib", ls_line("drwxr-xr-x", "0", "0", "/usr/local/lib")))
+    rules
+}
+
+priv fn no_files() -> Vec<(str, Vec<u8>)> {
+    []
+}
+
+/// The archive of v1.0.0 for `system` with these entries, by its name.
+priv fn archive_named(system: str) -> str {
+    "${base_of(V, system)}.tar.gz"
+}
+
+/// Puts the archive `packed` for `system` into `/rel` with the SHA256SUMS a release
+/// publishes, and makes `/tmp`.
+priv fn lay_release(system: str, packed: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/rel")?
+    std.sys.Fs.make_dir_all("/tmp")?
+    std.sys.Fs.write_atomic("/rel/${archive_named(system)}", packed.view_of())?
+    std.sys.Fs.write_atomic("/rel/SHA256SUMS", "${sha256_hex(std.bytes.of_str("other"))}  blood-aws-crt-v1.0.0-plan9-mips.tar.gz\n${sha256_hex(packed.view_of())}  ${archive_named(system)}\n")?
+}
+
+/// The names in `dir`, in their order; none when there is no such directory.
+priv fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let listed = try std.sys.Fs.list(dir)
+    let .Ok(entries) = listed else { return out }
+    for entry in entries {
+        out.push(entry.name.clone())
+    }
+    sorted(out)
+}
+
+/// The last line of `text`.
+priv fn last_line(text: str) -> str {
+    let lines = std.text.lines(text)
+    if lines.is_empty() { return "" }
+    lines[lines.len() - 1].clone()
+}
+
+priv const SKIPPED: str = "BUILD PROVENANCE: NOT CHECKED (--attestation skip was given). The SHA-256 says which file this is, not who built it. To check it: leave --attestation skip out, with GitHub's CLI installed and logged in."
+
+/// The calls of the log that start with `start`.
+priv fn calls_of(start: str) -> Vec<str> needs { ToolLog } {
+    let out: Vec<str> = []
+    for call in ToolLog.calls() {
+        if call.starts_with(start) { out.push(call.clone()) }
+    }
+    out
+}
+
+test "crt install checks the archive of a directory, prepares it as the user, and hands it to one command of /bin/sh" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([]), no_files()) } {
+        let packed = gz(good_items(V, LINUX))
+        lay_release(LINUX, packed)?
+        let got = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        let sum = sha256_hex(packed.view_of())
+        assert got.code == 0
+        assert std.text.lines(got.out) == [
+            "== blood-aws-crt-v1.0.0-linux-x86_64.tar.gz, from the directory /rel",
+            "== SHA-256 ${sum}, as in SHA256SUMS of the directory /rel",
+            "== 4 files, each as the manifest lists it",
+            "installed the headers into /usr/local/include/blood-aws-crt and the archives into /usr/local/lib/blood-aws-crt. They are yours (me, uid 1000), not root's: both places were yours to write, so sudo was not used and no owner was changed.",
+            "== installed blood-aws-crt-v1.0.0-linux-x86_64.tar.gz (SHA-256 ${sum}; build provenance: not checked)",
+        ]
+        // The last line says in capitals that nothing was checked, and how to check it.
+        assert std.text.lines(got.err) == ["== build provenance: NOT CHECKED: --attestation skip was given.", SKIPPED]
+        // What was prepared: the headers in one directory; the libraries, the licences and
+        // the manifest in the other. And one command, the text of scripts/install-crt.sh,
+        // with the places as its arguments and nobody's owner to set.
+        let prepared = calls_of("prepared in ")
+        assert prepared.len() == 1 && prepared[0].starts_with("prepared in /tmp/crt-install.")
+        let work: str = prepared[0][12..].clone()
+        assert calls_of("staged: ") == ["staged: include/aws/common/common.h lib/MANIFEST.txt lib/libaws-c-auth.a lib/libaws-c-common.a lib/licenses/aws-c-auth/LICENSE"]
+        assert calls_of("/bin/sh") == ["/bin/sh -c ${ROOT_COMMIT} sh ${work}/stage /usr/local/include/blood-aws-crt /usr/local/lib/blood-aws-crt  (shown)"]
+        assert calls_of("sudo").is_empty() && calls_of("gh").is_empty() && calls_of("curl").is_empty() && calls_of("tar").is_empty()
+        // Nothing of the work is left, and this program wrote nothing under /usr/local itself.
+        assert names_in("/tmp").is_empty() && names_in("/usr").is_empty()
+        ()
+    }
+}
+
+test "crt install refuses an archive that was changed, sums that were changed, and a sum given with --sha256 that is another" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([]), no_files()) } {
+        let packed = gz(good_items(V, LINUX))
+        let sum = sha256_hex(packed.view_of())
+        lay_release(LINUX, packed)?
+        // The archive is not the one the sums are of.
+        let changed = packed.clone()
+        changed.push('x')
+        std.sys.Fs.write_atomic("/rel/${archive_named(LINUX)}", changed.view_of())?
+        let got = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert got.code == 1
+        assert got.err == "baws: blood-aws-crt-v1.0.0-linux-x86_64.tar.gz is not the file that was expected.\nbaws:     its SHA-256:  ${sha256_hex(changed.view_of())}\nbaws:     expected:     ${sum}  (SHA256SUMS of the directory /rel)\nbaws: nothing was installed.\n"
+        // The sums are not those of the archive.
+        std.sys.Fs.write_atomic("/rel/${archive_named(LINUX)}", packed.view_of())?
+        std.sys.Fs.write_atomic("/rel/SHA256SUMS", "${sha256_hex(std.bytes.of_str("other"))}  ${archive_named(LINUX)}\n")?
+        let other = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert other.code == 1 && std.text.contains(other.err, "is not the file that was expected.")
+        // Sums that give the archive two, or something that is no SHA-256.
+        std.sys.Fs.write_atomic("/rel/SHA256SUMS", "${sum}  ${archive_named(LINUX)}\n${sum}  *${archive_named(LINUX)}\n")?
+        let twice = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert twice.code == 1 && twice.err == "baws: SHA256SUMS of the directory /rel does not give blood-aws-crt-v1.0.0-linux-x86_64.tar.gz one SHA-256\nbaws: nothing was installed.\n"
+        std.sys.Fs.write_atomic("/rel/SHA256SUMS", "ABCDEF  ${archive_named(LINUX)}\n")?
+        assert run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"]).err == twice.err
+        // The sum the caller gives is another; the right one needs no SHA256SUMS, in capitals too.
+        std.sys.Fs.remove("/rel/SHA256SUMS")?
+        let pinned = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip", "--sha256", sha256_hex(std.bytes.of_str("other"))])
+        assert pinned.code == 1 && std.text.contains(pinned.err, "(the SHA-256 given with --sha256)\n")
+        assert calls_of("/bin/sh").is_empty() && names_in("/tmp").is_empty()
+        let right = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation=skip", "--sha256=${std.text.replace(sum, "a", "A")}"])
+        assert right.code == 0 && std.text.contains(right.out, "== SHA-256 ${sum}, as in the SHA-256 given with --sha256\n")
+        assert calls_of("/bin/sh").len() == 1
+        // Without it, a directory with no sums carries no archives: status 3, and the way from source.
+        let none = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert none.code == 3
+        assert none.err == "baws: the directory /rel has no SHA256SUMS: it carries no archives of the CRT.\nbaws: nothing was installed. Build the CRT from source instead, in a clone of the release:\n    scripts/build-crt.sh && sudo scripts/install-crt.sh\n"
+        // Sums that name no archive for this system, and sums without the archive they name.
+        std.sys.Fs.write_atomic("/rel/SHA256SUMS", "${sum}  blood-aws-crt-v1.0.0-plan9-mips.tar.gz\n")?
+        let unnamed = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert unnamed.code == 3 && unnamed.err.starts_with("baws: SHA256SUMS of the directory /rel names no blood-aws-crt-v1.0.0-linux-x86_64.tar.gz: there is no archive for this system in it.\n")
+        std.sys.Fs.write_atomic("/rel/SHA256SUMS", "${sum}  ${archive_named(LINUX)}\n")?
+        std.sys.Fs.remove("/rel/${archive_named(LINUX)}")?
+        let gone_archive = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert gone_archive.code == 3 && gone_archive.err.starts_with("baws: the directory /rel has no blood-aws-crt-v1.0.0-linux-x86_64.tar.gz.\n")
+        // Sums above 64 KiB are not what a release holds.
+        let long = ""
+        while long.len() <= 65_536 {
+            long.push("${sum}  another-name.tar.gz\n")
+        }
+        std.sys.Fs.write_atomic("/rel/SHA256SUMS", long)?
+        let large = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert large.code == 1 && large.err == "baws: SHA256SUMS is larger than 65536 bytes: not what a release holds\nbaws: nothing was installed.\n"
+        ()
+    }
+}
+
+test "crt install refuses a hostile archive whose sums are right, and leaves nothing" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([]), no_files()) } {
+        let base = base_of(V, LINUX)
+        let hostile: Vec<(str, Vec<TarItem>)> = [
+            ("holds files outside", with_more([file_item("${base}/../../../etc/cron.d/x", "x")])),
+            ("is not a plain file", with_more([TarItem { name: "${base}/include/passwd.h", kind: '2', link: "/etc/passwd" }])),
+            ("does not hold what its manifest lists", with_more([file_item("${base}/include/planted.h", "x")])),
+            ("says it is of v999.0.0, not of v1.0.0", items_of(base, manifest_for("v999.0.0", LINUX, unix_files()), unix_files())),
+        ]
+        for case in hostile {
+            lay_release(LINUX, gz(case.1))?
+            let got = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+            assert got.code == 1 && std.text.contains(got.err, case.0) && got.err.ends_with("baws: nothing was installed.\n")
+            assert !std.text.contains(got.out, "installed")
+        }
+        assert calls_of("/bin/sh").is_empty() && calls_of("sudo").is_empty() && names_in("/tmp").is_empty() && names_in("/usr").is_empty()
+        ()
+    }
+}
+
+test "crt install ends with 2 for a version that is none, a commit that is none, and options that contradict" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([]), no_files()) } {
+        lay_release(LINUX, gz(good_items(V, LINUX)))?
+        for bad in ["v9..", "v9", "9.0.0", "v1.2.3.4", "v1.2.x", "v1.0.0-", "v1.0.0+", "v1.0.0-a..b", "V1.0.0", "v1.0.0-rc.1+", "v01.2.3-"] {
+            let got = run_captured(["crt", "install", "--version", bad.clone(), "--from", "/rel", "--attestation", "skip"])
+            assert got.code == 2 && got.err == "baws: '${bad}' is not a version: write it as the tag is, v1.0.0 or v1.0.0-rc.1\n"
+        }
+        for bad in ["v1.2.3/..", "v1.0.0 x", "v1.0.0;id", "../v1.0.0", "v1.0.0_1"] {
+            let got = run_captured(["crt", "install", "--version", bad.clone(), "--from", "/rel", "--attestation", "skip"])
+            assert got.code == 2 && got.err == "baws: '${bad}' holds more than letters, digits, '.', '+' and '-'\n"
+        }
+        for good in ["v1.0.0", "v10.20.30", "v1.0.0-rc.1", "v1.0.0-rc-1.x", "v1.0.0+build.5", "v1.0.0-rc.1+build-5.x"] {
+            assert is_release_tag(good)
+        }
+        let commit = "0123456789abcdef0123456789abcdef01234567"
+        for bad in ["abc", "${commit}0", "0123456789abcdef0123456789abcdef0123456g"] {
+            let got = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--source-digest", bad.clone()])
+            assert got.code == 2 && got.err == "baws: --source-digest takes the 40 hexadecimal digits of a commit\n"
+        }
+        let both = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--source-digest", commit, "--attestation", "skip"])
+        assert both.code == 2 && both.err == "baws: --source-digest and --attestation skip contradict each other\n"
+        for bad in ["abc", "${sha256_hex(std.bytes.of_str("x"))}0", "g${sha256_hex(std.bytes.of_str("x"))[1..].clone()}"] {
+            let got = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--sha256", bad.clone()])
+            assert got.code == 2 && got.err == "baws: --sha256 takes 64 hexadecimal digits\n"
+        }
+        let nowhere = run_captured(["crt", "install", "--version", V, "--from", "/no-such", "--attestation", "skip"])
+        assert nowhere.code == 2 && nowhere.err == "baws: --from: no such directory\n"
+        let file = run_captured(["crt", "install", "--version", V, "--from", "/rel/SHA256SUMS", "--attestation", "skip"])
+        assert file.code == 2 && file.err == "baws: --from: no such directory\n"
+        // Called wrongly: the usage follows.
+        let usage_cases: Vec<(Vec<str>, str)> = [
+            (["crt"], "baws: `crt` takes a command: install, verify or remove\n"),
+            (["crt", "update"], "baws: no command `crt update`: install, verify or remove\n"),
+            (["crt", "install", "--prebuilt"], "baws: unknown option `--prebuilt`\n"),
+            (["crt", "install", "v1.0.0"], "baws: `crt install` takes no argument but its options; `v1.0.0` was given\n"),
+            (["crt", "install", "--version"], "baws: `--version` takes a value\n"),
+            (["crt", "install", "--version", V, "--attestation", "never"], "baws: `--attestation` takes auto, require or skip; `never` was given\n"),
+            (["crt", "remove", "--vendor"], "baws: `crt remove` takes no argument\n"),
+            (["crt", "verify", "--version", V], "baws: `crt verify` takes the archive to ask about: baws crt verify FILE --version vX.Y.Z\n"),
+            (["crt", "verify", "/rel/a", "/rel/b", "--version", V], "baws: `crt verify` takes one archive; `/rel/b` was given too\n"),
+            (["crt", "verify", "/rel/a", "--version", V, "--sha256", "x"], "baws: `--sha256` is an option of `crt install`: `crt verify` asks GitHub about one archive, and nothing else\n"),
+            (["crt", "verify", "/rel/a", "--version", V, "--vendor"], "baws: unknown option `--vendor`\n"),
+        ]
+        for case in usage_cases {
+            let got = run_captured(case.0.clone())
+            assert got.code == 2 && got.err == "${case.1}${USAGE}\n" && got.out == ""
+        }
+        let askings: Vec<Vec<str>> = [["crt", "help"], ["crt", "--help"], ["crt", "install", "-h"], ["crt", "verify", "--help"], ["crt", "remove", "--help"]]
+        for asking in askings {
+            let got = run_captured(asking)
+            assert got.code == 0 && got.out == "${USAGE}\n" && got.err == ""
+        }
+        // Nothing was run for any of it.
+        assert ToolLog.calls().is_empty()
+        ()
+    }
+}
+
+test "crt install takes the version of the tag the project pins, and needs one where it pins none" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([]), no_files()) } {
+        lay_release(LINUX, gz(good_items(V, LINUX)))?
+        std.sys.Fs.make_dir_all("/p/sub")?
+        std.sys.Fs.write_atomic("/p/package.blood", "Package {\n    name: \"app\"\n}\n")?
+        std.sys.Fs.write_atomic("/p/package.lock", lock_at_tag("1.0.0"))?
+        let got = run_captured(["crt", "install", "--project", "/p", "--from", "/rel", "--attestation", "skip"])
+        assert got.code == 0
+        assert std.text.lines(got.out)[0] == "== --version v1.0.0: the tag `/p/package.lock` gives the package `aws.crt`"
+        assert std.text.lines(got.out)[1] == "== blood-aws-crt-v1.0.0-linux-x86_64.tar.gz, from the directory /rel"
+        // A version that is given is the one, whatever the project pins.
+        let named = run_captured(["crt", "install", "--project", "/p", "--version", "v9.9.9", "--from", "/rel", "--attestation", "skip"])
+        assert named.code == 3 && std.text.contains(named.err, "names no blood-aws-crt-v9.9.9-linux-x86_64.tar.gz")
+        // Pinned to a branch or to a commit, the project names no release.
+        let needed = "baws: --version is needed: the tag your project depends on, as in --version v1.0.0\n"
+        std.sys.Fs.write_atomic("/p/package.lock", lock_text("1.0.0", "      ref: \"refs/heads/main\"\n", COMMIT))?
+        let branch = run_captured(["crt", "install", "--project", "/p", "--from", "/rel", "--attestation", "skip"])
+        assert branch.code == 2 && branch.err == needed
+        std.sys.Fs.remove("/p/package.lock")?
+        assert run_captured(["crt", "install", "--project", "/p", "--from", "/rel", "--attestation", "skip"]).err == needed
+        assert run_captured(["crt", "install", "--project", "/nowhere", "--from", "/rel", "--attestation", "skip"]).err == needed
+        // What a lock file gives for a tag is checked as a version given by hand is.
+        std.sys.Fs.write_atomic("/p/package.lock", lock_text("1.0.0", "      ref: \"refs/tags/v1.0.0/../x\"\n", COMMIT))?
+        let hostile = run_captured(["crt", "install", "--project", "/p", "--from", "/rel", "--attestation", "skip"])
+        assert hostile.code == 2 && hostile.err == "baws: 'v1.0.0/../x' holds more than letters, digits, '.', '+' and '-'\n"
+        ()
+    }
+}
+
+// ---- Build provenance: what `gh` is asked, and what is done with its answer.
+
+priv const SOME_COMMIT: str = "0123456789abcdef0123456789abcdef01234567"
+
+/// What `gh attestation verify` is asked about `/w/a.tar.gz` of v1.0.0 of the repository `r/n`.
+priv const ASKED: str = "gh attestation verify /w/a.tar.gz --repo r/n --signer-workflow r/n/.github/workflows/release-crt.yml --source-ref refs/tags/v1.0.0 --deny-self-hosted-runners"
+
+/// What came of asking: the status and the message of a refusal, or 0 and what was learnt.
+priv struct Asked {
+    priv code: u8 = 0
+    priv said: str = ""
+    priv notice: str = ""
+    priv out: str = ""
+    priv err: str = ""
+}
+
+priv fn ask(attestation: str, source_digest: str) -> Asked needs { Tools, std.sys.Stdio, std.sys.Stdio.CaptureControl } {
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    std.sys.Stdio.CaptureControl.clear_stderr()
+    let done = try check_provenance("/w/a.tar.gz", "a.tar.gz", attestation, Release { repository: "r/n", version: V, source_digest: source_digest.clone() })
+    let asked = match done {
+        .Ok(p) => Asked { said: p.said, notice: p.notice },
+        .Err(e) => Asked { code: e.code, said: e.message },
+    }
+    asked.out = (try std.sys.Stdio.CaptureControl.stdout_text()).ok() ?? "not text"
+    asked.err = (try std.sys.Stdio.CaptureControl.stderr_text()).ok() ?? "not text"
+    asked
+}
+
+priv const NOT_LOGGED_IN: str = "You are not logged into any GitHub hosts, says a gh that is played\n"
+
+test "--attestation skip never asks gh, and the last line says in capitals that nothing was checked" {
+    provide { std.sys.Stdio.Capture, FakeTools([answers("gh", "", "")]) } {
+        let got = ask("skip", "")
+        assert got.code == 0 && got.said == "not checked" && got.notice == SKIPPED
+        assert got.err == "== build provenance: NOT CHECKED: --attestation skip was given.\n" && got.out == ""
+        assert ToolLog.calls().is_empty()
+        ()
+    }
+}
+
+test "without a gh nothing is checked and the notice says so, and --attestation require stops" {
+    provide { std.sys.Stdio.Capture, FakeTools([]) } {
+        let got = ask("auto", "")
+        assert got.code == 0 && got.said == "not checked"
+        assert got.notice == "BUILD PROVENANCE: NOT CHECKED (GitHub's CLI, gh, is not installed). The SHA-256 says which file this is, not who built it. To check it: install gh (https://cli.github.com), run gh auth login, and run this again; --attestation require stops instead of installing unchecked."
+        assert got.err == "== build provenance: NOT CHECKED: GitHub's CLI, gh, is not installed.\n"
+        assert ToolLog.calls() == ["gh auth status"]
+        let required = ask("require", "")
+        assert required.code == 1 && required.said == "the build provenance of a.tar.gz cannot be checked: GitHub's CLI, gh, is not installed.\nbaws: nothing was installed."
+        assert required.err == ""
+        ()
+    }
+}
+
+test "a gh that is not logged in: nothing is checked and what it said is shown, and --attestation require asks it at once" {
+    provide { std.sys.Stdio.Capture, FakeTools([fails_with("gh", "auth status", 1, NOT_LOGGED_IN), ToolRule { program: "gh", has: "attestation verify", ran: ToolRan { code: 1, out: "the answer of a gh that is played\n" } }]) } {
+        let got = ask("auto", "")
+        assert got.code == 0 && got.said == "not checked"
+        assert got.notice == "BUILD PROVENANCE: NOT CHECKED (gh is installed, but `gh auth status` fails: it is not logged in, or its token is no longer taken). The SHA-256 says which file this is, not who built it. To check it: run gh auth login, and run this again; --attestation require stops instead of installing unchecked."
+        assert got.err == "baws: `gh auth status` fails, and says:\n    You are not logged into any GitHub hosts, says a gh that is played\n== build provenance: NOT CHECKED: gh is installed, but `gh auth status` fails: it is not logged in, or its token is no longer taken.\n"
+        // Not asked about the archive: it could not answer.
+        assert ToolLog.calls() == ["gh auth status"]
+        // Asked to require it, the answer of gh is the refusal, and that it is not logged in is said beside it.
+        let required = ask("require", "")
+        assert required.code == 1
+        assert required.said == "GitHub has no proof that a.tar.gz was built by .github/workflows/release-crt.yml of r/n from the tag v1.0.0.\nbaws:     (--attestation skip installs an archive on its SHA-256 alone.)\nbaws: nothing was installed."
+        assert required.err == "the answer of a gh that is played\nbaws: `gh auth status` fails too: gh may not be logged in (gh auth login).\n"
+        assert ToolLog.calls() == ["gh auth status", ASKED, "gh auth status"]
+        ()
+    }
+}
+
+test "a gh that finds no attestation stops the install, whatever was said about attestation" {
+    provide { std.sys.Stdio.Capture, FakeTools([answers("gh", "auth status", ""), fails_with("gh", "attestation verify", 1, "no attestations found\n")]) } {
+        for attestation in ["auto", "require"] {
+            let got = ask(attestation, "")
+            assert got.code == 1 && got.said.starts_with("GitHub has no proof that a.tar.gz was built by .github/workflows/release-crt.yml of r/n from the tag v1.0.0.\n")
+            // It is logged in: nothing is said of that.
+            assert got.err == "no attestations found\n" && got.out == ""
+        }
+        let at = ask("require", SOME_COMMIT)
+        assert at.said.starts_with("GitHub has no proof that a.tar.gz was built by .github/workflows/release-crt.yml of r/n from the tag v1.0.0 at commit ${SOME_COMMIT}.\n")
+        ()
+    }
+}
+
+test "a gh that verifies: the provenance is said, nothing says NOT CHECKED, and the commit is asked for when one is given" {
+    provide { std.sys.Stdio.Capture, FakeTools([answers("gh", "", "Verification succeeded!\n")]) } {
+        let got = ask("auto", "")
+        assert got.code == 0 && got.notice == "" && got.err == ""
+        assert got.said == "built by .github/workflows/release-crt.yml of r/n from the tag v1.0.0 (gh attestation verify)"
+        assert got.out == "== build provenance: ${got.said}\n"
+        assert ToolLog.calls() == ["gh auth status", ASKED]
+        let required = ask("require", "")
+        assert required.code == 0 && required.said == got.said
+        let at = ask("require", SOME_COMMIT)
+        assert at.said == "built by .github/workflows/release-crt.yml of r/n from the tag v1.0.0 at commit ${SOME_COMMIT} (gh attestation verify)"
+        assert ToolLog.calls() == ["gh auth status", ASKED, ASKED, "${ASKED} --source-digest ${SOME_COMMIT}"]
+        ()
+    }
+}
+
+test "crt install asks gh about the archive it checked, in the repository CRT_REPOSITORY names, and --source-digest makes it required" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Test, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([answers("gh", "", "ok\n")]), no_files()) } {
+        std.sys.Env.TestControl.set("CRT_REPOSITORY", "someone/somewhere")
+        lay_release(LINUX, gz(good_items(V, LINUX)))?
+        let got = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--source-digest", "0123456789ABCDEF0123456789abcdef01234567"])
+        assert got.code == 0 && got.err == ""
+        assert std.text.contains(got.out, "== build provenance: built by .github/workflows/release-crt.yml of someone/somewhere from the tag v1.0.0 at commit ${SOME_COMMIT} (gh attestation verify)\n")
+        assert last_line(got.out).ends_with("; build provenance: built by .github/workflows/release-crt.yml of someone/somewhere from the tag v1.0.0 at commit ${SOME_COMMIT} (gh attestation verify))")
+        // The file gh is asked about is the copy in the directory only this user reads,
+        // whose SHA-256 was taken; and with a commit it is asked at once, as with require.
+        let work: str = calls_of("prepared in ")[0][12..].clone()
+        assert calls_of("gh") == ["gh attestation verify ${work}/got/${archive_named(LINUX)} --repo someone/somewhere --signer-workflow someone/somewhere/.github/workflows/release-crt.yml --source-ref refs/tags/v1.0.0 --deny-self-hosted-runners --source-digest ${SOME_COMMIT}"]
+        ()
+    }
+    // A gh that finds nothing: refused before the archive is even unpacked, and nothing is prepared.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([answers("gh", "auth status", ""), fails_with("gh", "attestation", 1, "none\n")]), no_files()) } {
+        lay_release(LINUX, gz(good_items(V, LINUX)))?
+        let got = run_captured(["crt", "install", "--version", V, "--from", "/rel"])
+        assert got.code == 1 && std.text.contains(got.err, "baws: GitHub has no proof that blood-aws-crt-v1.0.0-linux-x86_64.tar.gz was built by .github/workflows/release-crt.yml of guizmaii-opensource/blood-aws from the tag v1.0.0.\n")
+        assert calls_of("/bin/sh").is_empty() && calls_of("prepared").is_empty() && names_in("/tmp").is_empty()
+        ()
+    }
+}
+
+test "crt verify asks gh what an install asks, about any archive, and installs nothing" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(windows_machine(), [answers("gh", "", "ok\n")], no_files()) } {
+        std.sys.Fs.make_dir_all("/rel")?
+        std.sys.Fs.write_atomic("/rel/blood-aws-crt-v1.0.0-macos-arm64.tar.gz", "whatever it holds")?
+        let got = run_captured(["crt", "verify", "/rel/blood-aws-crt-v1.0.0-macos-arm64.tar.gz", "--version", V, "--source-digest", SOME_COMMIT])
+        assert got.code == 0 && got.err == ""
+        assert got.out == "== build provenance: built by .github/workflows/release-crt.yml of guizmaii-opensource/blood-aws from the tag v1.0.0 at commit ${SOME_COMMIT} (gh attestation verify)\n"
+        // The very words of an install, on a system that has no install, and nothing else is run.
+        assert ToolLog.calls() == ["gh attestation verify /rel/blood-aws-crt-v1.0.0-macos-arm64.tar.gz --repo guizmaii-opensource/blood-aws --signer-workflow guizmaii-opensource/blood-aws/.github/workflows/release-crt.yml --source-ref refs/tags/v1.0.0 --deny-self-hosted-runners --source-digest ${SOME_COMMIT}"]
+        let none = run_captured(["crt", "verify", "/rel/no-such.tar.gz", "--version", V])
+        assert none.code == 2 && none.err == "baws: crt verify: no such file\n"
+        assert run_captured(["crt", "verify", "/rel", "--version", V]).code == 2
+        assert run_captured(["crt", "verify", "/rel/blood-aws-crt-v1.0.0-macos-arm64.tar.gz", "--version", "v1"]).code == 2
+        assert run_captured(["crt", "verify", "/rel/blood-aws-crt-v1.0.0-macos-arm64.tar.gz"]).err == "baws: --version is needed: the tag your project depends on, as in --version v1.0.0\n"
+        ()
+    }
+    // A name of the current directory goes to gh behind `./`: it is taken for no option.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), [fails_with("gh", "attestation", 1, "none\n"), fails_with("gh", "auth", 1, "no\n")], no_files()) } {
+        std.sys.Fs.write_atomic("a.tar.gz", "x")?
+        let got = run_captured(["crt", "verify", "a.tar.gz", "--version", V])
+        assert got.code == 1
+        assert got.err == "none\nbaws: `gh auth status` fails too: gh may not be logged in (gh auth login).\nbaws: GitHub has no proof that a.tar.gz was built by .github/workflows/release-crt.yml of guizmaii-opensource/blood-aws from the tag v1.0.0.\nbaws:     (--attestation skip installs an archive on its SHA-256 alone.)\nbaws: nothing was installed.\n"
+        assert ToolLog.calls()[0].starts_with("gh attestation verify ./a.tar.gz --repo ")
+        ()
+    }
+    // And no gh at all is a refusal: this command is for nothing else.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), [], no_files()) } {
+        std.sys.Fs.write_atomic("/a.tar.gz", "x")?
+        let got = run_captured(["crt", "verify", "/a.tar.gz", "--version", V])
+        assert got.code == 1 && got.err == "baws: the build provenance of a.tar.gz cannot be checked: GitHub's CLI, gh, is not installed.\nbaws: nothing was installed.\n"
+        ()
+    }
+}
+
+// ---- The release, over HTTPS.
+
+test "crt install fetches the sums and the archive of the release with curl, over HTTPS alone, within bounds" {
+    let packed = gz(good_items(V, LINUX))
+    let sums = std.bytes.of_str("${sha256_hex(packed.view_of())}  ${archive_named(LINUX)}\n")
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([]), [("SHA256SUMS", sums.clone()), (archive_named(LINUX), packed.clone())]) } {
+        std.sys.Fs.make_dir_all("/tmp")?
+        let got = run_captured(["crt", "install", "--version", V, "--attestation", "skip"])
+        assert got.code == 0
+        assert std.text.lines(got.out)[0] == "== blood-aws-crt-v1.0.0-linux-x86_64.tar.gz, from the release v1.0.0 of guizmaii-opensource/blood-aws"
+        assert std.text.lines(got.out)[1] == "== SHA-256 ${sha256_hex(packed.view_of())}, as in SHA256SUMS of the release v1.0.0 of guizmaii-opensource/blood-aws"
+        let work: str = calls_of("prepared in ")[0][12..].clone()
+        let options = "-q --silent --show-error --globoff --location --max-redirs 5 --proto =https --proto-redir =https --retry 3 --connect-timeout 30"
+        let release = "https://github.com/guizmaii-opensource/blood-aws/releases/download/v1.0.0"
+        assert calls_of("curl") == [
+            "curl --version",
+            "curl ${options} --max-time 62 --max-filesize 65536 -o ${work}/got/SHA256SUMS -w %{http_code} -- ${release}/SHA256SUMS",
+            "curl ${options} --max-time 2108 --max-filesize 67108864 -o ${work}/got/${archive_named(LINUX)} -w %{http_code} -- ${release}/${archive_named(LINUX)}",
+        ]
+        assert calls_of("staged: ") == ["staged: include/aws/common/common.h lib/MANIFEST.txt lib/libaws-c-auth.a lib/libaws-c-common.a lib/licenses/aws-c-auth/LICENSE"]
+        ()
+    }
+    // A release without archives, one without an archive for this system, and a server that answers otherwise.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Test, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([answers("curl", "-o", "404")]), no_files()) } {
+        std.sys.Fs.make_dir_all("/tmp")?
+        std.sys.Env.TestControl.set("CRT_REPOSITORY", "someone/somewhere")
+        let got = run_captured(["crt", "install", "--version", V, "--attestation", "skip"])
+        assert got.code == 3 && got.err.starts_with("baws: the release v1.0.0 of someone/somewhere has no SHA256SUMS: it carries no archives of the CRT.\nbaws: nothing was installed. Build the CRT from source instead")
+        assert calls_of("curl -q")[0].ends_with(" -- https://github.com/someone/somewhere/releases/download/v1.0.0/SHA256SUMS")
+        assert names_in("/tmp").is_empty()
+        ()
+    }
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([answers("curl", "-o", "404")]), [("SHA256SUMS", sums.clone())]) } {
+        std.sys.Fs.make_dir_all("/tmp")?
+        let got = run_captured(["crt", "install", "--version", V, "--attestation", "skip"])
+        assert got.code == 3 && got.err.starts_with("baws: the release v1.0.0 of guizmaii-opensource/blood-aws has no blood-aws-crt-v1.0.0-linux-x86_64.tar.gz.\n")
+        ()
+    }
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([answers("curl", "-o", "503")]), no_files()) } {
+        std.sys.Fs.make_dir_all("/tmp")?
+        let got = run_captured(["crt", "install", "--version", V, "--attestation", "skip"])
+        assert got.code == 1 && got.err == "baws: https://github.com/guizmaii-opensource/blood-aws/releases/download/v1.0.0/SHA256SUMS answers HTTP 503\nbaws: nothing was installed.\n"
+        ()
+    }
+    // A transfer that fails, with what curl said of it; and no curl.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([fails_with("curl", "-o", 63, "curl: (63) Maximum file size exceeded\n")]), no_files()) } {
+        std.sys.Fs.make_dir_all("/tmp")?
+        let got = run_captured(["crt", "install", "--version", V, "--attestation", "skip"])
+        assert got.code == 1 && got.err == "curl: (63) Maximum file size exceeded\nbaws: could not fetch https://github.com/guizmaii-opensource/blood-aws/releases/download/v1.0.0/SHA256SUMS (see curl's message above)\nbaws: nothing was installed.\n"
+        ()
+    }
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([gone("curl")]), no_files()) } {
+        std.sys.Fs.make_dir_all("/tmp")?
+        let got = run_captured(["crt", "install", "--version", V, "--attestation", "skip"])
+        assert got.code == 1 && got.err == "baws: curl is not installed: it fetches the archive\nbaws: nothing was installed.\n" && got.out == ""
+        ()
+    }
+    // A file that came larger than it may be, whatever curl was told.
+    let large: Vec<u8> = []
+    zeros(mut large, 65_537)
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([]), [("SHA256SUMS", large.clone())]) } {
+        std.sys.Fs.make_dir_all("/tmp")?
+        let got = run_captured(["crt", "install", "--version", V, "--attestation", "skip"])
+        assert got.code == 1 && got.err == "baws: SHA256SUMS is larger than 65536 bytes: not what a release holds\nbaws: nothing was installed.\n"
+        ()
+    }
+}
+
+// ---- The machine.
+
+test "no archive fits: another processor, a libc that is not glibc, a glibc or a macOS that is too old" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(Machine { system: .Macos, processor: "x86_64" }, crt_tools([]), no_files()) } {
+        lay_release(LINUX, gz(good_items(V, LINUX)))?
+        let got = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert got.code == 3 && got.err == "baws: no archive is made for Darwin on x86_64.\nbaws: nothing was installed. Build the CRT from source instead, in a clone of the release:\n    scripts/build-crt.sh && sudo scripts/install-crt.sh\n"
+        assert ToolLog.calls().is_empty()
+        ()
+    }
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(Machine { system: .Linux, processor: "unknown" }, crt_tools([]), no_files()) } {
+        let got = run_captured(["crt", "install", "--version", V, "--from", "/", "--attestation", "skip"])
+        assert got.code == 3 && got.err.starts_with("baws: no archive is made for Linux on unknown.\n")
+        ()
+    }
+    // musl has no answer to getconf GNU_LIBC_VERSION, and where there is no getconf there is no glibc either.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([fails_with("getconf", "", 1, "getconf: GNU_LIBC_VERSION: Unknown variable\n")]), no_files()) } {
+        lay_release(LINUX, gz(good_items(V, LINUX)))?
+        let got = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert got.code == 3 && got.err.starts_with("baws: the archives for Linux are built against glibc, and this system's libc is another.\n")
+        assert names_in("/tmp").is_empty()
+        ()
+    }
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([gone("getconf")]), no_files()) } {
+        lay_release(LINUX, gz(good_items(V, LINUX)))?
+        assert run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"]).code == 3
+        ()
+    }
+    // Built for a newer glibc than this one: said once the archive is checked, with what it calls.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([answers("getconf", "", "glibc 2.33\n")]), no_files()) } {
+        lay_release(LINUX, gz(good_items(V, LINUX)))?
+        let got = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert got.code == 3
+        assert std.text.contains(got.err, "baws: blood-aws-crt-v1.0.0-linux-x86_64.tar.gz needs glibc 2.34 or newer (it calls __libc_start_main), and this system has glibc 2.33.\nbaws: nothing was installed. Build the CRT from source instead")
+        assert calls_of("/bin/sh").is_empty() && names_in("/tmp").is_empty()
+        // An archive that does not say which glibc it needs is refused.
+        let silent = std.text.replace(manifest_for(V, LINUX, unix_files()), "glibc-min: 2.34\n", "")
+        lay_release(LINUX, gz(items_of(base_of(V, LINUX), silent, unix_files())))?
+        let unsaid = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert unsaid.code == 1 && std.text.contains(unsaid.err, "does not say which glibc it needs")
+        ()
+    }
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(macos_machine(), crt_tools([answers("sw_vers", "", "13.6.1\n")]), no_files()) } {
+        lay_release("macos-arm64", gz(good_items(V, "macos-arm64")))?
+        let got = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert got.err == "" || got.code == 3
+        assert got.code == 3 && std.text.contains(got.err, "baws: blood-aws-crt-v1.0.0-macos-arm64.tar.gz needs macOS 14.0 or newer, and this is macOS 13.6.1.\n")
+        // No glibc is asked for there.
+        assert calls_of("getconf").is_empty()
+        ()
+    }
+    // Versions are held against each other part by part, as numbers.
+    assert at_least("2.39", "2.34") && at_least("2.34", "2.34") && !at_least("2.33", "2.34") && at_least("2.100", "2.34") && !at_least("2.9", "2.34")
+    assert at_least("15.2", "14.0") && at_least("14", "14.0") && at_least("14.0.1", "14.0") && !at_least("13.6.1", "14.0") && !at_least("2.34", "999.0")
+}
+
+test "on Windows only crt install --vendor and crt verify exist" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(windows_machine(), crt_tools([]), no_files()) } {
+        lay_release("windows-x86_64", gz(good_items(V, "windows-x86_64")))?
+        let said = "baws: ${ONLY_VENDOR}\n"
+        assert said.starts_with("baws: on Windows only crt install --version vX.Y.Z --vendor exists: it unpacks the archive into aws/crt/vendor of this clone, for programs built in the clone.\n    Nothing is installed outside a clone there")
+        let install = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert install.code == 1 && install.err == said && install.out == ""
+        let remove = run_captured(["crt", "remove"])
+        assert remove.code == 1 && remove.err == said && remove.out == ""
+        assert ToolLog.calls().is_empty() && names_in("/tmp").is_empty()
+        ()
+    }
+}
+
+test "CRT_INSTALL_ROOT names a directory to install under, by its full path" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Test, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([answers("ls", "-ldn", "")]), no_files()) } {
+        lay_release(LINUX, gz(good_items(V, LINUX)))?
+        std.sys.Env.TestControl.set("CRT_INSTALL_ROOT", "/scratch/root")
+        let got = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert got.code == 0
+        let sh = calls_of("/bin/sh")
+        assert sh.len() == 1 && sh[0].ends_with("/stage /scratch/root/usr/local/include/blood-aws-crt /scratch/root/usr/local/lib/blood-aws-crt  (shown)")
+        let remove = run_captured(["crt", "remove"])
+        assert remove.code == 0 && remove.out == "removed /scratch/root/usr/local/include/blood-aws-crt and /scratch/root/usr/local/lib/blood-aws-crt\n"
+        std.sys.Env.TestControl.set("CRT_INSTALL_ROOT", "scratch")
+        let commands: Vec<Vec<str>> = [["crt", "install", "--version", V, "--from", "/rel"], ["crt", "remove"]]
+        for command in commands {
+            let relative = run_captured(command)
+            assert relative.code == 2 && relative.err == "baws: CRT_INSTALL_ROOT is 'scratch': write a full path\n"
+        }
+        ()
+    }
+}
+
+// ---- Whose the places are, and when root is asked.
+
+/// What `sudo` is asked to run for an install prepared in `work`, as the log writes it.
+priv fn sudo_commit(work: str) -> str {
+    "sudo /usr/bin/env -i /bin/sh -c ${ROOT_COMMIT} sh ${work}/stage ${CRT_INCLUDE} ${CRT_LIB} 0:0 (shown)"
+}
+
+priv const SUDO_LINE: str = "== sudo, for /usr/local/include/blood-aws-crt and /usr/local/lib/blood-aws-crt: one command, /bin/sh with a text of baws (crt_root.blood, which is that of scripts/install-crt.sh)"
+
+test "the two texts root runs are those of scripts/install-crt.sh, byte for byte" {
+    provide { std.sys.SystemFs } {
+        // The tests are started in the repository, or in the directory of this package.
+        let here = try std.sys.Fs.read("scripts/install-crt.sh")
+        let bytes = match here {
+            .Ok(bytes) => bytes,
+            .Err(_) => std.sys.Fs.read("../scripts/install-crt.sh")?,
+        }
+        let script = std.text.from_utf8_lossy(bytes.view_of())
+        for text in [("COMMIT", ROOT_COMMIT), ("REMOVE", ROOT_REMOVE)] {
+            // Between the two marks: the line that names the variable and opens the quote,
+            // the text, and the line that closes the quote.
+            let begin = std.text.find(script, "\n# baws: begin ${text.0} ")?
+            let open = "\n${text.0}='"
+            let start = std.text.find_from(script, open, begin)? + open.len()
+            let close = "'\n# baws: end ${text.0}\n"
+            let end = std.text.find_from(script, close, start)?
+            assert script[start..end] == text.1
+            // The script says of them that they hold no single quote: they are written between two.
+            assert !std.text.contains(text.1, "'")
+        }
+        ()
+    }
+    // What they are, so that a change of both is a change that is seen here.
+    assert ROOT_COMMIT.starts_with("\nset -eu\numask 022\nPATH=/usr/bin:/bin:/usr/sbin:/sbin\nexport PATH\nstage=$$1 include=$$2 lib=$$3 owner=$$4\n")
+    assert ROOT_COMMIT.ends_with("finished=yes\nrm -rf \"$$include.old.$$tag\" \"$$lib.old.$$tag\"\n")
+    assert ROOT_REMOVE == "\nset -eu\nPATH=/usr/bin:/bin:/usr/sbin:/sbin\nexport PATH\nrm -rf \"$$1\" \"$$2\" \"$$1\".new.* \"$$1\".old.* \"$$2\".new.* \"$$2\".old.*\n"
+}
+
+test "root installs without sudo, and the install is root's" {
+    let roots = "${ls_line("drwxr-xr-x", "0", "0", CRT_INCLUDE)}${ls_line("drwxr-xr-x", "0", "0", CRT_LIB)}"
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([answers("id", "-u", "0\n"), answers("ls", "-ldn ${CRT_INCLUDE} ${CRT_LIB}", roots)]), no_files()) } {
+        lay_release(LINUX, gz(good_items(V, LINUX)))?
+        let got = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert got.code == 0
+        assert std.text.lines(got.out)[3] == "installed the headers into /usr/local/include/blood-aws-crt and the archives into /usr/local/lib/blood-aws-crt. They are root's."
+        // No warning: the directories are root's alone to write.
+        assert std.text.lines(got.err).len() == 2 && !std.text.contains(got.err, "WARNING")
+        let work: str = calls_of("prepared in ")[0][12..].clone()
+        assert calls_of("/bin/sh") == ["/bin/sh -c ${ROOT_COMMIT} sh ${work}/stage ${CRT_INCLUDE} ${CRT_LIB} 0:0 (shown)"]
+        // Nothing asks what root can write, and nothing goes through sudo.
+        assert calls_of("test").is_empty() && calls_of("sudo").is_empty()
+        let remove = run_captured(["crt", "remove"])
+        assert remove.code == 0 && remove.out == "removed /usr/local/include/blood-aws-crt and /usr/local/lib/blood-aws-crt\n" && remove.err == ""
+        assert calls_of("/bin/sh")[1] == "/bin/sh -c ${ROOT_REMOVE} sh ${CRT_INCLUDE} ${CRT_LIB}  0:0 (shown)"
+        ()
+    }
+}
+
+test "sudo is asked for when a place or the directory it is in is not the user's to write, and only then" {
+    // Nothing is there but /usr, and that is not this user's to write: both places would be made in it.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([fails_with("test", "-w /usr", 1, ""), answers("sudo", "", "")]), no_files()) } {
+        lay_release(LINUX, gz(good_items(V, LINUX)))?
+        std.sys.Fs.make_dir_all("/usr")?
+        let got = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert got.code == 0 && std.text.lines(got.out)[3] == SUDO_LINE
+        let work: str = calls_of("prepared in ")[0][12..].clone()
+        // One command through sudo: env with an empty environment, /bin/sh, the text, the places, and root for the owner.
+        assert calls_of("sudo") == [sudo_commit(work)]
+        assert calls_of("/bin/sh").is_empty()
+        assert calls_of("test") == ["test -w /usr", "test -w /usr"]
+        // And to remove them.
+        let remove = run_captured(["crt", "remove"])
+        assert remove.code == 0 && remove.out == "${SUDO_LINE}\nremoved /usr/local/include/blood-aws-crt and /usr/local/lib/blood-aws-crt\n"
+        assert calls_of("sudo")[1] == "sudo /usr/bin/env -i /bin/sh -c ${ROOT_REMOVE} sh ${CRT_INCLUDE} ${CRT_LIB}  0:0 (shown)"
+        ()
+    }
+    // The places are there and the user's, in directories that are not.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([fails_with("test", "-w /usr/local/lib", 1, ""), fails_with("test", "-w /usr/local/include", 1, ""), answers("test", "-w /usr/local/lib/blood-aws-crt", ""), answers("test", "-w /usr/local/include/blood-aws-crt", ""), answers("sudo", "", "")]), no_files()) } {
+        lay_release(LINUX, gz(good_items(V, LINUX)))?
+        std.sys.Fs.make_dir_all(CRT_INCLUDE)?
+        std.sys.Fs.make_dir_all(CRT_LIB)?
+        let got = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert got.code == 0
+        assert calls_of("test") == ["test -w /usr/local/include/blood-aws-crt", "test -w /usr/local/include", "test -w /usr/local/lib/blood-aws-crt", "test -w /usr/local/lib"]
+        assert calls_of("sudo").len() == 1 && calls_of("/bin/sh").is_empty()
+        ()
+    }
+    // One place is not the user's to write, in a directory that is.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([fails_with("test", "-w /usr/local/lib/blood-aws-crt", 1, ""), answers("sudo", "", "")]), no_files()) } {
+        lay_release(LINUX, gz(good_items(V, LINUX)))?
+        std.sys.Fs.make_dir_all(CRT_INCLUDE)?
+        std.sys.Fs.make_dir_all(CRT_LIB)?
+        let got = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert got.code == 0 && calls_of("sudo").len() == 1 && calls_of("/bin/sh").is_empty()
+        ()
+    }
+    // All of it the user's: no sudo, though there is one.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([answers("sudo", "", "")]), no_files()) } {
+        lay_release(LINUX, gz(good_items(V, LINUX)))?
+        std.sys.Fs.make_dir_all(CRT_INCLUDE)?
+        std.sys.Fs.make_dir_all("/usr/local/lib")?
+        let got = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert got.code == 0 && calls_of("sudo").is_empty() && calls_of("/bin/sh").len() == 1 && !std.text.contains(got.out, "sudo, for")
+        assert calls_of("test") == ["test -w /usr/local/include/blood-aws-crt", "test -w /usr/local/include", "test -w /usr/local/lib"]
+        ()
+    }
+}
+
+test "an install that sudo or the copy refuses says so, with status 1; and so does one where there is no sudo" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([fails_with("test", "-w", 1, ""), fails_with("sudo", "", 1, "")]), no_files()) } {
+        lay_release(LINUX, gz(good_items(V, LINUX)))?
+        let got = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert got.code == 1 && last_line(got.out) == SUDO_LINE
+        assert got.err.ends_with("baws: the copy into /usr/local/include/blood-aws-crt and /usr/local/lib/blood-aws-crt failed\nbaws: nothing was installed.\n")
+        assert names_in("/tmp").is_empty()
+        // A remove that fails ends with the same status, and does not say `removed`.
+        let remove = run_captured(["crt", "remove"])
+        assert remove.code == 1 && remove.out == "${SUDO_LINE}\n"
+        ()
+    }
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([fails_with("test", "-w", 1, "")]), no_files()) } {
+        lay_release(LINUX, gz(good_items(V, LINUX)))?
+        let got = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert got.code == 1 && got.err.ends_with("baws: /usr/local/include/blood-aws-crt and /usr/local/lib/blood-aws-crt are not yours to replace, and there is no sudo: run this as root\nbaws: nothing was installed.\n")
+        ()
+    }
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([fails_with("/bin/sh", "", 1, "")]), no_files()) } {
+        lay_release(LINUX, gz(good_items(V, LINUX)))?
+        let got = run_captured(["crt", "install", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert got.code == 1 && got.err.ends_with("baws: the copy into /usr/local/include/blood-aws-crt and /usr/local/lib/blood-aws-crt failed\nbaws: nothing was installed.\n")
+        assert !std.text.contains(got.out, "installed the headers") && names_in("/tmp").is_empty()
+        ()
+    }
+}
+
+test "the line that ends an install says whose it is, and a warning says when a directory is not root's alone to write" {
+    let site = CrtSite { machine: linux(), repository: "r/n", include: CRT_INCLUDE, lib: CRT_LIB }
+    let places = "-ldn ${CRT_INCLUDE} ${CRT_LIB}"
+    let warned = "whoever can write there can replace blood-aws-crt in it, and with it what every build on this machine compiles and links, whoever owns the files."
+    // Root's, in directories of root.
+    provide { FakeTools([answers("ls", places, "${ls_line("drwxr-xr-x", "0", "0", CRT_INCLUDE)}${ls_line("drwxr-xr-x", "0", "0", CRT_LIB)}"), answers("ls", "-ldn /usr/local/include", ls_line("drwxr-xr-x", "0", "0", "/usr/local/include")), answers("ls", "-ldn /usr/local/lib", ls_line("drwxr-xr-x", "0", "0", "/usr/local/lib")), answers("id", "-u", "501\n")]) } {
+        let got = whose(site)
+        assert got.0 == "They are root's." && got.1.is_empty()
+        ()
+    }
+    // The user's, in directories of the user: Homebrew on an Intel Mac, any CRT_INSTALL_ROOT of theirs.
+    provide { FakeTools([answers("ls", places, "${ls_line("drwxr-xr-x", "501", "20", CRT_INCLUDE)}${ls_line("drwxr-xr-x", "501", "20", CRT_LIB)}"), answers("ls", "-ldn /usr/local/include", ls_line("drwxr-xr-x", "501", "20", "/usr/local/include")), answers("ls", "-ldn /usr/local/lib", ls_line("drwxrwxr-x", "501", "80", "/usr/local/lib")), answers("id", "-un", "jules\n"), answers("id", "-u", "501\n")]) } {
+        let got = whose(site)
+        assert got.0 == "They are yours (jules, uid 501), not root's: both places were yours to write, so sudo was not used and no owner was changed."
+        assert got.1 == ["baws: WARNING: /usr/local/include belongs to uid 501: ${warned}", "baws: WARNING: /usr/local/lib belongs to uid 501 and can be written by its group (gid 80): ${warned}"]
+        ()
+    }
+    // Root's, in directories their group can write, as /usr/local is on Debian (root:staff, 2775); and one everybody can.
+    provide { FakeTools([answers("ls", places, "${ls_line("drwxr-xr-x", "0", "0", CRT_INCLUDE)}${ls_line("drwxr-xr-x", "0", "0", CRT_LIB)}"), answers("ls", "-ldn /usr/local/include", ls_line("drwxrwsr-x", "0", "50", "/usr/local/include")), answers("ls", "-ldn /usr/local/lib", ls_line("drwxrwxrwt", "0", "0", "/usr/local/lib")), answers("id", "-u", "501\n")]) } {
+        let got = whose(site)
+        assert got.0 == "They are root's."
+        assert got.1 == ["baws: WARNING: /usr/local/include can be written by its group (gid 50): ${warned}", "baws: WARNING: /usr/local/lib can be written by everybody: ${warned}"]
+        ()
+    }
+    // Somebody else's, and one of each.
+    provide { FakeTools([answers("ls", places, "${ls_line("drwxr-xr-x", "502", "20", CRT_INCLUDE)}${ls_line("drwxr-xr-x", "502", "20", CRT_LIB)}"), answers("ls", "", ls_line("drwxr-xr-x", "0", "0", "/usr/local/lib")), answers("id", "-u", "501\n")]) } {
+        assert whose(site).0 == "They belong to uid 502, not to root."
+        ()
+    }
+    provide { FakeTools([answers("ls", places, "${ls_line("drwxr-xr-x", "501", "20", CRT_INCLUDE)}${ls_line("drwxr-xr-x", "0", "0", CRT_LIB)}"), answers("ls", "", ls_line("drwxr-xr-x", "0", "0", "/usr/local/lib")), answers("id", "-u", "501\n")]) } {
+        assert whose(site).0 == "They belong to uid 0 501, not to root."
+        ()
+    }
+}
+
+// ---- --vendor.
+
+/// The `library:` and `patch:` lines of a manifest built from the libraries this release
+/// pins, with one patch, which holds `patch`.
+priv fn clone_lines(patch: str) -> str {
+    let out = ""
+    for pin in CRT_LIBRARIES {
+        out.push("library: ${pin.0} ${pin.1} ${pin.2} https://github.com/awslabs/${pin.0}\n")
+        if pin.0 == "aws-c-http" { out.push("patch: ${sum_of(patch)}  aws/crt/patches/aws-c-http/one.patch\n") }
+    }
+    out
+}
+
+/// A `scripts/build-crt.sh` with the table of this release, `tag` being that of aws-c-common.
+priv fn build_script(tag: str) -> str {
+    let out = "#!/bin/sh\nset -eu\n\n# name|repository|tag|commit\nLIBS='\n"
+    for pin in CRT_LIBRARIES {
+        let pinned: str = if pin.0 == "aws-c-common" { tag } else { pin.1 }
+        out.push("${pin.0}|https://github.com/awslabs/${pin.0}|${pinned}|${pin.2}\n")
+    }
+    out.push("'\n\ncase $${1:-} in\nesac\n")
+    out
+}
+
+priv fn common_tag() -> str {
+    pin_of("aws-c-common").1
+}
+
+/// The archive of v1.0.0 for `system` with `files`, built with the one patch `PATCH`.
+priv fn clone_archive(system: str, files: Vec<(str, str)>) -> Vec<u8> {
+    let manifest = std.text.replace(manifest_for(V, system, files), pinned_lines(), clone_lines(PATCH))
+    gz(items_of(base_of(V, system), manifest, files))
+}
+
+priv const PATCH: str = "--- a\n+++ b\n"
+
+/// A clone at `/c` that pins what this release pins and holds the patch, and the archive
+/// for `system` in `/rel`.
+priv fn lay_vendor_clone(system: str, files: Vec<(str, str)>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/c/scripts")?
+    std.sys.Fs.make_dir_all("/c/aws/crt/patches/aws-c-http")?
+    std.sys.Fs.write_atomic("/c/scripts/build-crt.sh", build_script(common_tag()))?
+    std.sys.Fs.write_atomic("/c/aws/crt/shim.c", "shim\n")?
+    std.sys.Fs.write_atomic("/c/aws/crt/patches/aws-c-http/one.patch", PATCH)?
+    lay_release(system, clone_archive(system, files))?
+}
+
+priv const VENDOR_ARGS: [str; 9] = ["crt", "install", "--vendor", "--project", "/c", "--from", "/rel", "--attestation", "skip"]
+
+priv fn vendor_args() -> Vec<str> {
+    let args: Vec<str> = []
+    for a in VENDOR_ARGS {
+        args.push(a.clone())
+    }
+    args.push("--version")
+    args.push(V.clone())
+    args
+}
+
+test "crt install --vendor fills aws/crt/vendor of a clone with what the archive holds, over what was there" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([]), no_files()) } {
+        lay_vendor_clone(LINUX, unix_files())?
+        // An older directory, and what an interrupted run left beside it.
+        std.sys.Fs.make_dir_all("/c/aws/crt/vendor/include")?
+        std.sys.Fs.write_atomic("/c/aws/crt/vendor/include/gone-in-this-version.h", "stale\n")?
+        std.sys.Fs.make_dir_all("/c/aws/crt/vendor.old.123")?
+        std.sys.Fs.make_dir_all("/c/aws/crt/vendor.new.9")?
+        std.sys.Fs.write_atomic("/c/aws/crt/vendor.new.9/x", "stale\n")?
+        let got = run_captured(vendor_args())
+        assert got.code == 0
+        let lines = std.text.lines(got.out)
+        assert lines.len() == 6
+        assert lines[2] == "== 4 files, each as the manifest lists it"
+        assert lines[3] == "== of the libraries this checkout pins (9), with its patches (1)"
+        assert lines[4] == "unpacked into /c/aws/crt/vendor: programs built in this clone link against it"
+        assert lines[5].starts_with("== unpacked blood-aws-crt-v1.0.0-linux-x86_64.tar.gz (SHA-256 ") && lines[5].ends_with("; build provenance: not checked)")
+        assert last_line(got.err) == SKIPPED
+        // The archive's own directory, whole: include, lib, licenses and the manifest. Nothing beside it.
+        assert files_under("/c/aws/crt/vendor") == ["MANIFEST.txt", "include/aws/common/common.h", "lib/libaws-c-auth.a", "lib/libaws-c-common.a", "licenses/aws-c-auth/LICENSE"]
+        assert std.sys.Fs.read_text("/c/aws/crt/vendor/lib/libaws-c-auth.a")? == "!<arch>\nauth\n"
+        assert names_in("/c/aws/crt") == ["patches", "shim.c", "vendor"] && names_in("/tmp").is_empty()
+        // Directories 0755 and files 0644 whatever the umask, set before it is moved in; no root, no sudo.
+        let modes = calls_of("find")
+        assert modes.len() == 2 && modes[0].starts_with("find /c/aws/crt/vendor.new.") && modes[0].ends_with(" -type d -exec chmod u=rwx,go=rx {} +") && modes[1].ends_with(" -type f -exec chmod u=rw,go=r {} +")
+        assert calls_of("/bin/sh").is_empty() && calls_of("sudo").is_empty() && calls_of("id").is_empty()
+        // A shim.c that is another than the tag's is the usual state of a clone, and is said in one line.
+        std.sys.Fs.write_atomic("/c/aws/crt/shim.c", "shim\n/* changed */\n")?
+        let between = run_captured(vendor_args())
+        assert between.code == 0 && std.text.lines(between.out)[4] == "== aws/crt/shim.c of this checkout is not the one of v1.0.0, as between two releases: it is compiled against these headers"
+        ()
+    }
+}
+
+test "crt install --vendor refuses a build of this machine, other pins, other patches, and what is no clone" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([]), no_files()) } {
+        lay_vendor_clone(LINUX, unix_files())?
+        // What scripts/build-crt.sh built is not replaced, and stays as it was: said before anything is read.
+        std.sys.Fs.make_dir_all("/c/aws/crt/vendor")?
+        std.sys.Fs.write_atomic("/c/aws/crt/vendor/.built-aws-c-common", "")?
+        let built = run_captured(vendor_args())
+        assert built.code == 1 && built.out == ""
+        assert built.err == "baws: /c/aws/crt/vendor holds a build of this machine (scripts/build-crt.sh).\nbaws:     To take the archive in its place, remove it first: rm -rf aws/crt/vendor\nbaws: nothing was installed.\n"
+        assert names_in("/c/aws/crt/vendor") == [".built-aws-c-common"] && ToolLog.calls().is_empty()
+        std.sys.Fs.remove_tree("/c/aws/crt/vendor")?
+        // A checkout that pins another aws-c-common.
+        std.sys.Fs.write_atomic("/c/scripts/build-crt.sh", build_script("v0.0.0"))?
+        let pins = run_captured(vendor_args())
+        let common = pin_of("aws-c-common")
+        assert pins.code == 1
+        assert pins.err.ends_with("baws: blood-aws-crt-v1.0.0-linux-x86_64.tar.gz is not of the libraries this checkout pins (name, tag, commit, repository):\n    the archive:   aws-c-common ${common.1} ${common.2} https://github.com/awslabs/aws-c-common\n    this checkout: aws-c-common v0.0.0 ${common.2} https://github.com/awslabs/aws-c-common\nbaws:     aws/crt/shim.c of this checkout would be compiled against the headers of other versions.\nbaws:     Check out v1.0.0, or build what this checkout pins: scripts/build-crt.sh\nbaws: nothing was installed.\n")
+        assert !is_there("/c/aws/crt/vendor") && names_in("/c/aws/crt") == ["patches", "shim.c"]
+        // One that does not build a library the archive holds, and one whose script has no table.
+        std.sys.Fs.write_atomic("/c/scripts/build-crt.sh", std.text.replace(build_script(common_tag()), "aws-c-auth|", "aws-c-other|"))?
+        assert std.text.contains(run_captured(vendor_args()).err, "\n    this checkout: no library aws-c-auth\n")
+        std.sys.Fs.write_atomic("/c/scripts/build-crt.sh", "#!/bin/sh\n")?
+        assert std.text.contains(run_captured(vendor_args()).err, "baws: scripts/build-crt.sh of this checkout has no table of pins (LIBS) that this baws reads\n")
+        std.sys.Fs.write_atomic("/c/scripts/build-crt.sh", build_script(common_tag()))?
+        // A patch the archive was not built with, and a patch that is another.
+        std.sys.Fs.make_dir_all("/c/aws/crt/patches/aws-c-common")?
+        std.sys.Fs.write_atomic("/c/aws/crt/patches/aws-c-common/another.patch", "x\n")?
+        let patched = run_captured(vendor_args())
+        assert patched.code == 1
+        assert patched.err.ends_with("baws: blood-aws-crt-v1.0.0-linux-x86_64.tar.gz was built with other patches than this checkout holds in aws/crt/patches\nbaws:     (SHA-256, file; '<' is the archive, '>' is this checkout):\n    > ${sum_of("x\n")}  aws/crt/patches/aws-c-common/another.patch\nbaws:     Check out v1.0.0, or build what this checkout holds: scripts/build-crt.sh\nbaws: nothing was installed.\n")
+        std.sys.Fs.remove_tree("/c/aws/crt/patches/aws-c-common")?
+        std.sys.Fs.write_atomic("/c/aws/crt/patches/aws-c-http/one.patch", "edited\n")?
+        assert std.text.contains(run_captured(vendor_args()).err, "was built with other patches than this checkout holds")
+        assert !is_there("/c/aws/crt/vendor") && names_in("/tmp").is_empty()
+        // What is no clone: status 2, before anything else.
+        let nowhere = run_captured(["crt", "install", "--vendor", "--project", "/rel", "--version", V, "--from", "/rel", "--attestation", "skip"])
+        assert nowhere.code == 2 && nowhere.err == "baws: `/rel` is not a checkout of the repository: --vendor fills aws/crt/vendor of a clone. Run it in the clone, or name the clone with --project DIR\n"
+        ()
+    }
+}
+
+test "crt install --vendor refuses a vendor directory that is a symbolic link, and touches neither the link nor what it points to" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([]), no_files()) } {
+        lay_vendor_clone(LINUX, unix_files())?
+        std.sys.Fs.make_dir_all("/linked-to")?
+        std.sys.Fs.write_atomic("/linked-to/keep", "kept\n")?
+        std.sys.Fs.symlink("/linked-to", "/c/aws/crt/vendor")?
+        let got = run_captured(vendor_args())
+        assert got.code == 1 && got.out == ""
+        assert got.err == "baws: /c/aws/crt/vendor is a symbolic link: this baws cannot tell what is behind it, and would replace the link, not fill what it points to.\nbaws:     Unpack into a directory: remove the link first (rm aws/crt/vendor), or build into what it points to with scripts/build-crt.sh\nbaws: nothing was installed.\n"
+        assert is_link("/c/aws/crt/vendor") && names_in("/linked-to") == ["keep"]
+        ()
+    }
+}
+
+test "on Windows crt install --vendor takes the libraries of Windows, sets no modes, and asks nothing of a Unix" {
+    let files: Vec<(str, str)> = [("include/aws/common/common.h", "#pragma once\n"), ("lib/aws-c-auth.lib", "lib\n"), ("licenses/aws-c-auth/LICENSE", "Apache License\n")]
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(windows_machine(), [], no_files()) } {
+        lay_vendor_clone("windows-x86_64", files)?
+        let got = run_captured(vendor_args())
+        assert got.code == 0 && std.text.contains(got.out, "unpacked into /c/aws/crt/vendor: programs built in this clone link against it\n")
+        assert files_under("/c/aws/crt/vendor") == ["MANIFEST.txt", "include/aws/common/common.h", "lib/aws-c-auth.lib", "licenses/aws-c-auth/LICENSE"]
+        // No getconf, no find, no chmod, no id, no sh: none of them is asked for there.
+        assert ToolLog.calls().is_empty()
+        ()
+    }
+}
