@@ -295,3 +295,105 @@ test "what is exported has the shape of OTLP: the JSON and the protobuf of the s
     assert written(read.attributes) == written(done[0].attributes)
     assert read.events.len() == 1 && read.events[0].name == "aws.attempt"
 }
+
+priv fn new_uploads() -> std.sync.Mutex<u64> {
+    std.sync.Mutex.new(40)
+}
+
+priv fn next_upload(mut last: u64) -> u64 {
+    last += 1
+    last
+}
+
+/// A `Call` of its own, which wraps none: it answers a call that is sent at once, begins
+/// every call under the numbers 41, 42 and so on, and answers each when it is finished. The
+/// request ids say which of these layers answered, and which upload.
+priv layer Begins(name: str): aws.Call {
+    let begun: std.sync.Mutex<u64> = new_uploads()
+
+    fn send(req: aws.Request) -> aws.HttpResponse fails { aws.Error } {
+        aws.HttpResponse { status: 200, headers: [aws.Header { name: "x-amz-request-id", value: "${name}-sent" }] }
+    }
+
+    fn token() -> str fails { aws.Error } {
+        "token-1"
+    }
+
+    fn uploads() -> bool {
+        true
+    }
+
+    fn begin(req: aws.Request) -> u64 fails { aws.Error } {
+        begun.with { mut last => next_upload(mut last) }
+    }
+
+    fn begin_events(req: aws.Request) -> aws.EventsBegun fails { aws.Error } {
+        aws.EventsBegun { upload: begun.with { mut last => next_upload(mut last) }, chain: aws.EventChain {} }
+    }
+
+    fn finish(upload: u64) -> aws.HttpResponse fails { aws.Error } {
+        aws.HttpResponse { status: 200, headers: [aws.Header { name: "x-amz-request-id", value: "${name}-${upload}" }] }
+    }
+
+    fn answer(upload: u64) -> aws.HttpResponse fails { aws.Error } {
+        aws.HttpResponse { status: 200, headers: [aws.Header { name: "x-amz-request-id", value: "${name}-${upload}" }] }
+    }
+
+    fn close(stream: u64) {}
+}
+
+priv fn object_call(operation: str) -> aws.Request {
+    aws.Request {
+        api: aws.Api { sdk_id: "S3", endpoint_prefix: "s3", signing_name: "s3", protocol: "restXml", version: "2006-03-01" },
+        operation: operation.clone(),
+        method: "PUT",
+        path: "/key",
+    }
+}
+
+test "one Tracing under two Call.Observed keeps the spans of calls that are open at the same time apart" {
+    let spans = otel.SharedBatchProcessor.new(resource())
+    defer otel.SharedBatchProcessor.release(move spans)
+    // Two stacks, as for two regions, each with its own `aws.Call.Observed` over its own
+    // `aws.Call`, and one `aws.otel.Tracing` for both. Their calls overlap: the upload of the
+    // first is open while the second begins one, sends a call and finishes its upload.
+    provide {
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+        Begins("west"),
+        Tracing(tracer(otel.Sampler.always_on()), spans, Options {}),
+        aws.Call.Observed(aws.Config { region_name: "eu-west-1" }),
+    } {
+        let first = aws.Call.begin(object_call("PutObject"))?
+        provide { Begins("east"), aws.Call.Observed(aws.Config { region_name: "us-east-1" }) } {
+            let second = aws.Call.begin(object_call("UploadPart"))?
+            // Both uploads have the same number, each in its own stack.
+            assert second == first
+            let _ = aws.Call.send(object_call("HeadObject"))?
+            let _ = aws.Call.finish(second)?
+            aws.Call.close(second)
+        }
+        let _ = aws.Call.finish(first)?
+        aws.Call.close(first)
+
+        let done = spans.drain_all()
+        let told: Vec<str> = []
+        for span in done {
+            let where_at = ""
+            let request = ""
+            for a in written(span.attributes) {
+                if std.text.starts_with(a, "cloud.region=") { where_at = "${a[13..a.len()]}" }
+                if std.text.starts_with(a, "aws.request_id=") { request = "${a[15..a.len()]}" }
+            }
+            told.push("${span.name} in ${where_at} answered ${request}")
+        }
+        // Each span ended with the answer of its own call, in the order the calls ended.
+        assert told == [
+            "S3.HeadObject in us-east-1 answered east-sent",
+            "S3.UploadPart in us-east-1 answered east-41",
+            "S3.PutObject in eu-west-1 answered west-41",
+        ]
+        // Three spans of three traces, and every request carried the context of its own.
+        assert done[0].context.span.span_id != done[1].context.span.span_id && done[1].context.span.span_id != done[2].context.span.span_id
+    }
+}

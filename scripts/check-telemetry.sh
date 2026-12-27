@@ -1,0 +1,69 @@
+#!/bin/sh
+# Checks the telemetry workspace, telemetry/: `aws.otel`, `aws.metrics` and the program of
+# the guide's page on telemetry, which depend on packages of Blood's own repository and are
+# therefore no members of the workspace at the root (scripts/telemetry.sh says why, and how
+# the runtime gets into that workspace).
+#
+#   scripts/build-crt.sh            # once: the program links the AWS Common Runtime
+#   scripts/check-telemetry.sh
+#
+# It runs, in telemetry/, with the runtime as this checkout has it:
+#
+#   - `blood pkg fetch`: Blood's `otel`, `metrics`, `http` and what they depend on, as
+#     telemetry/package.lock pins them, and the lock has to be afterwards what it was. This
+#     is the one step that needs a network, and only for a cache that does not hold them;
+#   - `blood check`, `blood lint`, and `blood test` of the two packages and of the program;
+#   - `blood build telemetry.example.main`, and one run of the program against two stand-ins
+#     on this machine, one for Amazon SQS and one for an OpenTelemetry collector
+#     (scripts/telemetry-stand-ins.py, which says what it checks).
+#
+# The last step needs the CRT, in aws/crt/vendor or installed (scripts/install-crt.sh), and
+# python3. Without a CRT the script fails there: it leaves nothing out without being told
+# to. CI runs it on every push.
+set -eu
+
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+PATH="$HOME/.blood/bin:$PATH"
+export PATH
+
+if [ $# -ne 0 ]; then
+  echo "usage: check-telemetry.sh" >&2
+  exit 2
+fi
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "check-telemetry.sh: python3 is not installed: the stand-ins are written in it" >&2
+  exit 1
+fi
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/aws-telemetry.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT QUIT PIPE TERM
+
+say() { printf '== %s\n' "$*"; }
+
+say "blood pkg fetch: Blood's own packages, as telemetry/package.lock pins them"
+cp "$ROOT/telemetry/package.lock" "$work/package.lock"
+"$ROOT/scripts/telemetry.sh" pkg fetch
+if ! cmp -s "$ROOT/telemetry/package.lock" "$work/package.lock"; then
+  echo "check-telemetry.sh: blood pkg fetch changed telemetry/package.lock:" \
+    "it did not pin what the workspace depends on" >&2
+  exit 1
+fi
+say "blood check"
+"$ROOT/scripts/telemetry.sh" check
+say "blood lint"
+# The linter's exit status does not say whether it found anything: its last line does.
+"$ROOT/scripts/telemetry.sh" lint | tee "$work/lint.out"
+if ! grep -q '^ok: 0 lint findings' "$work/lint.out"; then
+  echo "check-telemetry.sh: the linter has findings in the telemetry workspace" >&2
+  exit 1
+fi
+say "blood test: aws.otel, aws.metrics, the program"
+"$ROOT/scripts/telemetry.sh" test otel metrics example
+
+say "blood build telemetry.example.main"
+"$ROOT/scripts/telemetry.sh" build telemetry.example.main -o "$work/telemetry-example"
+say "the program against a stand-in for Amazon SQS and one for a collector"
+python3 "$ROOT/scripts/telemetry-stand-ins.py" "$work/telemetry-example"
+
+echo "ok: the telemetry workspace is checked, linted and tested, and its program ran"

@@ -26,7 +26,8 @@ pub struct TraceParent {
     /// The trace, the span that is the parent of what the service does, and whether the
     /// trace is sampled: what `traceparent` says.
     pub context: std.log.SpanContext
-    /// The value of `tracestate`, as it is sent; empty for none.
+    /// The value of `tracestate`, as it is sent; empty for none. One that is not written as
+    /// the W3C Trace Context writes a `tracestate` is not sent (`TraceParent.apply`).
     pub tracestate: str = ""
     /// Sends the context as `X-Amzn-Trace-Id` too, the header of AWS X-Ray, which is the one
     /// AWS services read and hand on to what they invoke. The trace id is written the way
@@ -47,9 +48,10 @@ pub fn TraceParent.xray_header(t: TraceParent) -> str {
 /// The context an `X-Amzn-Trace-Id` header names, with `xray` set: the header Lambda gives a
 /// function with each event (`aws.lambda_runtime.Context.trace_id`), or the one a service
 /// passed on. `.None` for a header without a `Root` of the form `1-8 digits-24 digits` or
-/// without a `Parent` of 16 digits, in hexadecimal and not all zero. The parts may come in
-/// any order, with spaces around them, and what else the header holds (`Lineage`, `Self`) is
-/// not read. Only `Sampled=1` is a sampled trace.
+/// without a `Parent` of 16 digits, in hexadecimal and not all zero. The digits may be of
+/// either case: the context holds the numbers, and what is written from it is in lower case.
+/// The parts may come in any order, with spaces around them, and what else the header holds
+/// (`Lineage`, `Self`) is not read. Only `Sampled=1` is a sampled trace.
 pub fn TraceParent.from_xray(header: str) -> Option<TraceParent> {
     let trace: Option<std.log.TraceId> = .None
     let span: Option<std.log.SpanId> = .None
@@ -61,9 +63,9 @@ pub fn TraceParent.from_xray(header: str) -> Option<TraceParent> {
         if key == "Root" {
             let pieces = std.text.split(value, "-")
             if pieces.len() != 3 || pieces[0] != "1" || pieces[1].len() != 8 || pieces[2].len() != 24 { return .None }
-            trace = std.log.TraceId.from_hex("${pieces[1]}${pieces[2]}")
+            trace = std.log.TraceId.from_hex(std.text.ascii_lower_str("${pieces[1]}${pieces[2]}"))
         } else if key == "Parent" {
-            span = std.log.SpanId.from_hex(value)
+            span = std.log.SpanId.from_hex(std.text.ascii_lower_str(value))
         } else if key == "Sampled" {
             sampled = value == "1"
         }
@@ -74,25 +76,127 @@ pub fn TraceParent.from_xray(header: str) -> Option<TraceParent> {
     .Some(TraceParent { context: std.log.SpanContext { trace_id, span_id, flags, is_remote: true }, xray: true })
 }
 
-/// The context `headers` name: that of `traceparent` with what `tracestate` holds, and `xray`
-/// set when there is an `X-Amzn-Trace-Id` beside it; or, without a `traceparent`, the context
-/// of `X-Amzn-Trace-Id` (`from_xray`). `.None` when neither names one.
-pub fn TraceParent.from_headers(headers: Vec<Header>) -> Option<TraceParent> {
-    let xray = find_header(headers, XRAY_TRACE_HEADER)
-    let .Some(text) = find_header(headers, TRACEPARENT_HEADER) else {
-        return if xray is .Some(header) { TraceParent.from_xray(header) } else { .None }
-    }
-    let .Some(context) = std.log.SpanContext.parse_traceparent(std.bytes.of_str(text.trim())) else { return .None }
-    .Some(TraceParent { context, tracestate: find_header(headers, TRACESTATE_HEADER) ?? "", xray: xray is .Some(_) })
+/// A character of a key of `tracestate`: a lower-case letter, a digit, `_`, `-`, `*` or `/`.
+priv fn tracestate_key_char(b: u8) -> bool {
+    (b >= 0x61 && b <= 0x7a) || (b >= 0x30 && b <= 0x39) || b == 0x5f || b == 0x2d || b == 0x2a || b == 0x2f
 }
 
-/// Puts the context on `headers`: `traceparent`, `tracestate` when there is one, and
-/// `X-Amzn-Trace-Id` when `xray` says so. A header of one of these names that is there
-/// already is replaced where it stands, so a request never carries two.
+/// Whether the bytes `from..to` are `first`, a lower-case letter or, where `digit` says so, a
+/// digit, and then at most `most - 1` characters of a key.
+priv fn tracestate_name_ok(text: Vec<u8>, from: u64, to: u64, most: u64, digit: bool) -> bool {
+    if to <= from || to - from > most { return false }
+    let first = text[from]
+    if !((first >= 0x61 && first <= 0x7a) || (digit && first >= 0x30 && first <= 0x39)) { return false }
+    for i in from + 1..to {
+        if !tracestate_key_char(text[i]) { return false }
+    }
+    true
+}
+
+/// Whether the bytes `from..to` are one member of a `tracestate`, `key=value`: a key of at
+/// most 256 characters, or `tenant@system` with at most 241 and 14, and a value of 1 to 256
+/// printable ASCII characters without `,` and `=`. The spaces around it are not given: a
+/// value does not end in one.
+priv fn tracestate_member_ok(text: Vec<u8>, from: u64, to: u64) -> bool {
+    let equals = from
+    while equals < to && text[equals] != 0x3d { equals += 1 }
+    if equals >= to { return false }
+    let at = from
+    while at < equals && text[at] != 0x40 { at += 1 }
+    let key_ok = if at < equals {
+        tracestate_name_ok(text, from, at, 241, true) && tracestate_name_ok(text, at + 1, equals, 14, false)
+    } else {
+        tracestate_name_ok(text, from, equals, 256, false)
+    }
+    if !key_ok { return false }
+    let value = equals + 1
+    if to <= value || to - value > 256 { return false }
+    for i in value..to {
+        let b = text[i]
+        if b < 0x20 || b > 0x7e || b == 0x2c || b == 0x3d { return false }
+    }
+    true
+}
+
+/// Whether `value` is a `tracestate` as the W3C Trace Context writes one (level 1, section
+/// 3.3): 1 to 32 members `key=value` with commas between them, and spaces and tabs around
+/// them. A value with a line break, a control character or a byte that is not ASCII is none,
+/// and neither is the empty one.
+priv fn tracestate_ok(value: str) -> bool {
+    let text = std.bytes.of_str(value)
+    let members: u64 = 0
+    let from: u64 = 0
+    loop {
+        let to = from
+        while to < text.len() && text[to] != 0x2c { to += 1 }
+        // The spaces and tabs around a member are not part of it, and an empty member is allowed.
+        let first = from
+        while first < to && (text[first] == 0x20 || text[first] == 0x09) { first += 1 }
+        let last = to
+        while last > first && (text[last - 1] == 0x20 || text[last - 1] == 0x09) { last -= 1 }
+        if last > first {
+            if !tracestate_member_ok(text, first, last) { return false }
+            members += 1
+        }
+        if to >= text.len() { break }
+        from = to + 1
+    }
+    members >= 1 && members <= 32
+}
+
+/// The context `headers` name: that of `traceparent` with what `tracestate` holds, and `xray`
+/// set when there is an `X-Amzn-Trace-Id` beside it; or, without a `traceparent` that names a
+/// context, the context of `X-Amzn-Trace-Id` (`from_xray`). `.None` when neither names one. A
+/// `tracestate` that is not written as the W3C Trace Context writes one is left out, as the
+/// specification says of one that cannot be read.
+pub fn TraceParent.from_headers(headers: Vec<Header>) -> Option<TraceParent> {
+    let xray = find_header(headers, XRAY_TRACE_HEADER)
+    if find_header(headers, TRACEPARENT_HEADER) is .Some(text) {
+        if std.log.SpanContext.parse_traceparent(std.bytes.of_str(text.trim())) is .Some(context) {
+            let state = find_header(headers, TRACESTATE_HEADER) ?? ""
+            return .Some(TraceParent { context, tracestate: if tracestate_ok(state) { state } else { "" }, xray: xray is .Some(_) })
+        }
+    }
+    if xray is .Some(header) { TraceParent.from_xray(header) } else { .None }
+}
+
+/// Gives `headers` exactly one header `name` with `value`, in the place of the first it has of
+/// that name or else at the end, or none of that name when `value` is `.None`.
+priv fn only_header(mut headers: Vec<Header>, name: str, value: Option<str>) {
+    let placed = value is .None
+    let i: u64 = 0
+    while i < headers.len() {
+        if !std.text.eq_ignore_ascii_case(headers[i].name, name) {
+            i += 1
+        } else if placed {
+            let _ = (try headers.remove(i)).ok()
+        } else {
+            if value is .Some(text) { headers[i].value = text.clone() }
+            placed = true
+            i += 1
+        }
+    }
+    if !placed {
+        if value is .Some(text) { headers.push(Header { name: name.clone(), value: text.clone() }) }
+    }
+}
+
+/// Makes `headers` carry this context and no other: `traceparent`; `tracestate` when there is
+/// one; and `X-Amzn-Trace-Id` when `xray` says so. A header of one of these names that is
+/// there already is replaced where it stands, and one the context has nothing for is taken
+/// away: the `tracestate` or the `X-Amzn-Trace-Id` of another context would name another
+/// parent than `traceparent` does. So the headers never name two contexts, and never carry
+/// one of these names twice.
+///
+/// A `tracestate` that is not written as the W3C Trace Context writes one (a key that is not
+/// lower case, a line break, a character that is not printable ASCII, more than 32 members)
+/// is not sent, and the call goes on without it: a header a transport would refuse, or a
+/// service would misread, is not worth a call. `X-Amzn-Trace-Id` is written from the ids of
+/// the context (`xray_header`), so it holds hexadecimal digits and nothing a program put in.
 pub fn TraceParent.apply(t: TraceParent, mut headers: Vec<Header>) {
-    set_header(mut headers, TRACEPARENT_HEADER, t.context.to_traceparent())
-    if !t.tracestate.is_empty() { set_header(mut headers, TRACESTATE_HEADER, t.tracestate) }
-    if t.xray { set_header(mut headers, XRAY_TRACE_HEADER, t.xray_header()) }
+    only_header(mut headers, TRACEPARENT_HEADER, .Some(t.context.to_traceparent()))
+    only_header(mut headers, TRACESTATE_HEADER, if tracestate_ok(t.tracestate) { .Some(t.tracestate.clone()) } else { .None })
+    only_header(mut headers, XRAY_TRACE_HEADER, if t.xray { .Some(t.xray_header()) } else { .None })
 }
 
 /// `req` with the context among its headers. It copies the request, body included, as every
@@ -100,14 +204,30 @@ pub fn TraceParent.apply(t: TraceParent, mut headers: Vec<Header>) {
 priv fn with_trace(req: Request, trace: TraceParent) -> Request {
     let out = req.clone()
     trace.apply(mut out.headers)
+    out.attempt.traced = true
     // A header does not say whether the span it names is of this program.
     out.attempt.parent_local = !trace.context.is_remote
     out
 }
 
+/// A request a layer sends of its own for the call `req` (the `HeadBucket` that asks where a
+/// bucket is, the `CreateSession` of a directory bucket, the question of endpoint discovery),
+/// as part of that call: `question` with the trace context `req` carries, and marked as a
+/// request of the same observed call, so that `Call.Observed.Attempts` tells it.
+priv fn sent_for(req: Request, move question: Request) -> Request {
+    let out = move question
+    for name in [TRACEPARENT_HEADER, TRACESTATE_HEADER, XRAY_TRACE_HEADER] {
+        if find_header(req.headers, name) is .Some(value) { only_header(mut out.headers, name, .Some(value)) }
+    }
+    out.attempt = req.attempt
+    // The pause before `req` was not made before this request.
+    out.attempt.paused_ms = 0
+    out
+}
+
 /// Sends every call under it as part of one trace: each request carries `parent` in its
-/// headers (`traceparent`, and what `TraceParent` says besides). Provide it around the calls
-/// that are made for one span, anywhere above `aws.Call.Live`:
+/// headers (`traceparent`, and what `TraceParent` says besides, `TraceParent.apply`). Provide
+/// it around the calls that are made for one span, anywhere above `aws.Call.Live`:
 ///
 /// ```blood
 /// provide { aws.Call.Traced(aws.TraceParent { context }) } {
@@ -115,69 +235,94 @@ priv fn with_trace(req: Request, trace: TraceParent) -> Request {
 /// }
 /// ```
 ///
-/// Every try of a call carries the same headers, and each try is signed with them. A call
-/// that is begun (an upload, a call that goes both ways) carries them too. A presigned URL
-/// and a presigned form do not: whoever sends such a request later is not in this trace, and
-/// a header that was signed into the URL would have to be sent with it.
+/// Every try of a call carries the same headers, and each try is signed with them. So does a
+/// request a layer of this package sends of its own for the call: the `HeadBucket` of
+/// `aws.Call.S3Redirect`, the `CreateSession` of a directory bucket, the question of endpoint
+/// discovery. A call that is begun (an upload, a call that goes both ways) carries them too.
+/// A presigned URL and a presigned form do not: whoever sends such a request later is not in
+/// this trace, and a header that was signed into the URL would have to be sent with it.
 ///
 /// A layer is wired where it is provided: a client that was provided outside this block
 /// sends through the `aws.Call` it found there, and does not pass through this layer. So the
 /// layers of the clients are provided with it, which costs nothing, since they hold nothing:
 /// `provide { aws.Call.Traced(parent), aws.sqs.Sqs.Live } { ... }`.
 ///
-/// Under `aws.Call.Observed` this context is not what is sent: it is told to `aws.Telemetry`
-/// as the parent of the call (`TelemetryCall.parent`), and what the telemetry answers with,
-/// the span it started for the call, takes its place on the request.
+/// The context that is nearest to the call is the one that is sent. A request that comes
+/// with the context of a layer of this package, of another `aws.Call.Traced` above this one
+/// or of `aws.Call.Observed`, passes as it is: a block inside another names the span of what
+/// it does itself, and the span `aws.Telemetry` started for a call is not written over by
+/// the span of the program around it. A `traceparent` a program put among the headers by
+/// hand is replaced.
+///
+/// So the order with `aws.Call.Observed` decides what this context is. Above it, which is
+/// where it belongs, this context is not what is sent: it is told to `aws.Telemetry` as the
+/// parent of the call (`TelemetryCall.parent`), and what the telemetry answers with, the span
+/// it started for the call, takes its place on the request. Under it, this layer leaves the
+/// requests of every call the telemetry answered a context for as they are, and the
+/// telemetry is told no parent, so the span of such a call is the first of a trace of its
+/// own; it gives its context to the calls the telemetry answered none for.
 pub layer Call.Traced(parent: TraceParent): Call needs { Call } {
     fn send(req: Request) -> HttpResponse fails { Error } {
+        if req.attempt.traced { return Call.send(req)? }
         Call.send(with_trace(req, parent))?
     }
 
     fn begin(req: Request) -> u64 fails { Error } {
+        if req.attempt.traced { return Call.begin(req)? }
         Call.begin(with_trace(req, parent))?
     }
 
     fn begin_events(req: Request) -> EventsBegun fails { Error } {
+        if req.attempt.traced { return Call.begin_events(req)? }
         Call.begin_events(with_trace(req, parent))?
     }
     ..
 }
 
-/// Support. What the layers of this package write on a request for `aws.Call.Observed.Attempts`
-/// to read (`Request.attempt`): which observed call the request is a try of, which try, and
-/// how long the retry layer paused before it. A retry layer of a program's own that wants its
-/// tries told to `aws.Telemetry` sets `number` and `paused_ms` on the request of each try,
-/// and leaves `call` as it found it.
+/// Support. What the layers of this package write on a request for each other to read
+/// (`Request.attempt`): which observed call the request belongs to, how long the retry layer
+/// waited before it, and whether it carries a trace context of theirs. A retry layer of a
+/// program's own that wants its pauses told to `aws.Telemetry` sets `paused_ms` on the
+/// request of each try, and leaves the rest as it found it. Nothing of it is sent.
 @derive(Copy)
 pub struct Attempt {
     /// The number `aws.Call.Observed` gave the call (`TelemetryCall.id`); 0 for a call that
     /// is not observed.
     pub call: u64 = 0
-    /// Which try of the call this request is, from 1, as the retry layer counts; 0 when no
-    /// retry layer said, which is the one try of a call that is not sent again.
-    pub number: u32 = 0
-    /// The pause before this try, in milliseconds: what the retry layer slept after the try
-    /// before. 0 for a first try.
+    /// What the retry layer waited before this try, in milliseconds: the pause after the try
+    /// before, and under `aws.Call.Retry.Adaptive` the wait for its rate limit. 0 for a try
+    /// nothing was waited for.
     pub paused_ms: u64 = 0
-    /// Whether the context `aws.Call.Traced` put among the headers names a span of this
-    /// program (`SpanContext.is_remote` was false), which the headers do not say.
+    /// The request carries the trace context a layer of this package put on it
+    /// (`aws.Call.Traced`, `aws.Call.Observed`): an `aws.Call.Traced` beneath leaves it.
+    pub traced: bool = false
+    /// Whether that context names a span of this program (`SpanContext.is_remote` was
+    /// false), which the headers do not say.
     pub parent_local: bool = false
 }
 
 /// One call of an operation, as `aws.Telemetry` is told of it.
 pub struct TelemetryCall {
-    /// A number for the call, from 1: each call under one `provide` of `aws.Call.Observed`
-    /// has its own, and what is told of the call and of its tries carries it.
+    /// A number for the call that no other call of the program has, whichever
+    /// `aws.Call.Observed` tells of it (`std.sync.next_unique_id`): what is told of the call
+    /// and of its tries carries it, so it is what a layer keeps what it knows of a call under.
+    /// The numbers grow, and say nothing else: they do not start at 1 and are not in a row.
     pub id: u64
     /// The service, by the name the AWS SDKs call it (`Api.sdk_id`): `DynamoDB`, `S3`.
     pub service: str
     /// The operation's name in the model: `GetItem`.
     pub operation: str
-    /// The region the call is made in: `Config.region_name`, or the region of the bucket for
-    /// a call that `aws.Call.S3Redirect` sends there. Empty when the settings name none.
+    /// The region of the settings the call is made under (`Config.region_name` of
+    /// `aws.Call.Observed`); empty when they name none. It is where the call goes, with one
+    /// exception: a call to a bucket of Amazon S3 that is in another region, which
+    /// `aws.Call.S3Redirect` sends there. That layer stands under `aws.Call.Observed`, and
+    /// the call is told before it is sent anywhere, so such a call is told with the region of
+    /// the settings although its answer comes from the region of the bucket. Only where
+    /// `aws.Call.Observed` is provided under `aws.Call.S3Redirect`, which makes two calls of
+    /// a call that is sent twice, is the second told with the region of the bucket.
     pub region_name: str = ""
     /// The call is begun (`Call.begin`, `Call.begin_events`): its body is written after the
-    /// request went out. Such a call is sent once, and none of its tries is told.
+    /// request went out. Such a call is sent once, and no try of it is told.
     pub begun: bool = false
     /// The trace context the request of the call came with: the one `aws.Call.Traced` put on
     /// it above `aws.Call.Observed`, read back from its headers (`TraceParent.from_headers`).
@@ -186,17 +331,29 @@ pub struct TelemetryCall {
     pub parent: Option<TraceParent> = .None
 }
 
-/// One try of a call, as `aws.Telemetry` is told of it.
+/// One try of a call, as `aws.Telemetry` is told of it: one request that was sent for the
+/// call, as `aws.Call.Observed.Attempts` saw it.
 pub struct TelemetryAttempt {
     /// The call this is a try of: `TelemetryCall.id`.
     pub call: u64
     /// `TelemetryCall.service`.
     pub service: str
-    /// `TelemetryCall.operation`.
+    /// The operation of the request. It is `TelemetryCall.operation`, but for a request a
+    /// layer sent of its own for the call: `HeadBucket` when `aws.Call.S3Redirect` asks where
+    /// a bucket is, `CreateSession` for a directory bucket, the operation of endpoint
+    /// discovery.
     pub operation: str
-    /// Which try, from 1.
+    /// Which request of the call this is, from 1, in the order `aws.Call.Observed.Attempts`
+    /// saw them. That layer counts, not the retry layers, so the number is the same thing
+    /// whatever stands above it: the tries of one retry layer are 1, 2, 3; under two retry
+    /// layers, one above the other, every request still has the next number; the two requests
+    /// of a call `aws.Call.S3Redirect` sends to a second region are 1 and 2, and a
+    /// `HeadBucket` between them has a number of its own. It is not the number
+    /// `amz-sdk-request` carries, which is the count of the retry layer that wrote it.
     pub number: u32 = 1
-    /// The pause the retry layer made before this try, in milliseconds; 0 for a first try.
+    /// What the retry layer waited before this try, in milliseconds: its pause after the try
+    /// before, and under `aws.Call.Retry.Adaptive` the wait for its rate limit as well. 0 for
+    /// a try nothing was waited for.
     pub paused_ms: u64 = 0
 }
 
@@ -278,8 +435,6 @@ priv struct ObservedBegun {
 }
 
 priv struct Observing {
-    /// The number of the last call.
-    last: u64
     begun: Vec<ObservedBegun>
 }
 
@@ -288,12 +443,7 @@ priv struct Observing {
 priv const OBSERVED_BEGUN_MOST: u64 = 1024
 
 priv fn new_observing() -> std.sync.Mutex<Observing> {
-    std.sync.Mutex.new(Observing { last: 0, begun: [] })
-}
-
-priv fn Observing.next(mut o: Observing) -> u64 {
-    o.last += 1
-    o.last
+    std.sync.Mutex.new(Observing { begun: [] })
 }
 
 priv fn Observing.take(mut o: Observing, upload: u64) -> Option<ObservedBegun> {
@@ -369,12 +519,17 @@ priv fn observed_call(id: u64, config: Config, req: Request, begun: bool) -> Tel
 priv fn observed_request(req: Request, id: u64, trace: Option<TraceParent>) -> Request {
     let out = req.clone()
     out.attempt.call = id
-    if trace is .Some(parent) { parent.apply(mut out.headers) }
+    if trace is .Some(parent) {
+        // Exactly this context: what the request came with named the parent of the call.
+        parent.apply(mut out.headers)
+        out.attempt.traced = true
+        out.attempt.parent_local = !parent.context.is_remote
+    }
     out
 }
 
-priv fn observed_send(state: std.sync.Mutex<Observing>, config: Config, req: Request) -> HttpResponse needs { Call, Telemetry, std.sys.Clock } fails { Error } {
-    let call = observed_call(state.with { mut o => o.next() }, config, req, false)
+priv fn observed_send(config: Config, req: Request) -> HttpResponse needs { Call, Telemetry, std.sys.Clock } fails { Error } {
+    let call = observed_call(std.sync.next_unique_id(), config, req, false)
     let started = std.sys.Clock.now()
     let marked = observed_request(req, call.id, Telemetry.call_started(call))
     let result = try Call.send(marked)
@@ -383,8 +538,8 @@ priv fn observed_send(state: std.sync.Mutex<Observing>, config: Config, req: Req
 }
 
 /// Tells the start of a call that is begun, and returns the request to begin.
-priv fn observed_begin(state: std.sync.Mutex<Observing>, config: Config, req: Request) -> (TelemetryCall, Request) needs { Telemetry } {
-    let call = observed_call(state.with { mut o => o.next() }, config, req, true)
+priv fn observed_begin(config: Config, req: Request) -> (TelemetryCall, Request) needs { Telemetry } {
+    let call = observed_call(std.sync.next_unique_id(), config, req, true)
     let marked = observed_request(req, call.id, Telemetry.call_started(call))
     (call, marked)
 }
@@ -428,9 +583,16 @@ priv fn observed_answered(state: std.sync.Mutex<Observing>, upload: u64, result:
 /// provide { ..., aws.Call.Live(config), aws.Call.Observed.Attempts, aws.Call.Retry(policy), MyTelemetry, aws.Call.Observed(config), aws.sqs.Sqs.Live } { ... }
 /// ```
 ///
-/// What `Telemetry.call_started` answers with is put on the requests of the call as
-/// `aws.Call.Traced` puts it, before they are signed, in the place of a context the request
-/// came with, which the telemetry is told as the parent of the call.
+/// What `Telemetry.call_started` answers with is put on the requests of the call before they
+/// are signed (`TraceParent.apply`), in the place of the context the request came with, which
+/// the telemetry is told as the parent of the call. In the place of all of it: the requests
+/// then carry the `traceparent`, the `tracestate` and the `X-Amzn-Trace-Id` of the answer and
+/// no header of the parent's, so that the three never name two spans. `aws.Call.Traced`
+/// belongs above this layer; one beneath it leaves such a request alone.
+///
+/// Every call has a number of its own in the whole program (`TelemetryCall.id`), so one
+/// `aws.Telemetry` can be told by several of these layers, one for each region or each set
+/// of settings, and still tell the calls apart.
 ///
 /// A call ends when its answer is in hand or it failed: the body of an answer that is read
 /// as it arrives (`aws.Streamed`, `aws.Events`) comes after that, and a failure to decode an
@@ -445,12 +607,12 @@ pub layer Call.Observed(config: Config): Call needs { Call, Telemetry, std.sys.C
     let state: std.sync.Mutex<Observing> = new_observing()
 
     fn send(req: Request) -> HttpResponse fails { Error } {
-        observed_send(state, config, req)?
+        observed_send(config, req)?
     }
 
     fn begin(req: Request) -> u64 fails { Error } {
         let started = std.sys.Clock.now()
-        let (call, marked) = observed_begin(state, config, req)
+        let (call, marked) = observed_begin(config, req)
         let upload = try Call.begin(marked)
         observed_begun(state, call, started, upload)
         match upload {
@@ -461,7 +623,7 @@ pub layer Call.Observed(config: Config): Call needs { Call, Telemetry, std.sys.C
 
     fn begin_events(req: Request) -> EventsBegun fails { Error } {
         let started = std.sys.Clock.now()
-        let (call, marked) = observed_begin(state, config, req)
+        let (call, marked) = observed_begin(config, req)
         let begun = try Call.begin_events(marked)
         match begun {
             .Ok(events) => {
@@ -495,21 +657,72 @@ pub layer Call.Observed(config: Config): Call needs { Call, Telemetry, std.sys.C
     ..
 }
 
+/// A call whose requests `aws.Call.Observed.Attempts` has counted.
+@derive(Copy)
+priv struct Tried {
+    call: u64
+    requests: u32
+}
+
+priv struct Trying {
+    /// The largest number of a call that was seen: one above it is a call seen for the first time.
+    newest: u64
+    calls: Vec<Tried>
+}
+
+/// The most calls whose requests are counted at once. The layer is not told when a call
+/// ends, so it keeps the calls it saw last, and the one seen longest ago makes room.
+priv const OBSERVED_TRIED_MOST: u64 = 1024
+
+priv fn new_trying() -> std.sync.Mutex<Trying> {
+    std.sync.Mutex.new(Trying { newest: 0, calls: [] })
+}
+
+/// Which request of the call `call` the next one is, from 1.
+priv fn request_counted(mut t: Trying, call: u64) -> u32 {
+    if call > t.newest {
+        t.newest = call
+    } else {
+        // A later request of a call: most often of one of the calls seen last.
+        let i = t.calls.len()
+        while i > 0 {
+            i -= 1
+            if t.calls[i].call == call {
+                t.calls[i].requests += 1
+                return t.calls[i].requests
+            }
+        }
+    }
+    if t.calls.len() >= OBSERVED_TRIED_MOST { let _ = (try t.calls.remove(0)).ok() }
+    t.calls.push(Tried { call, requests: 1 })
+    1
+}
+
 /// Tells `aws.Telemetry` of every try of the calls `aws.Call.Observed` observes: provide it
 /// under the retry layer, next to `aws.Call.Live`. A request that is not part of an observed
 /// call passes through untouched, and so does a call that is begun, which is sent once.
 ///
-/// Which try a request is and how long the retry layer paused before it is what the retry
-/// layers of this package write on the request (`Request.attempt`). Without a retry layer
-/// above it, every call has one try.
+/// A try is one request it sees for a call, and it numbers them itself, from 1 for each call
+/// (`TelemetryAttempt.number`): the tries of a retry layer above it, of two retry layers one
+/// above the other, the second request of a call `aws.Call.S3Redirect` sends to the region of
+/// its bucket, and the request such a layer sends of its own for the call (`HeadBucket`,
+/// `CreateSession`, the question of endpoint discovery), which is told under its own
+/// operation. Without a retry layer above it, most calls have one try. How long the retry
+/// layer waited before a try is what the retry layers of this package write on the request
+/// (`Request.attempt`).
+///
+/// It keeps count for the 1024 calls it saw last: a call that is tried again after 1024
+/// others were started since its try before is numbered from 1 again.
 pub layer Call.Observed.Attempts: Call needs { Call, Telemetry, std.sys.Clock } {
+    let trying: std.sync.Mutex<Trying> = new_trying()
+
     fn send(req: Request) -> HttpResponse fails { Error } {
         if req.attempt.call == 0 { return Call.send(req)? }
         let attempt = TelemetryAttempt {
             call: req.attempt.call,
             service: req.api.sdk_id.clone(),
             operation: req.operation.clone(),
-            number: if req.attempt.number == 0 { 1 } else { req.attempt.number },
+            number: trying.with { mut t => request_counted(mut t, req.attempt.call) },
             paused_ms: req.attempt.paused_ms,
         }
         Telemetry.attempt_started(attempt)

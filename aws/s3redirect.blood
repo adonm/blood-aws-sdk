@@ -288,7 +288,8 @@ priv fn bucket_question_failed(req: Request, e: Error) -> Error {
 priv fn bucket_region_asked(req: Request) -> Option<str> needs { Call } fails { Error } {
     let api = req.api.clone()
     api.endpoint_params = []
-    let question = Request { api, operation: "HeadBucket", method: "HEAD", path: "/", headers: [], body: [], bucket: req.bucket.clone() }
+    // Part of the call it is asked for: it carries the trace of that call (`sent_for`).
+    let question = sent_for(req, Request { api, operation: "HeadBucket", method: "HEAD", path: "/", headers: [], body: [], bucket: req.bucket.clone() })
     match try Call.send(question) {
         .Ok(resp) => resp.header(BUCKET_REGION_HEADER),
         .Err(e) => {

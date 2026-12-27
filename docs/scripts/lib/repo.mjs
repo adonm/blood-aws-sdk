@@ -179,8 +179,9 @@ export function repoFacts() {
   const crtAll = files('aws/crt', isBlood)
   const transferAll = exists('aws/s3transfer/package.blood') ? files('aws/s3transfer', isBlood) : []
   const lambdaAll = exists('aws/lambda_runtime/package.blood') ? files('aws/lambda_runtime', isBlood) : []
-  const otelAll = exists('aws/otel/package.blood') ? files('aws/otel', isBlood) : []
-  const metricsAll = exists('aws/metrics/package.blood') ? files('aws/metrics', isBlood) : []
+  // The two packages of the telemetry workspace, telemetry/, which depend on Blood's own packages.
+  const otelAll = exists('telemetry/otel/package.blood') ? files('telemetry/otel', isBlood) : []
+  const metricsAll = exists('telemetry/metrics/package.blood') ? files('telemetry/metrics', isBlood) : []
   const codegenAll = files('codegen', isBlood)
   const conformanceAll = exists('conformance/package.blood') ? files('conformance', isBlood) : []
   // The function for AWS Lambda is a package of its own under examples/, and is counted with them.
@@ -196,12 +197,13 @@ export function repoFacts() {
     'aws.crt': testsIn(crtAll),
     'aws.s3transfer': testsIn(transferAll),
     'aws.lambda_runtime': testsIn(lambdaAll),
-    'aws.otel': testsIn(otelAll),
-    'aws.metrics': testsIn(metricsAll),
     'aws.codegen': testsIn(codegenAll),
     examples: testsIn(examplesAll),
     baws: testsIn(bawsAll),
   }
+  // The tests of the telemetry workspace are not among those `blood test` runs at the root, and
+  // so not in the total: scripts/check-telemetry.sh runs them.
+  const telemetryTests = { 'aws.otel': testsIn(otelAll), 'aws.metrics': testsIn(metricsAll) }
 
   const crt = []
   for (const line of read('scripts/build-crt.sh').split('\n')) {
@@ -219,7 +221,7 @@ export function repoFacts() {
     models_commit: capture(read('scripts/fetch-models.sh'), /^COMMIT=([0-9a-f]{40})$/m, 'COMMIT in scripts/fetch-models.sh'),
     emulator_key: capture(read('scripts/install-aws-emulator.sh'), /^FINGERPRINT=([0-9A-F]{40})$/m, 'FINGERPRINT in scripts/install-aws-emulator.sh'),
     crt,
-    tests: { ...tests, total: Object.values(tests).reduce((a, b) => a + b, 0) },
+    tests: { ...tests, total: Object.values(tests).reduce((a, b) => a + b, 0), ...telemetryTests, telemetry: telemetryTests['aws.otel'] + telemetryTests['aws.metrics'] },
     lines: {
       runtime: linesOf(runtime),
       runtime_tests: linesOf(awsAll.filter(isTest)),

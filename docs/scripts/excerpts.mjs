@@ -450,7 +450,7 @@ export const SOURCES = {
   ],
 
   // Telemetry, new in 1.4.0: the service and its layers in `aws`, and the two packages that
-  // write it on Blood's `otel` and `metrics`.
+  // write it on Blood's `otel` and `metrics`, which are members of the workspace telemetry/.
   'telemetry-service.blood': [decl('aws/telemetry.blood', 'service', 'Telemetry', { doc: false })],
   'telemetry-layers.blood': [layerHeads('aws/telemetry.blood', ['Call.Observed', 'Call.Observed.Attempts', 'Call.Traced'])],
   'trace-parent.blood': [
@@ -458,15 +458,15 @@ export const SOURCES = {
     signatures('aws/telemetry.blood', ['TraceParent.from_xray', 'TraceParent.from_headers', 'TraceParent.apply', 'TraceParent.xray_header']),
   ],
   'telemetry-otel.blood': [
-    decl('aws/otel/otel.blood', 'struct', 'Options'),
-    layerHeads('aws/otel/otel.blood', ['Tracing']),
+    decl('telemetry/otel/otel.blood', 'struct', 'Options'),
+    layerHeads('telemetry/otel/otel.blood', ['Tracing']),
   ],
   'telemetry-metrics.blood': [
-    decl('aws/metrics/metrics.blood', 'struct', 'Instruments', { doc: false }),
-    signatures('aws/metrics/metrics.blood', ['Instruments.register', 'Instruments.close']),
-    layerHeads('aws/metrics/metrics.blood', ['Recorded']),
+    decl('telemetry/metrics/metrics.blood', 'struct', 'Instruments', { doc: false }),
+    signatures('telemetry/metrics/metrics.blood', ['Instruments.register', 'Instruments.close']),
+    layerHeads('telemetry/metrics/metrics.blood', ['Recorded']),
   ],
-  'test-telemetry-otel.blood': [test('aws/otel/otel_tests.blood', 'a call that succeeds at its second try is one CLIENT span, named and described as the conventions say')],
+  'test-telemetry-otel.blood': [test('telemetry/otel/otel_tests.blood', 'a call that succeeds at its second try is one CLIENT span, named and described as the conventions say')],
   'lambda-trace-parent.blood': [signatures('aws/lambda_runtime/runtime.blood', ['Context.trace_parent'])],
 
   // The Lambda runtime, `aws.lambda_runtime`: its service, its functions and layers, what a

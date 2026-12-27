@@ -13,8 +13,10 @@ MODIFIERS = ('shareable', 'linear', 'extern')
 HEAD = re.compile(r'(?:(pub|priv) )?((?:(?:shareable|linear|extern) )*)(const|fn|layer|struct|enum|trait|service|bundle|impl)\b')
 NAME = r'((?:r#)?\w+(?:\.(?:r#)?\w+)*)'
 CHAIN = re.compile(r'(?<![\w.#])(?:r#)?[A-Za-z_]\w*(?:\.(?:r#)?[A-Za-z_]\w*)*')
-# The value of these is expected to move with every release, so only their type is kept.
-VALUE_FREE = {'aws.VERSION'}
+# The value of these is expected to move, so only their type is kept: the version of the
+# library with every release, and the version of the OpenTelemetry semantic conventions the
+# spans of `aws.otel` are written by with the releases of those.
+VALUE_FREE = {'aws.VERSION', 'aws.otel.SEMCONV_VERSION', 'aws.otel.SCHEMA_URL'}
 # Names every Blood program has without writing where they come from.
 BUILTIN = {'Option', 'Vec', 'Map', 'Set', 'Box', 'Self', 'Result', 'Task', 'Fn', 'Copy', 'Eq', 'Default',
            'Shareable', 'Show', 'Ord', 'Hash', 'Clone', 'Some', 'None'}

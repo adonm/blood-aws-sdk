@@ -1,0 +1,20 @@
+// The second workspace of the repository: the packages that depend on packages of Blood's
+// own repository, which are fetched (`blood pkg fetch`) and need the grants below and the
+// package.lock beside this file. The workspace at the root depends on nothing that is
+// fetched, and is checked and built straight from a clone.
+//
+// The members under `aws` are not checked in: scripts/telemetry.sh copies them from ../aws
+// before it runs `blood` here, and says why they cannot be named where they are. Run
+// `scripts/telemetry.sh check`, not `blood check`, unless the copy is known to be fresh.
+//
+// The grants are those a project of your own writes for `otel` (docs/guide/telemetry.md),
+// less the one for `http`, which the program here depends on directly.
+Workspace {
+    members: ["aws", "aws/crt", "aws/sqs", "aws/dynamodb", "aws/lambda_runtime", "otel", "metrics", "example"]
+    toolchain: "0.0.25"
+    grants: [
+        Grant { via: ["otel", "http", "schedule"], caps: [.Clock] }
+        Grant { via: ["otel", "http", "tls"], caps: [.Fs] }
+        Grant { via: ["otel", "http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

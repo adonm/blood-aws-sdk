@@ -4,7 +4,25 @@
 /// of that span. New in 1.4.0.
 namespace aws.otel
 
-/// The value of `rpc.system` on the span of an AWS SDK call.
+/// The version of the OpenTelemetry semantic conventions the spans are written by: the
+/// newest that was released when this was written, and its page "Semantic conventions for
+/// AWS SDK client spans" (`docs/cloud-providers/aws-sdk.md` at the tag `v1.46.0` of
+/// `open-telemetry/semantic-conventions`). That page has the status "Development": what it
+/// asks for can change from one version to the next, and this package then follows it, in a
+/// minor version of its own.
+pub const SEMCONV_VERSION: str = "1.46.0"
+
+/// The schema URL of that version: what a tracer whose scope is these spans' names as the
+/// schema of its attributes, `otel.Scope.new("my-program", "1.0.0", aws.otel.SCHEMA_URL)`.
+pub const SCHEMA_URL: str = "https://opentelemetry.io/schemas/1.46.0"
+
+/// The value of `rpc.system` on the span of an AWS SDK call, which the page requires. The
+/// registry of the conventions marks `rpc.system` as deprecated in favour of
+/// `rpc.system.name`, and `rpc.service` in favour of an `rpc.method` that names the service
+/// too; the page for AWS SDK spans has not followed in 1.46.0, nor on the main branch at the
+/// end of 2026: it still requires `rpc.system` with this value, recommends `rpc.service`,
+/// gives `rpc.method` as the name of the operation alone, and `rpc.system.name` has no value
+/// for AWS. So the spans carry the three as that page has them, and not `rpc.system.name`.
 pub const RPC_SYSTEM: str = "aws-api"
 
 /// The name of the event a span holds for each try of its call.
@@ -83,6 +101,9 @@ priv fn Recording.start(mut r: Recording, call: aws.TelemetryCall, xray: bool, n
     sent
 }
 
+/// Where the span of the call `call` is among the open ones. A call is known by its number
+/// alone: `TelemetryCall.id` is the call's own in the whole program, so the calls of several
+/// `aws.Call.Observed` that tell this one layer do not meet.
 priv fn Recording.at(r: Recording, call: u64) -> Option<u64> {
     for i in 0..r.open.len() {
         if r.open[i].call == call { return .Some(i) }
@@ -104,7 +125,7 @@ priv fn outcome_attributes(result: aws.TelemetryResult) -> Vec<otel.Attribute> {
 priv fn Recording.tried(mut r: Recording, attempt: aws.TelemetryAttempt, result: aws.TelemetryResult, now_ns: u64) {
     let .Some(at) = r.at(attempt.call) else { return }
     let attributes = outcome_attributes(result)
-    // The number of the resend, as HTTP spans count: 0 for the first try.
+    // The number of the resend, as HTTP spans count: 0 for the first request of the call.
     attributes.push(otel.Attribute.int("http.request.resend_count", attempt.number.to_i64() - 1))
     if attempt.paused_ms != 0 { attributes.push(otel.Attribute.int("aws.attempt.paused_ms", attempt.paused_ms.to_i64())) }
     r.open[at].span.add_event(ATTEMPT_EVENT, now_ns, move attributes)
@@ -143,19 +164,28 @@ priv fn Recording.end(mut r: Recording, call: aws.TelemetryCall, result: aws.Tel
 /// } { ... }
 /// ```
 ///
-/// The span of a call follows the semantic conventions for AWS SDK client spans: its kind is
-/// `CLIENT`, its name `Service.Operation` (`SQS.SendMessage`), and it has `rpc.system`
-/// (`aws-api`), `rpc.service`, `rpc.method`, `cloud.region`, and from the answer
+/// One layer can be told by several `aws.Call.Observed`, one for each region or each set of
+/// settings: the calls are told apart by `TelemetryCall.id`, which is a call's own in the
+/// whole program.
+///
+/// The span of a call follows the semantic conventions for AWS SDK client spans of version
+/// `SEMCONV_VERSION`, which are in development: its kind is `CLIENT`, its name
+/// `Service.Operation` (`SQS.SendMessage`), and it has `rpc.system` (`aws-api`),
+/// `rpc.service`, `rpc.method`, `cloud.region`, and from the answer
 /// `http.response.status_code`, `aws.request_id` and `aws.extended_request_id`. A call that
 /// fails has the status `ERROR` and `error.type`, the code of its error; one that succeeds,
 /// at whichever try, leaves the status unset. Each try is an event of the span
 /// (`aws.attempt`), with the status, the request id and the error of that try.
+/// `cloud.region` is the region of the settings (`TelemetryCall.region_name`): a call that
+/// `aws.Call.S3Redirect` sent on to the region of its bucket still has the one it was made in.
 ///
 /// The span is a child of the context the call came with, which `aws.Call.Traced` puts on
-/// the calls made for a span of the program, and a root span without one. Its own context is
-/// what every request of the call carries, in `traceparent`, signed with the request. The
-/// sampler of the tracer decides whether a span is recorded; the context is sent either way,
-/// with what the sampler decided.
+/// the calls made for a span of the program when it is provided above `aws.Call.Observed`,
+/// and a root span without one. Its own context is what every request of the call carries
+/// and the only one: `traceparent` and `tracestate`, signed with the request, and
+/// `X-Amzn-Trace-Id` when `Options.xray` or the parent says so; no header of the parent stays
+/// on the request. The sampler of the tracer decides whether a span is recorded; the context
+/// is sent either way, with what the sampler decided.
 ///
 /// `tracer` is copied when the layer is provided, and the copy makes the ids of the spans:
 /// two layers provided with the same tracer would give the same ids. `spans` stays the

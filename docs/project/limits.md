@@ -96,15 +96,16 @@ The limits of these parts:
 
 ## Telemetry has met no collector {#telemetry}
 
-*New in 1.4.0.* [Telemetry](/guide/telemetry) is tested offline, and that is all:
+*New in 1.4.0.* [Telemetry](/guide/telemetry) is tested offline and against stand-ins on the same
+machine, and that is all:
 
 - **No span was sent to an OpenTelemetry Collector or to a tracing backend.** The tests hold what
   `aws.otel` records against the JSON and the protobuf of OTLP, by value, with a tracer whose ids
-  are seeded. [The program of the guide](/guide/telemetry#example) was run once, by hand, against
-  two local stand-ins written for it: one that answers as SQS, and one that takes what is posted
-  to `/v1/traces` and answers 200. It got the spans as JSON and as protobuf. That a collector takes
-  them, and that a backend shows them as it shows those of an AWS SDK, nothing has shown. CI
-  compiles that program and does not run it.
+  are seeded. [The program of the guide](/guide/telemetry#example) is run by CI against two local
+  stand-ins written for it ([`scripts/check-telemetry.sh`](/reference/scripts#check-telemetry)):
+  one that answers as SQS, and one that takes what is posted to `/v1/traces` and answers 200,
+  whose JSON is then read. By hand it got the spans as protobuf too, once. That a collector takes
+  them, and that a backend shows them as it shows those of an AWS SDK, nothing has shown.
 - **No AWS service has read a header.** That `traceparent` and `tracestate` are signed and
   `X-Amzn-Trace-Id` is not is tested against the signer of this library, and a request with a
   signed `traceparent` has not met AWS, nor AWS Emulator. That AWS X-Ray takes the
@@ -114,9 +115,22 @@ The limits of these parts:
   with the header AWS's documentation of the Runtime API shows. No invocation of AWS Lambda gave
   one, and the emulator of the Runtime API sends none worth the name.
 - **The semantic conventions were read, not checked by a tool.** The names of the attributes are
-  those of the conventions for AWS SDK client spans as they stood in December 2026, where they
-  are marked as in development: they may change, and `aws.otel` with them, in a minor version.
-  The event `aws.attempt` and its `aws.attempt.paused_ms` are this library's own.
+  those of the page for AWS SDK client spans in version 1.46.0 of the conventions
+  (`aws.otel.SEMCONV_VERSION`), the newest released in December 2026, where the page is marked as
+  in development: it may change, and `aws.otel` with it, in a minor version. One change is
+  already announced: the registry of the conventions marks `rpc.system` and `rpc.service` as
+  deprecated, in favour of `rpc.system.name` and of an `rpc.method` that names the service too,
+  while the page for AWS SDK spans still requires `rpc.system` with the value `aws-api`, in
+  1.46.0 and on the main branch alike, and no value of `rpc.system.name` is defined for AWS.
+  `aws.otel` writes what that page asks for. The event `aws.attempt` and its
+  `aws.attempt.paused_ms` are this library's own.
+- **`cloud.region` is the region of the settings.** A call to a bucket of Amazon S3 in another
+  region, which `aws.Call.S3Redirect` sends there, is told with the region it was made in: the
+  call is told before it is sent, and the redirect happens beneath
+  [`aws.Call.Observed`](/guide/telemetry#hook-limits).
+- **The header `X-Amzn-Trace-Id` is written with `Root`, `Parent` and `Sampled`, and nothing
+  else.** What the header of a Lambda invocation holds besides (`Lineage`) is not read and not
+  sent on.
 - **The hook sees a call as `aws.Call` does**: not its input, not the decoding of its answer, not
   the body of an answer that is read as it arrives. [What the hook does not
   see](/guide/telemetry#hook-limits). So `aws.otel` records no attribute of one service
@@ -125,7 +139,10 @@ The limits of these parts:
 - **`aws.otel` brings Blood's `otel`, `http` and `tls` packages into a build**, with the
   capabilities they ask for (`.Fs`, `.Net`, `.Process`, `.Scheduler`), and a project has to write
   the grants for them. They are Blood's, pre-alpha as Blood is, and no part of this library's
-  promise. The runtime depends on none of them.
+  promise. The runtime depends on none of them, and neither does anything else in the workspace
+  at the root of the repository: `aws.otel` and `aws.metrics` are members of [a workspace of
+  their own](/project/contributing#telemetry-workspace), so that a clone is checked and built
+  without fetching a package.
 - **The metrics are not OpenTelemetry's.** `aws.metrics` writes Prometheus text through Blood's
   `metrics` package, under names of its own.
 

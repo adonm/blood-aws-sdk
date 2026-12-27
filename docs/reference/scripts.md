@@ -6,8 +6,8 @@ description: The scripts of the repository - building the CRT, fetching models, 
 # Scripts
 
 Everything a contributor or CI runs is a POSIX shell script in <SourceLink path="scripts" />, but for
-one Python program, `fuzz-diff.py`, and one Python module that two of the scripts share,
-[`blood_decls.py`](#blood-decls). Each one says what it does and what it needs in the comment at
+two Python programs, `fuzz-diff.py` and `telemetry-stand-ins.py`, and one Python module that two of
+the scripts share, [`blood_decls.py`](#blood-decls). Each one says what it does and what it needs in the comment at
 its top. Run them from the root of the repository.
 
 | Script | What it does |
@@ -17,6 +17,10 @@ its top. Run them from the root of the repository.
 | [`package-crt.sh`](#package-crt) | Packs a built CRT into the archive a release carries. |
 | [`check-prebuilt.sh`](#check-prebuilt) | Checks such an archive and the installer that takes it. |
 | [`check-consumer.sh`](#check-consumer) | Makes such a program, and fetches, checks, builds and runs it |
+| [`telemetry.sh`](#telemetry) | Runs a `blood` command in the telemetry workspace, `telemetry/`, after copying the runtime into it. New in 1.4.0 |
+| [`check-telemetry.sh`](#check-telemetry) | Fetches, checks, lints and tests the telemetry workspace, and runs its program against two local stand-ins. New in 1.4.0 |
+| [`telemetry-stand-ins.py`](#telemetry-stand-ins) | The two stand-ins, for Amazon SQS and for an OpenTelemetry collector, and what is checked of what they received. New in 1.4.0 |
+| [`check-consumer-telemetry.sh`](#check-consumer-telemetry) | `check-consumer.sh` for `aws.otel` and `aws.metrics`. New in 1.4.0 |
 | [`check-real-aws.sh`](#check-real-aws) | Sends one request to the real Amazon SQS, without an account |
 | [`check-lambda.sh`](#check-lambda) | Packages a function written with `aws.lambda_runtime` and runs it under AWS's emulator of the Lambda Runtime API. New in 1.3.0 |
 | [`fetch-models.sh`](#fetch-models) | Fetches AWS's Smithy models at the pinned commit |
@@ -439,6 +443,99 @@ Anything that is not forty hexadecimal digits is taken for a tag. CI runs the sc
 tag is pushed, so the command the documentation gives for a release is run against that release.
 
 In every form it needs the CRT that `install-crt.sh` installs.
+
+## `telemetry.sh` {#telemetry}
+
+*New in 1.4.0.*
+
+```sh
+scripts/telemetry.sh pkg fetch
+scripts/telemetry.sh check
+scripts/telemetry.sh test otel metrics example
+scripts/telemetry.sh build telemetry.example.main -o telemetry-example
+scripts/telemetry.sh
+```
+
+Runs `blood` with the arguments it is given in `telemetry/`, [the second
+workspace](/project/contributing#telemetry-workspace), where `aws.otel`, `aws.metrics` and the
+program of the guide's page on telemetry live. Before that it makes `telemetry/aws` anew: a copy
+of the runtime and of the packages of `aws/` that `telemetry/workspace.blood` names as members
+(`aws/crt`, with the CRT of `aws/crt/vendor` when there is one, and the clients the program
+calls), and of `blood-lint.json`. Both are ignored by git. Without arguments it only copies.
+
+The copy is there because Blood {{ $facts.blood_version }} takes a package of the same repository
+only from inside the workspace, and the root workspace cannot hold packages that depend on
+Blood's own, which are fetched: the comment at the top of the script has the three refusals. A
+path given to `-o` is taken from `telemetry/`, where the command runs. The script fails when the
+two `workspace.blood` files pin different toolchains. Its exit status is that of `blood`.
+
+## `check-telemetry.sh` {#check-telemetry}
+
+*New in 1.4.0.*
+
+```sh
+scripts/check-telemetry.sh
+```
+
+Checks the telemetry workspace with the runtime of the checkout, through `telemetry.sh`:
+`blood pkg fetch`, which is the one step that needs a network, and only while the package
+cache does not hold Blood's `otel`, `metrics` and `http` as `telemetry/package.lock` pins them,
+and which has to leave that lock as it was;
+`blood check`; `blood lint`, which has to end with `ok: 0 lint findings`; `blood test` of the two
+packages and of the program; `blood build telemetry.example.main`; and one run of that program
+through [`telemetry-stand-ins.py`](#telemetry-stand-ins). It needs the CRT, in `aws/crt/vendor` or
+installed, and `python3`. CI runs it in the job "Telemetry workspace".
+
+## `telemetry-stand-ins.py` {#telemetry-stand-ins}
+
+*New in 1.4.0.*
+
+```sh
+scripts/telemetry-stand-ins.py PROGRAM
+```
+
+Starts two servers on ports of the machine that the system picks, runs `PROGRAM`, the built
+`telemetry.example.main`, once against them with made-up credentials, and checks what each
+received. One answers as Amazon SQS: a 500 `InternalFailure` first, which the retry layer gets
+past, then two queues. The other takes what is posted to `/v1/traces`, as a collector takes spans
+over OTLP/HTTP, here as JSON.
+
+What has to hold: the two requests are tries 1 and 2 of one call, each signed with `traceparent`
+among the signed headers, with one `traceparent`, the same on both, and no other trace header; one
+export of two spans of one trace, the span of the program and under it the CLIENT span
+`SQS.ListQueues`, whose trace and span ids are the ones the requests carried, with `rpc.system`,
+`rpc.service`, `rpc.method`, `cloud.region`, the status and the request id of the answer, no
+error, and one `aws.attempt` event a try; and the lines the program prints, with the metrics of
+one call that took two tries. Neither stand-in is the real thing: what Amazon SQS, AWS X-Ray or a
+collector make of what the program sends, [nothing here shows](/project/limits#telemetry).
+
+The exit status is 0, 1 when a check fails or the program does, 2 for a wrong command line. It
+needs Python 3.8 or later and nothing outside its standard library.
+
+## `check-consumer-telemetry.sh` {#check-consumer-telemetry}
+
+*New in 1.4.0.*
+
+```sh
+scripts/check-consumer-telemetry.sh
+scripts/check-consumer-telemetry.sh github:OWNER/NAME COMMIT
+scripts/check-consumer-telemetry.sh github:OWNER/NAME TAG
+```
+
+[`check-consumer.sh`](#check-consumer) for the two packages of `telemetry/`, with the same three
+forms and the same scratch repository. A program made with `blood new` adds Blood's `otel`, which
+has to be refused until the project has [the grants of the guide](/guide/telemetry#otel) and is
+added once they are in `package.blood`; then Blood's `metrics`, the runtime, the binding and the
+SQS client, and `aws.otel` and `aws.metrics` with `--path telemetry/otel` and
+`--path telemetry/metrics`. So it shows that the two are found in a directory that is no member of
+the root workspace, and that the runtime they depend on is the one of the same commit. The
+program, which provides `aws.otel.Tracing` and `aws.metrics.Recorded`, is checked, built and run
+against a local port nothing listens on: it has to make one span `SQS.ListQueues`, count one call
+that failed with `ConnectionError`, and end with that error.
+
+Blood's own packages come from Blood's repository on GitHub unless the package cache holds them,
+in every form. It needs the CRT that `install-crt.sh` installs. CI runs it as it runs
+`check-consumer.sh`.
 
 ## `check-real-aws.sh` {#check-real-aws}
 
@@ -957,9 +1054,12 @@ are those written down in <SourceLink path="api/surface.txt" />, and that none o
 that is not covered. CI runs it on every push, and its `--self-test` too.
 
 The surface is every `pub` declaration of the hand-written packages, `aws`, `aws.crt`,
-`aws.s3transfer`, `aws.lambda_runtime`, `aws.otel` and `aws.metrics`, one fact a line, sorted. A
-type of Blood's `otel` or `metrics` package in a signature is no finding: like a type of std, it
-is Blood's to keep. Left out is what is support:
+`aws.s3transfer`, `aws.lambda_runtime`, and the two of the telemetry workspace, `aws.otel` and
+`aws.metrics` (`telemetry/otel`, `telemetry/metrics`), one fact a line, sorted. A type of Blood's
+`otel` or `metrics` package in a signature is no finding: like a type of std, it is Blood's to
+keep. A constant is listed with its value, but for `aws.VERSION`, which moves with every release,
+and `aws.otel.SEMCONV_VERSION` and `aws.otel.SCHEMA_URL`, which move with the OpenTelemetry
+conventions. Left out is what is support:
 
 - a declaration whose doc comment starts with `Support.`;
 - a field of a structure, a variant of an enum, or a function of a trait or a service, whose own

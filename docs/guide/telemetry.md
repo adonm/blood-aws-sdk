@@ -24,9 +24,10 @@ every client sends through.
 ::: warning No collector, no X-Ray, no AWS
 The spans of this page have been sent to no OpenTelemetry Collector and to no tracing backend, and
 no AWS service has read a header this page puts on a request: the project has no AWS account
-([Not verified](/project/limits#telemetry)). What was run: the tests, which are offline; and
-[the program of this page](#example) against two local stand-ins written for the occasion, one
-that answers as SQS and one that takes what is posted to `/v1/traces`. What the spans hold was
+([Not verified](/project/limits#telemetry)). What is run, on every push: the tests, which are
+offline; and [the program of this page](#example) against two local stand-ins, one that answers
+as SQS and one that takes what is posted to `/v1/traces`
+([`scripts/check-telemetry.sh`](/reference/scripts#check-telemetry)). What the spans hold was
 compared by reading with the OTLP protocol and with the semantic conventions.
 :::
 
@@ -59,7 +60,42 @@ provide {
 `aws.Call.Observed` is what makes a call a call: above the retry layer it sees one `send` however
 often the request is tried, and it is where the time of the whole call is taken, pauses included.
 `aws.Call.Observed.Attempts` is optional. Without it the calls are told and the tries are not.
-Without a retry layer above it, every call has one try.
+Without a retry layer above it, most calls have one try.
+
+The whole order, from the wire up, with the layers a program may have besides:
+
+| Layer | Where | Why there |
+|---|---|---|
+| `aws.Call.Live` | At the bottom | It signs and sends |
+| `aws.Call.Observed.Attempts` | Next to it | It sees every request that is sent, and numbers them |
+| `aws.Call.Retry`, `aws.Call.S3Redirect` | Above it | Each request they send is a try |
+| `aws.Call.Observed` | Above them | One call, however many requests it took |
+| `aws.Call.Traced` | Above `aws.Call.Observed`, around the calls of one span | Its context is the parent the hook is told |
+| The clients | With `aws.Call.Traced` | A layer is wired where it is provided |
+
+- **Every call has a number of its own in the program**, `TelemetryCall.id`, which the tries
+  carry too. One layer of `aws.Telemetry` can be told by several `aws.Call.Observed`, one for
+  each region or each set of settings, and keeps what it knows of a call under that number. The
+  numbers grow and are otherwise arbitrary: they do not start at 1.
+- **A try is a request, and `aws.Call.Observed.Attempts` counts them.** `TelemetryAttempt.number`
+  is which request of its call that layer saw, from 1, whatever stands above it. One retry layer:
+  1, 2, 3. Two retry layers, one above the other: every request has the next number, 1 to 5 where
+  the lower one tried twice for each of the upper one's first two tries. A call that
+  `aws.Call.S3Redirect` sends to a second region: 1 and 2, and a `HeadBucket` between them has a
+  number too. It is not the number in `amz-sdk-request`, which is the count of the retry layer
+  that wrote the header. The layer counts for the 1024 calls it saw last.
+- **What a layer sends of its own for a call is part of that call.** The `HeadBucket` with which
+  `aws.Call.S3Redirect` asks where a bucket is, the `CreateSession` of a directory bucket and the
+  question of endpoint discovery carry the trace headers of the call they are sent for, and are
+  told as tries of it, under their own operation (`TelemetryAttempt.operation`).
+- **`paused_ms` is what the retry layer waited before the try**: its pause after the try before,
+  and under `aws.Call.Retry.Adaptive` the wait for its rate limit as well, which the first try of
+  a call can have.
+- **`region_name` is the region of the settings**, of the `Config` that `aws.Call.Observed` was
+  given. A call to a bucket in another region, which `aws.Call.S3Redirect` sends there, is still
+  told with the region it was made in: the call is told before it is sent, and the redirect
+  happens beneath. Provided under `aws.Call.S3Redirect` instead, `aws.Call.Observed` tells each
+  request as a call of its own, the second with the region of the bucket.
 
 What a layer is told at the start of a call, and of a try:
 
@@ -96,19 +132,23 @@ The times are those of `std.sys.Clock.now()`, the clock that does not go back. U
 
 ### A retry layer of your own {#hook-retry}
 
-The number of a try and the pause before it travel on the request, in `Request.attempt`, where
-the three retry layers of the runtime write them. A retry layer of a program's own that wants its
-tries numbered sets `attempt.number` (from 1) and `attempt.paused_ms` on the request of each try,
-and leaves `attempt.call` as it found it. `Request.attempt` and its type are
-[support items](/project/compatibility#not-covered): they may change in a minor version.
+A retry layer of a program's own needs to do nothing to have its tries told and numbered:
+`aws.Call.Observed.Attempts` counts the requests it sees. The pause before a try travels on the
+request, in `Request.attempt`, where the three retry layers of the runtime write it: a layer that
+wants its pauses told sets `attempt.paused_ms` on the request of each try after the first, and
+leaves the rest of `attempt` as it found it, which is what says which call the request belongs
+to. `Request.attempt` and its type are [support items](/project/compatibility#not-covered): they
+may change in a minor version.
 
 ### What it costs {#hook-cost}
 
 Without the layers, nothing: the runtime does not call the service. With them, each call is one
-copy of the request, two readings of the clock and four calls of the service. Measured on the
-machine this was written on, with a release build, against an `aws.Call` that answers at once:
-0.59 µs for a call through `aws.Call.Retry` alone, and 0.86 to 1.02 µs through `aws.Call.Retry`,
-both layers of this page and `aws.Telemetry.Off`. A request to AWS takes milliseconds.
+copy of the request, two readings of the clock, four calls of the service and, for each try, one
+lock taken for the count. Measured on the machine this was first written on, with a release
+build, against an `aws.Call` that answers at once: 0.59 µs for a call through `aws.Call.Retry`
+alone, and 0.86 to 1.02 µs through `aws.Call.Retry`, both layers of this page and
+`aws.Telemetry.Off`. That was before the tries were counted by the layer, and was not measured
+again. A request to AWS takes milliseconds.
 
 ## Trace propagation {#propagation}
 
@@ -144,14 +184,38 @@ providing one costs nothing.
   header signed into the URL would have to be sent with it.
 - **A call that is begun carries them**, once, on its one request. The messages of a stream of
   events carry none.
-- **Under `aws.Call.Observed`, the context is the parent.** The hook is told the context of
+- **A request carries one context, whole.** `TraceParent.apply`, which the layers use, puts
+  `traceparent` on the request, `tracestate` when the context has one and `X-Amzn-Trace-Id` when
+  `xray` says so, and takes away a header of those names that the context has nothing for. So
+  the three never name two spans.
+- **A `tracestate` that is not one is not sent.** It has to be written as the W3C Trace Context
+  writes it: 1 to 32 members `key=value`, keys in lower case, values in printable ASCII. One with
+  a line break, a byte that is not ASCII or a key in upper case is left out, and the call is
+  made without it: no call fails for it, and nothing a program put into a `TraceParent` can add
+  a line to a request. `X-Amzn-Trace-Id` is written from the ids of the context, in hexadecimal.
+- **Reading is lenient where it can be.** `TraceParent.from_headers` takes the context of
+  `traceparent`, and of `X-Amzn-Trace-Id` when there is no `traceparent` or one that names no
+  context; a `tracestate` that is not one is dropped and the context read all the same.
+  `TraceParent.from_xray` reads the digits of an X-Ray header in either case, and what is written
+  from the context is in lower case.
+- **The context nearest to the call is the one that is sent.** `aws.Call.Traced` leaves a request
+  that already carries the context of a layer of this page: of another `aws.Call.Traced` in a
+  block inside its own, or of `aws.Call.Observed`. A `traceparent` put among the headers by hand
+  is replaced.
+- **Above `aws.Call.Observed`, the context is the parent.** The hook is told the context of
   `aws.Call.Traced` as `TelemetryCall.parent`, and what it answers with, the span it started for
-  the call, is what the request carries in its place.
+  the call, is what the request carries in its place: all of it, with no header of the parent
+  left beside it.
+- **Under `aws.Call.Observed`, it stands back.** There the hook has been told no parent, so the
+  span of the call is the first of a trace of its own, and that span is what the requests carry:
+  `aws.Call.Traced` does not write the span of the program over it. Only the calls the hook
+  answered no context for get the context of `aws.Call.Traced`. To have the span of a call under
+  a span of the program, provide `aws.Call.Traced` above `aws.Call.Observed`, with the clients.
 
 ## Spans: `aws.otel` {#otel}
 
 <div class="language-sh"><pre><code>blood pkg add otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler
-blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path aws/otel --name aws.otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler</code></pre></div>
+blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path telemetry/otel --name aws.otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler</code></pre></div>
 
 `otel` is one of Blood's own packages, and a program that uses `aws.otel` depends on it directly:
 the tracer and the place the spans wait in are `otel`'s, and the program makes them. Its exporters
@@ -170,7 +234,15 @@ grants: [
 ```
 
 A project that depends on `http` itself leaves the first line out: Blood refuses a grant for a
-direct dependency. The runtime, `aws`, depends on none of this.
+direct dependency. The grants name `otel` first because the project depends on it directly; the
+way through `aws.otel` needs none of its own.
+
+`aws.otel` is in the directory `telemetry/otel` of the repository, not under `aws/` with the
+other packages, hence the `--path`. The runtime, `aws`, depends on none of this, and neither does
+anything else at the root of the repository: the packages that need one of Blood's own, which
+have to be fetched, are in [a workspace of their own](/project/contributing#telemetry-workspace).
+[`scripts/check-consumer-telemetry.sh`](/reference/scripts#check-consumer-telemetry) runs the
+commands of this page in a new project on every push.
 
 <<< @/.vitepress/excerpts/telemetry-otel.blood
 
@@ -180,8 +252,21 @@ hands every span that ended to `spans`, which stays the program's.
 ### What a span holds {#otel-span}
 
 The span follows the [semantic conventions for AWS SDK client
-spans](https://opentelemetry.io/docs/specs/semconv/cloud-providers/aws-sdk/), as they stood when
-this was written:
+spans](https://opentelemetry.io/docs/specs/semconv/cloud-providers/aws-sdk/) of version 1.46.0 of
+the conventions, the newest that was released when this was written. The package names it,
+`aws.otel.SEMCONV_VERSION`, and its schema URL, `aws.otel.SCHEMA_URL`, which a program can give
+the scope of its tracer: `otel.Scope.new("my-program", "1.0.0", aws.otel.SCHEMA_URL)`.
+
+::: warning In development upstream
+OpenTelemetry marks the conventions for AWS SDK spans as "Development": they can change from one
+version to the next, and `aws.otel` then follows, in a minor version of this library. One change
+is on its way. The registry of the conventions marks `rpc.system` and `rpc.service` as
+deprecated, in favour of `rpc.system.name` and of an `rpc.method` that names the service too. The
+page for AWS SDK spans has not followed, in 1.46.0 or on the main branch: it still requires
+`rpc.system` with the value `aws-api`, recommends `rpc.service`, gives `rpc.method` as the name
+of the operation alone, and no value of `rpc.system.name` is defined for AWS. The spans are
+written as that page has them.
+:::
 
 | | |
 |---|---|
@@ -189,7 +274,7 @@ this was written:
 | Name | `Service.Operation`, as the model names them: `SQS.SendMessage`, `DynamoDB.GetItem` |
 | `rpc.system` | `aws-api` |
 | `rpc.service`, `rpc.method` | The service (its `sdkId`) and the operation |
-| `cloud.region` | The region the call goes to: that of the configuration, or of the bucket for a call S3 redirected |
+| `cloud.region` | The region of the settings the call is made under. A call that `aws.Call.S3Redirect` sent on to the region of its bucket still has the one it was made in: [the hook](#hook) is told before the call is sent |
 | `http.response.status_code` | The status of the last answer, when there was one |
 | `aws.request_id`, `aws.extended_request_id` | `x-amzn-requestid` or `x-amz-request-id`, and `x-amz-id-2` |
 | `error.type` | For a call that failed: the code of the error (`ThrottlingException`, `Timeout`), the status when it has none, `_OTHER` without either |
@@ -199,7 +284,8 @@ this was written:
 - **One span for a call, an event for each try.** The conventions describe one span for a call of
   an operation, and the instrumentations of the AWS SDKs make one. So a try is an event of the
   span, `aws.attempt`, with `http.response.status_code`, `aws.request_id` and `error.type` of
-  that try, `http.request.resend_count` (0 for the first) and `aws.attempt.paused_ms` after a
+  that try, `http.request.resend_count` (0 for the first request of the call, 1 for the second,
+  [as `aws.Call.Observed.Attempts` counts them](#hook)) and `aws.attempt.paused_ms` after a
   pause. The name of the event and `aws.attempt.paused_ms` are this library's: the conventions
   name none. `Options { attempt_events: false }` leaves the events out. A consequence: every try
   carries the same `traceparent`, that of the call, and a service cannot tell two tries apart by
@@ -212,27 +298,37 @@ this was written:
   conventions have them, and [the hook does not see the input](#hook-limits).
 - **The sampler of the tracer decides** whether a span is recorded. The context is sent either
   way, with what the sampler decided.
+- **The request carries the span of the call and nothing of its parent.** `traceparent`, the
+  `tracestate` of the span, and `X-Amzn-Trace-Id` when `Options.xray` says so or the parent came
+  with one. A `tracestate` or an X-Ray header of the parent does not stay on the request.
+- **One `aws.otel.Tracing` for the whole program.** Several `aws.Call.Observed`, one for each
+  region, can tell the same layer: the spans are kept by `TelemetryCall.id`, which is a call's
+  own in the program.
 
 ### The program of this page {#example}
 
-<SourceLink path="examples/guide_telemetry.blood" /> is a whole program: it lists the queues of a
-region under a span of its own, sends the spans to a collector, and prints the metrics. It is
-compiled with the examples; CI does not run it, since there is no collector there.
+<SourceLink path="telemetry/example/example.blood" /> is a whole program: it lists the queues of
+a region under a span of its own, sends the spans to a collector, and prints the metrics. It is a
+package of the telemetry workspace, not one of the examples: in a clone,
+`scripts/telemetry.sh build telemetry.example.main -o telemetry-example` builds it. CI runs it on
+every push, against a stand-in for Amazon SQS that fails the first try and a stand-in for a
+collector, and reads what both received
+([`scripts/check-telemetry.sh`](/reference/scripts#check-telemetry)).
 
 What the program makes once, and the layers:
 
-<<< @/../examples/guide_telemetry.blood#telemetry-setup{blood}
+<<< @/../telemetry/example/example.blood#telemetry-setup{blood}
 
 A span of the program around its calls, which become its children:
 
-<<< @/../examples/guide_telemetry.blood#telemetry-work{blood}
+<<< @/../telemetry/example/example.blood#telemetry-work{blood}
 
 The export is `otel`'s own, over OTLP/HTTP, as JSON or as protobuf, and reads the
 `OTEL_EXPORTER_OTLP_*` variables:
 
-<<< @/../examples/guide_telemetry.blood#telemetry-export{blood}
+<<< @/../telemetry/example/example.blood#telemetry-export{blood}
 
-<<< @/../examples/guide_telemetry.blood#telemetry-collector{blood}
+<<< @/../telemetry/example/example.blood#telemetry-collector{blood}
 
 Nothing exports by itself: a span that ended waits in the `SharedBatchProcessor` until the
 program flushes it, and one past what the processor holds is dropped and counted
@@ -252,7 +348,7 @@ A seeded tracer says in the flags of its contexts that its trace ids are random,
 ## Metrics: `aws.metrics` {#metrics}
 
 <div class="language-sh"><pre><code>blood pkg add metrics
-blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path aws/metrics --name aws.metrics --caps Clock,Env,Random</code></pre></div>
+blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path telemetry/metrics --name aws.metrics --caps Clock,Env,Random</code></pre></div>
 
 `metrics` is another of Blood's own packages: counters and histograms in a registry, written in
 the text formats of Prometheus and OpenMetrics. It asks for no capability and depends on nothing.
@@ -270,7 +366,7 @@ it goes above `aws.otel.Tracing`, as in [the program of this page](#example), or
 `aws.Telemetry.Off` in a program that records nothing else. The program serves or prints
 `registry.export_prometheus()`:
 
-<<< @/../examples/guide_telemetry.blood#telemetry-metrics{blood}
+<<< @/../telemetry/example/example.blood#telemetry-metrics{blood}
 
 The names are this library's. OpenTelemetry has no conventions for the metrics of an AWS SDK
 client, and these are not OpenTelemetry metrics: nothing here sends them over OTLP. The labels
@@ -287,10 +383,11 @@ Lambda says which trace an invocation belongs to in a header of the Runtime API,
 
 `Context.trace_parent()` reads it into an `aws.TraceParent`: the trace, the segment of Lambda as
 the parent, and whether the trace is sampled. It is `.None` when Lambda sent no header or one
-without a parent. Provided around what the handler calls, it makes the calls part of the trace of
+without a parent. What else the header holds (`Lineage`) is not read, and is not on the header
+the calls carry, which is written anew from the trace, the parent and the sampling. Provided around what the handler calls, it makes the calls part of the trace of
 the invocation, and since it came as an X-Ray header it goes on as one:
 
-<<< @/../examples/guide_telemetry.blood#telemetry-lambda{blood}
+<<< @/../telemetry/example/example.blood#telemetry-lambda{blood}
 
 Under `aws.Call.Observed` and `aws.otel.Tracing`, the span of each call is a child of Lambda's
 segment, and its context is sent in both headers. The function has to flush its spans before it

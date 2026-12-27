@@ -4,12 +4,18 @@
 /// a region under a span of its own, sends the spans to a collector over OTLP/HTTP, and
 /// prints the metrics in the text format of Prometheus. It only reads.
 ///
-///     AWS_REGION=eu-west-1 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 blood run examples.guide_telemetry.main
+///     scripts/telemetry.sh build telemetry.example.main -o telemetry-example
+///     AWS_REGION=eu-west-1 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 ./telemetry/telemetry-example
 ///
 /// Without a collector at that address the calls are made all the same, and the program says
 /// that the spans were not taken. It is not one of the example programs CI runs against AWS
-/// Emulator, where there is no collector: CI compiles it.
-namespace examples.guide_telemetry
+/// Emulator, where there is no collector: `scripts/check-telemetry.sh` runs it against a
+/// stand-in for Amazon SQS and one for a collector, and looks at what each of them received.
+namespace telemetry.example
+
+priv fn say(line: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("${line}\n") ?? ()
+}
 
 priv fn failed(what: str) -> aws.Error {
     aws.Error { kind: .Config, code: "Telemetry", message: what.clone() }
@@ -117,7 +123,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
             list_queues(mut program, spans)?
         }
         // #endregion telemetry-setup
-        examples.say("${queues} SQS queues in ${config.region_name}")
+        say("${queues} SQS queues in ${config.region_name}")
 
         // #region telemetry-collector
         // Blood's HTTP client refuses an address without TLS and an address of a private
@@ -130,12 +136,12 @@ pub fn main() -> u8 needs { std.sys.Host } {
         }
         // #endregion telemetry-collector
         match sent {
-            .Ok(count) => examples.say("the collector took ${count} spans"),
-            .Err(e) => examples.say("the collector took no spans (${why(e)}): is one listening where OTEL_EXPORTER_OTLP_ENDPOINT says?"),
+            .Ok(count) => say("the collector took ${count} spans"),
+            .Err(e) => say("the collector took no spans (${why(e)}): is one listening where OTEL_EXPORTER_OTLP_ENDPOINT says?"),
         }
         // #region telemetry-metrics
         // What a scrape of the program would read: the calls, their tries and their failures.
-        examples.say(registry.export_prometheus())
+        say(registry.export_prometheus())
         // #endregion telemetry-metrics
         0
     } catch {

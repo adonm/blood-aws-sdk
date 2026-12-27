@@ -408,6 +408,34 @@ jobs:
           LAMBDA_CHECK_ARM64_SYSROOT: ${{ runner.temp }}/musl-arm64
         run: scripts/check-lambda.sh --arm64
 
+  telemetry:
+    # telemetry/ is a workspace of its own: `aws.otel`, `aws.metrics` and the program of the
+    # guide depend on packages of Blood's own repository, which are fetched, and the
+    # workspace at the root depends on nothing that is (scripts/telemetry.sh says how the
+    # runtime gets into the second one). Neither stand-in is AWS or a collector.
+    name: Telemetry workspace
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - name: Fetch, check, lint and test the telemetry workspace, and run its program against two stand-ins
+        run: scripts/check-telemetry.sh
+      - name: Install the CRT where a fetched package finds it
+        run: sudo scripts/install-crt.sh
+      - name: A program outside the repository depends on aws.otel and aws.metrics from Git
+        run: scripts/check-consumer-telemetry.sh
+      # Once more, with the commit under test fetched from GitHub, as a user's
+      # `blood pkg add` fetches it. A pull request's merge commit is on no branch.
+      - name: The same program depends on this commit as GitHub serves it
+        if: github.event_name == 'push'
+        run: scripts/check-consumer-telemetry.sh "github:$GITHUB_REPOSITORY" "$GITHUB_SHA"
+      # And for a release, by the name of its tag: the way the guide says to depend on one.
+      - name: The same program depends on this release by its tag
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: scripts/check-consumer-telemetry.sh "github:$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
+
   generator-compat:
     # `scripts/add-client.sh` writes generated code into a user's project, where it stays as
     # it was written when the user moves to a newer runtime. Within a major version the
@@ -588,7 +616,7 @@ jobs:
   ci:
     name: CI
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork)
-    needs: [core, platforms, archives, shim, integration, lambda, generator-compat, generate, clients, client-tests]
+    needs: [core, platforms, archives, shim, integration, lambda, telemetry, generator-compat, generate, clients, client-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

@@ -10,10 +10,10 @@
 #                                         # then changes it one way after another
 #
 # The surface is every `pub` declaration of the hand-written packages (`aws`, `aws.crt`,
-# `aws.s3transfer`, `aws.lambda_runtime`, `aws.otel`, `aws.metrics`: the files aws/*.blood,
-# aws/crt/*.blood, aws/s3transfer/*.blood, aws/lambda_runtime/*.blood, aws/otel/*.blood and
-# aws/metrics/*.blood that are not tests), one fact a line, sorted by code point, except
-# what is "support":
+# `aws.s3transfer`, `aws.lambda_runtime`, and the two of the telemetry workspace, `aws.otel`
+# and `aws.metrics`: the files aws/*.blood, aws/crt/*.blood, aws/s3transfer/*.blood,
+# aws/lambda_runtime/*.blood, telemetry/otel/*.blood and telemetry/metrics/*.blood that are
+# not tests), one fact a line, sorted by code point, except what is "support":
 #
 #   - a declaration whose doc comment starts with `Support.`;
 #   - a field of a structure, a variant of an enum, or a function of a trait or service,
@@ -36,7 +36,9 @@
 #
 #   const NAME: type = value              the value too: a program compares with it. In
 #                                         aws.error also `stable` or `diagnostic`. Not the
-#                                         value of aws.VERSION, which moves with every release
+#                                         value of aws.VERSION, which moves with every release,
+#                                         nor of aws.otel.SEMCONV_VERSION and SCHEMA_URL,
+#                                         which move with the OpenTelemetry conventions
 #   fn / layer                            the whole signature: type parameters and their
 #                                         bounds, parameters and their defaults, the result,
 #                                         and the `needs` and `fails` clauses whole, on however
@@ -120,7 +122,7 @@ from blood_decls import MODIFIERS, Unreadable, clause, parts_of, surface
 
 MODE = sys.argv[1]
 ROOT = sys.argv[2]
-PATTERNS = ('aws/*.blood', 'aws/crt/*.blood', 'aws/s3transfer/*.blood', 'aws/lambda_runtime/*.blood', 'aws/otel/*.blood', 'aws/metrics/*.blood')
+PATTERNS = ('aws/*.blood', 'aws/crt/*.blood', 'aws/s3transfer/*.blood', 'aws/lambda_runtime/*.blood', 'telemetry/otel/*.blood', 'telemetry/metrics/*.blood')
 HEADER = '''# The public surface the compatibility promise covers: see scripts/check-surface.sh, which
 # writes this file (--update) and which CI runs to compare it with the sources.'''
 
