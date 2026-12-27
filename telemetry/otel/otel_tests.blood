@@ -204,7 +204,8 @@ test "the span of a call is a child of the context the call came with, and its o
     } {
         // Under a span of the program, with what the tracing systems added, and as X-Ray
         // writes it too.
-        provide { aws.Call.Traced(aws.TraceParent { context, tracestate: "vendor=a", xray: true }) } {
+        // What the X-Ray header of the parent held besides (the `Lineage` of Lambda) goes on.
+        provide { aws.Call.Traced(aws.TraceParent { context, tracestate: "vendor=a", xray: true, xray_fields: "Lineage=a87bd80c:1" }) } {
             let _ = aws.Call.send(get_item())?
         }
         // Outside every trace: the sampler of the tracer says no to a root span.
@@ -223,7 +224,7 @@ test "the span of a call is a child of the context the call came with, and its o
         let child = span.context.span.span_id.to_hex()
         assert header(sent[0], "traceparent") == "00-4bf92f3577b34da6a3ce929d0e0e4736-${child}-01"
         assert header(sent[0], "tracestate") == "vendor=a"
-        assert header(sent[0], "x-amzn-trace-id") == "Root=1-4bf92f35-77b34da6a3ce929d0e0e4736;Parent=${child};Sampled=1"
+        assert header(sent[0], "x-amzn-trace-id") == "Root=1-4bf92f35-77b34da6a3ce929d0e0e4736;Parent=${child};Sampled=1;Lineage=a87bd80c:1"
         // A span that is not sampled is not exported, and its context is sent all the same,
         // saying so: what the service records is not sampled either.
         let unsampled = header(sent[1], "traceparent")

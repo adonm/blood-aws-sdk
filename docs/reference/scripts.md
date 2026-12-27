@@ -460,8 +460,18 @@ Runs `blood` with the arguments it is given in `telemetry/`, [the second
 workspace](/project/contributing#telemetry-workspace), where `aws.otel`, `aws.metrics` and the
 program of the guide's page on telemetry live. Before that it makes `telemetry/aws` anew: a copy
 of the runtime and of the packages of `aws/` that `telemetry/workspace.blood` names as members
-(`aws/crt`, with the CRT of `aws/crt/vendor` when there is one, and the clients the program
-calls), and of `blood-lint.json`. Both are ignored by git. Without arguments it only copies.
+(`aws/crt` and the clients the program calls), and of `blood-lint.json`. Both are ignored by git.
+Without arguments it only copies.
+
+Of the runtime it copies the files `aws/*.blood`. Of each other member it copies what git tracks
+in its directory and what git neither tracks nor ignores, as it stands in the working tree: a new
+file that is not added yet goes along, and what `.gitignore` names does not, so the leftovers of
+a build (`aws/crt/vendor.new.*`, `aws/crt/vendor.old.*`, a `*.log`) stay out. In a tree that is no
+git checkout it copies the whole directory of a member, less `vendor*`. The CRT of
+`aws/crt/vendor`, which git ignores and the program links, is the exception: when there is one,
+it is put into the copy as hard links (`cp -Rl`), which takes neither time nor room, and copied
+only where the file system makes no such links. The sources are copied at every run, whether one
+changed or not: a copy made anew cannot hold a file that is gone from `aws/`.
 
 The copy is there because Blood {{ $facts.blood_version }} takes a package of the same repository
 only from inside the workspace, and the root workspace cannot hold packages that depend on
@@ -480,7 +490,8 @@ scripts/check-telemetry.sh
 Checks the telemetry workspace with the runtime of the checkout, through `telemetry.sh`:
 `blood pkg fetch`, which is the one step that needs a network, and only while the package
 cache does not hold Blood's `otel`, `metrics` and `http` as `telemetry/package.lock` pins them,
-and which has to leave that lock as it was;
+and which has to leave that lock as it was: where the fetch changed it, the script shows the
+change, puts the file back as it was, says so, and fails;
 `blood check`; `blood lint`, which has to end with `ok: 0 lint findings`; `blood test` of the two
 packages and of the program; `blood build telemetry.example.main`; and one run of that program
 through [`telemetry-stand-ins.py`](#telemetry-stand-ins). It needs the CRT, in `aws/crt/vendor` or
@@ -506,7 +517,9 @@ export of two spans of one trace, the span of the program and under it the CLIEN
 `SQS.ListQueues`, whose trace and span ids are the ones the requests carried, with `rpc.system`,
 `rpc.service`, `rpc.method`, `cloud.region`, the status and the request id of the answer, no
 error, and one `aws.attempt` event a try; and the lines the program prints, with the metrics of
-one call that took two tries. Neither stand-in is the real thing: what Amazon SQS, AWS X-Ray or a
+one call that took two tries. Each stand-in answers every connection on a thread of its own
+(`ThreadingHTTPServer`), and gives up a connection that says nothing for 30 seconds. Neither
+stand-in is the real thing: what Amazon SQS, AWS X-Ray or a
 collector make of what the program sends, [nothing here shows](/project/limits#telemetry).
 
 The exit status is 0, 1 when a check fails or the program does, 2 for a wrong command line. It
@@ -523,7 +536,10 @@ scripts/check-consumer-telemetry.sh github:OWNER/NAME TAG
 ```
 
 [`check-consumer.sh`](#check-consumer) for the two packages of `telemetry/`, with the same three
-forms and the same scratch repository. A program made with `blood new` adds Blood's `otel`, which
+forms and the same scratch repository. Without arguments that repository holds the files git
+tracks in the checkout, each as it stands in the working tree: a change to a tracked file is in
+it whether it is committed or not, a file that is not tracked is not, and a tracked file that is
+deleted but still in the index fails the script, as does any other failure of the copying. A program made with `blood new` adds Blood's `otel`, which
 has to be refused until the project has [the grants of the guide](/guide/telemetry#otel) and is
 added once they are in `package.blood`; then Blood's `metrics`, the runtime, the binding and the
 SQS client, and `aws.otel` and `aws.metrics` with `--path telemetry/otel` and

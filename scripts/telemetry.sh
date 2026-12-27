@@ -27,8 +27,20 @@
 # ignored by git. Never edit the copy. A `blood` command run in telemetry/ by hand uses the
 # copy as this script last left it.
 #
-# The CRT goes with the copy when aws/crt/vendor holds one (scripts/build-crt.sh): the
-# program links it. Checking, the linter and the tests of the two packages need none.
+# What is copied. Of the runtime, the files `aws/*.blood`. Of each other member, what git
+# tracks in its directory and what git neither tracks nor ignores (a file that is new and
+# not yet added), as it stands in the working tree: not what .gitignore names, so not what
+# a build left there (`aws/crt/vendor.new.*`, `aws/crt/vendor.old.*`, `*.log`). In a tree
+# that is no git checkout, the whole directory of the member, less `vendor*`.
+#
+# The one exception is the CRT, which is ignored and has to go with the copy: when
+# aws/crt/vendor holds one (scripts/build-crt.sh), the program links it. It is not copied
+# but linked, file by file (`cp -Rl`, hard links), which takes no time and no room and is
+# always what aws/crt/vendor holds; where the file system makes no such links, it is
+# copied. Checking, the linter and the tests of the two packages need no CRT.
+#
+# The sources are copied at every run, and not only when one changed: they are a few MB,
+# and a copy that is made anew cannot hold a file that is gone from ../aws.
 #
 # The exit status is that of the `blood` command.
 set -eu
@@ -55,6 +67,37 @@ if [ "$(pin "$ROOT/workspace.blood")" != "$(pin "$there/workspace.blood")" ]; th
   exit 1
 fi
 
+work=$(mktemp -d "${TMPDIR:-/tmp}/aws-telemetry-copy.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT QUIT PIPE TERM
+
+if git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  in_git=yes
+else
+  in_git=no
+fi
+
+# Copies the directory of the member $1: what git tracks there and what it neither tracks
+# nor ignores, less what is deleted in the working tree. Each step ends the script when it
+# fails; none is on the left of a pipe, where a failure would go unnoticed.
+copy_member() {
+  if [ "$in_git" = no ]; then
+    cp -Rp "$ROOT/$1" "$there/$1"
+    rm -rf "$there/$1"/vendor "$there/$1"/vendor.*
+    return 0
+  fi
+  git -C "$ROOT" ls-files --cached --others --exclude-standard -- "$1" >"$work/listed"
+  git -C "$ROOT" ls-files --deleted -- "$1" >"$work/deleted"
+  LC_ALL=C sort -u "$work/listed" >"$work/listed.sorted"
+  LC_ALL=C sort -u "$work/deleted" >"$work/deleted.sorted"
+  LC_ALL=C comm -23 "$work/listed.sorted" "$work/deleted.sorted" >"$work/files"
+  mkdir -p "$there/$1"
+  [ -s "$work/files" ] || return 0
+  tar -C "$ROOT" -T "$work/files" -cf "$work/member.tar"
+  tar -xpf "$work/member.tar" -C "$there"
+  rm -f "$work/member.tar"
+}
+
 rm -rf "$there/aws"
 mkdir "$there/aws"
 for member in $members; do
@@ -68,14 +111,24 @@ for member in $members; do
       exit 1
       ;;
     *)
-      cp -Rp "$ROOT/$member" "$there/$member"
+      copy_member "$member"
       ;;
   esac
 done
+# The CRT, where there is one and the binding to it is a member: linked, or else copied.
+if [ -d "$ROOT/aws/crt/vendor" ] && [ -d "$there/aws/crt" ]; then
+  if ! cp -Rl "$ROOT/aws/crt/vendor" "$there/aws/crt/vendor" 2>/dev/null; then
+    rm -rf "$there/aws/crt/vendor"
+    cp -Rp "$ROOT/aws/crt/vendor" "$there/aws/crt/vendor"
+  fi
+fi
 # The linter reads its settings at the root of a workspace, and the copy is held to the
 # same ones as the runtime it is a copy of.
 cp -p "$ROOT/blood-lint.json" "$there/blood-lint.json"
 
+# The scratch directory is taken away here: after `exec` nothing of this script runs.
+rm -rf "$work"
+trap - EXIT
 [ $# -gt 0 ] || exit 0
 cd "$there"
 exec blood "$@"

@@ -108,8 +108,10 @@ test "an X-Ray header is read into a trace context and written back" {
     }
     assert passed.context.trace_id.to_hex() == "5759e988bd862e3fe1be46a994272793"
     assert passed.context.span_id.to_hex() == "53995c3f42cd8ad8"
-    assert !passed.context.is_sampled()
-    assert passed.xray_header() == "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=0"
+    assert !passed.context.is_sampled() && passed.xray_sampling == .Decided
+    // What the header holds besides goes on as it stands, after the three; `Self` does not.
+    assert passed.xray_fields == "Lineage=a87bd80c:1|68fd508a:5"
+    assert passed.xray_header() == "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=0;Lineage=a87bd80c:1|68fd508a:5"
 
     // The digits in upper case are the same numbers, and are written back in lower case.
     let .Some(upper) = TraceParent.from_xray("Root=1-5759E988-BD862E3FE1BE46A994272793;Parent=53995C3F42CD8AD8;Sampled=1") else {
@@ -125,7 +127,75 @@ test "an X-Ray header is read into a trace context and written back" {
         assert false
         return
     }
-    assert !open.context.is_sampled()
+    assert !open.context.is_sampled() && open.xray_sampling == .Requested
+    // No decision was made, and none is made up: the header asks as it did.
+    assert open.xray_header() == "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=?"
+    assert open.context.to_traceparent() == "00-5759e988bd862e3fe1be46a994272793-53995c3f42cd8ad8-00"
+
+    // A header that says nothing of sampling: not sampled, and nothing is said of it.
+    let .Some(unsaid) = TraceParent.from_xray("Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8; Lineage = 1:a1b2c3d4:0 ;other=x") else {
+        assert false
+        return
+    }
+    assert !unsaid.context.is_sampled() && unsaid.xray_sampling == .Unknown
+    assert unsaid.xray_header() == "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Lineage=1:a1b2c3d4:0;other=x"
+
+    // The same header with a new parent, as a span of this program sends it on, and with a
+    // decision once one was made.
+    let .Some(child) = std.log.SpanId.from_hex("00f067aa0ba902b7") else {
+        assert false
+        return
+    }
+    let next = unsaid.clone()
+    next.context.span_id = child
+    assert next.xray_header() == "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=00f067aa0ba902b7;Lineage=1:a1b2c3d4:0;other=x"
+    next.context.flags = 1
+    assert next.xray_header() == "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=00f067aa0ba902b7;Sampled=1;Lineage=1:a1b2c3d4:0;other=x"
+    let asked = open.clone()
+    asked.context.flags = 1
+    assert asked.xray_header() == "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=1"
+
+    // A context a program made says what its flags say.
+    assert TraceParent { context: passed.context, xray: true }.xray_header() == "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=0"
+}
+
+test "what an X-Ray header holds besides is sent only as parts of printable ASCII, of a bounded length" {
+    let parent = tm_parent()?
+    let base = TraceParent { context: parent.context, xray: true }.xray_header()
+    let long = "v".repeat(248)
+    let good: Vec<str> = ["Lineage=a87bd80c:1|68fd508a:5", "Lineage=1:a1b2c3d4:0;k=v w", "k=", "Lineage=${long}"]
+    for one in good {
+        assert TraceParent { context: parent.context, xray: true, xray_fields: one.clone() }.xray_header() == "${base};${one}"
+    }
+    let bad: Vec<str> = [
+        "",
+        "Lineage=1\r\nx-injected: 1",
+        "Lineage=1\nx",
+        "Lineage=caf\u{e9}",
+        "Lineage=tab\there",
+        "novalue",
+        "=v",
+        "Lineage=1;",
+        // What the context is written as is not written a second time.
+        "Root=1-5759e988-bd862e3fe1be46a994272793",
+        "k=v;Parent=53995c3f42cd8ad8",
+        "Sampled=1",
+        " Self =1-67891234-12456789abcdef012345678",
+        "Lineage=${long}v",
+    ]
+    for one in bad {
+        let t = TraceParent { context: parent.context, xray: true, xray_fields: one.clone() }
+        assert t.xray_header() == base
+        let headers: Vec<Header> = []
+        t.apply(mut headers)
+        assert headers.len() == 2 && headers[1] == Header { name: "X-Amzn-Trace-Id", value: base.clone() }
+    }
+    // A header that is read with a part that may not be sent goes on without that part.
+    let .Some(read) = TraceParent.from_xray("Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=1;Lineage=caf\u{e9}\tx") else {
+        assert false
+        return
+    }
+    assert read.xray_header() == "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=1"
 }
 
 test "a header that names no trace or no parent is no trace context" {
@@ -224,11 +294,17 @@ test "a tracestate is sent only as the W3C Trace Context writes one, and never w
         "${long_key}a=v",
         "k=${long_value}v",
         std.text.join(thirty_three, ","),
+        // A key stands once.
+        "a=1,a=2",
+        "a=1,b=2, a=1",
+        "t@s=1,x=y,t@s=2",
     ]
     for one in bad {
         assert !tracestate_ok(one)
     }
     assert tracestate_ok(std.text.join(thirty_three[0..32].to_vec(), ","))
+    // Keys that only start alike, and a tenant's key beside the plain one, are different keys.
+    assert tracestate_ok("a=1,ab=1,b=1,a@s=1,a@t=1")
 
     // What is none is not sent, and the one of another context goes with it: the call is
     // made without a `tracestate`, and no header holds a line break.
@@ -534,14 +610,38 @@ test "the tries are numbered by Call.Observed.Attempts: in a row under two retry
     }
 }
 
-test "the requests of 1024 calls are counted at once, and the call seen longest ago makes room" {
+test "the requests of 1024 calls are counted at once, and the call whose last request is longest ago makes room" {
     let t = Trying { newest: 0, calls: [] }
     assert request_counted(mut t, 7) == 1 && request_counted(mut t, 7) == 2 && request_counted(mut t, 9) == 1 && request_counted(mut t, 7) == 3 && request_counted(mut t, 8) == 1 && request_counted(mut t, 8) == 2 && request_counted(mut t, 9) == 2
     for call in 10..10 + OBSERVED_TRIED_MOST - 3 { assert request_counted(mut t, call) == 1 }
+    // A try of the call seen first: it is the one seen last now.
     assert t.calls.len() == OBSERVED_TRIED_MOST && request_counted(mut t, 7) == 4
-    // One more call: the one seen first goes, and is counted from 1 when it comes again.
+    // One more call: the one whose last request is longest ago goes, which is 8, not 7.
     assert request_counted(mut t, 5000) == 1
-    assert t.calls.len() == OBSERVED_TRIED_MOST && request_counted(mut t, 9) == 3 && request_counted(mut t, 7) == 1
+    assert t.calls.len() == OBSERVED_TRIED_MOST && request_counted(mut t, 9) == 3 && request_counted(mut t, 7) == 5
+    // And 8 is counted from 1 when it comes again.
+    assert request_counted(mut t, 8) == 1 && t.calls.len() == OBSERVED_TRIED_MOST
+}
+
+test "a call that is retried while more than 1024 others start keeps its count" {
+    let t = Trying { newest: 0, calls: [] }
+    assert request_counted(mut t, 1) == 1
+    // Between two tries of the call, fewer than 1024 others: but 3000 in all while it is tried.
+    let next: u64 = 2
+    for round in 0..6u32 {
+        for _ in 0..500 {
+            assert request_counted(mut t, next) == 1
+            next += 1
+        }
+        assert request_counted(mut t, 1) == round + 2
+    }
+    assert t.calls.len() == OBSERVED_TRIED_MOST
+    // 1024 others between two of its tries: only then is it counted from 1 again.
+    for _ in 0..OBSERVED_TRIED_MOST {
+        assert request_counted(mut t, next) == 1
+        next += 1
+    }
+    assert request_counted(mut t, 1) == 1
 }
 
 test "every call has a number of its own, whichever Call.Observed tells of it" {
@@ -850,6 +950,40 @@ test "a trace context is read from headers: traceparent first, X-Amzn-Trace-Id w
         return
     }
     assert bare.context.to_traceparent() == TM_TRACEPARENT && bare.tracestate.is_empty() && !bare.xray
+
+    // A `tracestate` in several headers is one, in the order the headers stand in.
+    let .Some(joined) = TraceParent.from_headers([Header { name: "tracestate", value: "rojo=1" }, both[1].clone(), Header { name: "TraceState", value: "congo=2, vendor=a" }]) else {
+        assert false
+        return
+    }
+    assert joined.tracestate == "rojo=1,congo=2, vendor=a"
+    let sent: Vec<Header> = [Header { name: "tracestate", value: "old=1" }, Header { name: "tracestate", value: "older=1" }]
+    joined.apply(mut sent)
+    assert sent == [Header { name: "tracestate", value: "rojo=1,congo=2, vendor=a" }, Header { name: "traceparent", value: TM_TRACEPARENT }]
+    // The whole is what is held to the rules: a key that the second header names again
+    // leaves no `tracestate`, and neither does a second header that is none.
+    for second in ["congo=2,rojo=3", "Bad Key=1"] {
+        let .Some(twice) = TraceParent.from_headers([both[1].clone(), Header { name: "tracestate", value: "rojo=1" }, Header { name: "tracestate", value: second.clone() }]) else {
+            assert false
+            return
+        }
+        assert twice.context.to_traceparent() == TM_TRACEPARENT && twice.tracestate.is_empty()
+    }
+
+    // An X-Ray header beside the `traceparent` gives its `Lineage` when it names the same
+    // trace, and nothing when it names another.
+    let same = Header { name: "x-amzn-trace-id", value: "Root=1-4bf92f35-77b34da6a3ce929d0e0e4736;Parent=53995c3f42cd8ad8;Sampled=1;Lineage=1:a1b2c3d4:0" }
+    let .Some(with_lineage) = TraceParent.from_headers([both[1].clone(), same]) else {
+        assert false
+        return
+    }
+    assert with_lineage.xray && with_lineage.xray_fields == "Lineage=1:a1b2c3d4:0"
+    let other = Header { name: "x-amzn-trace-id", value: "Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=1;Lineage=1:a1b2c3d4:0" }
+    let .Some(without) = TraceParent.from_headers([both[1].clone(), other]) else {
+        assert false
+        return
+    }
+    assert without.xray && without.xray_fields.is_empty()
 }
 
 test "a layer is wired where it is provided: Call.Traced reaches the clients provided with it" {

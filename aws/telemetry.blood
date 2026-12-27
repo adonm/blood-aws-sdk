@@ -34,15 +34,78 @@ pub struct TraceParent {
     /// X-Ray writes one, so X-Ray takes it only when its first eight digits are a time, as
     /// the ids X-Ray and Lambda give are.
     pub xray: bool = false
+    /// New in 1.4.0. What `X-Amzn-Trace-Id` says of sampling for a context that is not
+    /// sampled: that it was decided (`Sampled=0`), or what the header the context was read
+    /// from said in its place. A sampled context is always `Sampled=1`.
+    pub xray_sampling: XRaySampling = .Decided
+    /// New in 1.4.0. What an `X-Amzn-Trace-Id` holds beside `Root`, `Parent` and `Sampled`,
+    /// as it is sent after them: `Lineage=a87bd80c:1|68fd508a:5`, with `;` between two.
+    /// `from_xray` keeps what the header it reads holds, so that it goes on with the new
+    /// parent. Empty for none. One that is not parts `key=value` of printable ASCII, is
+    /// longer than 256 bytes or names `Root`, `Parent`, `Sampled` or `Self` is not sent
+    /// (`xray_header`).
+    pub xray_fields: str = ""
+}
+
+/// New in 1.4.0. What an `X-Amzn-Trace-Id` says of the sampling of a trace that is not
+/// sampled. The names are those of the AWS X-Ray SDKs (`TraceHeader.SampleDecision`).
+@derive(Copy, Eq)
+pub enum XRaySampling {
+    /// The trace is not sampled, and that was decided: `Sampled=0`.
+    Decided
+    /// The sender asked the receiver to decide and to say what it decided: `Sampled=?`.
+    Requested
+    /// The header said nothing of sampling, and nothing is said: no `Sampled`.
+    Unknown
+}
+
+/// The most bytes of `TraceParent.xray_fields` that are sent.
+priv const XRAY_FIELDS_MOST: u64 = 256
+
+/// Whether `key` is a part of `X-Amzn-Trace-Id` that is written from the context, or the
+/// one a load balancer writes of itself (`Self`), which is not passed on.
+priv fn xray_own_key(key: str) -> bool {
+    key == "Root" || key == "Parent" || key == "Sampled" || key == "Self"
+}
+
+/// Whether `fields` may follow `Sampled` in an `X-Amzn-Trace-Id`: parts `key=value` with
+/// `;` between them, of printable ASCII (so no line break and no control character), of at
+/// most 256 bytes, none of them a part the context is written as.
+priv fn xray_fields_ok(fields: str) -> bool {
+    if fields.is_empty() || fields.len() > XRAY_FIELDS_MOST { return false }
+    for i in 0..fields.len() {
+        let b = fields.byte(i)
+        if b < 0x20 || b > 0x7e { return false }
+    }
+    for part in std.text.split(fields, ";") {
+        let .Some(pair) = (try std.text.split_once(part, "=")).ok() else { return false }
+        let key = pair.before.trim()
+        if key.is_empty() || xray_own_key(key) { return false }
+    }
+    true
 }
 
 /// The value of `X-Amzn-Trace-Id` for the context:
-/// `Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=1`.
+/// `Root=1-5759e988-bd862e3fe1be46a994272793;Parent=53995c3f42cd8ad8;Sampled=1`, and after
+/// it what `xray_fields` holds (`;Lineage=...`) when that may be sent. A context that is
+/// not sampled says `Sampled=0`, or what `xray_sampling` says in its place: `Sampled=?`, or
+/// nothing, for a header that came without a decision, so that none is made up here.
 pub fn TraceParent.xray_header(t: TraceParent) -> str {
     // 32 hexadecimal digits: the first eight are the time, in X-Ray's ids.
     let hex = t.context.trace_id.to_hex()
-    let sampled = if t.context.is_sampled() { "1" } else { "0" }
-    "Root=1-${hex[0..8]}-${hex[8..hex.len()]};Parent=${t.context.span_id.to_hex()};Sampled=${sampled}"
+    let out = "Root=1-${hex[0..8]}-${hex[8..hex.len()]};Parent=${t.context.span_id.to_hex()}"
+    if t.context.is_sampled() {
+        out.push(";Sampled=1")
+    } else if t.xray_sampling == .Decided {
+        out.push(";Sampled=0")
+    } else if t.xray_sampling == .Requested {
+        out.push(";Sampled=?")
+    }
+    if xray_fields_ok(t.xray_fields) {
+        out.push(";")
+        out.push(t.xray_fields)
+    }
+    out
 }
 
 /// The context an `X-Amzn-Trace-Id` header names, with `xray` set: the header Lambda gives a
@@ -50,12 +113,24 @@ pub fn TraceParent.xray_header(t: TraceParent) -> str {
 /// passed on. `.None` for a header without a `Root` of the form `1-8 digits-24 digits` or
 /// without a `Parent` of 16 digits, in hexadecimal and not all zero. The digits may be of
 /// either case: the context holds the numbers, and what is written from it is in lower case.
-/// The parts may come in any order, with spaces around them, and what else the header holds
-/// (`Lineage`, `Self`) is not read. Only `Sampled=1` is a sampled trace.
+/// The parts may come in any order, with spaces around them.
+///
+/// Only `Sampled=1` is a sampled trace. `Sampled=0` is one that is not; `Sampled=?` and a
+/// header without `Sampled` are not sampled either, and `xray_sampling` keeps which it was,
+/// so that the header written from the context says the same and no decision that nobody
+/// made. What else the header holds (`Lineage`, which Lambda sends) is kept in
+/// `xray_fields` as it stands and goes on with the context; `Self`, which a load balancer
+/// writes of itself, is left out. This is what the AWS X-Ray SDKs do with a header they
+/// read and write again (`TraceHeader.fromString` and `toString` of aws-xray-sdk-java:
+/// `additionalParams`, `SampleDecision.UNKNOWN` and `REQUESTED`), and what the X-Ray
+/// propagator of OpenTelemetry does with `Lineage` (`AwsXrayPropagator` of
+/// opentelemetry-java-contrib).
 pub fn TraceParent.from_xray(header: str) -> Option<TraceParent> {
     let trace: Option<std.log.TraceId> = .None
     let span: Option<std.log.SpanId> = .None
     let sampled = false
+    let sampling: XRaySampling = .Unknown
+    let fields = ""
     for part in std.text.split(header, ";") {
         let .Some(pair) = (try std.text.split_once(part, "=")).ok() else { continue }
         let key = pair.before.trim()
@@ -68,12 +143,21 @@ pub fn TraceParent.from_xray(header: str) -> Option<TraceParent> {
             span = std.log.SpanId.from_hex(std.text.ascii_lower_str(value))
         } else if key == "Sampled" {
             sampled = value == "1"
+            sampling = if value == "?" { .Requested } else if value == "0" || value == "1" { .Decided } else { .Unknown }
+        } else if !key.is_empty() && key != "Self" {
+            if !fields.is_empty() { fields.push(";") }
+            fields.push("${key}=${value}")
         }
     }
     let .Some(trace_id) = trace else { return .None }
     let .Some(span_id) = span else { return .None }
     let flags: u8 = if sampled { 1 } else { 0 }
-    .Some(TraceParent { context: std.log.SpanContext { trace_id, span_id, flags, is_remote: true }, xray: true })
+    .Some(TraceParent {
+        context: std.log.SpanContext { trace_id, span_id, flags, is_remote: true },
+        xray: true,
+        xray_sampling: sampling,
+        xray_fields: fields,
+    })
 }
 
 /// A character of a key of `tracestate`: a lower-case letter, a digit, `_`, `-`, `*` or `/`.
@@ -93,13 +177,31 @@ priv fn tracestate_name_ok(text: Vec<u8>, from: u64, to: u64, most: u64, digit: 
     true
 }
 
+/// Where the key of the member `from..to` of a `tracestate` ends: at its `=`, or at `to`
+/// for a member without one.
+priv fn tracestate_key_end(text: Vec<u8>, from: u64, to: u64) -> u64 {
+    let equals = from
+    while equals < to && text[equals] != 0x3d { equals += 1 }
+    equals
+}
+
+/// Whether the keys of the members that start at `a` and at `b` are the same bytes.
+priv fn tracestate_same_key(text: Vec<u8>, a: u64, b: u64, to_a: u64, to_b: u64) -> bool {
+    let end_a = tracestate_key_end(text, a, to_a)
+    let end_b = tracestate_key_end(text, b, to_b)
+    if end_a - a != end_b - b { return false }
+    for i in 0..end_a - a {
+        if text[a + i] != text[b + i] { return false }
+    }
+    true
+}
+
 /// Whether the bytes `from..to` are one member of a `tracestate`, `key=value`: a key of at
 /// most 256 characters, or `tenant@system` with at most 241 and 14, and a value of 1 to 256
 /// printable ASCII characters without `,` and `=`. The spaces around it are not given: a
 /// value does not end in one.
 priv fn tracestate_member_ok(text: Vec<u8>, from: u64, to: u64) -> bool {
-    let equals = from
-    while equals < to && text[equals] != 0x3d { equals += 1 }
+    let equals = tracestate_key_end(text, from, to)
     if equals >= to { return false }
     let at = from
     while at < equals && text[at] != 0x40 { at += 1 }
@@ -120,11 +222,13 @@ priv fn tracestate_member_ok(text: Vec<u8>, from: u64, to: u64) -> bool {
 
 /// Whether `value` is a `tracestate` as the W3C Trace Context writes one (level 1, section
 /// 3.3): 1 to 32 members `key=value` with commas between them, and spaces and tabs around
-/// them. A value with a line break, a control character or a byte that is not ASCII is none,
-/// and neither is the empty one.
+/// them, no two of them with the same key. A value with a line break, a control character
+/// or a byte that is not ASCII is none, and neither is the empty one.
 priv fn tracestate_ok(value: str) -> bool {
     let text = std.bytes.of_str(value)
-    let members: u64 = 0
+    // Where each member starts and ends: at most 33 are kept, one more than may be.
+    let starts: Vec<u64> = []
+    let ends: Vec<u64> = []
     let from: u64 = 0
     loop {
         let to = from
@@ -135,26 +239,55 @@ priv fn tracestate_ok(value: str) -> bool {
         let last = to
         while last > first && (text[last - 1] == 0x20 || text[last - 1] == 0x09) { last -= 1 }
         if last > first {
-            if !tracestate_member_ok(text, first, last) { return false }
-            members += 1
+            if starts.len() >= 32 || !tracestate_member_ok(text, first, last) { return false }
+            // A key stands once: a list that names one twice is not a `tracestate`.
+            for i in 0..starts.len() {
+                if tracestate_same_key(text, starts[i], first, ends[i], last) { return false }
+            }
+            starts.push(first)
+            ends.push(last)
         }
         if to >= text.len() { break }
         from = to + 1
     }
-    members >= 1 && members <= 32
+    starts.len() >= 1
+}
+
+/// What the headers `tracestate` of `headers` say together: the values of all of them, in
+/// the order they stand in, with a comma between two, as HTTP joins the headers of one name
+/// and the W3C Trace Context says a `tracestate` that came in several is read. Empty for none.
+priv fn tracestate_in(headers: Vec<Header>) -> str {
+    let out = ""
+    for h in headers {
+        if !std.text.eq_ignore_ascii_case(h.name, TRACESTATE_HEADER) { continue }
+        if !out.is_empty() { out.push(",") }
+        out.push(h.value)
+    }
+    out
 }
 
 /// The context `headers` name: that of `traceparent` with what `tracestate` holds, and `xray`
 /// set when there is an `X-Amzn-Trace-Id` beside it; or, without a `traceparent` that names a
-/// context, the context of `X-Amzn-Trace-Id` (`from_xray`). `.None` when neither names one. A
-/// `tracestate` that is not written as the W3C Trace Context writes one is left out, as the
-/// specification says of one that cannot be read.
+/// context, the context of `X-Amzn-Trace-Id` (`from_xray`). `.None` when neither names one.
+///
+/// A `tracestate` that came as several headers is read as one, their values in order with
+/// commas between them, and is held to the rules as a whole: one that is not written as the
+/// W3C Trace Context writes one, or that names a key twice, is left out, as the
+/// specification says of one that cannot be read. An `X-Amzn-Trace-Id` beside a
+/// `traceparent` gives what it holds besides (`xray_fields`, `Lineage`) when it names the
+/// same trace, and nothing of a header of another trace.
 pub fn TraceParent.from_headers(headers: Vec<Header>) -> Option<TraceParent> {
     let xray = find_header(headers, XRAY_TRACE_HEADER)
     if find_header(headers, TRACEPARENT_HEADER) is .Some(text) {
         if std.log.SpanContext.parse_traceparent(std.bytes.of_str(text.trim())) is .Some(context) {
-            let state = find_header(headers, TRACESTATE_HEADER) ?? ""
-            return .Some(TraceParent { context, tracestate: if tracestate_ok(state) { state } else { "" }, xray: xray is .Some(_) })
+            let state = tracestate_in(headers)
+            let out = TraceParent { context, tracestate: if tracestate_ok(state) { state } else { "" }, xray: xray is .Some(_) }
+            if xray is .Some(header) {
+                if TraceParent.from_xray(header) is .Some(beside) {
+                    if beside.context.trace_id == context.trace_id { out.xray_fields = beside.xray_fields.clone() }
+                }
+            }
+            return .Some(out)
         }
     }
     if xray is .Some(header) { TraceParent.from_xray(header) } else { .None }
@@ -189,10 +322,12 @@ priv fn only_header(mut headers: Vec<Header>, name: str, value: Option<str>) {
 /// one of these names twice.
 ///
 /// A `tracestate` that is not written as the W3C Trace Context writes one (a key that is not
-/// lower case, a line break, a character that is not printable ASCII, more than 32 members)
-/// is not sent, and the call goes on without it: a header a transport would refuse, or a
-/// service would misread, is not worth a call. `X-Amzn-Trace-Id` is written from the ids of
-/// the context (`xray_header`), so it holds hexadecimal digits and nothing a program put in.
+/// lower case, a line break, a character that is not printable ASCII, more than 32 members,
+/// a key that stands twice) is not sent, and the call goes on without it: a header a
+/// transport would refuse, or a service would misread, is not worth a call.
+/// `X-Amzn-Trace-Id` is written from the ids of the context (`xray_header`), and what
+/// `xray_fields` adds to it is sent only as printable ASCII of a bounded length, so the
+/// header never holds a line break.
 pub fn TraceParent.apply(t: TraceParent, mut headers: Vec<Header>) {
     only_header(mut headers, TRACEPARENT_HEADER, .Some(t.context.to_traceparent()))
     only_header(mut headers, TRACESTATE_HEADER, if tracestate_ok(t.tracestate) { .Some(t.tracestate.clone()) } else { .None })
@@ -671,15 +806,19 @@ priv struct Trying {
 }
 
 /// The most calls whose requests are counted at once. The layer is not told when a call
-/// ends, so it keeps the calls it saw last, and the one seen longest ago makes room.
+/// ends, so it keeps the calls it saw a request of last, and the one whose last request is
+/// longest ago makes room: a call that is tried again stays, however many began since its
+/// first try.
 priv const OBSERVED_TRIED_MOST: u64 = 1024
 
 priv fn new_trying() -> std.sync.Mutex<Trying> {
     std.sync.Mutex.new(Trying { newest: 0, calls: [] })
 }
 
-/// Which request of the call `call` the next one is, from 1.
+/// Which request of the call `call` the next one is, from 1. `t.calls` is in the order of
+/// the last request of each call, the latest at the end.
 priv fn request_counted(mut t: Trying, call: u64) -> u32 {
+    let requests: u32 = 1
     if call > t.newest {
         t.newest = call
     } else {
@@ -688,14 +827,16 @@ priv fn request_counted(mut t: Trying, call: u64) -> u32 {
         while i > 0 {
             i -= 1
             if t.calls[i].call == call {
-                t.calls[i].requests += 1
-                return t.calls[i].requests
+                requests = t.calls[i].requests + 1
+                // It is the call seen last now, and the last to make room.
+                let _ = (try t.calls.remove(i)).ok()
+                break
             }
         }
     }
     if t.calls.len() >= OBSERVED_TRIED_MOST { let _ = (try t.calls.remove(0)).ok() }
-    t.calls.push(Tried { call, requests: 1 })
-    1
+    t.calls.push(Tried { call, requests })
+    requests
 }
 
 /// Tells `aws.Telemetry` of every try of the calls `aws.Call.Observed` observes: provide it
@@ -711,8 +852,10 @@ priv fn request_counted(mut t: Trying, call: u64) -> u32 {
 /// layer waited before a try is what the retry layers of this package write on the request
 /// (`Request.attempt`).
 ///
-/// It keeps count for the 1024 calls it saw last: a call that is tried again after 1024
-/// others were started since its try before is numbered from 1 again.
+/// It keeps count for the 1024 calls it saw a request of last: a call that is tried again
+/// after 1024 others were tried or started since its try before is numbered from 1 again.
+/// However many calls start while one is retried, the count of that one goes on, as long as
+/// fewer than 1024 others had a request between two of its tries.
 pub layer Call.Observed.Attempts: Call needs { Call, Telemetry, std.sys.Clock } {
     let trying: std.sync.Mutex<Trying> = new_trying()
 

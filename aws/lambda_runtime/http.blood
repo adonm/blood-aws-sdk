@@ -223,7 +223,33 @@ priv fn read_answer(conn: std.os.Fd, doing: str) -> Answer needs { std.sys.Net }
     out
 }
 
-priv fn exchange(conn: std.os.Fd, endpoint: str, method: str, path: str, headers: Vec<aws.Header>, body: [u8]) -> Answer needs { std.sys.Net } fails { aws.Error } {
-    write_request(conn, endpoint, method, path, headers, body)?
-    read_answer(conn, "${method} ${path}")?
+/// Sends `bytes` of a request. Where they cannot be sent because the Runtime API has
+/// answered already and stopped reading, as it does for an answer it takes no more of (413,
+/// a request too large), that answer is read and given back: a status from 400 on. Nothing
+/// when the bytes went out. It fails as the connection did where no such answer is there to
+/// read. The read does not wait: a connection that takes no more bytes was closed or reset
+/// by the other side, and gives what it holds and then its end.
+priv fn send_or_answer(conn: std.os.Fd, bytes: [u8], doing: str) -> Option<Answer> needs { std.sys.Net } fails { aws.Error } {
+    let sent = try std.sys.Net.send(conn, bytes)
+    let .Err(e) = sent else { return .None }
+    let early = try read_answer(conn, doing)
+    match early {
+        .Ok(answer) => {
+            if answer.status < 400 { fail broken(e, doing) }
+            .Some(answer)
+        },
+        .Err(_) => fail broken(e, doing),
+    }
+}
+
+/// An answer of the Runtime API, and whether it came before the request was sent whole.
+priv struct Asked {
+    priv answer: Answer
+    priv early: bool = false
+}
+
+priv fn exchange(conn: std.os.Fd, endpoint: str, method: str, path: str, headers: Vec<aws.Header>, body: [u8]) -> Asked needs { std.sys.Net } fails { aws.Error } {
+    let doing = "${method} ${path}"
+    if send_or_answer(conn, request_bytes(endpoint, method, path, headers, body), doing)? is .Some(answer) { return Asked { answer, early: true } }
+    Asked { answer: read_answer(conn, doing)? }
 }

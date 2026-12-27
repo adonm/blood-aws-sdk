@@ -96,6 +96,9 @@ priv fn Recording.start(mut r: Recording, call: aws.TelemetryCall, xray: bool, n
         context: span.context.span,
         tracestate: span.context.trace_state.to_header(),
         xray: xray || came_with_xray,
+        // What the header of the parent held besides (`Lineage`) goes on with the new parent.
+        // The sampling is the tracer's decision for the span, and is said as one.
+        xray_fields: if call.parent is .Some(p) { p.xray_fields.clone() } else { "" },
     }
     r.open.push(Open { call: call.id, span, started_ns: now_ns })
     sent

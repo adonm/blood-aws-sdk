@@ -10,8 +10,10 @@
 # It runs, in telemetry/, with the runtime as this checkout has it:
 #
 #   - `blood pkg fetch`: Blood's `otel`, `metrics`, `http` and what they depend on, as
-#     telemetry/package.lock pins them, and the lock has to be afterwards what it was. This
-#     is the one step that needs a network, and only for a cache that does not hold them;
+#     telemetry/package.lock pins them, and the lock has to be afterwards what it was. Where
+#     the fetch changed it, the script shows the change, puts the file back as it was, says
+#     so, and fails. This is the one step that needs a network, and only for a cache that
+#     does not hold them;
 #   - `blood check`, `blood lint`, and `blood test` of the two packages and of the program;
 #   - `blood build telemetry.example.main`, and one run of the program against two stand-ins
 #     on this machine, one for Amazon SQS and one for an OpenTelemetry collector
@@ -43,10 +45,20 @@ say() { printf '== %s\n' "$*"; }
 
 say "blood pkg fetch: Blood's own packages, as telemetry/package.lock pins them"
 cp "$ROOT/telemetry/package.lock" "$work/package.lock"
-"$ROOT/scripts/telemetry.sh" pkg fetch
+fetched=0
+"$ROOT/scripts/telemetry.sh" pkg fetch || fetched=$?
 if ! cmp -s "$ROOT/telemetry/package.lock" "$work/package.lock"; then
   echo "check-telemetry.sh: blood pkg fetch changed telemetry/package.lock:" \
-    "it did not pin what the workspace depends on" >&2
+    "it did not pin what the workspace depends on. The change (- as it was, + as fetched):" >&2
+  diff -u "$work/package.lock" "$ROOT/telemetry/package.lock" >&2 || :
+  # The checkout is left as it was found: a lock to commit is written on purpose, with
+  # `scripts/telemetry.sh pkg lock`, and not by a check that failed.
+  cp "$work/package.lock" "$ROOT/telemetry/package.lock"
+  echo "check-telemetry.sh: telemetry/package.lock is put back as it was" >&2
+  exit 1
+fi
+if [ "$fetched" -ne 0 ]; then
+  echo "check-telemetry.sh: blood pkg fetch ended with status $fetched" >&2
   exit 1
 fi
 say "blood check"

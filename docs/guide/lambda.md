@@ -163,9 +163,29 @@ one the handler is not given:
   aws-lambda-go and aws-lambda-rust-runtime does: [the reference](/reference/lambda-runtime#events)
   has the rules.
 - The structures of 1.3.0 keep the types of their fields, and a `null` for a plain text or map
-  of theirs is not read by `std.json.decode`. `run` and `run_streaming` read such an event once
-  more as if its `null` members had been left out, which reads it. The same holds for a
+  of theirs is not read by `std.json.decode`. `run` and `run_streaming` read such an event
+  again without the `null` member the reading stopped at, which reads it. The same holds for a
   structure of yours.
+
+Only the member that could not be read is left out, and what the structure reads a missing
+member as is what it gets: the default of the field, or `InvalidEvent` for a field that has to
+be there. A `null` that a member reads stays where it is. So a handler sees:
+
+- **the `null`s of a free-form member as they came**: a `std.json.Value` (the `detail` of an
+  EventBridge event, the context of an authorizer), an `Option<T>` and the values of a
+  `Map<str, Option<T>>` keep theirs, whatever other member of the event was `null`;
+- **a `null` in a list as it came**, and refused where the items of the list read none: the
+  place of an item counts;
+- **one member left out in every item of a list**: when `attributes` of one record is a `null`
+  its structure does not read, the `attributes` that are `null` in the other records of that
+  list are left out with it. They are of the same type and would stop the reading next;
+- **a key of a plain map left out** where its value is `null`: `{"a": null}` read as a
+  `Map<str, str>` has no `a`;
+- **no event that names a member twice**: an object with a `null` member and another member of
+  the same name is refused as it was, and never read as if the key stood once.
+
+Each place of `null` costs a reading of the event, and [the reference](/reference/lambda-runtime#loop)
+has the bound.
 
 A function behind a Kinesis stream, which names the record Lambda is to hand the batch over
 again from:
@@ -196,13 +216,28 @@ The function of this page, streaming (`GREETING_MODE=stream`):
   headers and the cookies of the answer. It goes out before the first byte, as Lambda reads it.
   Without one, the stream is bytes with a content type (`set_content_type`), which is what a
   caller of `InvokeWithResponseStream` gets.
-- **Nothing is sent before the first `write`.** A handler that fails until then has failed its
-  invocation, and Lambda is told so as for `run`.
-- **After the first `write` the stream is the answer.** A handler that fails then ends a stream
+- **A stream has the one or the other.** The content type of an HTTP answer is the
+  `content-type` among the headers of its head, and not what `set_content_type` sets: Lambda
+  reads a head only off a stream of its own content type. So whichever of `set_http_head` and
+  `set_content_type` is called second fails as `InvalidInput`, and the stream stays as the first
+  made it.
+- **Nothing is sent before the first byte.** A handler that fails until then has failed its
+  invocation, and Lambda is told so as for `run`. A `write` of no bytes sends nothing and does
+  not begin the stream.
+- **After the first byte the stream is the answer.** A handler that fails then ends a stream
   that was cut: the failure goes out at the end of it, and Lambda tells the caller. The status of
   an HTTP answer has gone out by then and cannot change.
-- **A `write` fails when the Runtime API does**, and `run_streaming` then ends with that
-  failure, whatever the handler made of it: nothing more can be said on that connection.
+- **A stream Lambda takes no more of is the failure of its invocation.** Lambda may answer a
+  stream before it is over, and stop reading: 413 for one that grew too large. The `write` that
+  meets it fails with that answer (`RuntimeApiRefused`, the status 413), and so does every
+  `write` after it. The invocation is reported as `run` reports an answer Lambda refuses,
+  `Function.ResponseSizeTooLarge` for a 413, on a connection opened anew, and the function goes
+  on to the next invocation.
+- **A `write` that fails for another reason ends the loop**: a connection that broke with no
+  answer to read, or a status from 500 on. `run_streaming` then ends with that failure, whatever
+  the handler made of it: nothing more can be said on that connection.
+- **Nothing bounds a `write` in time**, as nothing bounds the sending of an answer of `run`: the
+  Runtime API is a process beside the function, and Lambda ends an invocation at its deadline.
 
 [The reference](/reference/lambda-runtime#streaming) has the declarations and what goes over the
 wire. It has run under the emulator, which takes a streamed answer and hands it over whole, and

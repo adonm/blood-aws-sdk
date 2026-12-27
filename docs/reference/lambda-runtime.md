@@ -40,12 +40,31 @@ A handler answers with a `Result`: a closure cannot name the failure it fails wi
 `{ event, ctx => try handle(event, ctx) }` is how a function that `fails { aws.Error }` becomes
 one.
 
-*New in 1.4.0.* An event that `run` does not read as `E` as it stands is read once more as if
-each of its members that is `null` had been left out, at any depth; a `null` in a list stays.
-AWS says `null` for what an event has none of, and a structure whose member is a plain text, list
-or map reads no `null` there. An event that is read as it stands is not touched, so a
-`std.json.Value` keeps the `null`s it has. What is no `E` either way is `InvalidEvent`, with
-what the first reading said. `run_streaming` reads its events the same way.
+*New in 1.4.0.* An event that `run` does not read as `E` as it stands is read again without the
+member the reading stopped at, when that member is a `null`. AWS says `null` for what an event
+has none of, and a structure whose member is a plain text, list or map reads no `null` there.
+`run_streaming` reads its events the same way. Exactly:
+
+- `std.json` says where a reading stopped (`std.json.Bad.at`). When that is the `null` of a
+  member of an object, the member is left out and the event is read again; what the structure
+  reads a missing member as, it then reads the `null` as.
+- With it goes the member of the same name at the same place in the other items of every list
+  the place is in (`Records[*].attributes`), where it is `null` too. The items of a list are
+  of one type, so those would stop the next reading. Nothing else is left out: not the same key
+  at another depth, not another key of the same object, not a member beside the list.
+- So a `null` that a member reads is never taken away: a `std.json.Value` keeps the `null`s it
+  has at every depth, an `Option<T>` is nothing, and the values of a `Map<str, Option<T>>`
+  stay, whatever else in the event was `null`. A `null` in a list stays too, and is refused
+  where the items read none.
+- A `null` value of a plain map (`Map<str, str>`) is a member like another: its key is left
+  out. Each such key is a place of its own.
+- An object that names the member to leave out more than once is not read: taking the `null`
+  away would hide a key that stands twice, which no reading takes.
+- The event is read again for each place that stops a reading, at most 64 times after the
+  first. Each reading copies the event once. An event with more such places, or one that is no
+  `E` without its `null`s either, is `InvalidEvent`, with what the first reading said.
+
+An event that is read as it stands is not touched.
 
 ## Response streaming {#streaming}
 
@@ -55,11 +74,11 @@ what the first reading said. `run_streaming` reads its events the same way.
 
 | Declaration | What it does |
 |---|---|
-| `run_streaming` | `run` for a handler that is given a `ResponseStream` and writes its answer to it. When the handler returns, the stream ends. An event that is no `E` is reported as `InvalidEvent`. A handler that fails before its first `write` has failed its invocation, as one of `run`. One that fails after it ends a stream that is already the answer: the failure goes out in the trailers of the request. The loop goes on after each. It fails when the Runtime API does, and when a `write` failed, whatever the handler made of that failure |
+| `run_streaming` | `run` for a handler that is given a `ResponseStream` and writes its answer to it. When the handler returns, the stream ends. An event that is no `E` is reported as `InvalidEvent`. A handler that fails before it wrote a byte has failed its invocation, as one of `run`. One that fails after its first byte ends a stream that is already the answer: the failure goes out in the trailers of the request. An answer Lambda refuses with a status from 400 to 499, at the end of the stream or while it is written, is reported as the failure of its invocation, as `Function.ResponseSizeTooLarge` for a 413 and `ResponseRefused` otherwise. The loop goes on after each. It fails when the Runtime API does, and when a `write` failed for another reason than such a refusal, whatever the handler made of that failure |
 | `run_streaming_raw` | `run_streaming` for a handler that takes the bytes of the event |
-| `ResponseStream.write`, `write_text` | Sends the next bytes of the answer. The first call begins the answer. A call with no bytes sends nothing. It fails when the Runtime API does |
-| `ResponseStream.set_content_type` | The content type of the stream; `application/octet-stream` when none is set. `InvalidInput` once bytes were written, and for a text with a control character |
-| `ResponseStream.set_http_head` | Makes the stream the answer to a function URL: the `StreamedHttpHead` goes out before the first byte, as JSON, with eight bytes of 0 after it, and the content type becomes `application/vnd.awslambda.http-integration-response`. `InvalidInput` once bytes were written |
+| `ResponseStream.write`, `write_text` | Sends the next bytes of the answer. The first call with at least one byte begins the answer; a call with no bytes sends nothing and begins nothing. It fails when the Runtime API does, and every call after that fails the same way: as `RuntimeApiRefused` with the status Lambda gave where Lambda took no more of the stream (413), which is the failure of the invocation and not of the loop |
+| `ResponseStream.set_content_type` | The content type of the stream; `application/octet-stream` when none is set. Not for an HTTP answer, whose content type is the `content-type` among the headers of its head. `InvalidInput` once bytes were written, for a text with a control character, and after `set_http_head` |
+| `ResponseStream.set_http_head` | Makes the stream the answer to a function URL: the `StreamedHttpHead` goes out before the first byte, as JSON, with eight bytes of 0 after it, and the content type of the stream becomes `application/vnd.awslambda.http-integration-response`. The content type of the answer goes in `StreamedHttpHead.headers`. `InvalidInput` once bytes were written, and after `set_content_type` |
 | `ResponseStream.written` | How many bytes the handler wrote so far, without the HTTP head |
 
 A `ResponseStream` is made by `run_streaming` and by nothing else: its fields are private.
@@ -73,6 +92,18 @@ send it: `POST /2018-06-01/runtime/invocation/{id}/response` with
 is one chunk; a stream that failed ends with those two trailers, the second the base64 of
 [the failure](#failure) as JSON. An answer Lambda refuses at the end of the stream with a status
 from 400 to 499 is reported as the failure of its invocation, as `run` does for an answer.
+
+Lambda may also answer before the stream is over and stop reading, as a server does for a
+request that grew too large (413). The bytes of the next `write` then cannot be sent. `Live` and
+`Graceful` read the answer that is waiting on the connection in their place: a status from 400
+to 499 is the refusal of that answer, reported as above, and since Lambda closed the connection
+in the middle of the request, the report and everything after it go over a connection opened
+anew. A status from 500 on, and a connection that broke with no answer to read, end the loop.
+The same is done for an answer of `run` that could not be sent whole, and a connection is also
+opened anew after an answer that says `Connection: close`.
+
+Nothing bounds how long a request takes to be written or its answer to come, for a stream as for
+an answer sent whole: there is no timeout on either path.
 
 Lambda passes a stream on as it comes only to a caller that asked for one: a function URL whose
 invoke mode is `RESPONSE_STREAM`, or `InvokeWithResponseStream`. That is set on the function, not
@@ -165,7 +196,7 @@ depends on when it was added:
 | | A member that is `null` | A member of another type |
 |---|---|---|
 | The structures added in 1.4.0, and `S3Record` and `EventBridgeEvent` | Read as empty: `""`, 0, `false`, an empty list or map, nothing for an `Option` | A text that comes as a number or `true` is read as its text; a number that comes as a text or with a fraction is read as the number, and what is no number as 0; a list or a map that is something else is empty; a time of `S3Record` or `EventBridgeEvent` that is none is the start of the Unix epoch |
-| The other structures of 1.3.0, which derive `std.Json` | Read as nothing where the member is an `Option`; refused where it is a plain text, number, list, map or structure. Under `run` and `run_streaming` the event is then [read again without its `null` members](#loop), which reads it | Refused |
+| The other structures of 1.3.0, which derive `std.Json` | Read as nothing where the member is an `Option`; refused where it is a plain text, number, list, map or structure. Under `run` and `run_streaming` the event is then [read again without the `null` members that stopped the reading](#loop), which reads it | Refused |
 
 The second row cannot change in 1.x without the type of a field or the derived `std.Json`
 changing, which [the promise](/project/compatibility#rules) does not allow. What every structure

@@ -294,14 +294,15 @@ test "the trace header of an invocation is a trace context: the trace, the paren
     // It goes on to the services as it came, too.
     assert parent.xray && parent.xray_header() == sampled.trace_id
 
-    // A header of the same form that is not sampled, with a part beside the three that is not read.
+    // A header of the same form that is not sampled, with the part Lambda adds beside the
+    // three (`Lineage`), which goes on to the services as it came.
     let unsampled = Context { request_id: "r-2", trace_id: "Root=1-67e2f7c2-1c5a2b9e3d4f5a6b7c8d9e0f;Parent=4c721bf33e3caf8f;Sampled=0;Lineage=1:a1b2c3d4:0" }
     let .Some(off) = unsampled.trace_parent() else {
         assert false
         return
     }
     assert off.context.to_traceparent() == "00-67e2f7c21c5a2b9e3d4f5a6b7c8d9e0f-4c721bf33e3caf8f-00"
-    assert off.xray_header() == "Root=1-67e2f7c2-1c5a2b9e3d4f5a6b7c8d9e0f;Parent=4c721bf33e3caf8f;Sampled=0"
+    assert off.xray_header() == unsampled.trace_id
 
     // No header, and a header without a parent.
     assert (Context { request_id: "r-3" }).trace_parent() is .None
@@ -467,6 +468,153 @@ test "a stream Lambda refuses at its end is the failure of its invocation, and o
     }
 }
 
+/// A Runtime API around the one in scope that takes no more of a stream once the bytes
+/// `full` are written to it: it ends what it has of the stream, as Lambda does, and
+/// refuses the write with `write_status` (1: the connection broke). The failure reported
+/// for it is answered with `report_status` (0: taken).
+priv layer RuntimeApi.FillsUp(write_status: u16, report_status: u16): RuntimeApi needs { RuntimeApi } {
+    fn stream_write(request_id: str, bytes: Vec<u8>) fails { aws.Error } {
+        if std.text.from_utf8_lossy(bytes) != "full" { return RuntimeApi.stream_write(request_id, bytes)? }
+        RuntimeApi.stream_close(request_id, .None)?
+        if write_status == 1 { fail gone() }
+        fail refusal(write_status, "{\"errorType\":\"RequestEntityTooLarge\"}")
+    }
+
+    fn report(request_id: str, failure: Failure) fails { aws.Error } {
+        if report_status != 0 && failure.error_type != "Later" { fail refusal(report_status, "{\"errorType\":\"InvalidStateTransition\"}") }
+        RuntimeApi.report(request_id, failure)?
+    }
+
+    ..
+}
+
+/// Writes the event in the parts a `,` divides it in, and goes on after a part that could
+/// not be written, as a handler may; `fail` as a part fails the handler there.
+priv fn stream_parts(payload: Vec<u8>, mut out: ResponseStream, mut failed: Vec<aws.Error>) needs { RuntimeApi } fails { aws.Error } {
+    for part in std.text.from_utf8_lossy(payload).split(",") {
+        if part == "fail" { fail aws.Error { kind: .Config, code: "Later", message: "failed after ${out.written()} bytes" } }
+        let sent = try out.write_text(part)
+        if sent is .Err(e) { failed.push(e) }
+    }
+}
+
+test "a stream Lambda refuses while it is written is the failure of its invocation, and the function goes on" {
+    let failed: Vec<aws.Error> = []
+    provide { RuntimeApi.Scripted([Invocation.of("r1", "abc,full,more,again"), Invocation.of("r2", "b"), Invocation.of("r3", "x,full,fail")]), RuntimeApi.FillsUp(413, 0) } {
+        run_streaming_raw({ payload, _ctx, out => try stream_parts(payload, mut out, mut failed) })?
+        let told = Recorded.told()
+        assert told.len() == 5
+        // What Lambda had of the stream, and then the failure of the invocation: its type is
+        // the one Lambda gives an answer that is too large.
+        assert told[0].what == "stream" && told[0].request_id == "r1" && told[0].body == "abc"
+        assert told[1].what == "error" && told[1].request_id == "r1"
+        let failure: Failure = std.json.decode(told[1].body)?
+        assert failure.error_type == "Function.ResponseSizeTooLarge"
+        assert failure.error_message == "the function streamed 3 bytes, and Lambda did not take the answer (HTTP 413): the Lambda Runtime API refused it: {\"errorType\":\"RequestEntityTooLarge\"}"
+        // The next invocation is served.
+        assert told[2].what == "stream" && told[2].request_id == "r2" && told[2].body == "b" && told[2].failure == ""
+        // A handler that fails after the refusal: the refusal is what is told, once.
+        assert told[3].what == "stream" && told[3].body == "x" && told[4].what == "error" && told[4].request_id == "r3"
+        assert std.text.contains(told[4].body, "\"errorType\":\"Function.ResponseSizeTooLarge\"")
+        ()
+    }
+    // The write that was refused failed with what Lambda said, and so did each write after
+    // it, of which nothing was sent.
+    assert failed.len() == 4
+    for e in failed {
+        assert e.kind == .Service && e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.status == 413
+    }
+
+    // Refused for another reason, and Lambda takes no failure for it either: the function
+    // still goes on.
+    provide { RuntimeApi.Scripted([Invocation.of("r1", "full"), Invocation.of("r2", "b")]), RuntimeApi.FillsUp(400, 403) } {
+        run_streaming_raw({ payload, _ctx, out => try stream_parts(payload, mut out, mut failed) })?
+        let told = Recorded.told()
+        assert told.len() == 2 && told[0].request_id == "r1" && told[1].what == "stream" && told[1].request_id == "r2" && told[1].body == "b"
+        ()
+    }
+    // A status from 500 on and a connection that broke end the loop, as they do at the end
+    // of a stream.
+    for status in [500u16, 503, 1] {
+        provide { RuntimeApi.Scripted([Invocation.of("r1", "a,full"), Invocation.of("r2", "b")]), RuntimeApi.FillsUp(status, 0) } {
+            let got = try run_streaming_raw({ payload, _ctx, out => try stream_parts(payload, mut out, mut failed) })
+            assert got is .Err(_)
+            if got is .Err(e) { assert e.status == (if status == 1 { 0 } else { status }) }
+            assert Recorded.told().len() == 1 && Recorded.told()[0].what == "stream"
+            ()
+        }
+    }
+}
+
+priv fn stream_nothing_first(payload: Vec<u8>, mut out: ResponseStream) needs { RuntimeApi } fails { aws.Error } {
+    let how = std.text.from_utf8_lossy(payload)
+    // No bytes: nothing is sent, and the stream is not begun.
+    out.write_text("")?
+    out.write([])?
+    if how == "fails" { fail aws.Error { kind: .Config, code: "Early", message: "failed before any byte, after ${out.written()}" } }
+    if how == "nothing" { return }
+    // What is set before the first byte still counts.
+    out.set_content_type("text/plain")?
+    out.write_text(how)?
+    if how == "then fails" {
+        out.write_text("")?
+        fail aws.Error { kind: .Config, code: "Late", message: "failed after ${out.written()} bytes" }
+    }
+}
+
+test "a write of no bytes does not begin the stream: a handler that fails after it has failed its invocation" {
+    let events: Vec<Invocation> = [Invocation.of("r1", "fails"), Invocation.of("r2", "nothing"), Invocation.of("r3", "text"), Invocation.of("r4", "then fails")]
+    provide { RuntimeApi.Scripted(events) } {
+        run_streaming_raw({ payload, _ctx, out => try stream_nothing_first(payload, mut out) })?
+        let told = Recorded.told()
+        assert told.len() == 4
+        // The failure of the invocation, as `run` tells one: no empty stream with a failure at its end.
+        assert told[0].what == "error" && told[0].request_id == "r1"
+        assert told[0].body == "{\"errorMessage\":\"config error Early: failed before any byte, after 0\",\"errorType\":\"Early\",\"stackTrace\":[]}"
+        // A handler that returns having written nothing answered with nothing.
+        assert told[1].what == "stream" && told[1].body == "" && told[1].failure == ""
+        assert told[2].what == "stream" && told[2].content_type == "text/plain" && told[2].body == "text"
+        // After the first byte the failure ends the stream.
+        assert told[3].what == "stream" && told[3].body == "then fails" && std.text.contains(told[3].failure, "\"errorType\":\"Late\"")
+        ()
+    }
+}
+
+priv fn stream_both(payload: Vec<u8>, mut out: ResponseStream) needs { RuntimeApi } fails { aws.Error } {
+    let how = std.text.from_utf8_lossy(payload)
+    let headers: Map<str, str> = Map.new()
+    headers.insert("content-type", "text/html")
+    if how == "head first" {
+        out.set_http_head(StreamedHttpHead { status_code: 201 })?
+        let second = try out.set_content_type("text/html")
+        let .Err(e) = second else { fail aws.Error { kind: .Config, code: "Test", message: "a content type was taken after the head" } }
+        if !e.failed_as(aws.error.INVALID_INPUT) || !std.text.contains(e.message, "`content-type` among the headers of its head") { fail e }
+        // The head may be set again, with the content type where it belongs.
+        out.set_http_head(StreamedHttpHead { status_code: 201, headers: .Some(headers) })?
+    } else {
+        out.set_content_type("text/html")?
+        out.set_content_type("text/html; charset=utf-8")?
+        let second = try out.set_http_head(StreamedHttpHead { headers: .Some(headers) })
+        let .Err(e) = second else { fail aws.Error { kind: .Config, code: "Test", message: "a head was taken after the content type" } }
+        if !e.failed_as(aws.error.INVALID_INPUT) || e.kind != .Config { fail e }
+    }
+    out.write_text("<p>hi</p>")?
+}
+
+test "a stream has a content type or the head of an HTTP answer, and the second of the two is refused" {
+    provide { RuntimeApi.Scripted([Invocation.of("r1", "head first"), Invocation.of("r2", "type first")]) } {
+        run_streaming_raw({ payload, _ctx, out => try stream_both(payload, mut out) })?
+        let told = Recorded.told()
+        assert told.len() == 2
+        // The head stays whole, under the content type Lambda reads a head by.
+        assert told[0].what == "stream" && told[0].content_type == "application/vnd.awslambda.http-integration-response" && told[0].failure == ""
+        assert told[0].body == "{\"statusCode\":201,\"headers\":{\"content-type\":\"text/html\"},\"cookies\":[]}\x00\x00\x00\x00\x00\x00\x00\x00<p>hi</p>"
+        // The content type stays the handler's, and no head stands before the body.
+        assert told[1].what == "stream" && told[1].content_type == "text/html; charset=utf-8" && told[1].body == "<p>hi</p>"
+        ()
+    }
+}
+
 /// A Runtime API written before 1.4.0: it gives the four operations there were.
 priv layer RuntimeApi.Older: RuntimeApi needs { RuntimeApi } {
     fn next() -> Option<Invocation> fails { aws.Error } {
@@ -523,11 +671,155 @@ priv fn path_of_request(request: aws.lambda_runtime.events.ApiGatewayV2HttpReque
     Said { greeting: "${request.raw_path} ${request.headers.len()} ${request.request_context.http.method}" }
 }
 
-test "an event that says null where its structure has a plain member is read as if the member were left out" {
-    assert std.text.from_utf8_lossy(without_nulls("{\"a\":null,\"b\":{\"c\":null,\"d\":[null,{\"e\":null,\"f\":\"null\"}]},\"g\" : null , \"h\":\"x\\\"y\",\"i\":null}") ?? []) == "{\"b\":{\"d\":[null,{\"f\":\"null\"}]},\"h\":\"x\\\"y\"}"
-    assert std.text.from_utf8_lossy(without_nulls(" null ") ?? []) == "null" && std.text.from_utf8_lossy(without_nulls("{}") ?? []) == "{}"
-    assert without_nulls("{\"a\":") is .None
+/// `text` without the member whose `null` ends the first `marker` in it, as the second
+/// reading leaves it out; `-` when nothing is left out.
+priv fn cut_at(text: str, marker: str) -> str {
+    let .Some(found) = (try text.find(marker)).ok() else { return "no marker" }
+    let cut = without_null_at(std.bytes.of_str(text), found + marker.len() - 4)
+    if cut is .Some(bytes) { std.text.from_utf8_lossy(bytes) } else { "-" }
+}
 
+@derive(std.Json)
+priv struct LooseRecord {
+    a: str = ""
+    b: str
+}
+
+/// An event with a plain map, which reads no `null`, beside members that read one.
+@derive(std.Json)
+priv struct Loose {
+    headers: Map<str, str> = Map.new()
+    payload: std.json.Value
+    attrs: Map<str, Option<str>>
+    list: Vec<Option<i64>>
+    records: Vec<LooseRecord> = []
+    by_name: Map<str, LooseRecord> = Map.new()
+}
+
+priv fn read_loose(text: str) -> Result<Loose, std.json.Bad> {
+    try read_event<Loose>(std.bytes.of_str(text))
+}
+
+test "the second reading leaves out the null member the first one stopped at, and no other" {
+    let text = "{\"a\":null,\"b\":{\"c\":null,\"d\":[null,{\"e\":null,\"f\":\"null\"}]},\"g\" : null , \"h\":\"x\\\"y\",\"i\":null}"
+    // One member, by the place of its `null`: the others stay, in what is copied as it stands too.
+    assert cut_at(text, "\"a\":null") == "{\"b\":{\"c\":null,\"d\":[null,{\"e\":null,\"f\":\"null\"}]},\"g\":null,\"h\":\"x\\\"y\",\"i\":null}"
+    assert cut_at(text, "\"e\":null") == "{\"a\":null,\"b\":{\"c\":null,\"d\":[null,{\"f\":\"null\"}]},\"g\":null,\"h\":\"x\\\"y\",\"i\":null}"
+    assert cut_at(text, "\"g\" : null") == "{\"a\":null,\"b\":{\"c\":null,\"d\":[null,{\"e\":null,\"f\":\"null\"}]},\"h\":\"x\\\"y\",\"i\":null}"
+    // A `null` in a list, a `null` in a text and a byte that is no `null` are no member to leave out.
+    assert cut_at(text, "[null") == "-" && cut_at(text, "\"f\":\"null") == "-" && cut_at(text, "\"a\":n") == "-"
+    assert without_null_at(" null ", 1) is .None && without_null_at("{\"a\":null", 5) is .None && without_null_at("{\"a\":null} x", 5) is .None
+    assert without_null_at("{\"a\":null}", 400) is .None
+
+    // The member of the same name in the other items of the list goes with it, at its own
+    // depth only: the same key one level down or up, or beside the list, stays.
+    let records = "{\"k\":null,\"Records\":[{\"k\":null,\"x\":{\"k\":null}},{\"k\":1},[{\"k\":null}],{\"k\" : null}],\"other\":[{\"k\":null}]}"
+    assert cut_at(records, "[{\"k\":null") == "{\"k\":null,\"Records\":[{\"x\":{\"k\":null}},{\"k\":1},[{}],{}],\"other\":[{\"k\":null}]}"
+    // A key written with an escape is the same key.
+    assert cut_at("{\"r\":[{\"k\\u0065y\":null},{\"key\":null,\"z\":1}]}", "y\":null") == "{\"r\":[{},{\"z\":1}]}"
+
+    // An object that names the member twice is not made to name it once.
+    assert cut_at("{\"a\":null,\"a\":{\"k\":\"v\"}}", "\"a\":null") == "-"
+    assert cut_at("{\"a\":1,\"b\":2,\"a\":null}", "\"a\":null") == "-"
+    assert cut_at("{\"r\":[{\"a\":null},{\"a\":null,\"a\":null}]}", "\"a\":null") == "-"
+    // A key that stands twice anywhere else is copied as it stands, for the reading to refuse.
+    assert cut_at("{\"a\":null,\"b\":1,\"b\":2}", "\"a\":null") == "{\"b\":1,\"b\":2}"
+}
+
+test "a null is taken from the member that reads none, and stays where a member reads it" {
+    // `headers` reads no `null`. The free-form member, the map of optional texts and the
+    // list keep theirs, which they read.
+    let first = "{\"headers\":null,\"payload\":{\"deleted_at\":null,\"s\":\"null\",\"l\":[null,{\"x\":null}],\"headers\":null},\"attrs\":{\"a\":null,\"b\":\"v\"},\"list\":[null,1]}"
+    assert (try std.json.decode<Loose>(first)) is .Err(_)
+    let read = read_loose(first)
+    let .Ok(loose) = read else {
+        assert false
+        return
+    }
+    assert loose.headers.len() == 0
+    assert std.json.encode(loose.payload) == "{\"deleted_at\":null,\"s\":\"null\",\"l\":[null,{\"x\":null}],\"headers\":null}"
+    assert loose.attrs.len() == 2 && loose.attrs.lookup("a") == .Some(.None) && loose.attrs.lookup("b") == .Some(.Some("v"))
+    assert loose.list == [.None, .Some(1)]
+
+    // The same event with nothing to take away is read as it stands, to the same.
+    let plain = read_loose("{\"headers\":{},\"payload\":{\"deleted_at\":null},\"attrs\":{\"a\":null},\"list\":[null]}")
+    let .Ok(kept) = plain else {
+        assert false
+        return
+    }
+    assert std.json.encode(kept.payload) == "{\"deleted_at\":null}" && kept.attrs.lookup("a") == .Some(.None)
+
+    // Several places, one after the other: a member, the same member of every record, the
+    // value of a plain map, and a member of a structure in a map.
+    let several = read_loose("{\"headers\":{\"x\":null,\"y\":\"1\"},\"payload\":null,\"attrs\":{},\"list\":[],\"records\":[{\"a\":null,\"b\":\"1\"},{\"a\":\"x\",\"b\":\"2\"},{\"a\":null,\"b\":\"3\"}],\"by_name\":{\"k\":{\"a\":null,\"b\":\"4\"}}}")
+    let .Ok(all) = several else {
+        assert false
+        return
+    }
+    assert all.headers.len() == 1 && all.headers.lookup("y") == .Some("1")
+    // A free-form member that is `null` itself is read as that.
+    assert std.json.encode(all.payload) == "null"
+    assert all.records.len() == 3 && all.records[0].a == "" && all.records[1].a == "x" && all.records[2].a == "" && all.records[2].b == "3"
+    assert all.by_name.lookup("k").map { move r => r.b.clone() } == .Some("4")
+
+    // A key hidden behind a `null` is still a key that stands twice, and the failure is
+    // what the first reading said.
+    let twice = read_loose("{\"headers\":null,\"headers\":{\"k\":\"v\"},\"payload\":1,\"attrs\":{},\"list\":[]}")
+    let .Err(bad) = twice else {
+        assert false
+        return
+    }
+    assert bad.at == 16 && bad.expected == "a unique field"
+    // What is no event without the `null` either fails as the first reading did.
+    let .Err(missing) = read_loose("{\"headers\":null,\"attrs\":{},\"list\":[]}") else {
+        assert false
+        return
+    }
+    assert missing.at == 0 && missing.field == .Some("payload")
+    let .Err(listed) = read_loose("{\"headers\":{},\"payload\":1,\"attrs\":{},\"list\":[],\"records\":[null]}") else {
+        assert false
+        return
+    }
+    assert listed.expected == "LooseRecord"
+}
+
+priv fn loose_by_name(count: u64) -> str {
+    let text = "{\"headers\":{},\"payload\":1,\"attrs\":{},\"list\":[],\"by_name\":{"
+    for i in 0..count {
+        if i > 0 { text.push(",") }
+        text.push("\"k${i}\":{\"a\":null,\"b\":\"${i}\"}")
+    }
+    text.push("}}")
+    text
+}
+
+test "the readings of one event are bounded: 64 places of null are read, one more is not" {
+    // Each key of the map is a place of its own, since no list holds them.
+    let .Ok(most) = read_loose(loose_by_name(NULL_ROUNDS_MOST)) else {
+        assert false
+        return
+    }
+    assert most.by_name.len() == NULL_ROUNDS_MOST
+    let .Err(bad) = read_loose(loose_by_name(NULL_ROUNDS_MOST + 1)) else {
+        assert false
+        return
+    }
+    assert bad.expected == "str"
+    // In a list they are one place, however many there are.
+    let text = "{\"headers\":{},\"payload\":1,\"attrs\":{},\"list\":[],\"records\":["
+    for i in 0..1000u64 {
+        if i > 0 { text.push(",") }
+        text.push("{\"a\":null,\"b\":\"${i}\"}")
+    }
+    text.push("]}")
+    let .Ok(many) = read_loose(text) else {
+        assert false
+        return
+    }
+    assert many.records.len() == 1000 && many.records[999].b == "999"
+}
+
+test "an event that says null where its structure has a plain member is read as if the member were left out" {
     let events: Vec<Invocation> = [
         // An event of an HTTP API with null for what the structure of 1.3.0 has as a plain
         // text, map and structure.

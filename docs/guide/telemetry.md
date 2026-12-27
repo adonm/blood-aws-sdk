@@ -83,7 +83,9 @@ The whole order, from the wire up, with the layers a program may have besides:
   the lower one tried twice for each of the upper one's first two tries. A call that
   `aws.Call.S3Redirect` sends to a second region: 1 and 2, and a `HeadBucket` between them has a
   number too. It is not the number in `amz-sdk-request`, which is the count of the retry layer
-  that wrote the header. The layer counts for the 1024 calls it saw last.
+  that wrote the header. The layer counts for the 1024 calls it saw a request of last: a call
+  that is retried keeps its count however many calls start meanwhile, unless 1024 others had a
+  request between two of its tries.
 - **What a layer sends of its own for a call is part of that call.** The `HeadBucket` with which
   `aws.Call.S3Redirect` asks where a bucket is, the `CreateSession` of a directory bucket and the
   question of endpoint discovery carry the trace headers of the call they are sent for, and are
@@ -189,15 +191,23 @@ providing one costs nothing.
   `xray` says so, and takes away a header of those names that the context has nothing for. So
   the three never name two spans.
 - **A `tracestate` that is not one is not sent.** It has to be written as the W3C Trace Context
-  writes it: 1 to 32 members `key=value`, keys in lower case, values in printable ASCII. One with
-  a line break, a byte that is not ASCII or a key in upper case is left out, and the call is
-  made without it: no call fails for it, and nothing a program put into a `TraceParent` can add
-  a line to a request. `X-Amzn-Trace-Id` is written from the ids of the context, in hexadecimal.
+  writes it: 1 to 32 members `key=value`, keys in lower case, values in printable ASCII, and no
+  key twice. One with a line break, a byte that is not ASCII, a key in upper case or a key that
+  stands twice (`a=1,a=2`) is left out, and the call is made without it: no call fails for it,
+  and nothing a program put into a `TraceParent` can add a line to a request. `X-Amzn-Trace-Id`
+  is written from the ids of the context, in hexadecimal, and what it carries besides
+  (`TraceParent.xray_fields`, the `Lineage` of Lambda) is sent only as printable ASCII of at most
+  256 bytes.
 - **Reading is lenient where it can be.** `TraceParent.from_headers` takes the context of
   `traceparent`, and of `X-Amzn-Trace-Id` when there is no `traceparent` or one that names no
-  context; a `tracestate` that is not one is dropped and the context read all the same.
+  context. A `tracestate` that came as several headers is read as one, their values in order
+  with commas between them, and held to the rules as a whole; one that is not a `tracestate` is
+  dropped and the context read all the same.
   `TraceParent.from_xray` reads the digits of an X-Ray header in either case, and what is written
-  from the context is in lower case.
+  from the context is in lower case. It keeps what the header holds beside `Root`, `Parent` and
+  `Sampled`, so that it goes on with the new parent, and whether the header said `Sampled=?` or
+  nothing of sampling (`TraceParent.xray_sampling`), so that the header written from the context
+  says the same and not `Sampled=0`.
 - **The context nearest to the call is the one that is sent.** `aws.Call.Traced` leaves a request
   that already carries the context of a layer of this page: of another `aws.Call.Traced` in a
   block inside its own, or of `aws.Call.Observed`. A `traceparent` put among the headers by hand
@@ -300,7 +310,9 @@ written as that page has them.
   way, with what the sampler decided.
 - **The request carries the span of the call and nothing of its parent.** `traceparent`, the
   `tracestate` of the span, and `X-Amzn-Trace-Id` when `Options.xray` says so or the parent came
-  with one. A `tracestate` or an X-Ray header of the parent does not stay on the request.
+  with one. A `tracestate` or an X-Ray header of the parent does not stay on the request; what
+  the X-Ray header of the parent held beside its three parts (`Lineage`) goes on the one of the
+  span.
 - **One `aws.otel.Tracing` for the whole program.** Several `aws.Call.Observed`, one for each
   region, can tell the same layer: the spans are kept by `TelemetryCall.id`, which is a call's
   own in the program.
@@ -383,8 +395,9 @@ Lambda says which trace an invocation belongs to in a header of the Runtime API,
 
 `Context.trace_parent()` reads it into an `aws.TraceParent`: the trace, the segment of Lambda as
 the parent, and whether the trace is sampled. It is `.None` when Lambda sent no header or one
-without a parent. What else the header holds (`Lineage`) is not read, and is not on the header
-the calls carry, which is written anew from the trace, the parent and the sampling. Provided around what the handler calls, it makes the calls part of the trace of
+without a parent. What else the header holds (`Lineage`) is kept as it came and is on the header
+the calls carry, after the trace, the new parent and the sampling, which are written anew
+([what is kept](/project/limits#telemetry)). Provided around what the handler calls, it makes the calls part of the trace of
 the invocation, and since it came as an X-Ray header it goes on as one:
 
 <<< @/../telemetry/example/example.blood#telemetry-lambda{blood}

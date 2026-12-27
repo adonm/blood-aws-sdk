@@ -47,8 +47,9 @@ samples of two of AWS's runtimes, of Powertools for AWS Lambda and of the AWS SA
 not agree with each other on every member. The
 structures added in 1.4.0 read a member that is `null`, missing or of another type; those of
 1.3.0 that derive `std.Json` refuse a `null` for a plain member when they are read with
-`std.json.decode`, and are read by `run` only through a second reading without the `null`
-members. No event here was produced by AWS for this project: each test reads a sample that AWS
+`std.json.decode`, and are read by `run` only through further readings, each without the `null`
+member the one before stopped at ([what a handler may observe](/guide/lambda#null)): at most 64
+of them, so an event with more places of `null` its structure does not read is `InvalidEvent`. No event here was produced by AWS for this project: each test reads a sample that AWS
 publishes with a runtime or with the SAM CLI.
 
 [What is tested](/project/testing#emulator) lists what the emulator has answered, protocol by
@@ -148,9 +149,22 @@ machine, and that is all:
   region, which `aws.Call.S3Redirect` sends there, is told with the region it was made in: the
   call is told before it is sent, and the redirect happens beneath
   [`aws.Call.Observed`](/guide/telemetry#hook-limits).
-- **The header `X-Amzn-Trace-Id` is written with `Root`, `Parent` and `Sampled`, and nothing
-  else.** What the header of a Lambda invocation holds besides (`Lineage`) is not read and not
-  sent on.
+- **The header `X-Amzn-Trace-Id` is written anew, and what it held besides goes on as it
+  came.** `Root`, `Parent` and `Sampled` are written from the context. What the header of a
+  Lambda invocation holds besides them (`Lineage`) is kept as it stands
+  (`TraceParent.xray_fields`) and sent after them, when it is printable ASCII of at most 256
+  bytes; `Self`, which a load balancer writes of itself, is not passed on. This is what the AWS
+  X-Ray SDK for Java does with a header it reads and writes again
+  ([`TraceHeader`](https://github.com/aws/aws-xray-sdk-java/blob/master/aws-xray-recorder-sdk-core/src/main/java/com/amazonaws/xray/entities/TraceHeader.java):
+  `additionalParams`, without `Self`), and what OpenTelemetry's X-Ray propagator does with
+  `Lineage`
+  ([`AwsXrayPropagator`](https://github.com/open-telemetry/opentelemetry-java-contrib/blob/main/aws-xray-propagator/src/main/java/io/opentelemetry/contrib/awsxray/propagator/AwsXrayPropagator.java)).
+  Nothing here checks that a `Lineage` is one, as that propagator does: it is passed on as it
+  came. `aws.otel` hands the parts on from the parent of a call to the span of the call.
+- **`Sampled=?` and a header without `Sampled` stay what they were.** Such a context is not
+  sampled, and the header written from it says `Sampled=?` or nothing again, not `Sampled=0`:
+  no decision is made up. Once a span is started for the call (`aws.otel`), its sampler has
+  decided, and the header says `Sampled=1` or `Sampled=0`.
 - **The hook sees a call as `aws.Call` does**: not its input, not the decoding of its answer, not
   the body of an answer that is read as it arrives. [What the hook does not
   see](/guide/telemetry#hook-limits). So `aws.otel` records no attribute of one service

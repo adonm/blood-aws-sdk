@@ -20,6 +20,10 @@ the CLIENT span of the call, whose id is the one the requests carried, with the 
 semantic conventions name and one event a try; and the program printed the queues, what the
 collector took, and the metrics of one call that needed two tries.
 
+Each stand-in answers every connection on a thread of its own, so a client that keeps one
+connection open and opens a second is answered on both, and gives a connection that says
+nothing for REQUEST_TIMEOUT seconds up, so no thread is left reading from one.
+
 Neither stand-in is the real thing: nothing here shows that Amazon SQS, AWS X-Ray or a
 collector accepts what the program sends, only that the program sends what the library says.
 
@@ -31,10 +35,14 @@ import os
 import subprocess
 import sys
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # How long the program may take, in seconds: it makes two requests and one export.
 PROGRAM_TIMEOUT = 120
+
+# How long a stand-in waits on one connection, in seconds, for a request, for the rest of
+# one, or for its answer to be taken.
+REQUEST_TIMEOUT = 30
 
 
 class Received:
@@ -49,8 +57,19 @@ class Received:
 def handler(received, kind):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
+        # The socket of each connection gets this timeout (socketserver.StreamRequestHandler),
+        # and http.server closes a connection whose next request does not come within it.
+        timeout = REQUEST_TIMEOUT
 
         def do_POST(self):
+            try:
+                self.answer()
+            except OSError:
+                # The body did not come whole or the answer was not taken, in time or at
+                # all: this connection is over, and the checks say what is missing.
+                self.close_connection = True
+
+        def answer(self):
             body = self.rfile.read(int(self.headers.get('content-length', '0')))
             entry = {'path': self.path, 'headers': {k.lower(): v for k, v in self.headers.items()},
                      'names': [k.lower() for k in self.headers.keys()], 'body': body}
@@ -180,8 +199,10 @@ def main(argv):
         return 2
     program = os.path.abspath(argv[1])
     received = Received()
-    servers = [HTTPServer(('127.0.0.1', 0), handler(received, kind)) for kind in ('aws', 'otlp')]
+    servers = [ThreadingHTTPServer(('127.0.0.1', 0), handler(received, kind)) for kind in ('aws', 'otlp')]
     for server in servers:
+        # The threads of the connections end with the script, whatever they wait for.
+        server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
     aws_port, otlp_port = (server.server_address[1] for server in servers)
 

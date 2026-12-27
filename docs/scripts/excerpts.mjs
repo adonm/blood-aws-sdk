@@ -455,6 +455,7 @@ export const SOURCES = {
   'telemetry-layers.blood': [layerHeads('aws/telemetry.blood', ['Call.Observed', 'Call.Observed.Attempts', 'Call.Traced'])],
   'trace-parent.blood': [
     decl('aws/telemetry.blood', 'struct', 'TraceParent', { doc: false }),
+    decl('aws/telemetry.blood', 'enum', 'XRaySampling', { doc: false }),
     signatures('aws/telemetry.blood', ['TraceParent.from_xray', 'TraceParent.from_headers', 'TraceParent.apply', 'TraceParent.xray_header']),
   ],
   'telemetry-otel.blood': [

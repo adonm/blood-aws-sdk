@@ -48,21 +48,35 @@ pub struct StreamedHttpHead {
 }
 
 /// Where a handler of `run_streaming` writes its answer. Nothing is sent before the first
-/// `write`: until then the content type and the HTTP head may be set, and a handler that
-/// fails has failed its invocation as one of `run` does.
+/// `write` of at least one byte: until then the content type or the HTTP head may be set,
+/// and a handler that fails has failed its invocation as one of `run` does.
 pub struct ResponseStream {
     priv request_id: str
     priv content_type: str = "application/octet-stream"
+    /// `set_content_type` was called, and `set_http_head` was: a stream takes one of the two.
+    priv typed: bool = false
+    priv headed: bool = false
     /// What goes out before the first byte of the handler: the HTTP head and its delimiter.
     priv prelude: Vec<u8> = []
     priv opened: bool = false
     priv written: u64 = 0
     /// The failure of the Runtime API that ended the stream: the loop ends with it.
     priv broken: Option<aws.Error> = .None
+    /// Lambda's refusal of this answer, which ended the stream (a status from 400 to 499,
+    /// 413 for one that grew too large): the failure of this invocation, and not of the loop.
+    priv refused: Option<aws.Error> = .None
 }
 
 priv fn too_late(what: str) -> aws.Error {
     aws.Error { kind: .Config, code: aws.error.INVALID_INPUT, message: "${what} of a streamed answer is set before its first byte is written, and bytes were written" }
+}
+
+priv fn one_of_two() -> aws.Error {
+    aws.Error {
+        kind: .Config,
+        code: aws.error.INVALID_INPUT,
+        message: "a streamed answer has a content type (`set_content_type`) or the head of an HTTP answer (`set_http_head`), and both were set: the content type of an HTTP answer is the `content-type` among the headers of its head",
+    }
 }
 
 /// True when `text` may be the value of a header: no line break and no other control
@@ -81,25 +95,37 @@ priv fn bad_content_type() -> aws.Error {
 }
 
 /// Sets the content type of the stream, which is `application/octet-stream` when none is
-/// set. It is what a caller of `InvokeWithResponseStream` is told; for a function URL the
-/// content type of the answer is a header of `set_http_head`. It fails as `InvalidInput`
-/// once bytes were written, and for a text that is no value of a header.
+/// set. It is what a caller of `InvokeWithResponseStream` is told. A stream that is the
+/// answer to a function URL has no content type of this kind: the content type of an HTTP
+/// answer is the `content-type` among the headers of its head (`set_http_head`,
+/// `StreamedHttpHead.headers`).
+///
+/// It fails as `InvalidInput` once bytes were written, for a text that is no value of a
+/// header, and on a stream whose HTTP head was set: the two do not go together, and neither
+/// is dropped for the other without a word.
 pub fn ResponseStream.set_content_type(mut s: ResponseStream, content_type: str) fails { aws.Error } {
     if s.opened { fail too_late("the content type") }
+    if s.headed { fail one_of_two() }
     if !header_text_ok(content_type) { fail bad_content_type() }
     s.content_type = content_type.clone()
+    s.typed = true
 }
 
 /// Makes the stream the answer to a function URL: `head` goes out before the first byte,
 /// as the JSON Lambda reads the status, the headers and the cookies from, and the content
-/// type of the stream becomes `application/vnd.awslambda.http-integration-response`. It
-/// fails as `InvalidInput` once bytes were written.
+/// type of the stream becomes `application/vnd.awslambda.http-integration-response`. The
+/// content type of the answer itself goes in `head.headers`, as `content-type`.
+///
+/// It fails as `InvalidInput` once bytes were written, and on a stream whose content type
+/// was set with `set_content_type`, which such a stream has no use for.
 pub fn ResponseStream.set_http_head(mut s: ResponseStream, head: StreamedHttpHead) fails { aws.Error } {
     if s.opened { fail too_late("the HTTP head") }
+    if s.typed { fail one_of_two() }
     s.content_type = HTTP_INTEGRATION_CONTENT_TYPE
     // JSON has no byte of 0 in it, so the first eight of them end the head.
     s.prelude = std.bytes.of_str(std.json.encode(head))
     for _ in 0..HEAD_DELIMITER_LEN { s.prelude.push(0) }
+    s.headed = true
 }
 
 /// How many bytes the handler wrote so far: the HTTP head is not counted.
@@ -107,15 +133,24 @@ pub fn ResponseStream.written(s: ResponseStream) -> u64 {
     s.written
 }
 
-/// Keeps `e`, a failure of the Runtime API, as what ended the stream, and gives it back.
+/// Keeps `e`, a failure of the Runtime API, as what ended the stream, and gives it back:
+/// as Lambda's refusal of this answer where it is one (`refuses_this_one`), and else as
+/// the Runtime API failing.
 priv fn stream_broke(mut s: ResponseStream, e: aws.Error) -> aws.Error {
-    s.broken = .Some(e.clone())
+    if refuses_this_one(e) { s.refused = .Some(e.clone()) } else { s.broken = .Some(e.clone()) }
     e.clone()
+}
+
+/// What ended the stream, where something did.
+priv fn stream_over(s: ResponseStream) -> Option<aws.Error> {
+    if s.broken is .Some(e) { return .Some(e.clone()) }
+    if s.refused is .Some(e) { return .Some(e.clone()) }
+    .None
 }
 
 /// Begins the answer where it was not begun: the request, and the HTTP head if one is set.
 priv fn stream_begin(mut s: ResponseStream) needs { RuntimeApi } fails { aws.Error } {
-    if s.broken is .Some(e) { fail e.clone() }
+    if stream_over(s) is .Some(e) { fail e }
     if s.opened { return }
     let begun = try RuntimeApi.stream_open(s.request_id, s.content_type)
     if begun is .Err(e) { fail stream_broke(mut s, e) }
@@ -125,15 +160,23 @@ priv fn stream_begin(mut s: ResponseStream) needs { RuntimeApi } fails { aws.Err
     if sent is .Err(e) { fail stream_broke(mut s, e) }
 }
 
-/// Sends `bytes` as the next of the answer. The first call begins the answer: from then on
-/// the invocation has an answer, and a failure of the handler is the end of a stream that
-/// was cut, which Lambda tells the caller, and no longer an answer of its own.
+/// Sends `bytes` as the next of the answer. The first call with at least one byte begins
+/// the answer: from then on the invocation has an answer, and a failure of the handler is
+/// the end of a stream that was cut, which Lambda tells the caller, and no longer an answer
+/// of its own. A call with no bytes sends nothing and begins nothing.
 ///
-/// It fails when the Runtime API does: the connection broke, or Lambda took no more. The
-/// loop then ends with that failure, whatever the handler makes of it.
+/// It fails when the Runtime API does, and every `write` after that fails the same way.
+/// Where Lambda refused the answer as it came (a status from 400 to 499: 413 for a stream
+/// that grew too large), that is the failure of this invocation, reported as `run` reports
+/// an answer Lambda refuses, and the loop goes on. Where the connection broke, or the
+/// Runtime API failed (a status from 500 on), the loop ends with that failure, whatever the
+/// handler makes of it.
 pub fn ResponseStream.write(mut s: ResponseStream, bytes: [u8]) needs { RuntimeApi } fails { aws.Error } {
-    stream_begin(mut s)?
+    if stream_over(s) is .Some(e) { fail e }
+    // Nothing to send: the stream is not begun for it, and a handler that fails after it
+    // has still failed its invocation.
     if bytes.len() == 0 { return }
+    stream_begin(mut s)?
     let chunk: Vec<u8> = []
     chunk.push_bytes(bytes)
     let sent = try RuntimeApi.stream_write(s.request_id, chunk)
@@ -146,11 +189,32 @@ pub fn ResponseStream.write_text(mut s: ResponseStream, text: str) needs { Runti
     s.write(std.bytes.of_str(text))?
 }
 
+/// Tells Lambda that the invocation failed because Lambda did not take its answer, as
+/// `refusal` says: the failure of that invocation, as for an answer of `run`.
+priv fn stream_refused(s: ResponseStream, refusal: aws.Error) needs { RuntimeApi } fails { aws.Error } {
+    let refused = Failure {
+        error_message: "the function streamed ${s.written} bytes, and Lambda did not take the answer (HTTP ${refusal.status}): ${refusal.message}",
+        error_type: if refusal.status == 413 { ANSWER_TOO_LARGE } else { ANSWER_REFUSED },
+        stack_trace: [],
+    }
+    let told = try RuntimeApi.report(s.request_id, refused)
+    // Lambda may have closed the invocation with the refusal, and then takes no failure
+    // for it either: the invocation is over, and the function is not.
+    if told is .Err(again) {
+        if !refuses_this_one(again) { fail again }
+    }
+}
+
 /// Ends the stream of one invocation after its handler returned `outcome`.
 priv fn stream_settle(mut s: ResponseStream, outcome: Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error } {
     // A stream the Runtime API ended is the Runtime API failing: there is no telling what
     // of the request went out, and nothing more can be said on its connection.
     if s.broken is .Some(e) { fail e.clone() }
+    // A stream Lambda refused as it came is over, whatever the handler returned after it.
+    if s.refused is .Some(e) {
+        stream_refused(s, e)?
+        return
+    }
     let failure: Option<Failure> = .None
     if outcome is .Err(e) {
         // Nothing went out yet: the invocation failed, as one of `run` does.
@@ -162,21 +226,19 @@ priv fn stream_settle(mut s: ResponseStream, outcome: Result<(), aws.Error>) nee
     }
     // A handler that wrote nothing has answered with nothing: an empty stream, with its
     // head where one was set.
-    stream_begin(mut s)?
+    let begun = try stream_begin(mut s)
+    if begun is .Err(e) {
+        if s.refused is .Some(refusal) {
+            stream_refused(s, refusal)?
+            return
+        }
+        fail e
+    }
     let closed = try RuntimeApi.stream_close(s.request_id, failure)
     let .Err(e) = closed else { return }
     if !refuses_this_one(e) { fail e }
-    // Lambda took the request and refused the answer for what it is: the failure of this
-    // invocation, as for an answer of `run`.
-    let refused = Failure {
-        error_message: "the function streamed ${s.written} bytes, and Lambda did not take the answer (HTTP ${e.status}): ${e.message}",
-        error_type: if e.status == 413 { ANSWER_TOO_LARGE } else { ANSWER_REFUSED },
-        stack_trace: [],
-    }
-    let told = try RuntimeApi.report(s.request_id, refused)
-    if told is .Err(again) {
-        if !refuses_this_one(again) { fail again }
-    }
+    // Lambda took the request and refused the answer for what it is.
+    stream_refused(s, e)?
 }
 
 /// New in 1.4.0. `run` for a handler that streams its answer: each event is read as `E`
@@ -184,19 +246,24 @@ priv fn stream_settle(mut s: ResponseStream, outcome: Result<(), aws.Error>) nee
 /// writes to the stream is sent to Lambda as it is written. When the handler returns, the
 /// stream ends.
 ///
-/// A handler that fails before it wrote anything has failed its invocation, which is
-/// reported as `run` reports it. One that fails after its first `write` ends a stream that
+/// A handler that fails before it wrote a byte has failed its invocation, which is
+/// reported as `run` reports it. One that fails after its first byte ends a stream that
 /// is already the answer: the failure goes out at the end of it (`Failure.of`, in the
 /// trailers of the request), and Lambda tells the caller that the stream was cut. An event
-/// that is no `E` is reported as `InvalidEvent`, without the handler being asked. The loop
-/// goes on after each of these.
+/// that is no `E` is reported as `InvalidEvent`, without the handler being asked. An answer
+/// Lambda refuses with a status from 400 to 499, at its end or while it is written (413 for
+/// one that grew too large), is reported as the failure of its invocation, with the type
+/// `Function.ResponseSizeTooLarge` for a 413 and `ResponseRefused` otherwise, as `run`
+/// reports one. The loop goes on after each of these.
 ///
-/// It fails when the Runtime API does, as `run` does, and also when a `write` failed: a
-/// stream that broke half way leaves nothing to go on with.
+/// It fails when the Runtime API does, as `run` does, and also when a `write` failed for
+/// another reason than such a refusal: a stream that broke half way leaves nothing to go
+/// on with.
 ///
 /// Lambda streams to a caller only where the function is set up for it: a function URL
 /// with the invoke mode `RESPONSE_STREAM`, or `InvokeWithResponseStream`. For a function
-/// URL the handler calls `ResponseStream.set_http_head` first.
+/// URL the handler calls `ResponseStream.set_http_head` first, and says the content type
+/// of the answer among the headers of that head, not with `set_content_type`.
 pub fn run_streaming<E: std.Json>(handler: (E, Context, mut ResponseStream) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error } {
     loop {
         let .Some(inv) = RuntimeApi.next()? else { break }

@@ -9,10 +9,13 @@
 #   scripts/check-consumer-telemetry.sh github:OWNER/NAME COMMIT    # a commit, as a server has it
 #   scripts/check-consumer-telemetry.sh github:OWNER/NAME TAG       # a release, the same way
 #
-# Without arguments, the repository is a copy of this checkout's tracked files, committed
-# and tagged in a scratch directory and named by a file:// URL, with SHA-1 object ids, as in
-# scripts/check-consumer.sh: a change that is not committed is not in it. With a repository
-# and a commit or a tag, the packages are fetched from there. Either way Blood's own packages
+# Without arguments, the repository is made in a scratch directory from the files git
+# tracks in this checkout, each as it stands in the working tree, committed there and tagged
+# and named by a file:// URL, with SHA-1 object ids, as in scripts/check-consumer.sh. So a
+# change to a tracked file is in it whether it is committed or not, and a file git does not
+# track is not: `git add` a new file to have it checked. A tracked file that is deleted and
+# not yet removed from the index cannot be copied, and the script fails there. With a
+# repository and a commit or a tag, the packages are fetched from there. Either way Blood's own packages
 # are fetched from Blood's repository on GitHub, unless the package cache holds them.
 #
 # What it shows, beyond what scripts/check-consumer.sh shows for the runtime:
@@ -65,9 +68,14 @@ say() { printf '== %s\n' "$*"; }
 
 # From here on "$@" is how the revision is named to `blood pkg add`.
 if [ -z "$source" ]; then
-  say "a repository with one tag, from the tracked files of $ROOT"
+  say "a repository with one tag, from the tracked files of $ROOT as they stand"
   mkdir "$work/repo"
-  (cd "$ROOT" && git ls-files -z | tar --null -T - -cf -) | tar -xf - -C "$work/repo"
+  # One step after the other, each of which ends the script when it fails: in a pipe, a
+  # `git` or a `tar` that failed on the left would go unnoticed.
+  git -C "$ROOT" ls-files -z >"$work/tracked"
+  tar -C "$ROOT" --null -T "$work/tracked" -cf "$work/tracked.tar"
+  tar -xf "$work/tracked.tar" -C "$work/repo"
+  rm -f "$work/tracked.tar"
   # The scratch repository takes nothing from the caller's git: no signing, no hooks.
   git -C "$work/repo" init -q --object-format=sha1 -b main
   git -C "$work/repo" add -A

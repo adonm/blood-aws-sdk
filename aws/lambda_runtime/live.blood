@@ -13,17 +13,31 @@ priv fn connect(endpoint: str) -> std.os.Fd needs { std.sys.Net } fails { aws.Er
     }
 }
 
-priv fn open_link(endpoint: str) -> Option<std.os.Fd> needs { std.sys.Net } fails { aws.Error } {
-    .Some(connect(endpoint)?)
+/// The connection to the Runtime API. It is one for as long as the Runtime API keeps it,
+/// and is opened anew when the Runtime API ended it with an answer (`renew`).
+priv fn open_link(endpoint: str) -> std.sync.Mutex<Option<std.os.Fd>> needs { std.sys.Net } fails { aws.Error } {
+    std.sync.Mutex.new(.Some(connect(endpoint)?))
 }
 
-priv fn close_link(move link: Option<std.os.Fd>) needs { std.sys.Net } {
-    match link {
+priv fn close_fd(move conn: Option<std.os.Fd>) needs { std.sys.Net } {
+    match conn {
         .Some(fd) => {
             std.sys.Net.close(move fd) ?? ()
         },
         .None => {},
     }
+}
+
+priv fn close_link(move link: std.sync.Mutex<Option<std.os.Fd>>) needs { std.sys.Net } {
+    close_fd(std.sync.Mutex.into_inner(move link))
+}
+
+/// Closes the connection and opens another: after an answer the Runtime API closes its
+/// side with, the next request needs one. Where none can be opened there is none, and the
+/// next request says so.
+priv fn renew(mut l: Option<std.os.Fd>, endpoint: str) needs { std.sys.Net } {
+    let fresh: Option<std.os.Fd> = (try connect(endpoint)).ok()
+    close_fd(std.mem.replace(mut l, move fresh))
 }
 
 priv fn new_flag() -> std.sync.Mutex<bool> {
@@ -111,24 +125,42 @@ priv fn failure_body(f: Failure) -> Vec<u8> {
     std.bytes.of_str(std.json.encode(f))
 }
 
-priv fn ask(link: Option<std.os.Fd>, endpoint: str, method: str, path: str, headers: Vec<aws.Header>, body: [u8]) -> Answer needs { std.sys.Net } fails { aws.Error } {
-    let .Some(conn) = link else { fail no_link() }
-    exchange(conn, endpoint, method, path, headers, body)?
+/// True when the Runtime API says it closes the connection after this answer
+/// (`Connection: close`), as a server does that answered before it read the request whole.
+priv fn says_close(a: Answer) -> bool {
+    for part in header_of(a, "Connection").split(",") {
+        if std.text.eq_ignore_ascii_case(part.trim(), "close") { return true }
+    }
+    false
 }
 
-priv fn live_next(link: Option<std.os.Fd>, endpoint: str) -> Option<Invocation> needs { std.sys.Net } fails { aws.Error } {
+/// One request and its answer on the connection `l`. The connection is opened anew when
+/// the Runtime API answered before it had the request whole, or said that it closes it.
+priv fn ask_on(mut l: Option<std.os.Fd>, endpoint: str, method: str, path: str, headers: Vec<aws.Header>, body: [u8]) -> Answer needs { std.sys.Net } fails { aws.Error } {
+    let got: Result<Asked, aws.Error> = if l is .Some(conn) { try exchange(conn, endpoint, method, path, headers, body) } else { .Err(no_link()) }
+    let asked = got?
+    if asked.early || says_close(asked.answer) { renew(mut l, endpoint) }
+    asked.answer
+}
+
+priv fn ask(link: std.sync.Mutex<Option<std.os.Fd>>, endpoint: str, method: str, path: str, headers: Vec<aws.Header>, body: [u8]) -> Answer needs { std.sys.Net } fails { aws.Error } {
+    let got: Result<Answer, aws.Error> = link.with { mut l => try ask_on(mut l, endpoint, method, path, headers, body) }
+    got?
+}
+
+priv fn live_next(link: std.sync.Mutex<Option<std.os.Fd>>, endpoint: str) -> Option<Invocation> needs { std.sys.Net } fails { aws.Error } {
     .Some(invocation_of(ask(link, endpoint, "GET", "/${API_VERSION}/runtime/invocation/next", [], [])?)?)
 }
 
-priv fn live_respond(link: Option<std.os.Fd>, endpoint: str, request_id: str, payload: Vec<u8>) needs { std.sys.Net } fails { aws.Error } {
+priv fn live_respond(link: std.sync.Mutex<Option<std.os.Fd>>, endpoint: str, request_id: str, payload: Vec<u8>) needs { std.sys.Net } fails { aws.Error } {
     accepted(ask(link, endpoint, "POST", path_of(request_id, "response")?, [], payload)?, "the answer of the invocation ${request_id}")?
 }
 
-priv fn live_report(link: Option<std.os.Fd>, endpoint: str, request_id: str, failure: Failure) needs { std.sys.Net } fails { aws.Error } {
+priv fn live_report(link: std.sync.Mutex<Option<std.os.Fd>>, endpoint: str, request_id: str, failure: Failure) needs { std.sys.Net } fails { aws.Error } {
     accepted(ask(link, endpoint, "POST", path_of(request_id, "error")?, failure_headers(failure), failure_body(failure))?, "the failure of the invocation ${request_id}")?
 }
 
-priv fn live_init_failed(link: Option<std.os.Fd>, endpoint: str, failure: Failure) needs { std.sys.Net } fails { aws.Error } {
+priv fn live_init_failed(link: std.sync.Mutex<Option<std.os.Fd>>, endpoint: str, failure: Failure) needs { std.sys.Net } fails { aws.Error } {
     accepted(ask(link, endpoint, "POST", "/${API_VERSION}/runtime/init/error", failure_headers(failure), failure_body(failure))?, "the failure to start")?
 }
 
@@ -198,46 +230,91 @@ priv fn no_such_stream(request_id: str, open: str) -> aws.Error {
     }
 }
 
-priv fn live_stream_open(link: Option<std.os.Fd>, endpoint: str, streaming: std.sync.Mutex<str>, request_id: str, content_type: str) needs { std.sys.Net } fails { aws.Error } {
-    let .Some(conn) = link else { fail no_link() }
+/// Sends `bytes` of the streamed answer of `request_id` on the connection `l`.
+///
+/// Lambda may answer a stream before it has it whole, and stop reading: 413 for one that
+/// grew too large. The bytes then cannot be sent, and what Lambda answered is read in their
+/// place (`send_or_answer`). The stream is over either way. A status from 400 to 499 is the
+/// refusal of this answer (`RuntimeApiRefused` with that status, as `respond` fails for the
+/// same answer), and the connection, which Lambda closed in the middle of the request, is
+/// opened anew for what is asked next. A status from 500 on is the Runtime API failing, and
+/// so is a connection that broke with no answer to read.
+priv fn stream_send(mut l: Option<std.os.Fd>, endpoint: str, streaming: std.sync.Mutex<str>, bytes: [u8], doing: str) needs { std.sys.Net } fails { aws.Error } {
+    let got: Result<Option<Answer>, aws.Error> = if l is .Some(conn) { try send_or_answer(conn, bytes, doing) } else { .Err(no_link()) }
+    let early = match got {
+        .Ok(.None) => return,
+        .Ok(.Some(answer)) => answer,
+        .Err(e) => {
+            set_stream(streaming, "")
+            fail e
+        },
+    }
+    set_stream(streaming, "")
+    if early.status <= 499 { renew(mut l, endpoint) }
+    accepted(early, doing)?
+}
+
+priv fn stream_open_on(mut l: Option<std.os.Fd>, endpoint: str, streaming: std.sync.Mutex<str>, request_id: str, content_type: str) needs { std.sys.Net } fails { aws.Error } {
+    if l is .None { fail no_link() }
     let open = stream_of(streaming)
     if !open.is_empty() { fail no_such_stream(request_id, open) }
     if !header_text_ok(content_type) { fail bad_content_type() }
     let path = path_of(request_id, "response")?
-    let sent = try std.sys.Net.send(conn, stream_request_head(endpoint, path, content_type))
-    if sent is .Err(e) { fail broken(e, "POST ${path}") }
     set_stream(streaming, request_id)
+    stream_send(mut l, endpoint, streaming, stream_request_head(endpoint, path, content_type), "POST ${path}")?
 }
 
-priv fn live_stream_write(link: Option<std.os.Fd>, streaming: std.sync.Mutex<str>, request_id: str, bytes: Vec<u8>) needs { std.sys.Net } fails { aws.Error } {
-    let .Some(conn) = link else { fail no_link() }
+priv fn live_stream_open(link: std.sync.Mutex<Option<std.os.Fd>>, endpoint: str, streaming: std.sync.Mutex<str>, request_id: str, content_type: str) needs { std.sys.Net } fails { aws.Error } {
+    let done: Result<(), aws.Error> = link.with { mut l => try stream_open_on(mut l, endpoint, streaming, request_id, content_type) }
+    done?
+}
+
+priv fn stream_write_on(mut l: Option<std.os.Fd>, endpoint: str, streaming: std.sync.Mutex<str>, request_id: str, bytes: Vec<u8>) needs { std.sys.Net } fails { aws.Error } {
+    if l is .None { fail no_link() }
     let open = stream_of(streaming)
     if open.is_empty() || open != request_id { fail no_such_stream(request_id, open) }
     if bytes.is_empty() { return }
-    let sent = try std.sys.Net.send(conn, chunk_bytes(bytes))
-    if sent is .Err(e) { fail broken(e, "streaming the answer of the invocation ${request_id}") }
+    stream_send(mut l, endpoint, streaming, chunk_bytes(bytes), "streaming the answer of the invocation ${request_id}")?
 }
 
-priv fn live_stream_close(link: Option<std.os.Fd>, streaming: std.sync.Mutex<str>, request_id: str, failure: Option<Failure>) needs { std.sys.Net } fails { aws.Error } {
-    let .Some(conn) = link else { fail no_link() }
+priv fn live_stream_write(link: std.sync.Mutex<Option<std.os.Fd>>, endpoint: str, streaming: std.sync.Mutex<str>, request_id: str, bytes: Vec<u8>) needs { std.sys.Net } fails { aws.Error } {
+    let done: Result<(), aws.Error> = link.with { mut l => try stream_write_on(mut l, endpoint, streaming, request_id, bytes) }
+    done?
+}
+
+priv fn stream_close_on(mut l: Option<std.os.Fd>, endpoint: str, streaming: std.sync.Mutex<str>, request_id: str, failure: Option<Failure>) needs { std.sys.Net } fails { aws.Error } {
+    if l is .None { fail no_link() }
     let open = stream_of(streaming)
     if open.is_empty() || open != request_id { fail no_such_stream(request_id, open) }
+    let doing = "the streamed answer of the invocation ${request_id}"
+    stream_send(mut l, endpoint, streaming, stream_end_bytes(failure), doing)?
     // Whatever comes of it, this stream is over: the request ends here or the connection does.
     set_stream(streaming, "")
-    let doing = "the streamed answer of the invocation ${request_id}"
-    let sent = try std.sys.Net.send(conn, stream_end_bytes(failure))
-    if sent is .Err(e) { fail broken(e, doing) }
-    accepted(read_answer(conn, doing)?, doing)?
+    let got: Result<Answer, aws.Error> = if l is .Some(conn) { try read_answer(conn, doing) } else { .Err(no_link()) }
+    let answer = got?
+    if says_close(answer) { renew(mut l, endpoint) }
+    accepted(answer, doing)?
+}
+
+priv fn live_stream_close(link: std.sync.Mutex<Option<std.os.Fd>>, endpoint: str, streaming: std.sync.Mutex<str>, request_id: str, failure: Option<Failure>) needs { std.sys.Net } fails { aws.Error } {
+    let done: Result<(), aws.Error> = link.with { mut l => try stream_close_on(mut l, endpoint, streaming, request_id, failure) }
+    done?
 }
 
 /// The Runtime API Lambda runs beside the function, at `endpoint`: what `endpoint()` reads
 /// from `AWS_LAMBDA_RUNTIME_API`. One connection, opened when the layer is provided, which
-/// fails where there is nothing to connect to.
+/// fails where there is nothing to connect to. It is opened anew only after an answer the
+/// Runtime API closes it with: one it gave before it had a request whole (413 for an answer
+/// that is too large, streamed or not), or one that says `Connection: close`.
+///
+/// Nothing bounds how long a request takes to be written or its answer to come, for a
+/// stream as for an answer that is sent whole: the Runtime API is a process on the same
+/// machine, and Lambda ends an invocation that outlives its deadline.
 ///
 /// `next` waits without a bound. A SIGTERM ends the program on the spot, as it ends any
 /// program that does not watch for it: `Graceful` is the layer that watches.
 pub layer RuntimeApi.Live(endpoint: str): RuntimeApi needs { std.sys.Net } fails { aws.Error } {
-    let link: Option<std.os.Fd> = open_link(endpoint)?
+    let link: std.sync.Mutex<Option<std.os.Fd>> = open_link(endpoint)?
     defer close_link(move link)
     let asked: std.sync.Mutex<bool> = new_flag()
     let streaming: std.sync.Mutex<str> = new_stream_state()
@@ -265,11 +342,11 @@ pub layer RuntimeApi.Live(endpoint: str): RuntimeApi needs { std.sys.Net } fails
     }
 
     fn stream_write(request_id: str, bytes: Vec<u8>) fails { aws.Error } {
-        live_stream_write(link, streaming, request_id, bytes)?
+        live_stream_write(link, endpoint, streaming, request_id, bytes)?
     }
 
     fn stream_close(request_id: str, failure: Option<Failure>) fails { aws.Error } {
-        live_stream_close(link, streaming, request_id, failure)?
+        live_stream_close(link, endpoint, streaming, request_id, failure)?
     }
 }
 
@@ -313,8 +390,8 @@ priv fn answer_or_signal(conn: std.os.Fd, w: std.sys.SignalWatcher) -> bool need
     }
 }
 
-priv fn graceful_next(link: Option<std.os.Fd>, watch: Option<std.sys.SignalWatcher>, endpoint: str) -> Option<Invocation> needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error } {
-    let .Some(conn) = link else { fail no_link() }
+priv fn graceful_next_on(l: Option<std.os.Fd>, watch: Option<std.sys.SignalWatcher>, endpoint: str) -> Option<Invocation> needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error } {
+    let .Some(conn) = l else { fail no_link() }
     let doing = "GET /${API_VERSION}/runtime/invocation/next"
     if watch is .Some(w) {
         // Asked to end before it asked for more: nothing is asked for.
@@ -333,6 +410,11 @@ priv fn graceful_next(link: Option<std.os.Fd>, watch: Option<std.sys.SignalWatch
     .Some(invocation_of(read_answer(conn, doing)?)?)
 }
 
+priv fn graceful_next(link: std.sync.Mutex<Option<std.os.Fd>>, watch: Option<std.sys.SignalWatcher>, endpoint: str) -> Option<Invocation> needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error } {
+    let got: Result<Option<Invocation>, aws.Error> = link.with { mut l => try graceful_next_on(l, watch, endpoint) }
+    got?
+}
+
 /// `Live` that also ends the function in order: it watches for SIGTERM, which Lambda sends
 /// a function that has an extension before it takes the function down. `next` then answers
 /// nothing, in the middle of its wait too, `run` returns, and what was provided around it is
@@ -341,7 +423,7 @@ priv fn graceful_next(link: Option<std.os.Fd>, watch: Option<std.sys.SignalWatch
 /// A SIGTERM during an invocation is seen when the next one is asked for: the invocation at
 /// hand is answered first. Where the system gives no watcher for the signal this is `Live`.
 pub layer RuntimeApi.Graceful(endpoint: str): RuntimeApi needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error } {
-    let link: Option<std.os.Fd> = open_link(endpoint)?
+    let link: std.sync.Mutex<Option<std.os.Fd>> = open_link(endpoint)?
     defer close_link(move link)
     let watch: Option<std.sys.SignalWatcher> = open_watch()
     defer close_watch(move watch)
@@ -371,10 +453,10 @@ pub layer RuntimeApi.Graceful(endpoint: str): RuntimeApi needs { std.sys.Net, st
     }
 
     fn stream_write(request_id: str, bytes: Vec<u8>) fails { aws.Error } {
-        live_stream_write(link, streaming, request_id, bytes)?
+        live_stream_write(link, endpoint, streaming, request_id, bytes)?
     }
 
     fn stream_close(request_id: str, failure: Option<Failure>) fails { aws.Error } {
-        live_stream_close(link, streaming, request_id, failure)?
+        live_stream_close(link, endpoint, streaming, request_id, failure)?
     }
 }
