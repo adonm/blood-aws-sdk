@@ -50,7 +50,9 @@ may still carry an older number in its title. This page is the plan.
 - **More of the repository's checks in Blood**, in place of the shell scripts, where Blood can do
   it. It was planned for 1.3.0.
 - **`brew install` in CI.** The formula of `baws` is written and read back by
-  `scripts/check-brew-formula.sh`, which plays Homebrew; no job installs it with Homebrew itself.
+  `scripts/check-brew-formula.sh`, which plays Homebrew; no job of a push installs it with
+  Homebrew itself. From 1.4.0 the release workflow does, once, on Linux x86-64, after it has
+  pushed the formula of a release to the tap.
 
 ## Released in 1.3.0 {#released-1-3-0}
 

@@ -15,8 +15,10 @@
 # one the release's own, fetched over HTTPS alone from
 # https://github.com/$BAWS_REPOSITORY/releases/download/VERSION/SHA256SUMS. A formula is
 # written only when the sums name each of the three programs once, with a SHA-256: with one
-# missing nothing is printed, and the status is 1. So run it after the release workflow has
-# attached its files (docs/project/contributing.md, "Releasing").
+# missing nothing is printed, and the status is 1. So it runs after the release workflow has
+# attached its files: that workflow runs it then, and pushes the formula to the tap
+# (.github/workflows/release-crt.yml, the jobs `formula` and `tap`). By hand it is for a
+# release whose run could not push (docs/project/contributing.md, "Releasing").
 #
 # There is no baws for a Mac with an Intel processor: Blood has no toolchain for that
 # system, so no release carries one and none can be built there. The formula gives every

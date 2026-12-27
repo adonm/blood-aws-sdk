@@ -246,6 +246,8 @@ Before, such a run stopped at its first job.
 | Attach the archives and baws to the release | runs | skipped | Once the job before has passed: compares each file with the SHA-256 its build job gave once more, and attaches the eight files and `SHA256SUMS`. An asset that is already attached is left alone when it is the same file, and stops the run when it is another. It alone may write to the release, and it checks out nothing: no script of the repository and no program that was built runs in it |
 | Dry run / The files are the ones that were built, and their sums (new in 1.3.0) | skipped | runs | What the signing job does, without the signing: compares each file with the SHA-256 its build job gave and writes `SHA256SUMS` as a release publishes it. It may read the repository and no more |
 | Dry run / What was built installs as a user installs it (new in 1.3.0) | skipped | runs | The two whole installs of the job for a tag, by the scripts of the branch: the archive with `--attestation skip`, and `baws` by `scripts/install-baws.sh`, which is then run. Its summary has `SHA256SUMS` and says what was not tried. It may read the repository and no more |
+| The Homebrew formula of baws, written and held against Homebrew's style (new in 1.4.0) | runs, not for a pre-release | runs | Once the files are attached, and in a dry run once the sums are written: `scripts/brew-formula.sh` of the ref writes the formula, from the `SHA256SUMS` the release serves, and in a dry run from the sums of the run. `brew style` of the Homebrew the runner carries then has to accept it; on a runner without Homebrew it is held against `ruby -c` and `scripts/check-brew-formula.sh`, with a warning. It may read the repository and no more, and is given no secret |
+| Push the formula to the Homebrew tap (new in 1.4.0) | runs, not for a pre-release | skipped | Commits that formula to the default branch of `guizmaii-opensource/homebrew-tap` as `Formula/baws.rb`, with the message `baws X.Y.Z`, and then has Homebrew install `baws` from the tap and asks it for its version. A tap that has the formula already is left as it is, and so is one whose formula is of a later version. One step reads the secret `HOMEBREW_TAP_TOKEN` and does nothing but `git push`; the job checks out nothing. Nothing waits for this job: when it fails, the release is published and complete, and the formula is [written by hand](#releasing) |
 
 The steps the two kinds of run share are written once in the workflow, so a dry run runs the
 text a release runs. What decides the kind is the ref alone: a tag, or a branch.
@@ -256,6 +258,11 @@ What is strict and what is not:
   Windows too: `baws.exe` is a required file of a release, and when it cannot be built, or does
   not run on the second machine, nothing is signed and nothing is attached. In 1.1.0 and 1.2.0
   it was best effort, and such a release would have had seven files.
+- The two jobs of the Homebrew formula come after the release is complete, and nothing of the
+  release depends on them. When one fails, the run is red and the release is whole: the job says
+  that the tap still has the formula of the release before, and how to write the new one by
+  hand. Without the secret `HOMEBREW_TAP_TOKEN` the last job fails in that way at its first
+  step.
 - A run that failed is finished with `gh run rerun RUN --failed`, which keeps what its build jobs
   made. A new run for the same tag builds other bytes on macOS and Windows, and stops before it
   signs anything when the release already carries a file: a person then deletes that file and
@@ -281,8 +288,10 @@ gh run watch --repo guizmaii-opensource/blood-aws \
 The ref is a branch, `main` or the branch of a change to the workflow that is not merged yet: a
 dry run does not ask that its commit be part of the default branch. It builds the four archives
 and the four programs from an empty cache, as a release does, runs every check of them, writes
-`SHA256SUMS` and installs the archive and `baws` of the runner's system from those files. The
-summary of its last job has the sums. The files are artifacts of the run for seven days, under
+`SHA256SUMS` and installs the archive and `baws` of the runner's system from those files. From
+1.4.0 it also writes the Homebrew formula from those sums and holds it against `brew style`;
+the formula is an artifact of the run, `brew-formula`, and is pushed nowhere. The
+summary of the job that installs has the sums. The files are artifacts of the run for seven days, under
 the version `v1.3.0-dryrun.N`:
 
 ```sh
@@ -295,9 +304,11 @@ the whole question the installers ask, with `--source-ref refs/tags/TAG`, would 
 release's. So the jobs of a dry run have no permission to sign and none to write to the
 repository.
 
-That leaves four things a dry run does not try: the signing, what the installers ask GitHub about
+That leaves five things a dry run does not try: the signing, what the installers ask GitHub about
 it (`scripts/install-crt.sh --provenance`, `--attestation require`, `gh attestation verify`), the
-comparison with what a release already carries, and the attaching. When one of the jobs for a tag
+comparison with what a release already carries, the attaching, and the push to the Homebrew tap.
+No rehearsal tries that push: a pre-release is not for the tap either, so it runs for the first
+time at a release, after the release is complete. When one of the jobs for a tag
 only changed since the last release (the table above), or what `scripts/install-crt.sh`,
 `scripts/install-baws.sh`, `scripts/install-baws.ps1` or `baws crt` do with an attestation,
 rehearse on a pre-release as well, as every release before 1.3.0 was rehearsed.
@@ -464,8 +475,18 @@ Blood has no registry, so a release is a tag of this repository: `v` and the ver
    by the tag's name, which is the command [In a project of your own](/guide/your-project#from-git)
    gives.
 
-6. Once the files are attached, write the Homebrew formula from the release's `SHA256SUMS` and push
-   it to the tap, `guizmaii-opensource/homebrew-tap`. In a clone of the tap:
+6. From 1.4.0 the release workflow writes the Homebrew formula itself, once the files are
+   attached: its last two jobs write it from the release's `SHA256SUMS`, hold it against
+   `brew style`, push it to the tap, `guizmaii-opensource/homebrew-tap`, as the commit
+   `baws X.Y.Z`, and have Homebrew install it. Look at the tap, or at the summary of the run,
+   which names the commit. Not for a pre-release.
+
+   The push needs the Actions secret `HOMEBREW_TAP_TOKEN` of this repository: a fine-grained
+   personal access token of the tap's owner, for that one repository, with "Contents: read and
+   write" and nothing else. Such a token expires: when it has, or is not there, the job fails
+   and says so, and the release is complete all the same. Store a new one and re-run the job
+   (`gh run rerun RUN --failed`), or write the formula by hand, as every release before 1.4.0
+   had it. In a clone of the tap:
 
    ```sh
    /path/to/blood-aws/scripts/brew-formula.sh vX.Y.Z > Formula/baws.rb
@@ -474,7 +495,7 @@ Blood has no registry, so a release is a tag of this repository: `v` and the ver
 
    The script refuses, and writes nothing, when the release lacks one of the three programs
    Homebrew installs. On a machine with Homebrew, `brew install guizmaii-opensource/tap/baws` and
-   `brew test baws` then try it. Not for a pre-release.
+   `brew test baws` then try it.
 7. For 1.0.0 and every later minor, add the tag to `api/generator-compat.txt` in the change that
    follows the release, so that CI keeps compiling what its generator wrote.
 

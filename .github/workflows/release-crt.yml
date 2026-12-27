@@ -54,6 +54,9 @@ name: Release the CRT archives
 #   - the files are held against the SHA-256 their build jobs gave, SHA256SUMS is written
 #     as a release publishes it, and the archive and the baws of the runner's system are
 #     installed from those files by the scripts of the branch (`dry_sums`, `dry_installs`);
+#   - the Homebrew formula is written from those sums by the script of the branch and held
+#     against Homebrew's own style (`formula`). It names files no release carries, and it is
+#     pushed nowhere: the job that pushes (`tap`) does not run;
 #   - nothing is signed, no release and no tag is read, made or written to. The files stay
 #     as artifacts of the run for seven days, where they can be downloaded and tried
 #     (`gh run download RUN`).
@@ -68,9 +71,11 @@ name: Release the CRT archives
 #
 # What a dry run therefore does not try: the signing itself, the questions asked of GitHub
 # about it (`scripts/install-crt.sh --provenance` and `--attestation require`, `gh
-# attestation verify`), the comparison with what a release carries already, and the
-# attaching. When the jobs compare, attest or publish changed, or what the installers do
-# with an attestation, rehearse on a pre-release as well. A dry run's commit need not be
+# attestation verify`), the comparison with what a release carries already, the
+# attaching, and the push to the Homebrew tap. When the jobs compare, attest or publish
+# changed, or what the installers do with an attestation, rehearse on a pre-release as
+# well. No rehearsal tries `tap`: a pre-release is not for the tap, so its push runs for the
+# first time at a release, after the release is complete. A dry run's commit need not be
 # part of the default branch: it is how a change to this workflow is tried before it is
 # merged.
 #
@@ -116,7 +121,20 @@ name: Release the CRT archives
 #             release carries. It alone may write to the repository's releases, and it
 #             checks out nothing and runs nothing of the repository and nothing that was
 #             built: `gh`, and the tools of the runner.
-# compare, attest, installs and publish run for a tag only. A dry run has two jobs in their
+#   formula   once publish has attached the files (in a dry run: once dry_sums has written
+#             the sums), writes the Homebrew formula of baws with scripts/brew-formula.sh
+#             of the ref, from the SHA256SUMS the release serves (in a dry run: from the
+#             sums of the run), and runs `brew style` on it with the Homebrew of the
+#             runner. Not for a pre-release. It runs a script of the ref and Homebrew, so it
+#             may write nothing and is given no secret: it reads the repository.
+#   tap       commits that formula to the tap, guizmaii-opensource/homebrew-tap, as
+#             Formula/baws.rb, and then has Homebrew install it. For a release only, never
+#             for a pre-release or a dry run. It alone is given a secret, HOMEBREW_TAP_TOKEN,
+#             in one step, which runs `git push` and nothing else; it checks out nothing and
+#             runs no script of the repository. Nothing waits for it: the release is
+#             published and complete before it starts, and stays so when it fails. The
+#             formula is then written by hand (docs/project/contributing.md, "Releasing").
+# compare, attest, installs, publish and tap run for a tag only. A dry run has two jobs in their
 # place, which read the repository and no more, and whose steps are the same text wherever
 # a step does not ask about a signature or a release:
 #   dry_sums      what attest does without the signing: the files are the ones the build
@@ -124,8 +142,11 @@ name: Release the CRT archives
 #   dry_installs  what installs does without the questions of provenance: the two real
 #                 installs, of the archive (--attestation skip) and of baws. It runs
 #                 scripts of the branch and a program this run built.
-# No secret is used but the token GitHub gives each job. No job runs for a fork: neither
-# event exists there.
+# No secret is used but the token GitHub gives each job, and one more in one step of `tap`:
+# HOMEBREW_TAP_TOKEN, a fine-grained personal access token of the tap's owner for that one
+# repository, with "Contents: read and write" and nothing else. The token GitHub gives a
+# job cannot write to another repository. No job runs for a fork: neither event exists
+# there.
 on:
   release:
     types: [published]
@@ -787,3 +808,297 @@ jobs:
             echo
             echo "Not tried, because it needs a tag and a release: the signing (attestations), what the installers ask GitHub about it (\`scripts/install-crt.sh --provenance\`, \`--attestation require\`, \`gh attestation verify\`), the comparison with what a release carries already, and the attaching. When those changed since the last release, rehearse on a pre-release as well: docs/project/contributing.md, \"The rehearsal\"."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # ---- The Homebrew tap: after the release is complete, and nothing waits for it. ----
+  #
+  # The formula of baws, Formula/baws.rb of guizmaii-opensource/homebrew-tap, names the three
+  # programs of a release by their address and SHA-256. This job writes it; the next one
+  # pushes it. For a release it starts once publish has attached the files, and reads the
+  # SHA256SUMS the release serves, as scripts/brew-formula.sh does on anybody's machine. In
+  # a dry run it starts once dry_sums has written the sums, and reads those: the formula
+  # then names files nobody can download, which its style does not depend on.
+  #
+  # Not for a pre-release: its tag has a hyphen (v1.4.0-rc.1), and the job does not start.
+  # A release that GitHub calls a pre-release under a tag without one is told apart by a
+  # step, and the formula is then written and checked but not pushed.
+  #
+  # `!cancelled()`: one of the two jobs it waits for is always skipped, and a job that
+  # waits for a skipped one is skipped itself unless its condition asks for a status.
+  formula:
+    name: The Homebrew formula of baws, written and held against Homebrew's style
+    if: >-
+      ${{ !cancelled() && (
+        (github.ref_type == 'tag' && needs.publish.result == 'success' && !contains(github.ref_name, '-')) ||
+        (github.ref_type != 'tag' && needs.dry_sums.result == 'success')) }}
+    needs: [tag, publish, dry_sums]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      # `true` when the tap is to carry this formula: a release that is no pre-release.
+      push: ${{ steps.follows.outputs.push }}
+    env:
+      # The name of the tag. A dry run has none: the version its first job gave.
+      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || needs.tag.outputs.version }}
+      # The addresses of the formula are those of this repository, whatever it is called by then.
+      BAWS_REPOSITORY: ${{ github.repository }}
+      # Homebrew is asked to check one file: it need not fetch itself anew or report home.
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_ANALYTICS: 1
+      HOMEBREW_NO_ENV_HINTS: 1
+    steps:
+      # For scripts/brew-formula.sh, of the tag. The token is not left in the checkout.
+      - *scripts_of_the_ref
+      # Of a dry run only: SHA256SUMS as dry_sums wrote it. A release serves its own.
+      - name: The sums of a dry run
+        if: github.ref_type != 'tag'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: crt-sums
+          path: ${{ runner.temp }}/sums
+      # Into a directory named as a clone of the tap is: Homebrew's style reads a file as
+      # a formula by its place, `Formula/` (Library/.rubocop.yml of Homebrew/brew).
+      - name: Write the formula from the sums of the release
+        run: |
+          mkdir -p "$RUNNER_TEMP/homebrew-tap/Formula"
+          formula=$RUNNER_TEMP/homebrew-tap/Formula/baws.rb
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            # The sums the release serves, fetched as the script fetches them for anybody.
+            scripts/brew-formula.sh "$VERSION" > "$formula"
+          else
+            scripts/brew-formula.sh "$VERSION" "$RUNNER_TEMP/sums/SHA256SUMS" > "$formula"
+          fi
+          # A script that printed nothing has written no formula, whatever its status.
+          if ! grep -q -x -F "  version \"${VERSION#v}\"" "$formula"; then
+            echo "::error::scripts/brew-formula.sh wrote no formula that names the version ${VERSION#v}."
+            exit 1
+          fi
+          cat "$formula"
+      # The runner carries Homebrew in /home/linuxbrew, off the PATH (its image's README,
+      # "Homebrew note"). It is called by its path, so nothing of it gets onto the PATH of
+      # this job. `brew style` fetches RuboCop the first time it runs. Should an image come
+      # without Homebrew, the formula is held against what the repository has: it is Ruby,
+      # and scripts/check-brew-formula.sh plays Homebrew for the script that wrote it. That
+      # is less than Homebrew's style, so it is said as a warning.
+      - name: Homebrew's style accepts the formula
+        run: |
+          formula=$RUNNER_TEMP/homebrew-tap/Formula/baws.rb
+          brew=/home/linuxbrew/.linuxbrew/bin/brew
+          if [ -x "$brew" ]; then
+            "$brew" --version
+            if ! "$brew" style "$formula"; then
+              echo "::error::\`brew style\` refuses the formula scripts/brew-formula.sh wrote for $VERSION. Nothing was pushed to the tap."
+              exit 1
+            fi
+            echo "\`brew style\` accepts the formula of $VERSION"
+          else
+            echo "::warning title=No Homebrew on this runner::$brew is not there, so \`brew style\` did not run on the formula of $VERSION. It was held against \`ruby -c\` and scripts/check-brew-formula.sh instead."
+            ruby -c "$formula"
+            scripts/check-brew-formula.sh
+          fi
+      # A release GitHub calls a pre-release is not for the tap, whatever its tag is.
+      - name: The tap follows a release, not a pre-release
+        id: follows
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          state=$(gh release view "$GITHUB_REF_NAME" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"')
+          if [ "$state" = "false false" ]; then
+            echo "push=true" >> "$GITHUB_OUTPUT"
+            echo "$GITHUB_REF_NAME is a release: the tap is to carry this formula"
+          else
+            echo "push=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=The tap is left alone::The release $GITHUB_REF_NAME is a draft or a pre-release (isDraft isPrerelease: $state): its formula was written and checked, and is not pushed to the tap."
+          fi
+      # What the next job pushes, and what a dry run leaves to be read.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: brew-formula
+          path: ${{ runner.temp }}/homebrew-tap/Formula/baws.rb
+          if-no-files-found: error
+          retention-days: 7
+          # When this job is run again after it stored it once.
+          overwrite: true
+      - name: Say that the formula has to be written by hand
+        if: failure() && github.ref_type == 'tag'
+        run: |
+          echo "::error title=The Homebrew tap was not updated::The release $VERSION is published and complete: this job runs after the files are attached, and nothing of the release waits for it. Only the formula of the tap is still the one of the release before. Re-run this job, or write the formula by hand, in a clone of guizmaii-opensource/homebrew-tap: /path/to/blood-aws/scripts/brew-formula.sh $VERSION > Formula/baws.rb && git add Formula/baws.rb && git commit -m 'baws ${VERSION#v}' && git push (docs/project/contributing.md, \"Releasing\")."
+
+  # Only this job is given a secret, and only its step `Push` reads it. It checks out
+  # nothing and runs no script of the repository: `git`, the formula the job before wrote,
+  # and at the end the Homebrew of the runner, after the token's step is over.
+  #
+  # The token GitHub gives a job cannot write to another repository, so the push is made
+  # with HOMEBREW_TAP_TOKEN, which the owner of the tap stores as an Actions secret of this
+  # repository: a fine-grained personal access token for guizmaii-opensource/homebrew-tap
+  # alone, with "Contents: read and write" and nothing else. Without it this job fails and
+  # says so; the release is complete all the same.
+  #
+  # Run twice, it pushes once: a tap that has this very formula is left as it is. And a
+  # tap whose formula is of a later version is left alone too, so that a run started again
+  # for an old tag does not take the tap back.
+  tap:
+    name: Push the formula to the Homebrew tap
+    # See `formula` for `!cancelled()`. Never in a dry run, never for a pre-release.
+    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.formula.result == 'success' && needs.formula.outputs.push == 'true' }}
+    needs: formula
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      # The tap, and what `brew` calls it.
+      TAP: guizmaii-opensource/homebrew-tap
+      TAP_NAME: guizmaii-opensource/tap
+      # The name of the tag: this job runs for a tag only.
+      VERSION: ${{ github.ref_name }}
+      # Who the commit in the tap is by, as the commits of this repository are.
+      AUTHOR_NAME: Jules Ivanic
+      AUTHOR_EMAIL: jules.ivanic@gmail.com
+      # git never waits for somebody to type a password.
+      GIT_TERMINAL_PROMPT: 0
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_ANALYTICS: 1
+      HOMEBREW_NO_ENV_HINTS: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      # Whether there is a secret, and not the secret: this step does not get it.
+      - name: The token of the tap is there
+        env:
+          HAS_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+        run: |
+          if [ "$HAS_TOKEN" != true ]; then
+            echo "::error title=No HOMEBREW_TAP_TOKEN::This repository has no Actions secret HOMEBREW_TAP_TOKEN, so nothing can be pushed to $TAP. Store one (a fine-grained personal access token for that one repository, Contents: read and write) and re-run this job, or write the formula by hand: the next message has the command."
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: brew-formula
+          path: ${{ runner.temp }}/formula
+      # The tap is public: it is read without a token. The commit is made here and pushed
+      # by the next step, so that the step with the token does one thing.
+      - name: Commit the formula in a clone of the tap, if it is not there already
+        id: commit
+        run: |
+          formula=$RUNNER_TEMP/formula/baws.rb
+          version=${VERSION#v}
+          # The artifact is the formula of this tag.
+          if ! grep -q -x -F "  version \"$version\"" "$formula"; then
+            echo "::error::the formula of this run does not name the version $version. Nothing was pushed."
+            exit 1
+          fi
+          clone=$RUNNER_TEMP/homebrew-tap
+          git clone --quiet --depth 1 "https://github.com/$TAP.git" "$clone"
+          cd "$clone"
+          # The default branch of the tap, whatever it is called.
+          branch=$(git symbolic-ref --short HEAD)
+          git check-ref-format --branch "$branch" > /dev/null
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          there=Formula/baws.rb
+          if [ -f "$there" ] && cmp -s "$formula" "$there"; then
+            echo "::notice title=The tap is current::$TAP has the formula of $VERSION already, at $(git rev-parse HEAD): nothing was pushed."
+            echo "push=false" >> "$GITHUB_OUTPUT"
+            echo "current=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -f "$there" ]; then
+            has=$(sed -n '/^  version "\([0-9][0-9A-Za-z.-]*\)"$/{s//\1/p;q;}' "$there")
+            latest=$(printf '%s\n%s\n' "$has" "$version" | sort -V | tail -n 1)
+            if [ -n "$has" ] && [ "$has" != "$version" ] && [ "$latest" = "$has" ]; then
+              echo "::notice title=The tap is ahead::$TAP has the formula of $has, which is later than $version: it was left alone, and nothing was pushed."
+              echo "push=false" >> "$GITHUB_OUTPUT"
+              echo "current=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "$TAP has the formula of ${has:-no version this step can read}"
+          fi
+          mkdir -p Formula
+          cp "$formula" "$there"
+          git add -- "$there"
+          git -c user.name="$AUTHOR_NAME" -c user.email="$AUTHOR_EMAIL" -c commit.gpgsign=false \
+            commit --quiet -m "baws $version"
+          git show --stat --format='commit %H%nauthor %an <%ae>%ncommitter %cn <%ce>%n%n    %s%n' HEAD
+          echo "push=true" >> "$GITHUB_OUTPUT"
+          echo "current=true" >> "$GITHUB_OUTPUT"
+      # The one step with the token. git asks the helper for a password, and the helper
+      # reads it from the environment of this step: it is in no file, in no address and on
+      # no command line, and nothing here prints it.
+      - name: Push
+        id: push
+        if: steps.commit.outputs.push == 'true'
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          BRANCH: ${{ steps.commit.outputs.branch }}
+        run: |
+          cd "$RUNNER_TEMP/homebrew-tap"
+          # shellcheck disable=SC2016
+          if ! git -c credential.helper= \
+            -c credential.helper='!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$HOMEBREW_TAP_TOKEN"; fi; }; f' \
+            push --quiet origin "HEAD:refs/heads/$BRANCH"; then
+            echo "::error::could not push the formula of $VERSION to $BRANCH of $TAP (see git's message above). Is HOMEBREW_TAP_TOKEN still valid, for that repository, with Contents: read and write? Did the branch move meanwhile? Re-run this job."
+            exit 1
+          fi
+          # And the tap says it has it.
+          pushed=$(git ls-remote origin "refs/heads/$BRANCH" | cut -f1)
+          if [ "$pushed" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::$BRANCH of $TAP is at '$pushed' after the push, and the commit of this run is $(git rev-parse HEAD)."
+            exit 1
+          fi
+          echo "pushed $pushed to $BRANCH of $TAP"
+          {
+            echo "### The Homebrew tap has the formula of $VERSION"
+            echo
+            echo "Commit \`$pushed\` of \`$TAP\` (\`$BRANCH\`):"
+            echo
+            echo '```sh'
+            echo "brew install $TAP_NAME/baws"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # What a user does next, done here first: Homebrew takes the formula from the tap and
+      # the program from the release, holds it against the formula's SHA-256, and what it
+      # installed says the version of the tag.
+      #
+      # THIS STEP MAY GO. It depends on Homebrew as the runner's image has it, on the tap
+      # and on the release being served at this moment, none of which is this repository's.
+      # Should it fail for such a reason more than once, delete it: nothing follows it, and
+      # the push before it is done whatever it says. A failure here means "look", not "the
+      # tap is wrong": the tap has the formula by then.
+      - name: Homebrew installs baws from the tap (a step that may be dropped if it proves flaky)
+        if: steps.commit.outputs.current == 'true'
+        run: |
+          brew=/home/linuxbrew/.linuxbrew/bin/brew
+          if [ ! -x "$brew" ]; then
+            echo "::warning title=No Homebrew on this runner::$brew is not there: \`brew install $TAP_NAME/baws\` was not tried."
+            exit 0
+          fi
+          not_ours="The tap HAS the formula of $VERSION: this is the trial of it, and nothing of the release or of the push depends on it."
+          if ! "$brew" install "$TAP_NAME/baws"; then
+            echo "::error::\`brew install $TAP_NAME/baws\` failed. $not_ours"
+            exit 1
+          fi
+          # What Homebrew read is what this run wrote.
+          if ! cmp "$RUNNER_TEMP/formula/baws.rb" "$("$brew" --repository "$TAP_NAME")/Formula/baws.rb"; then
+            echo "::error::the formula Homebrew fetched from $TAP is not the one of this run. $not_ours"
+            exit 1
+          fi
+          installed=$("$brew" --prefix)/bin/baws
+          said=$("$installed" --version)
+          # Its first line: the others name Blood, the models and the way to install it.
+          said=${said%%$'\n'*}
+          if [ "$said" != "baws ${VERSION#v}" ]; then
+            echo "::error::the baws Homebrew installed says '$said', and the tag $VERSION names 'baws ${VERSION#v}'. $not_ours"
+            exit 1
+          fi
+          echo "Homebrew installed $installed, which says: $said"
+          if ! "$brew" test "$TAP_NAME/baws"; then
+            echo "::error::\`brew test $TAP_NAME/baws\` failed. $not_ours"
+            exit 1
+          fi
+      # Not when the tap has the formula and only the trial of it failed.
+      - name: Say that the formula has to be written by hand
+        if: failure() && steps.push.outcome != 'success' && steps.commit.outputs.push != 'false'
+        run: |
+          echo "::error title=The Homebrew tap was not updated::The release $VERSION is published and complete: this job runs after the files are attached, and nothing of the release waits for it. Only the formula of $TAP is still the one of the release before. Re-run this job once what it complained of is mended, or write the formula by hand, in a clone of the tap: /path/to/blood-aws/scripts/brew-formula.sh $VERSION > Formula/baws.rb && git add Formula/baws.rb && git commit -m 'baws ${VERSION#v}' && git push (docs/project/contributing.md, \"Releasing\")."

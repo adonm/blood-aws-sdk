@@ -111,7 +111,8 @@ brew install guizmaii-opensource/tap/baws
 
 The formula installs the same program of the release, held against the SHA-256 the release lists
 for it; Homebrew builds nothing. It is written by
-[`scripts/brew-formula.sh`](/reference/scripts#brew-formula) after each release. On a Mac with an
+[`scripts/brew-formula.sh`](/reference/scripts#brew-formula) after each release, from 1.4.0 by
+[the release workflow](/project/contributing#release-crt), which pushes it to the tap. On a Mac with an
 Intel processor the install ends with a line that says there is no `baws` for it.
 
 **From source**, at any commit, in a clone, with the Blood the clone pins and nothing else: it
@@ -568,7 +569,8 @@ and the status is 2.
   `install-baws.ps1` with `pwsh` in the Windows job: a good install of the `baws.exe` built there,
   and what it has to refuse.
 - [`scripts/check-brew-formula.sh`](/reference/scripts#check-brew-formula) checks the script that
-  writes the Homebrew formula. Homebrew itself is run by no job.
+  writes the Homebrew formula. Homebrew itself runs in the release workflow alone, from 1.4.0:
+  `brew style` on the formula it wrote, and after a release one `brew install` from the tap.
 - Both of those suites end at once when what is under `/usr/local` of a CRT changes during a part
   of them that installs nothing there.
 - [`scripts/check-lambda.sh`](/reference/scripts#check-lambda) has a built `baws` package a

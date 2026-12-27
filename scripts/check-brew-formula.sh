@@ -25,8 +25,9 @@
 #     download as `bin/baws`, and on a Mac with an Intel processor ends with the line that
 #     says there is no baws for it. Without `ruby` that part is left out, and the check says so.
 #
-# Homebrew itself is not run: `brew audit`, `brew install` and `brew test` on the formula
-# are for a machine that has it (docs/project/contributing.md, "Releasing").
+# Homebrew itself is not run here. The release workflow runs it: `brew style` on the formula
+# of a release and of a dry run, and after a release `brew install` and `brew test` from the
+# tap (.github/workflows/release-crt.yml, the jobs `formula` and `tap`).
 set -eu
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)

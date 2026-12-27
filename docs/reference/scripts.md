@@ -1427,6 +1427,10 @@ over HTTPS alone. With `BAWS_REPOSITORY` another repository is asked.
   The formula loads there, and its `install` ends with a line that says so.
 - For a pre-release the formula's test asks for the version the program names: 1.3.0 for
   `v1.3.0-rc.1`. A formula of a pre-release is for a rehearsal, not for the tap.
+- From 1.4.0 [the release workflow](/project/contributing#release-crt) runs it once the files of
+  a release are attached, holds what it wrote against `brew style` and pushes it to the tap. A
+  dry run of that workflow runs it on the sums of the run, and pushes nothing. By hand it is
+  for a release whose run could not push.
 
 | Status | Meaning |
 |---|---|
@@ -1434,7 +1438,7 @@ over HTTPS alone. With `BAWS_REPOSITORY` another repository is asked.
 | 1 | Refused, or the sums could not be fetched. Nothing was written |
 | 2 | The arguments were wrong |
 
-[Releasing](/project/contributing#releasing) says when to run it.
+[Releasing](/project/contributing#releasing) says when to run it by hand.
 
 ## `check-brew-formula.sh` {#check-brew-formula}
 
@@ -1460,7 +1464,9 @@ is fetched.
   line that says there is no `baws` for it, and names no build. Without `ruby` this part is left
   out, and the check says so.
 
-Homebrew itself is not run. CI runs the check in the Linux x86-64 job.
+This check does not run Homebrew itself. CI runs it in the Linux x86-64 job. From 1.4.0 the
+release workflow runs `brew style` on the formula of a release and of a dry run, and falls back
+on this check, with a warning, on a runner that has no Homebrew.
 
 ## `blood_decls.py` {#blood-decls}
 
