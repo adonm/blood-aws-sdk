@@ -149,8 +149,10 @@ enum aws.AccountIdEndpointMode
 enum aws.Checksums
 enum aws.EndpointDiscovery
 enum aws.ErrorKind
+enum aws.PostCondition
 enum aws.RegionalEndpoints
 enum aws.S3AddressingStyle
+enum aws.Scripted<O>
 enum aws.s3transfer.ObjectChecksum
 enum aws.s3transfer.UploadAnswer
 field aws.Api.auth: str = AUTH_SIGV4
@@ -219,6 +221,8 @@ field aws.Pages.input: I
 field aws.Presigned.headers: Vec<Header> = []
 field aws.Presigned.method: str
 field aws.Presigned.url: str
+field aws.PresignedPost.fields: Vec<Header> = []
+field aws.PresignedPost.url: str
 field aws.Request.api: Api
 field aws.Request.body: Vec<u8> = []
 field aws.Request.bucket: str = ""
@@ -239,6 +243,13 @@ field aws.RetryPolicy.base_delay_ms: u64 = 500
 field aws.RetryPolicy.max_attempts: u32 = 3
 field aws.RetryPolicy.max_delay_ms: u64 = 20_000
 field aws.RetryPolicy.quota: u64 = 500
+field aws.Script.always: Vec<Scripted<O>> = []
+field aws.Script.queued: Vec<Scripted<O>> = []
+field aws.Script.requests: Vec<I> = []
+field aws.ScriptedBody.body: Vec<u8> = []
+field aws.ScriptedBody.output: O
+field aws.ScriptedEvents.events: Vec<E> = []
+field aws.ScriptedEvents.output: O
 field aws.Streamed.body: Body
 field aws.Streamed.output: O
 field aws.UnknownMember.name: str = ""
@@ -392,6 +403,7 @@ fn aws.Duplex.sent<I, O, E>(d: Duplex<I, O, E>) -> u64
 fn aws.Error.describe(e: Error) -> str
 fn aws.Error.failed_as(e: Error, code: str) -> bool
 fn aws.Error.is(e: Error, code: str) -> bool
+fn aws.Error.of_service(code: str, status: u16) -> Error
 fn aws.ErrorKind.name(k: ErrorKind) -> str
 fn aws.Events.close<O, E>(move ev: Events<O, E>) needs { Call }
 fn aws.Events.from_events<O, E>(move output: O, move events: Vec<E>) -> Events<O, E>
@@ -401,6 +413,10 @@ fn aws.HttpRequest.header(r: HttpRequest, name: str) -> Option<str>
 fn aws.HttpResponse.header(r: HttpResponse, name: str) -> Option<str>
 fn aws.HttpResponse.text(r: HttpResponse) -> str
 fn aws.Pages.new<I>(move input: I) -> Pages<I>
+fn aws.Script.always_fails_with<I, O>(mut s: Script<I, O>, move e: Error)
+fn aws.Script.always_returns<I, O>(mut s: Script<I, O>, move output: O)
+fn aws.Script.fails_with<I, O>(mut s: Script<I, O>, move e: Error)
+fn aws.Script.returns<I, O>(mut s: Script<I, O>, move output: O)
 fn aws.Streamed.close<O>(move s: Streamed<O>) needs { Call }
 fn aws.Streamed.new<O>(move output: O, move body: Body) -> Streamed<O>
 fn aws.Streamed.next<O>(mut s: Streamed<O>) -> Option<Vec<u8>> needs { Call } fails { Error }
@@ -433,6 +449,9 @@ fn aws.s3transfer.part_size_for(length: u64, asked: u64) -> u64 fails { aws.Erro
 fn aws.s3transfer.upload(input: aws.s3.PutObjectRequest, options: UploadOptions, length: Option<u64>, next: u64 -> Result<Vec<u8>, aws.Error>) -> Uploaded needs { aws.s3.S3, std.tasks.Tasks } fails { aws.Error }
 fn aws.s3transfer.upload_bytes(input: aws.s3.PutObjectRequest, options: UploadOptions, body: [u8]) -> Uploaded needs { aws.s3.S3, std.tasks.Tasks } fails { aws.Error }
 fn aws.s3transfer.upload_file(input: aws.s3.PutObjectRequest, options: UploadOptions, path: str) -> Uploaded needs { aws.s3.S3, std.tasks.Tasks, std.sys.Fs } fails { aws.Error }
+fn aws.tokens.dsql(host: str, signing_region: str, expires_s: u64 = 900) -> str needs { aws.Signer } fails { aws.Error }
+fn aws.tokens.dsql_admin(host: str, signing_region: str, expires_s: u64 = 900) -> str needs { aws.Signer } fails { aws.Error }
+fn aws.tokens.rds(host: str, port: u16, user: str, signing_region: str) -> str needs { aws.Signer } fails { aws.Error }
 impl std.Default for aws.lambda_runtime.events.EventBridgeEvent
 impl std.Default for aws.lambda_runtime.events.S3Record
 impl std.Json for aws.Blob
@@ -468,6 +487,7 @@ op aws.Call.close(stream: u64) { .. }
 op aws.Call.end(upload: u64) fails { Error } { .. }
 op aws.Call.finish(upload: u64) -> HttpResponse fails { Error } { .. }
 op aws.Call.presign(req: Request, expires_s: u64) -> Presigned fails { Error } { .. }
+op aws.Call.presign_post(req: Request, conditions: Vec<PostCondition>, expires_s: u64) -> PresignedPost fails { Error } { .. }
 op aws.Call.read(stream: u64, most: u64) -> Vec<u8> fails { Error } { .. }
 op aws.Call.send(req: Request) -> HttpResponse fails { Error }
 op aws.Call.streams() -> bool { .. }
@@ -478,6 +498,7 @@ op aws.CredentialsProvider.credentials() -> Credentials fails { Error }
 op aws.Signer.account_id() -> str fails { Error } { .. }
 op aws.Signer.key_id() -> str fails { Error } { .. }
 op aws.Signer.presign(req: HttpRequest, signing_region: str, signing_name: str, expires_s: u64) -> Presigned fails { Error } { .. }
+op aws.Signer.presign_post(conditions: Vec<PostCondition>, signing_region: str, signing_name: str, expires_s: u64) -> Vec<Header> fails { Error } { .. }
 op aws.Signer.sign(req: HttpRequest, signing_region: str, signing_name: str) -> HttpRequest fails { Error }
 op aws.Signer.sign_s3express(req: HttpRequest, signing_region: str, signing_name: str, session: Credentials) -> HttpRequest fails { Error } { .. }
 op aws.Signer.sign_v4a(req: HttpRequest, region_set: str, signing_name: str) -> HttpRequest fails { Error } { .. }
@@ -520,8 +541,12 @@ struct aws.HttpRequest
 struct aws.HttpResponse
 struct aws.Pages<I>
 struct aws.Presigned
+struct aws.PresignedPost
 struct aws.Request
 struct aws.RetryPolicy
+struct aws.Script<I, O>
+struct aws.ScriptedBody<O>
+struct aws.ScriptedEvents<O, E>
 struct aws.UnknownMember
 struct aws.WaitOptions
 struct aws.crt.Options
@@ -572,11 +597,16 @@ variant aws.ErrorKind.Service
 variant aws.ErrorKind.Signing
 variant aws.ErrorKind.Transport
 variant aws.ErrorKind.Wait
+variant aws.PostCondition.ContentLengthRange(u64, u64)
+variant aws.PostCondition.Equals(str, str)
+variant aws.PostCondition.StartsWith(str, str)
 variant aws.RegionalEndpoints.Legacy
 variant aws.RegionalEndpoints.Regional
 variant aws.S3AddressingStyle.Auto
 variant aws.S3AddressingStyle.Path
 variant aws.S3AddressingStyle.Virtual
+variant aws.Scripted.Failure(Error)
+variant aws.Scripted.Value(O)
 variant aws.s3transfer.ObjectChecksum.Composite
 variant aws.s3transfer.ObjectChecksum.FullObject
 variant aws.s3transfer.ObjectChecksum.None

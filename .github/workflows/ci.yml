@@ -470,9 +470,11 @@ jobs:
             git diff --stat
             exit 1
           fi
+      # With the package of each client's test layer beside it (`--test`): the jobs below
+      # type-check the clients alone and then with those.
       - name: Generate every service the generator supports
         run: |
-          scripts/generate.sh --all --no-check "$RUNNER_TEMP/api-models-aws/models" "$RUNNER_TEMP/clients" | tee "$RUNNER_TEMP/generate.out"
+          scripts/generate.sh --all --test --no-check "$RUNNER_TEMP/api-models-aws/models" "$RUNNER_TEMP/clients" | tee "$RUNNER_TEMP/generate.out"
           {
             echo '### Generated clients'
             echo
@@ -546,10 +548,41 @@ jobs:
       - name: Type-check shard ${{ matrix.shard }} of ${{ env.CLIENT_SHARDS }}
         run: scripts/check-clients.sh "$RUNNER_TEMP/clients" "${{ matrix.shard }}/$CLIENT_SHARDS"
 
+  # The test layer of every client (`aws.codegen add --test`: `Sqs.Test` in `aws.sqstest`),
+  # each checked with its client. They have jobs of their own: the layer of a large service
+  # takes minutes to check (Amazon EC2's, 869 operations, about one), and the job above says
+  # of the clients alone what it said before there were layers.
+  client-tests:
+    name: Type-check the test layers of all clients (${{ matrix.shard }})
+    needs: generate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+        with:
+          crt: "false"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: clients
+          path: ${{ runner.temp }}
+      - name: Unpack the generated workspace
+        run: |
+          mkdir "$RUNNER_TEMP/clients"
+          tar -C "$RUNNER_TEMP/clients" -xzf "$RUNNER_TEMP/clients.tar.gz"
+      - name: The matrix lists every shard
+        run: test "${{ strategy.job-total }}" -eq "$CLIENT_SHARDS"
+      - name: Type-check the clients of shard ${{ matrix.shard }} of ${{ env.CLIENT_SHARDS }} with their test layers
+        run: scripts/check-clients.sh --test "$RUNNER_TEMP/clients" "${{ matrix.shard }}/$CLIENT_SHARDS"
+
   ci:
     name: CI
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork)
-    needs: [core, platforms, archives, shim, integration, lambda, generator-compat, generate, clients]
+    needs: [core, platforms, archives, shim, integration, lambda, generator-compat, generate, clients, client-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

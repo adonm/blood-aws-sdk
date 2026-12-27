@@ -1218,6 +1218,13 @@ pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProv
         aws.sigv4.presign(req, creds, signing_region, signing_name, std.sys.Clock.wall(), expires_s)?
     }
 
+    // And so is the policy of a form: `aws.sigv4.post_fields`, which is held to what the AWS
+    // SDK for Python signs.
+    fn presign_post(conditions: Vec<aws.PostCondition>, signing_region: str, signing_name: str, expires_s: u64) -> Vec<aws.Header> fails { aws.Error } {
+        let creds = credentials_on(handle, options.credentials_timeout_ms)?
+        aws.sigv4.post_fields(creds, signing_region, signing_name, std.sys.Clock.wall(), expires_s, conditions)?
+    }
+
     fn credentials() -> aws.Credentials fails { aws.Error } {
         credentials_on(handle, options.credentials_timeout_ms)?
     }
@@ -1306,5 +1313,10 @@ pub layer Live.WithProvider(options: Options): aws.Transport, aws.Signer needs {
     fn presign(req: aws.HttpRequest, signing_region: str, signing_name: str, expires_s: u64) -> aws.Presigned fails { aws.Error } {
         let creds = aws.CredentialsProvider.credentials()?
         aws.sigv4.presign(req, creds, signing_region, signing_name, std.sys.Clock.wall(), expires_s)?
+    }
+
+    fn presign_post(conditions: Vec<aws.PostCondition>, signing_region: str, signing_name: str, expires_s: u64) -> Vec<aws.Header> fails { aws.Error } {
+        let creds = aws.CredentialsProvider.credentials()?
+        aws.sigv4.post_fields(creds, signing_region, signing_name, std.sys.Clock.wall(), expires_s, conditions)?
     }
 }

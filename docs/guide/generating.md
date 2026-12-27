@@ -171,9 +171,9 @@ them.
 ```text
 aws.codegen add SERVICE [--project DIR] [--out DIR] [--namespace NAME]
                 [--models-commit COMMIT] [--models-url URL] [--models DIR] [--model FILE]
-                [--skip-runtime-check] [--no-check]
+                [--test] [--skip-runtime-check] [--no-check]
 aws.codegen list [TEXT]
-aws.codegen <model.json> <out-dir>
+aws.codegen [--test] <model.json> <out-dir>
 aws.codegen help
 ```
 
@@ -181,6 +181,8 @@ The value of an option is the next argument, or what follows `=` in the same one
 a value takes no `=`: `--no-check=1` is refused with status 2.
 `blood run aws.codegen.main -- help` prints the usage on standard output and exits with status 0.
 So do `-h` and `--help`, after `add` and `list` as well.
+What they print is the usage of 1.0.0, word for word, which the compatibility promise keeps: it
+does not name `--test`, which came later. `baws help` does.
 
 | Option | What it does |
 |---|---|
@@ -191,6 +193,7 @@ So do `-h` and `--help`, after `add` and `list` as well.
 | `--models-url URL` | Another place than GitHub that serves the models repository, as `URL/<commit>/models/...`. It takes an `https://` address with a host, or a `file:///` address of a directory of this machine. An address with a user name or a password, a query, a fragment or a space is refused with status 2. At the pinned commit the size and the SHA-256 are checked all the same |
 | `--models DIR` | Reads the model from the `models` directory of a checkout on this machine, the newest version of the service. Nothing is fetched |
 | `--model FILE` | Reads one model file of this machine. Nothing is fetched, and the service need not be named |
+| `--test` | Writes the client's [test layer](/guide/testing#test-layer) too: `<Service>.Test`, which answers what a test scripted. In a workspace that holds the runtime it is a package of its own beside the client, `aws.<name>test` in `aws/<name>test`. In any other project it is one more file of the client, `test.blood`. A later run without `--test` removes that file, and leaves a package beside the client alone |
 | `--skip-runtime-check` | Does not look in the project's `package.lock` for the runtime and its version |
 | `--no-check` | Does not run `blood check` on what was written |
 

@@ -1,6 +1,6 @@
 ---
 title: Testing your code
-description: Stub layers, a fake aws.Call under the real clients, answers that arrive in pieces, bodies that are written in pieces, a virtual clock, fixed randomness, and AWS Emulator.
+description: Stub layers, the generated test layer of a client, a fake aws.Call under the real clients, answers that arrive in pieces, bodies that are written in pieces, a virtual clock, fixed randomness, and AWS Emulator.
 ---
 
 # Testing your code
@@ -17,6 +17,7 @@ Every snippet on this page is a test that runs with `blood test`, in
 | Swap | The test sees | Use it for |
 |---|---|---|
 | A service of your own | Your own calls | Logic that should not know AWS exists |
+| The client, by its generated `Test` layer | Each call, typed: the input it was given | Code that calls a client directly, when the bytes on the wire are not the point |
 | `aws.Call` | Each call: operation, encoded body | Code that calls a client directly; error paths; retries |
 | `aws.Transport` and `aws.Signer` | The HTTP request: URL, headers, body | What actually goes over the wire |
 | Nothing, against AWS Emulator | Real answers | Whether the service accepts what you send |
@@ -38,6 +39,71 @@ Two details of that layer come back in every test double:
 - **State lives in a `std.sync.Mutex`**, made by a helper function, because the layer may be called
   from several workers.
 - **The service the test reads from is `shareable`** for the same reason.
+
+## The test layer of a client {#test-layer}
+
+Code that calls a generated client directly can be given the client's own test layer. For each
+client the generator writes one: `aws.sqs.Sqs.Test` beside `aws.sqs.Sqs.Live`. It sends nothing. A
+test says beforehand what each operation answers, in an `aws.sqs.SqsScript`, and reads afterwards
+what each operation was called with, from `aws.sqs.SqsTest.script()`. Both are typed: the answers
+are the outputs of the operations, and the requests their inputs.
+
+<<< @/../examples/guide_tests.blood#test-layer{blood}
+
+The layers of the checked-in clients are packages of their own, `aws.sqstest` for
+`aws.sqs`, so that a program that does not test with one does not compile it. A package names the
+one it uses among its `test_deps`, beside the client among its `deps`:
+
+```blood
+test_deps: [Dep { name: "aws.sqstest", caps: [.Clock, .Env, .Random] }]
+```
+
+A project that fetches the library adds it the way it added the client:
+`blood pkg add ... --path aws/sqstest --name aws.sqstest --caps Clock,Env,Random`. For a client
+[`add`](/guide/your-project#any-service) wrote into your project, `add --test` writes the layer
+too, as one more file of that client, `test.blood`.
+
+A script has one `aws.Script` for each operation, under the operation's name:
+
+| On a script | The operation then |
+|---|---|
+| `returns(output)` | Answers its next call with `output` |
+| `fails_with(error)` | Fails its next call with `error` |
+| `always_returns(output)` | Answers with `output` every call that comes after the ones above |
+| `always_fails_with(error)` | Fails every such call with `error` |
+| Nothing | Fails as `aws.error.NOT_PROVIDED`, with a message that names the operation and counts its calls |
+
+`aws.Error.of_service(code, status)` makes the error `aws.Call.Live` makes of an error response,
+so the code under test meets a `QueueDoesNotExist` the way it would from AWS:
+
+<<< @/../examples/guide_tests.blood#test-layer-error{blood}
+
+What the script holds afterwards is the test's to read: `requests` of an operation are the inputs
+of its calls, in the order they came, and a failed call is among them. The layer is `shareable`
+and keeps its state behind a lock, so the calls of tasks that run side by side are all there.
+
+An answer that depends on the request is a layer of your own over the test layer. It writes the
+operations it answers itself and ends in `..`, which passes every other one on:
+
+<<< @/../examples/guide_tests.blood#test-layer-over{blood}
+
+The other kinds of operation are scripted too:
+
+| An operation that returns | Is scripted with | And gives |
+|---|---|---|
+| Nothing | `returns(())` | Nothing |
+| `aws.Streamed<O>`, the `_stream` form | `aws.ScriptedBody { output, body }` | `output`, and `body` as a payload that arrives |
+| `aws.Events<O, E>` | `aws.ScriptedEvents { output, events }` | `output`, then the events in order |
+| `aws.Duplex<I, O, E>` | `aws.ScriptedEvents { output, events }` | The same; what the program sends goes nowhere |
+| `aws.Upload<O>`, the `_upload` form | Not scripted | Fails as `aws.error.NOT_PROVIDED` |
+
+Reading a scripted payload or scripted events still `needs { aws.Call }`:
+[`aws.Call.Offline`](#streams) is the one to provide. Paginators and waiters run over the test
+layer as they do over the real client, a waiter with `std.sys.Clock.Test` so that it does not
+wait.
+
+The test layer does not encode or decode anything, so it cannot tell whether AWS would accept
+what your code sends. The next section does that part.
 
 ## A fake `aws.Call` {#a-fake-aws-call}
 

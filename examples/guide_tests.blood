@@ -41,6 +41,147 @@ test "announce welcomes everyone who has a name" {
 // #endregion test-stub
 
 // ---------------------------------------------------------------------------------------
+// The test layer of a generated client
+// ---------------------------------------------------------------------------------------
+
+// #region test-layer
+test "greet sends one message, and the test reads it back as it was typed" {
+    // One `aws.Script` for each operation of the service: the answers of its calls, in order.
+    let script = aws.sqs.SqsScript {}
+    script.send_message.returns(aws.sqs.SendMessageResult { message_id: .Some("m-1") })
+
+    provide { aws.sqs.Sqs.Test(script) } {
+        greet("https://sqs.eu-west-1.amazonaws.com/123456789012/hello")?
+
+        // What the operations were called with, each by its name.
+        let seen = aws.sqs.SqsTest.script()
+        assert seen.send_message.requests.len() == 1
+        assert seen.send_message.requests[0].message_body == "hi"
+        assert seen.get_queue_url.requests.is_empty()
+
+        // A call the test gave no answer for fails, and its message names the operation.
+        let again = try greet("https://sqs.eu-west-1.amazonaws.com/123456789012/hello")
+        assert again is .Err(e) && e.code == aws.error.NOT_PROVIDED && e.message.contains("`aws.sqs.Sqs.send_message` was called 2 times")
+    }
+}
+// #endregion test-layer
+
+// #region test-layer-error
+test "a queue that is not there is an empty URL, with the test layer" {
+    let script = aws.sqs.SqsScript {}
+    // The first call fails as the service would, the second answers, and every later one
+    // is refused.
+    script.get_queue_url.fails_with(aws.Error.of_service(aws.sqs.error.QUEUE_DOES_NOT_EXIST, 400))
+    script.get_queue_url.returns(aws.sqs.GetQueueUrlResult { queue_url: .Some("https://sqs.eu-west-1.amazonaws.com/123456789012/jobs") })
+    script.get_queue_url.always_fails_with(aws.Error.of_service("AccessDenied", 403))
+
+    provide { aws.sqs.Sqs.Test(script) } {
+        assert queue_url_or_empty("nope")? == ""
+        assert queue_url_or_empty("jobs")? == "https://sqs.eu-west-1.amazonaws.com/123456789012/jobs"
+        let outcome = try queue_url_or_empty("jobs")
+        assert outcome is .Err(e) && e.code == "AccessDenied" && e.status == 403
+        assert aws.sqs.SqsTest.script().get_queue_url.requests[1].queue_name == "jobs"
+    }
+}
+// #endregion test-layer-error
+
+// #region test-layer-over
+/// An answer that depends on the request is a layer of the test's own over the test layer: it
+/// answers the operation it writes, and `..` passes every other one on.
+priv layer EchoQueue: aws.sqs.Sqs needs { aws.sqs.Sqs } {
+    fn get_queue_url(input: aws.sqs.GetQueueUrlRequest) -> aws.sqs.GetQueueUrlResult fails { aws.Error } {
+        aws.sqs.GetQueueUrlResult { queue_url: .Some("https://sqs.test/${input.queue_name}") }
+    }
+    ..
+}
+
+test "an answer made of the request, over the test layer" {
+    let script = aws.sqs.SqsScript {}
+    script.send_message.always_returns(aws.sqs.SendMessageResult {})
+    provide { aws.sqs.Sqs.Test(script), EchoQueue } {
+        assert queue_url_or_empty("jobs")? == "https://sqs.test/jobs"
+        greet(queue_url_or_empty("hello")?)?
+        // `send_message` went on to the test layer, and `get_queue_url` did not.
+        let seen = aws.sqs.SqsTest.script()
+        assert seen.send_message.requests[0].queue_url == "https://sqs.test/hello"
+        assert seen.get_queue_url.requests.is_empty()
+    }
+}
+// #endregion test-layer-over
+
+// ---------------------------------------------------------------------------------------
+// A token for a database
+// ---------------------------------------------------------------------------------------
+
+// #region tokens-rds
+/// The password of a connection to the database, for a program that signs in with IAM: a
+/// token, signed with the credentials the program has. Nothing is sent to make it.
+priv fn database_password(signing_region: str) -> str needs { aws.Signer } fails { aws.Error } {
+    aws.tokens.rds("orders.cluster-abc.eu-west-1.rds.amazonaws.com", 5432, "app", signing_region)?
+}
+
+test "the password of the database is a token of fifteen minutes for one user" {
+    let keys = aws.Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "not-a-secret" }
+    // `aws.crt.Live` provides the signer in a program; this one is the signer in pure Blood.
+    provide { std.sys.Clock.Test, aws.CredentialsProvider.Static(keys), aws.Signer.SigV4 } {
+        let token = database_password("eu-west-1")?
+        assert token.starts_with("orders.cluster-abc.eu-west-1.rds.amazonaws.com:5432/?Action=connect&DBUser=app&X-Amz-Algorithm=AWS4-HMAC-SHA256&")
+        assert token.contains("%2Feu-west-1%2Frds-db%2Faws4_request&") && token.contains("&X-Amz-Expires=900&")
+    }
+}
+// #endregion tokens-rds
+
+// ---------------------------------------------------------------------------------------
+// An upload from a browser
+// ---------------------------------------------------------------------------------------
+
+/// A transport nothing goes through: what is presigned is not sent.
+priv layer Unplugged: aws.Transport {
+    fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
+        fail aws.Error { kind: .Transport, code: "ConnectionError", message: "nothing is sent here: ${req.method} ${req.url}" }
+    }
+}
+
+// #region post-object
+/// `text` as the value of an attribute of HTML.
+priv fn attribute(text: str) -> str {
+    text.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;")
+}
+
+/// The form a signed-in user uploads one picture with, straight to the bucket: the page is
+/// served by this program, and the picture never passes through it. Good for ten minutes, for
+/// an image of 5 MiB at most, under a key that starts with the user's own folder.
+priv fn upload_form(user: str) -> str needs { aws.Call } fails { aws.Error } {
+    let post = aws.s3.presign.post_object("photos-example", "uploads/${user}/$${filename}", 600, [
+        aws.PostCondition.Equals("x-amz-meta-uploader", user.clone()),
+        aws.PostCondition.StartsWith("Content-Type", "image/"),
+        aws.PostCondition.ContentLengthRange(1, 5 * 1024 * 1024),
+    ])?
+    let html = "<form action=\"${attribute(post.url)}\" method=\"post\" enctype=\"multipart/form-data\">\n"
+    for field in post.fields {
+        html.push("  <input type=\"hidden\" name=\"${attribute(field.name)}\" value=\"${attribute(field.value)}\">\n")
+    }
+    // The field of a `StartsWith` condition is the form's to state, and the file comes last.
+    html.push("  <input type=\"hidden\" name=\"Content-Type\" value=\"image/jpeg\">\n")
+    html.push("  <input type=\"file\" name=\"file\" accept=\"image/jpeg\">\n")
+    html.push("  <button>Upload</button>\n</form>\n")
+    html
+}
+
+test "the upload form posts to the bucket, with the fields the policy holds it to" {
+    let keys = aws.Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "not-a-secret" }
+    let config = aws.Config { region_name: "eu-west-1" }
+    // `aws.crt.Live` provides the signer and the transport in a program.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(keys), aws.Signer.SigV4, Unplugged, aws.Call.Live(config) } {
+        let html = upload_form("u42")?
+        assert html.starts_with("<form action=\"https://photos-example.s3.eu-west-1.amazonaws.com/\" method=\"post\" enctype=\"multipart/form-data\">\n  <input type=\"hidden\" name=\"x-amz-meta-uploader\" value=\"u42\">\n  <input type=\"hidden\" name=\"key\" value=\"uploads/u42/$${filename}\">\n  <input type=\"hidden\" name=\"x-amz-algorithm\" value=\"AWS4-HMAC-SHA256\">\n")
+        assert html.contains("name=\"policy\" value=\"eyJ") && html.contains("name=\"x-amz-signature\" value=\"")
+        assert html.ends_with("  <input type=\"file\" name=\"file\" accept=\"image/jpeg\">\n  <button>Upload</button>\n</form>\n")
+    }
+}
+// #endregion post-object
+
+// ---------------------------------------------------------------------------------------
 // A fake aws.Call under the real clients
 // ---------------------------------------------------------------------------------------
 

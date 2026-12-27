@@ -1,0 +1,200 @@
+/// The test layers the generator writes, as a program's tests use them: the packages
+/// `aws.sqstest`, `aws.s3test` and `aws.bedrockruntimetest`.
+///
+/// No test here provides the layer of Amazon EC2 (`aws.ec2test`, 869 operations): on Blood
+/// 0.0.25 one test that does adds some 5 GiB to the memory `blood check` of this workspace
+/// takes, and 20 seconds. That layer is not checked in either: its package alone triples the
+/// time of a cold check. `scripts/check-clients.sh --test` type-checks it, in CI.
+namespace aws.codegen
+
+priv fn greet(queue_url: str) -> str needs { aws.sqs.Sqs } fails { aws.Error } {
+    say(queue_url, "hi")?
+}
+
+priv fn say(queue_url: str, text: str) -> str needs { aws.sqs.Sqs } fails { aws.Error } {
+    let sent = aws.sqs.Sqs.send_message(aws.sqs.SendMessageRequest { queue_url: queue_url.clone(), message_body: text.clone() })?
+    sent.message_id ?? ""
+}
+
+priv fn all_queues() -> Vec<str> needs { aws.sqs.Sqs } fails { aws.Error } {
+    let urls: Vec<str> = []
+    let pages = aws.Pages.new(aws.sqs.ListQueuesRequest {})
+    while aws.sqs.pages.list_queues(mut pages)? is .Some(page) {
+        for u in page.queue_urls ?? [] { urls.push(u.clone()) }
+    }
+    urls
+}
+
+/// A function of the request is a layer of the test's own over `Sqs.Test`: it answers what it
+/// wants to and passes the rest on with `..`.
+priv layer EchoSqs: aws.sqs.Sqs needs { aws.sqs.Sqs } {
+    fn send_message(input: aws.sqs.SendMessageRequest) -> aws.sqs.SendMessageResult fails { aws.Error } {
+        if input.message_body == "hi" { return aws.sqs.Sqs.send_message(input)? }
+        aws.sqs.SendMessageResult { message_id: .Some("id-of-${input.message_body}") }
+    }
+    ..
+}
+
+test "a test layer gives a scripted value, then an error of the service, then says nothing is left" {
+    let script = aws.sqs.SqsScript {}
+    script.send_message.returns(aws.sqs.SendMessageResult { message_id: .Some("m-1") })
+    script.send_message.fails_with(aws.Error.of_service(aws.sqs.error.QUEUE_DOES_NOT_EXIST, 400))
+    provide { aws.sqs.Sqs.Test(script) } {
+        assert greet("https://q/1")? == "m-1"
+        let second = try greet("https://q/2")
+        assert second is .Err(e) && e.is(aws.sqs.error.QUEUE_DOES_NOT_EXIST) && e.status == 400
+
+        // What was asked, typed.
+        let seen = aws.sqs.SqsTest.script()
+        assert seen.send_message.requests.len() == 2
+        assert seen.send_message.requests[1].queue_url == "https://q/2"
+        assert seen.send_message.requests[0].message_body == "hi"
+        assert seen.list_queues.requests.is_empty()
+
+        // A third call has no answer: it fails, and says which operation.
+        let third = try greet("https://q/3")
+        assert third is .Err(e) && e.kind == .Config && e.code == aws.error.NOT_PROVIDED && e.message.contains("`aws.sqs.Sqs.send_message` was called 3 times, and the test scripted 2 answers for it")
+        assert aws.sqs.SqsTest.script().send_message.requests.len() == 3
+        // An operation the test said nothing of fails the same way.
+        let other = try aws.sqs.Sqs.list_queues(aws.sqs.ListQueuesRequest {})
+        assert other is .Err(e) && e.code == aws.error.NOT_PROVIDED && e.message.contains("`aws.sqs.Sqs.list_queues` was called 1 times")
+        ()
+    }
+}
+
+test "a paginator runs over the pages a test scripted" {
+    let script = aws.sqs.SqsScript {}
+    script.list_queues.returns(aws.sqs.ListQueuesResult { queue_urls: .Some(["a", "b"]), next_token: .Some("t1") })
+    script.list_queues.returns(aws.sqs.ListQueuesResult { queue_urls: .Some(["c"]) })
+    provide { aws.sqs.Sqs.Test(script) } {
+        let urls = all_queues()?
+        assert urls.len() == 3 && urls[2] == "c"
+        let asked = aws.sqs.SqsTest.script().list_queues.requests
+        assert asked.len() == 2
+        assert asked[0].next_token is .None
+        assert (asked[1].next_token ?? "") == "t1"
+        ()
+    }
+}
+
+test "a test layer answers an operation without an output, and every call of one with the same answer" {
+    let script = aws.sqs.SqsScript {}
+    script.delete_queue.returns(())
+    script.send_message.always_returns(aws.sqs.SendMessageResult { message_id: .Some("again") })
+    provide { aws.sqs.Sqs.Test(script) } {
+        aws.sqs.Sqs.delete_queue(aws.sqs.DeleteQueueRequest { queue_url: "q" })?
+        assert aws.sqs.SqsTest.script().delete_queue.requests[0].queue_url == "q"
+        assert greet("q")? == "again" && greet("q")? == "again"
+        // The answers the test gave are in what the layer says of itself as well.
+        let seen = aws.sqs.SqsTest.script()
+        assert seen.send_message.always.len() == 1 && seen.delete_queue.queued.len() == 1
+        ()
+    }
+}
+
+test "a layer over the test layer answers by the request and passes the rest on" {
+    let script = aws.sqs.SqsScript {}
+    script.send_message.returns(aws.sqs.SendMessageResult { message_id: .Some("m-1") })
+    provide { aws.sqs.Sqs.Test(script), EchoSqs } {
+        assert say("q", "ping")? == "id-of-ping"
+        assert say("q", "hi")? == "m-1"
+        // Only the call that was passed on reached the test layer.
+        assert aws.sqs.SqsTest.script().send_message.requests.len() == 1
+        ()
+    }
+}
+
+test "a test layer keeps the calls of tasks that run side by side" {
+    let script = aws.sqs.SqsScript {}
+    script.send_message.always_returns(aws.sqs.SendMessageResult { message_id: .Some("m") })
+    provide { aws.sqs.Sqs.Test(script), std.tasks.PoolTasks } {
+        let texts: Vec<str> = ["a", "b", "c", "d", "e", "f", "g", "h"]
+        let ids = std.tasks.par_map(texts, { t => (try say("q", t)).ok() ?? "" })
+        assert ids.len() == 8
+        for id in ids { assert id == "m" }
+        assert aws.sqs.SqsTest.script().send_message.requests.len() == 8
+        ()
+    }
+}
+
+test "a test layer hands over a scripted payload as one that arrives" {
+    let script = aws.s3.S3Script {}
+    script.get_object_stream.returns(aws.ScriptedBody { output: aws.s3.GetObjectOutput { content_type: .Some("text/plain") }, body: std.bytes.of_str("first\nsecond") })
+    script.get_object_stream.fails_with(aws.Error.of_service(aws.s3.error.NO_SUCH_KEY, 404))
+    provide { aws.Call.Offline, aws.s3.S3.Test(script) } {
+        let object = aws.s3.S3.get_object_stream(aws.s3.GetObjectRequest { bucket: "b", key: "k" })?
+        assert (object.output.content_type ?? "") == "text/plain"
+        assert std.text.from_utf8_lossy(object.rest()?) == "first\nsecond"
+        let missing = try aws.s3.S3.get_object_stream(aws.s3.GetObjectRequest { bucket: "b", key: "nope" })
+        match missing {
+            .Ok(s) => {
+                s.close()
+                assert false
+            },
+            .Err(e) => assert e.is(aws.s3.error.NO_SUCH_KEY),
+        }
+        let seen = aws.s3.S3Test.script()
+        assert seen.get_object_stream.requests.len() == 2 && seen.get_object_stream.requests[1].key == "nope"
+        // The whole form of the same operation has a script of its own.
+        assert seen.get_object.requests.is_empty()
+        ()
+    }
+}
+
+test "a test layer answers with the events a test scripted" {
+    let script = aws.s3.S3Script {}
+    script.select_object_content.returns(aws.ScriptedEvents {
+        output: aws.s3.SelectObjectContentOutput {},
+        events: [.Records(aws.s3.RecordsEvent { payload: .Some(aws.Blob.from_text("a,b\n")) }), .End(aws.s3.EndEvent {})],
+    })
+    provide { aws.Call.Offline, aws.s3.S3.Test(script) } {
+        let answer = aws.s3.S3.select_object_content(aws.s3.SelectObjectContentRequest { bucket: "b", key: "k", expression: "select 1", expression_type: aws.s3.ExpressionType.SQL, input_serialization: aws.s3.InputSerialization {}, output_serialization: aws.s3.OutputSerialization {} })?
+        let events = answer.rest()?
+        assert events.len() == 2 && events[1] is .End(_)
+        assert aws.s3.S3Test.script().select_object_content.requests[0].expression == "select 1"
+        ()
+    }
+}
+
+test "a waiter polls the answers of a test layer on a clock that does not wait" {
+    let script = aws.s3.S3Script {}
+    script.head_bucket.fails_with(aws.Error.of_service("NotFound", 404))
+    script.head_bucket.fails_with(aws.Error.of_service("NotFound", 404))
+    script.head_bucket.returns(aws.s3.HeadBucketOutput {})
+    provide { std.sys.Clock.Test, aws.s3.S3.Test(script) } {
+        aws.s3.waiters.bucket_exists(aws.s3.HeadBucketRequest { bucket: "b" }, aws.WaitOptions { max_wait_s: 60 })?
+        assert aws.s3.S3Test.script().head_bucket.requests.len() == 3
+        assert std.sys.Clock.Test.reading() > 0
+        ()
+    }
+}
+
+test "an operation that takes its body as it comes is not scripted, and fails as not provided" {
+    provide { aws.Call.Offline, aws.s3.S3.Test(aws.s3.S3Script {}) } {
+        let opened = try aws.s3.S3.put_object_upload(aws.s3.PutObjectRequest { bucket: "b", key: "k" }, aws.BodyOptions {})
+        match opened {
+            .Ok(upload) => {
+                upload.close()
+                assert false
+            },
+            .Err(e) => assert e.code == aws.error.NOT_PROVIDED && e.message.contains("aws.s3.S3.put_object_upload"),
+        }
+        ()
+    }
+}
+
+test "a test layer answers a call that goes both ways with the events a test scripted" {
+    let script = aws.bedrockruntime.BedrockRuntimeScript {}
+    script.invoke_model_with_bidirectional_stream.returns(aws.ScriptedEvents {
+        output: aws.bedrockruntime.InvokeModelWithBidirectionalStreamResponse {},
+        events: [.Chunk(aws.bedrockruntime.BidirectionalOutputPayloadPart { bytes: .Some(aws.Blob.from_text("heard")) })],
+    })
+    provide { aws.Call.Offline, aws.bedrockruntime.BedrockRuntime.Test(script) } {
+        let call = aws.bedrockruntime.BedrockRuntime.invoke_model_with_bidirectional_stream(aws.bedrockruntime.InvokeModelWithBidirectionalStreamRequest { model_id: "m" })?
+        defer call.close()
+        let events = call.answer()?.rest()?
+        assert events.len() == 1 && events[0] is .Chunk(_)
+        assert aws.bedrockruntime.BedrockRuntimeTest.script().invoke_model_with_bidirectional_stream.requests[0].model_id == "m"
+        ()
+    }
+}

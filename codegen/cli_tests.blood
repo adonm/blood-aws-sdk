@@ -61,6 +61,13 @@ test "an option that takes no value says so when it is given one" {
     assert parse_error(["-x"]) == "2: unknown option `-x`"
 }
 
+test "--test asks for the test layer of the client, and takes no value" {
+    assert parse_add(["kms", "--test"])?.test_layer
+    assert parse_add(["--test", "kms", "--no-check"])?.test_layer
+    assert !parse_add(["kms"])?.test_layer
+    assert parse_error(["kms", "--test=yes"]) == "2: `--test` takes no value: write it without `=yes`"
+}
+
 test "the usage is asked for with -h or --help, wherever it stands" {
     assert parse_add(["-h"])?.help
     assert parse_add(["--help"])?.help
@@ -363,8 +370,37 @@ test "the generator writes into an empty directory and into one it wrote" {
     for name in GENERATED_FILES {
         if name != "package.blood" { all.push(ours(name, "")) }
     }
-    assert all.len() == 9
+    assert all.len() == 10
     assert claim_error(all) == "no error"
+}
+
+priv fn claim_test_error(seen: Vec<Seen>) -> str {
+    try {
+        claim("aws/kinesistest", seen, "aws.kinesis", true)?
+        "no error"
+    } catch {
+        Stop { code, message } => "${code}: ${message}",
+    }
+}
+
+test "the directory of a test layer is the generator's when its manifest names the layer's package and its file the client" {
+    let manifest = Seen { name: "package.blood", kind: .File, text: "${GENERATED_MARK}kinesis-2013-12-02.json. Do not edit.\nPackage {\n    name: \"aws.kinesistest\"\n}\n" }
+    let layer = of_client("test.blood", "aws.kinesis", "")
+    assert claim_test_error([]) == "no error"
+    assert claim_test_error([manifest.clone(), layer.clone()]) == "no error"
+    assert owner_in("package.blood", "aws.kinesis", true) == "aws.kinesistest"
+    assert owner_in("test.blood", "aws.kinesis", true) == "aws.kinesis"
+    assert owner_in("test.blood", "aws.kinesis") == "aws.kinesis"
+    // The client itself is not a test layer, and neither is the layer of another client.
+    let client = Seen { name: "package.blood", kind: .File, text: "${GENERATED_MARK}kinesis-2013-12-02.json. Do not edit.\nPackage {\n    name: \"aws.kinesis\"\n}\n" }
+    assert claim_test_error([client]) == "4: `aws/kinesistest` holds another generated client (`package.blood` of `aws.kinesis`), and this run writes the test layer of `aws.kinesis`: nothing was written. Name another directory with `--out`, or remove that client first"
+    assert claim_test_error([manifest.clone(), of_client("test.blood", "aws.sfn", "")]).starts_with("4: `aws/kinesistest` holds another generated client (`test.blood` of `aws.sfn`)")
+    assert claim_test_error([manifest, layer, Seen { name: "mine.blood", kind: .File, text: "namespace aws.kinesis\n" }]).starts_with("4: `aws/kinesistest` holds Blood files this generator did not write (`mine.blood`)")
+    // Where the layer goes: beside the client, whatever the path ends with.
+    assert test_dir("aws/kinesis") == "aws/kinesistest"
+    assert test_dir("aws/kinesis/") == "aws/kinesistest"
+    assert test_dir("/out/kinesis//") == "/out/kinesistest"
+    assert test_package("app.aws.kinesis") == "app.aws.kinesistest"
 }
 
 test "a generated file says which client it is of" {

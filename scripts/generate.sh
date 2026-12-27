@@ -2,13 +2,16 @@
 # Generates AWS service packages from their Smithy models.
 #
 #     scripts/generate.sh MODELS_DIR
-#         Regenerates the service packages checked into this workspace, then type-checks it.
+#         Regenerates the service packages checked into this workspace, and beside each the
+#         package of its test layer (aws/sqstest beside aws/sqs; none for Amazon EC2), then
+#         type-checks it.
 #         To add a service, add a `generate` line to the list near the end of this file;
 #         `workspace.blood` picks up every package under aws/ by itself.
 #
-#     scripts/generate.sh --all [--no-check] MODELS_DIR OUT_DIR
+#     scripts/generate.sh --all [--test] [--no-check] MODELS_DIR OUT_DIR
 #         Generates every service the generator supports into a scratch workspace at OUT_DIR,
-#         next to a copy of the runtime, and type-checks the lot. This is how far the
+#         next to a copy of the runtime, and type-checks the lot. With --test, the package of
+#         each client's test layer is written beside it (OUT_DIR/aws/sqstest), and checked too. This is how far the
 #         generator and the runtime carry today; the check takes a few minutes. With
 #         --no-check the workspace is only written: scripts/check-clients.sh type-checks it
 #         later, whole or one shard at a time. OUT_DIR/report.tsv says what became of each
@@ -28,15 +31,20 @@ set -eu
 
 usage() {
     echo "usage: scripts/generate.sh MODELS_DIR" >&2
-    echo "       scripts/generate.sh --all [--no-check] MODELS_DIR OUT_DIR" >&2
+    echo "       scripts/generate.sh --all [--test] [--no-check] MODELS_DIR OUT_DIR" >&2
     exit 2
 }
 
 all=no
 check=yes
+layers=
 if [ "${1:-}" = "--all" ]; then
     all=yes
     shift
+    if [ "${1:-}" = "--test" ]; then
+        layers=--test
+        shift
+    fi
     if [ "${1:-}" = "--no-check" ]; then
         check=no
         shift
@@ -101,14 +109,21 @@ newest_model() {
     printf '%s' "$found"
 }
 
-# generate SERVICE OUT: OUT is the directory of the service's package in this workspace.
+# generate SERVICE OUT: OUT is the directory of the service's package in this workspace. The
+# package of its test layer goes beside it, into OUTtest.
 generate() {
     model=$(newest_model "$1")
     if [ -z "$model" ]; then
         echo "generate.sh: no model for $1 under $models/$1/service" >&2
         exit 1
     fi
-    "$work/aws-codegen" "$model" "$root/$2"
+    # Amazon EC2's test layer (869 operations) is not checked in: it alone triples the time a
+    # cold `blood check` of this workspace takes. `baws add ec2 --test` writes it in a project.
+    if [ "$1" = ec2 ]; then
+        "$work/aws-codegen" "$model" "$root/$2"
+    else
+        "$work/aws-codegen" --test "$model" "$root/$2"
+    fi
 }
 
 if [ "$all" = yes ]; then
@@ -133,7 +148,8 @@ if [ "$all" = yes ]; then
         fi
         package=$(printf '%s' "$service" | tr -d '-')
         status=0
-        "$work/aws-codegen" "$model" "$out/aws/$package" > "$work/line" 2> "$work/reason" || status=$?
+        # shellcheck disable=SC2086
+        "$work/aws-codegen" $layers "$model" "$out/aws/$package" > "$work/line" 2> "$work/reason" || status=$?
         if [ "$status" -eq 0 ]; then
             generated=$((generated + 1))
             cat "$work/line"

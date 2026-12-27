@@ -413,6 +413,10 @@ export const SOURCES = {
   'test-presign-s3.blood': [test('codegen/generated_checksum_tests.blood', 'the generated S3 client presigns get, put, upload part, head and delete, and sends nothing')],
   'test-presign-by-hand.blood': [test('aws/presign_tests.blood', 'a call is presigned for where it would be sent, and nothing is sent')],
   'generated-presign.blood': [comment('aws/s3/presign.blood'), decl('aws/s3/presign.blood', 'fn', 'get_object')],
+  // What 1.3.0 adds: the form of an upload from a browser.
+  'presigned-post.blood': [decl('aws/post.blood', 'enum', 'PostCondition'), decl('aws/post.blood', 'struct', 'PresignedPost')],
+  'generated-presign-post.blood': [decl('aws/s3/presign.blood', 'fn', 'post_object')],
+  'test-presign-post.blood': [test('codegen/generated_post_tests.blood', 'the generated S3 client presigns the form of an upload from a browser, and sends nothing')],
 
   // What 0.6.0 adds: a checksum behind a streamed upload, S3 Express sessions, SigV4A, the
   // endpoint settings of Amazon S3, the copies that presign themselves and bearer tokens that

@@ -156,6 +156,13 @@ runs in CI as well.
 A member follows its model: a required member is a plain field, an optional one an `Option`, an
 integer has the width the model gives. No release keeps a member as an earlier model had it.
 
+The [test layer](/reference/generated-packages#test-blood) of a client follows the client. Its
+script has a field for each operation, with a default, and its own service one operation with a
+body: a model that gains an operation adds to both, and one that loses or renames an operation
+changes them the way it changes the client. `check-models-update.sh` compares the packages of
+the test layers with the clients. What the layer keeps its state in is private, and may change
+in any release.
+
 ### Names {#names}
 
 The names of generated types, fields, operations, constants and packages come from the names of the
@@ -201,7 +208,8 @@ which holds for the rest. The rule is at the top of
 <SourceLink path="api/generator-compat.txt" />. `check-generator-compat.sh` holds it on every
 push, for the listed releases and for the commit under test: it builds that generator from its own
 sources, generates 26 clients that between them reach every name generated code uses of the
-runtime, 187 today, and type-checks them against the runtime of the checkout.
+runtime, 197 today, and type-checks them against the runtime of the checkout. A generator that
+writes test layers writes those of the 26 as well, and their names count.
 
 ## Errors {#errors}
 

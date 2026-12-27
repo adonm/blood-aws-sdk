@@ -20,6 +20,9 @@ A package has up to two more files:
 The package of Amazon S3 has one file more,
 [`presign.blood`](#presign-blood), and no other package has it.
 
+With `--test` the generator also writes the client's test layer, [`test.blood`](#test-blood):
+for the checked-in clients, in a package of its own beside the client.
+
 Every generated file starts with the same line, naming the model it came from:
 
 ```text
@@ -482,6 +485,51 @@ A function takes the input of its operation and the number of seconds the URL is
 the runtime the `aws.RestOp` that the `@aws.op` of the operation says, written out, and
 `aws.internal.presign_rest` builds the request a call would send, without anything computed from
 a body the input holds, and gives it to `aws.Call.presign`. Nothing is sent. [Presigned URLs](/guide/s3#presigned) shows how the functions are called.
+
+One more function is in the file, and is no operation of the model: `post_object`, the form of
+[an upload from a browser](/guide/s3#presigned-post). It is written unless the model has an
+operation of that name.
+
+<<< @/.vitepress/excerpts/generated-presign-post.blood
+
+## `test.blood` {#test-blood}
+
+Written with `--test`: the test layer of the client, `Sqs.Test` for Amazon SQS, which sends
+nothing and answers what a test scripted. [The test layer of a client](/guide/testing#test-layer)
+shows how a test uses it. The file is in the client's namespace and declares three things:
+
+| Declaration | What it is |
+|---|---|
+| `pub struct SqsScript` | One field for each operation, under the operation's name: an `aws.Script<Input, Answer>`, empty by default. A test fills in the ones it needs and gives the structure to the layer |
+| `pub shareable service SqsTest` | One operation, `script()`, which gives the script back as it stands: the answers, and in `requests` the inputs of the calls so far. It is called `script_seen()` in a client whose service has an operation `script` |
+| `pub layer Sqs.Test(script: SqsScript): Sqs, SqsTest` | The layer. Each operation keeps its input and gives the next answer of its script, through `aws.internal.scripted` and its three siblings for answers that arrive |
+
+`Input` is the input of the operation, and `()` for an operation that takes none. `Answer` is its
+output, `()` when it has none, `aws.ScriptedBody<Output>` for a `_stream` form, and
+`aws.ScriptedEvents<Output, Events>` for an operation that answers with events, sent events or
+not. An `_upload` form has no field: the layer does not write it, so it fails as
+`aws.error.NOT_PROVIDED`, as every operation does in a layer that leaves it out.
+
+Where the file goes depends on where the client is:
+
+| The client is | The layer is | Written by |
+|---|---|---|
+| A package, `aws.sqs` in `aws/sqs` | A package beside it, `aws.sqstest` in `aws/sqstest`: a `package.blood` that names the runtime and the client, and `test.blood` | `aws.codegen --test <model.json> <out-dir>`, and `add --test` in a workspace that holds the runtime. `scripts/generate.sh` writes the twelve that are checked in |
+| A namespace of your package | One more file of the client, in the client's directory | `add --test` in any other project |
+
+In a package of its own the layer costs a program nothing unless its tests name it. As a file of
+your package it is compiled with the package.
+
+The private half of the file is the layer's state: the scripts behind locks, 16 operations to
+a lock (`SqsScriptPart0`, `test_part_0`, `test_seen_0`, `test_script`). Blood 0.0.25 refuses a
+closure over one structure that holds the scripts of a large service, and a lock for each operation
+makes the layer of a large service slower to check, in more memory. These names are not part of
+what a release promises.
+
+A model that gains an operation adds a field with a default to the script and a function to the
+layer, which is what a patch release may do. The layer of Amazon EC2, 869 operations, takes
+about a minute and a half to type-check on its own with Blood 0.0.25, where the client takes
+twenty seconds, and a test that provides it took another 5 GiB of memory to check here.
 
 ## Clients that are written out {#written-out}
 

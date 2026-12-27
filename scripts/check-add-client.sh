@@ -27,7 +27,9 @@
 #     request is sent, so nothing here shows that the client signs or parses one; the tests
 #     of codegen/ and scripts/check-integration.sh are where that is looked at;
 #   - `blood run aws.codegen.main -- add`, the way from a clone, generates into the project
-#     too, and into the clone itself, where the client is a package like the checked-in ones.
+#     too, and into the clone itself, where the client is a package like the checked-in ones;
+#   - `--test` writes the client's test layer: one more file of the client in the project,
+#     which a test of the project then provides, and a package beside the client in the clone.
 #
 # With MODELS_DIR, the `models` directory scripts/fetch-models.sh fetches whole, nothing is
 # fetched from GitHub: the models are served from that checkout through a file:// address,
@@ -503,6 +505,42 @@ if [ "$code" -ne 1 ] || ! printf '%s' "$out" | grep -q "ConnectionError"; then
   fail "expected exit 1 with a ConnectionError, got exit $code"
 fi
 
+say "$how kinesis --test: the client's test layer, one more file of the client, in a test of the project"
+# The client as the catalog gives it first: with a directory of models, the steps above left
+# the one of a model that was not checked, which differs in one line of service.blood.
+expect 0 "aws/kinesis: " generator add kinesis --project "$work/app" --no-check "$@"
+expect 0 "aws/kinesis: new test.blood; 7 unchanged" generator add kinesis --project "$work/app" --test "$@"
+cat "$work/said"
+grep -q -F "ok: check" "$work/said" || fail "the run did not check the test layer it wrote"
+grep -q -F '`app.aws.kinesis.Kinesis.Test(script)` is the client for a test' "$work/said" || fail "the run did not name the test layer"
+[ "$(sed -n 2p aws/kinesis/test.blood)" = "namespace app.aws.kinesis" ] || fail "the test layer is not in the namespace app.aws.kinesis"
+[ ! -e aws/kinesistest ] || fail "the test layer of a client inside the project's package got a directory of its own"
+cmp -s package.blood "$work/before/package.blood" || fail "the project's package.blood was changed"
+cat >layer_tests.blood <<'BLOOD'
+namespace app
+
+test "the function that counts the streams, over the client's test layer" {
+    let script = app.aws.kinesis.KinesisScript {}
+    script.list_streams.returns(app.aws.kinesis.ListStreamsOutput { stream_names: ["a", "b"], has_more_streams: false })
+    provide { app.aws.kinesis.Kinesis.Test(script) } {
+        assert streams()? == 2
+        assert app.aws.kinesis.KinesisTest.script().list_streams.requests.len() == 1
+        let again = try streams()
+        assert again is .Err(e) && e.code == aws.error.NOT_PROVIDED
+    }
+}
+BLOOD
+set +e
+blood test >"$work/out" 2>&1
+got=$?
+set -e
+grep -v 'ignoring' "$work/out" >"$work/said" || true
+cat "$work/said"
+[ "$got" -eq 0 ] && grep -q "passed=1 failed=0" "$work/said" || fail "the test over the client's test layer did not pass (exit $got)"
+rm layer_tests.blood
+expect 0 "aws/kinesis: removed test.blood; 7 unchanged" generator add kinesis --project "$work/app" --no-check "$@"
+[ ! -e aws/kinesis/test.blood ] || fail "a run without --test left the test layer of an earlier one"
+
 if [ -n "$baws" ]; then
   say "in the clone itself: baws names the command that runs the generator of its sources (2)"
   expect 2 "blood run aws.codegen.main -- add kms" generator add kms --project "$work/repo" "$@"
@@ -518,5 +556,14 @@ grep -q '^    name: "aws.kms"$' "$work/repo/aws/kms/package.blood" || fail "the 
 grep -q '^namespace aws\.kms$' "$work/repo/aws/kms/service.blood" || fail "the client is not the namespace aws.kms"
 # A checked-in package comes out as it is checked in.
 expect 0 "aws/sqs: up to date, 7 files unchanged" generator add sqs --no-check "$@"
+
+say "in the clone itself, --test: the test layer is a package beside the client"
+expect 0 "aws/kmstest: 2 files written" generator add kms --test "$@"
+grep -q -F "aws/kms: up to date, 7 files unchanged" "$work/said" || fail "the run with --test wrote the client again"
+grep -q '^    name: "aws.kmstest"$' "$work/repo/aws/kmstest/package.blood" || fail "the test layer is not the package aws.kmstest"
+[ "$(sed -n 2p "$work/repo/aws/kmstest/test.blood")" = "namespace aws.kms" ] || fail "the test layer is not in the namespace aws.kms"
+[ ! -e "$work/repo/aws/kms/test.blood" ] || fail "the test layer of a client that is a package was written into the client"
+# The layers of the checked-in packages come out as they are checked in.
+expect 0 "aws/sqstest: up to date, 2 files unchanged" generator add sqs --test --no-check "$@"
 
 say "ok: a client that is not checked in is generated into a project of its own, which checks, builds and runs"

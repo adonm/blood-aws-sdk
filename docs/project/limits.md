@@ -374,6 +374,15 @@ is left of it:
   past its time, and one whose signature was changed, are refused there. None has met AWS, and no
   URL of another operation or service has met anything. The signatures rest on the example of the Amazon S3 API reference, eleven
   `query-*` vectors of aws-c-auth, and URLs whose signatures are botocore's.
+- **The form of an upload from a browser has met no service.**
+  [`aws.s3.presign.post_object`](/guide/s3#presigned-post) signs the policy of a presigned POST,
+  and its policies and signatures are byte for byte those of botocore. No form has been posted to
+  AWS or to AWS Emulator. It is for general purpose buckets: a directory bucket and a
+  Multi-Region Access Point are refused.
+- **The database tokens have met no database.** [`aws.tokens`](/guide/credentials#database-tokens)
+  makes the tokens of Amazon RDS, Aurora and Aurora DSQL, which are the ones of botocore's own
+  tests. There is none for Amazon ElastiCache or MemoryDB, and no signed URL or cookie of Amazon
+  CloudFront, which is signed with a key of RSA or ECDSA and not with Signature Version 4.
 
 The tests send S3 calls to [access points on Outposts](/guide/s3#outposts)
 through a scripted transport, and [`aws.s3control`](/guide/endpoints#s3-control) sends the ARN of

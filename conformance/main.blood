@@ -616,7 +616,11 @@ priv fn orphans(generated: str, mut tally: Tally) needs { std.sys.Fs } {
     }
     let names: Vec<str> = []
     for entry in entries {
-        if entry.kind == .Dir && !tally.package_dirs.contains(entry.name) { names.push(entry.name.clone()) }
+        if entry.kind != .Dir || tally.package_dirs.contains(entry.name) { continue }
+        // The package of a client's test layer stands beside the client, `sqstest` beside
+        // `sqs`: the model of the client is behind it.
+        if entry.name.ends_with("test") && tally.package_dirs.contains(entry.name[0..entry.name.len() - 4]) { continue }
+        names.push(entry.name.clone())
     }
     names.sort()
     for name in names {

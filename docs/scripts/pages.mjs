@@ -351,7 +351,8 @@ function clientPage(client) {
   if (client.presign > 0) {
     out.push(
       `\`${pkg}.presign\` has ${plural(client.presign, 'function')}, one for each operation but those that answer with events: ` +
-        'each gives the request with its signature in its URL, and sends nothing. See [Presigned URLs](../guide/s3#presigned).',
+        'each gives the request with its signature in its URL, and sends nothing. See [Presigned URLs](../guide/s3#presigned). ' +
+        'And `post_object`, which gives the form of [an upload from a browser](../guide/s3#presigned-post).',
       '',
     )
   }

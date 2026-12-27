@@ -102,6 +102,8 @@ priv struct AddOptions {
     priv base: str = ""
     priv check: bool = true
     priv runtime_checked: bool = true
+    /// `--test`: the test layer of the client is written too.
+    priv test_layer: bool = false
     /// `-h` or `--help`: the usage is all that was asked for.
     priv help: bool = false
 }
@@ -117,7 +119,7 @@ priv fn takes_value(name: str) -> bool {
 }
 
 /// The options that take none.
-priv const FLAGS: [str; 4] = ["--no-check", "--skip-runtime-check", "--help", "-h"]
+priv const FLAGS: [str; 5] = ["--no-check", "--skip-runtime-check", "--test", "--help", "-h"]
 
 priv fn is_flag(name: str) -> bool {
     for f in FLAGS {
@@ -158,6 +160,10 @@ priv fn parse_add(args: Vec<str>) -> AddOptions fails { Stop } {
         }
         if arg == "--skip-runtime-check" {
             o.runtime_checked = false
+            continue
+        }
+        if arg == "--test" {
+            o.test_layer = true
             continue
         }
         let name = arg.clone()
@@ -551,7 +557,12 @@ priv fn owner_of(s: Seen) -> str {
 
 /// What `owner_of` says of the file called `name` in the client `package`: the errors, the
 /// pages, the waiters and the presigned requests are in a namespace of their own below it.
-priv fn owner_in(name: str, package: str) -> str {
+///
+/// `test_layer` says the directory is the one of a test layer that is a package of its own: its
+/// manifest names that package, `aws.sqstest`, and its one other file is in the client's
+/// namespace.
+priv fn owner_in(name: str, package: str, test_layer: bool = false) -> str {
+    if test_layer { return if name == "package.blood" { test_package(package) } else { package.clone() } }
     match name {
         "errors.blood" => "${package}.error",
         "pages.blood" => "${package}.pages",
@@ -571,7 +582,9 @@ priv fn owner_in(name: str, package: str) -> str {
 ///   - when a generated file in it is of another client, another service or the same under
 ///     another name: this run would replace the one by the other without a word;
 ///   - when the directory holds things and none is the generator's.
-priv fn claim(dir: str, seen: Vec<Seen>, package: str) fails { Stop } {
+///
+/// With `test_layer`, the directory is the one of the test layer of `package`, a package of its own.
+priv fn claim(dir: str, seen: Vec<Seen>, package: str, test_layer: bool = false) fails { Stop } {
     let foreign: Vec<str> = []
     let others: Vec<str> = []
     let ours: u64 = 0
@@ -582,14 +595,15 @@ priv fn claim(dir: str, seen: Vec<Seen>, package: str) fails { Stop } {
         }
         ours += 1
         let owner = owner_of(s)
-        if owner == owner_in(s.name, package) { continue }
+        if owner == owner_in(s.name, package, test_layer) { continue }
         others.push(if owner.is_empty() { "`${s.name}`, which names no client" } else { "`${s.name}` of `${one_line(owner)}`" })
     }
     if !foreign.is_empty() {
         fail stop(EXIT_NOT_OURS, "`${dir}` holds Blood files this generator did not write (${std.text.join(foreign, ", ")}): nothing was written. Name another directory with `--out`, or move them")
     }
     if !others.is_empty() {
-        fail stop(EXIT_NOT_OURS, "`${dir}` holds another generated client (${std.text.join(others, ", ")}), and this run writes `${package}`: nothing was written. Name another directory with `--out`, or remove that client first")
+        let written = if test_layer { "the test layer of `${package}`" } else { "`${package}`" }
+        fail stop(EXIT_NOT_OURS, "`${dir}` holds another generated client (${std.text.join(others, ", ")}), and this run writes ${written}: nothing was written. Name another directory with `--out`, or remove that client first")
     }
     if ours == 0 && !seen.is_empty() {
         fail stop(EXIT_NOT_OURS, "`${dir}` is not empty and no earlier run of this generator wrote it: nothing was written. Name another directory with `--out`")
@@ -913,12 +927,21 @@ priv struct Added {
     /// Where the files are when that is outside the project, which then does not compile
     /// them; empty when they are inside it.
     priv outside: str = ""
+    /// `--test`: the test layer was written. `test_package` is the package it is, where it
+    /// is one of its own; empty where it is part of the package the client is part of.
+    priv test_layer: bool = false
+    priv test_package: str = ""
 }
 
 /// What a project that fetches the runtime at `release` is told when it asks for a service
 /// whose package, `aws.<segment>`, is checked in.
-priv fn checked_in_message(segment: str, release: str) -> str {
-    "`aws.${segment}` is a package of this library already, and nothing was written. Depend on it:\n    blood pkg add ${REPOSITORY}@v${release} --path aws/${segment} --name aws.${segment} --caps Clock,Env,Random"
+///
+/// With `test_layer`, `--test` was given: the test layer of such a client is a package of this
+/// library too, beside the client.
+priv fn checked_in_message(segment: str, release: str, test_layer: bool = false) -> str {
+    let client = "`aws.${segment}` is a package of this library already, and nothing was written. Depend on it:\n    blood pkg add ${REPOSITORY}@v${release} --path aws/${segment} --name aws.${segment} --caps Clock,Env,Random"
+    if !test_layer { return client }
+    "${client}\nIts test layer is the package `aws.${segment}test`, for the `test_deps` of a package whose tests provide it:\n    blood pkg add ${REPOSITORY}@v${release} --path aws/${segment}test --name aws.${segment}test --caps Clock,Env,Random"
 }
 
 /// The catalog's service with the service shape `shape`.
@@ -950,7 +973,7 @@ priv fn add(o: AddOptions, front: Front) -> Added needs { std.sys.Stdio, std.sys
     // Before anything is fetched: a package of this library is depended on, not generated.
     if target is .Module { .. } {
         if entry is .Some(e) {
-            if is_checked_in(e.dir) { fail stop(EXIT_CHECKED_IN, checked_in_message(segment_of(e), aim.release)) }
+            if is_checked_in(e.dir) { fail stop(EXIT_CHECKED_IN, checked_in_message(segment_of(e), aim.release, o.test_layer)) }
         }
     }
     let source = source_of(o, entry)?
@@ -992,7 +1015,7 @@ priv fn add(o: AddOptions, front: Front) -> Added needs { std.sys.Stdio, std.sys
         .Module { package: own } => {
             // A model file named without a service is known by its service shape.
             if entry_of_shape(entries, shape) is .Some(e) {
-                if is_checked_in(e.dir) { fail stop(EXIT_CHECKED_IN, checked_in_message(segment, aim.release)) }
+                if is_checked_in(e.dir) { fail stop(EXIT_CHECKED_IN, checked_in_message(segment, aim.release, o.test_layer)) }
             }
             chosen = client_namespace(own, model.service.sdk_id, o.name_space)?
         },
@@ -1008,6 +1031,16 @@ priv fn add(o: AddOptions, front: Front) -> Added needs { std.sys.Stdio, std.sys
         // A namespace of the project's package has no manifest of its own.
         if member || f.name != "package.blood" { files.push(OutFile { name: f.name.clone(), text: f.text.clone() }) }
     }
+    // The test layer is a package beside the client where the client is one, and one more
+    // file of the client where the client is part of the project's package.
+    let beside: Vec<OutFile> = []
+    if o.test_layer {
+        let layer = render_test(decided, member)
+        if layer.is_empty() { fail stop(EXIT_REFUSED, "${fetched.origin}: `--test` writes the test layer of a client, and this client has no operation a test layer answers: nothing was written") }
+        for f in layer {
+            if member { beside.push(OutFile { name: f.name.clone(), text: f.text.clone() }) } else { files.push(OutFile { name: f.name.clone(), text: f.text.clone() }) }
+        }
+    }
     // Only a model fetched at the pinned commit was held against the catalog (`fetch`).
     let held = match source {
         .Url { exact, .. } => if exact { MODELS_COMMIT } else { "" },
@@ -1020,16 +1053,33 @@ priv fn add(o: AddOptions, front: Front) -> Added needs { std.sys.Stdio, std.sys
     let seen = scan(dir)?
     claim(dir, seen, decided.package)?
     let all = changes(seen, files)
+    // Both directories are looked at before either is written: a run that may not write the
+    // one writes nothing.
+    let relative_test = test_dir(relative)
+    let dir_test = under(o.project, relative_test)
+    let all_test: Vec<FileChange> = []
+    if !beside.is_empty() {
+        let seen_test = scan(dir_test)?
+        claim(dir_test, seen_test, decided.package, true)?
+        all_test = changes(seen_test, beside)
+    }
     apply(dir, files, all)?
+    if !beside.is_empty() { apply(dir_test, beside, all_test)? }
     // A directory outside the project is written all the same: someone may want the files
     // to read them or to move them. The project does not compile them there, so there is
     // nothing `blood check` could say of them, and the last lines say so.
     let outside = if in_project(o.project, dir)? { "" } else { dir.clone() }
-    let done = Added { summary: summary(decided), report: change_report(relative, all), name_space: decided.package.clone(), service: decided.service.clone(), member, outside }
+    let report = change_report(relative, all)
+    if !beside.is_empty() { report = "${report}\n${change_report(relative_test, all_test)}" }
+    let done = Added {
+        summary: summary(decided), report, name_space: decided.package.clone(), service: decided.service.clone(), member, outside,
+        test_layer: o.test_layer, test_package: if beside.is_empty() { "" } else { test_package(decided.package) },
+    }
     if o.check && done.outside.is_empty() {
         // The lines so far are said before the check, which may take a while and may fail.
         std.sys.Stdio.write_out("${done.summary}\n${done.report}\n") ?? ()
         blood_check(o.project, relative)?
+        if !beside.is_empty() { blood_check(o.project, relative_test)? }
     }
     done
 }
@@ -1037,6 +1087,10 @@ priv fn add(o: AddOptions, front: Front) -> Added needs { std.sys.Stdio, std.sys
 /// The lines `add` ends with: how the client is named in the project's code.
 priv fn closing(done: Added) -> str {
     let named = "The client is `${done.name_space}.${done.service}`, and its layer `${done.name_space}.${done.service}.Live`."
+    if done.test_layer {
+        let scripted = "`${done.name_space}.${done.service}.Test(script)` is the client for a test, which answers what the test wrote in a `${done.name_space}.${done.service}Script`"
+        named = if done.test_package.is_empty() { "${named}\n${scripted}." } else { "${named}\n${scripted}; it is the package `${done.test_package}`, which a package whose tests provide it names in its `deps` beside the client." }
+    }
     if !done.outside.is_empty() {
         return "${named}\n`${done.outside}` is outside the project, which does not compile it there: `blood check` was not run. Move the files into the project to use the client.\n"
     }
@@ -1106,8 +1160,9 @@ priv fn run_list(front: Front, args: Vec<str>) -> u8 needs { std.sys.Stdio } {
 }
 
 /// `<model.json> <out-dir>`: the package of one model file, written as it is. This is what
-/// `scripts/generate.sh` runs.
-priv fn run_plain(front: Front, model: str, out: str) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
+/// `scripts/generate.sh` runs. With `test_layer`, the package of the client's test layer is written
+/// into `<out-dir>test` as well; a client with nothing to script has none, and that is said.
+priv fn run_plain(front: Front, model: str, out: str, test_layer: bool = false) -> u8 needs { std.sys.Stdio, std.sys.Fs } {
     let read = try read_model(model)
     let text = match read {
         .Ok(text) => text,
@@ -1130,6 +1185,20 @@ priv fn run_plain(front: Front, model: str, out: str) -> u8 needs { std.sys.Stdi
         std.sys.Stdio.eprintln("${front.program}: ${e.message}")
         return EXIT_FAILED
     }
+    if test_layer && !done.test_layer.is_empty() {
+        // The directory beside the client is the layer's unless a client is in it: no run
+        // writes the layer of one service over the client of another.
+        let taken = (try std.sys.Fs.exists(std.path.join(test_dir(out), STAMPED_FILE))).ok() ?? false
+        if taken {
+            std.sys.Stdio.eprintln("${front.program}: `${test_dir(out)}` holds a generated client, and the test layer of the client in `${out}` would go there: the client was written, and its test layer was not")
+            return EXIT_NOT_OURS
+        }
+        let beside = try write_package(test_dir(out), done.test_layer)
+        if beside is .Err(e) {
+            std.sys.Stdio.eprintln("${front.program}: ${e.message}")
+            return EXIT_FAILED
+        }
+    }
     let printed = try std.sys.Stdio.write_out("${done.summary}\n")
     if printed.is_ok() { EXIT_OK } else { EXIT_FAILED }
 }
@@ -1149,7 +1218,7 @@ priv fn run_plain(front: Front, model: str, out: str) -> u8 needs { std.sys.Stdi
 ///     6  the client was written, and `blood check` did not pass on it
 ///
 /// `help`, `-h` and `--help` print the usage on standard output and end with 0. A command
-/// that is not `add`, `list` or one of those is the older form, `<model.json> <out-dir>`.
+/// that is not `add`, `list` or one of those is the older form, `[--test] <model.json> <out-dir>`.
 pub fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env } {
     run_as(Front {}, args)
 }
@@ -1183,6 +1252,7 @@ pub fn run_as(front: Front, args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys
             if printed.is_ok() { EXIT_OK } else { EXIT_FAILED }
         },
         _ => {
+            if args[0] == "--test" && args.len() == 3 && !args[1].starts_with("-") { return run_plain(front, args[1], args[2], true) }
             if args.len() != 2 || args[0].starts_with("-") {
                 std.sys.Stdio.eprintln(usage_of(front))
                 return EXIT_USAGE

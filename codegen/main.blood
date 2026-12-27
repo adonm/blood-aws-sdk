@@ -4,6 +4,9 @@
 ///     blood run aws.codegen.main -- <model.json> <out-dir>
 ///     blood run aws.codegen.main -- add <service> --project <dir>
 ///
+/// With `--test` in front of the model, the first form also writes the test layer of the
+/// client, a package of its own, into `<out-dir>test`: `package.blood` and `test.blood`.
+///
 /// The first form reads one Smithy 2.0 JSON AST document and writes `package.blood`, `service.blood`,
 /// `types.blood`, `enums.blood` and `errors.blood` into `<out-dir>`, and `endpoint_rules.blood`
 /// when the model has endpoint rules, as every AWS service has, `pages.blood` when it has
@@ -20,13 +23,23 @@ namespace aws.codegen
 priv struct Generated {
     priv files: Vec<OutFile>
     priv summary: str
+    /// The package of the client's test layer: what `--test` writes beside the client.
+    priv test_layer: Vec<OutFile> = []
 }
 
 /// Generates the package for the Smithy JSON AST document `text`, read from the file `source`.
 priv fn generate(text: str, source: str) -> Generated fails { Error } {
     let model = load_model(text)?
     let decided = plan(model, source)?
-    Generated { files: render(decided), summary: summary(decided) }
+    Generated { files: render(decided), summary: summary(decided), test_layer: render_test(decided) }
+}
+
+/// Where the test layer of the client in `dir` goes when it is a package of its own: the
+/// directory beside it whose name is the client's and `test`, `aws/sqstest` for `aws/sqs`.
+priv fn test_dir(dir: str) -> str {
+    let end = dir.len()
+    while end > 1 && dir[end - 1..end] == "/" { end -= 1 }
+    "${dir[0..end].clone()}test"
 }
 
 /// The last segment of `path`.

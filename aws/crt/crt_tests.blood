@@ -741,6 +741,21 @@ test "Live.WithProvider presigns with the provided credentials, as the Blood sig
     }
 }
 
+test "Live.WithProvider presigns the policy of a form with the provided credentials, as the Blood signer does" {
+    provide {
+        std.sys.Poll.Live,
+        std.sys.Clock.Test,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false }),
+    } {
+        let conditions: Vec<aws.PostCondition> = [aws.PostCondition.Equals("bucket", "examplebucket"), aws.PostCondition.Equals("key", "test.txt")]
+        let fields = aws.Signer.presign_post(conditions, "us-east-1", "s3", 3600)?
+        assert fields == aws.sigv4.post_fields(example_creds(), "us-east-1", "s3", std.sys.Clock.wall(), 3600, conditions)?
+        assert fields.len() == 5 && fields[4].name == "x-amz-signature" && fields[4].value.len() == 64
+    }
+}
+
 priv fn code_of<T>(r: Result<T, aws.Error>) -> str {
     match r {
         .Ok(_) => "ok",

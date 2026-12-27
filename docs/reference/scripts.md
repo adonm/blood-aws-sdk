@@ -528,10 +528,12 @@ newer models.
 
 ```sh
 scripts/generate.sh MODELS_DIR
-scripts/generate.sh --all [--no-check] MODELS_DIR OUT_DIR
+scripts/generate.sh --all [--test] [--no-check] MODELS_DIR OUT_DIR
 ```
 
-The first form regenerates the service packages checked into the workspace, then type-checks it. To add
+The first form regenerates the service packages checked into the workspace, and beside each the
+package of its [test layer](/reference/generated-packages#test-blood) (`aws/sqstest` beside
+`aws/sqs`), then type-checks it. To add
 a service, add a `generate` line to the list near the end of the script: see
 [Generating a service](/guide/generating).
 `blood run aws.codegen.main -- add SERVICE` [does it in one command](/guide/generating#add), and the
@@ -539,7 +541,8 @@ line is for a client that is to be checked in.
 
 The second form generates every service the generator supports into a scratch workspace at `OUT_DIR`,
 next to a copy of the runtime, and type-checks the lot. With `--no-check` the workspace is only
-written, and `check-clients.sh` type-checks it later. `OUT_DIR/report.tsv` says what became of each
+written, and `check-clients.sh` type-checks it later. With `--test` the package of each client's
+test layer is written beside the client, `OUT_DIR/aws/sqstest`. `OUT_DIR/report.tsv` says what became of each
 model, one line each: `generated` or `refused`, the model's directory, and the generator's summary of
 the package or its reason for refusing.
 
@@ -563,14 +566,21 @@ commit name that commit, and those of any other checkout say that the model was 
 ## `check-clients.sh` {#check-clients}
 
 ```sh
-scripts/check-clients.sh OUT_DIR          # every package
-scripts/check-clients.sh OUT_DIR 2/8      # the second of eight shards
+scripts/check-clients.sh OUT_DIR              # every package
+scripts/check-clients.sh OUT_DIR 2/8          # the second of eight shards
+scripts/check-clients.sh --test OUT_DIR 2/8   # the same clients, each with its test layer
 ```
 
 Type-checks a workspace written by `generate.sh --all`. Shard K/N is every Nth package in name order,
 starting at the Kth, type-checked together with the runtime, by the Blood the workspace was generated
 with. CI checks the shards in parallel jobs. A workspace or a shard without a package is an error,
 because nothing would have been checked.
+
+The package of a client's test layer is no client, and is not counted as one. A shard leaves the
+layers out, and `--test` checks the layer of each client it picks with that client: CI does both,
+in jobs of their own, because the layer of a large service takes minutes. Without a shard and
+without `--test`, everything the workspace holds is checked. `--test` on a shard none of whose
+clients has a layer is an error.
 
 ## `check-shim.sh` {#check-shim}
 
@@ -1017,7 +1027,8 @@ scripts/check-models-update.sh --self-test
 Says what an update of AWS's models does to programs written against the generated clients, and so
 [which kind of release may carry it](/project/compatibility#generated). `OLD_OUT` and `NEW_OUT` are
 directories with generated packages under `aws/`: what `generate.sh --all` writes, or two checkouts
-of this repository. Both have to be written by the same generator.
+of this repository. The packages of test layers are compared like the clients. Both have to be
+written by the same generator.
 
 It compares the public declarations as `check-surface.sh` writes them, with the same reader:
 types with their modifiers and their `@derive` lists, the implementations of traits, members with
@@ -1056,7 +1067,8 @@ For each `REF` it:
 
 1. takes the sources of the `REF`, with `git archive`. A tag that is not here is fetched;
 2. builds the generator of the `REF`, from those sources, with the Blood the `REF` pins;
-3. fetches the models of 26 services at the commit the `REF` pins, and generates their clients.
+3. fetches the models of 26 services at the commit the `REF` pins, and generates their clients,
+   with their test layers when the `REF`'s generator writes those.
    `MODELS_DIR` names a `models` directory to generate from in place of the fetch;
 4. type-checks those clients together with the runtime of the checkout;
 5. compares the clients checked in at the `REF` with those of the checkout, with
@@ -1069,8 +1081,8 @@ the runtime: the functions and types of `aws.internal`, the traits, the support 
 every key of an `@aws....(...)` attribute, with its value where the value picks a path of the
 runtime. The first ten are the clients people use most, one for each protocol and kind of code,
 and each of the others brings a name the first ten do not use. `--coverage OUT` checks the choice:
-it reads a workspace written by `generate.sh --all`, collects those names over every service, 187
-of them over the 459 models of today, 68 in `aws.internal`, and fails when the 26 clients reach
+it reads a workspace written by `generate.sh --all --test`, collects those names over every service
+and its test layer, 197 of them over the 459 models of today, 73 in `aws.internal`, and fails when the 26 clients reach
 one of them by none, naming it and a service that uses it. CI runs it in the job that generates
 every client.
 

@@ -532,6 +532,7 @@ writes every one. A fake in a test writes those it needs.
 | `aws/s3transfer/` | `aws.s3transfer` | A transfer manager for Amazon S3, written by hand over the generated client. |
 | `aws/lambda_runtime/` | `aws.lambda_runtime` | A runtime for AWS Lambda, written by hand: a Blood program as a Lambda function. Run under AWS's emulator of the Lambda Runtime API, never on AWS Lambda. Not released yet: it is to be in 1.3.0 |
 | `aws/s3/`, `aws/sqs/`, ... | `aws.s3`, `aws.sqs`, ... | The twelve checked-in clients. Generated: do not edit |
+| `aws/s3test/`, `aws/sqstest/`, ... | `aws.s3test`, `aws.sqstest`, ... | The test layer of each checked-in client but Amazon EC2's, `aws.sqs.Sqs.Test`: the client for a test, which answers what the test scripted. Generated: do not edit. Not released yet: they are to be in 1.3.0 |
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out |
 | `conformance/` | `aws.conformance` | Runs the endpoint tests AWS's models carry |
 | `baws/` | `baws` | The command-line tool: `baws add kinesis` in a project, `list`, `doctor`, `crt install`. New in 1.1.0 and experimental |

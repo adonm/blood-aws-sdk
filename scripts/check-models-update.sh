@@ -10,7 +10,8 @@
 #
 # OLD_OUT and NEW_OUT are directories with generated packages under aws/: what
 # `scripts/generate.sh --all` writes, or two checkouts of this repository (the packages with a
-# service.blood are compared, so `aws.crt` and `aws.s3transfer` are left out). Both have to be
+# service.blood are compared, and the packages of their test layers, which have a test.blood,
+# so `aws.crt` and `aws.s3transfer` are left out). Both have to be
 # written by the same generator: a generator that names things differently is a change of the
 # generator, not of the models, and every renamed declaration would be reported here.
 #
@@ -268,6 +269,36 @@ BLOOD
         '  function changed: aws.demo.Shape.area: (s: Shape) -> u32  =>  (s: Shape, scale: u32) -> u32' \
         'The update changes or removes 9 declarations: it needs a minor release, and its notes list them.'
     expect 1 adds old '  package removed: aws.extra'
+    # The package of a client's test layer, beside the client: it has a test.blood. The
+    # script of an operation the models gain is a member with a default.
+    cp -R "$dir/old" "$dir/layer"
+    mkdir "$dir/layer/aws/demotest"
+    cat >"$dir/layer/aws/demotest/test.blood" <<'BLOOD'
+namespace aws.demo
+
+pub struct DemoScript {
+    pub put: aws.Script<PutInput, PutOutput> = aws.Script { queued: [], always: [], requests: [] }
+}
+
+pub shareable service DemoTest {
+    fn script() -> DemoScript { DemoScript {} }
+}
+
+pub layer Demo.Test(script: DemoScript): Demo, DemoTest {
+    fn script() -> DemoScript {
+        script.clone()
+    }
+}
+BLOOD
+    cp -R "$dir/layer" "$dir/layer2"
+    sed 's/^    pub put: \(.*\)$/    pub put: \1\
+    pub list: aws.Script<PutInput, PutOutput> = aws.Script { queued: [], always: [], requests: [] }/' \
+        "$dir/layer/aws/demotest/test.blood" >"$dir/layer2/aws/demotest/test.blood"
+    expect 0 old layer '  new package: aws.demotest' 'ok: the update only adds (1 addition): a patch release may carry it'
+    expect 0 layer layer 'ok: nothing changed in 2 packages'
+    expect 0 layer layer2 '  new member with a default: aws.demo.DemoScript.list' 'ok: the update only adds (1 addition): a patch release may carry it'
+    expect 1 layer2 layer '  member removed: aws.demo.DemoScript.list'
+    expect 1 layer old '  package removed: aws.demotest'
     expect 2 old missing
     # One change at a time. What a variant holds.
     change 1 types.blood 's/Circle(u32)/Circle(str)/' \
@@ -349,9 +380,12 @@ WORD = {'field': 'member', 'variant': 'variant', 'const': 'constant', 'op': 'ope
 
 
 def packages(root):
+    """The generated packages: a client has a service.blood, and the package of its test
+    layer, beside it, a test.blood."""
     base = os.path.join(root, 'aws')
     return {d: os.path.join(base, d) for d in sorted(os.listdir(base))
-            if os.path.isfile(os.path.join(base, d, 'service.blood'))}
+            if os.path.isfile(os.path.join(base, d, 'service.blood'))
+            or os.path.isfile(os.path.join(base, d, 'test.blood'))}
 
 
 def rest(line, name):

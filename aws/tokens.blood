@@ -1,0 +1,81 @@
+/// Tokens that are signatures: what a database of AWS takes in place of a password from a
+/// program that signs in with IAM. A token is a presigned request without its scheme. Nothing
+/// is sent to make one: the `aws.Signer` in scope signs, with the credentials it has.
+///
+///     let token = aws.tokens.rds("db.example.eu-west-1.rds.amazonaws.com", 5432, "app", "eu-west-1")?
+///
+/// The token is the password of the connection, which has to use TLS. `aws.crt.Live` and
+/// `aws.Signer.SigV4` both provide the signer.
+namespace aws.tokens
+
+priv fn bad(message: str) -> aws.Error {
+    aws.Error { kind: .Signing, code: aws.error.INVALID_REQUEST, message: message.clone() }
+}
+
+/// How long a token of Amazon RDS is good for, in seconds: what every AWS SDK asks for, and
+/// the most the service takes.
+priv const RDS_EXPIRES_S: u64 = 900
+
+/// Fails unless `host` is the name of a host alone.
+priv fn check_host(host: str) fails { aws.Error } {
+    let odd = host.is_empty()
+    for part in ["/", ":", "@", "?", "#", " "] {
+        if std.text.contains(host, part) { odd = true }
+    }
+    if odd { fail bad("the host of a database is its name alone, without a scheme, a port or a path: `${host}` is not") }
+}
+
+/// What a presigned URL is as a token: the URL without its scheme.
+priv fn without_scheme(url: str) -> str {
+    if url.starts_with("https://") { return url[8..].clone() }
+    url.clone()
+}
+
+/// Support. The request a token of Amazon RDS is the presigned form of: `rds` is the function
+/// to call.
+pub fn rds_request(host: str, port: u16, user: str) -> aws.HttpRequest fails { aws.Error } {
+    check_host(host)?
+    if user.is_empty() { fail bad("a token is for one user of the database, and none was named") }
+    let url = "https://${host}:${port}/?Action=connect&DBUser="
+    std.url.encode_component(mut url, user)
+    aws.HttpRequest { method: "GET", url, headers: [aws.Header { name: "host", value: "${host}:${port}" }] }
+}
+
+/// Support. The request a token of Amazon Aurora DSQL is the presigned form of: `dsql` and
+/// `dsql_admin` are the functions to call.
+pub fn dsql_request(host: str, action: str) -> aws.HttpRequest fails { aws.Error } {
+    check_host(host)?
+    aws.HttpRequest { method: "GET", url: "https://${host}/?Action=${action}", headers: [aws.Header { name: "host", value: host.clone() }] }
+}
+
+/// Support. The token a presigned request is: its URL without the scheme.
+pub fn of_presigned(presigned: aws.Presigned) -> str {
+    without_scheme(presigned.url)
+}
+
+/// The token a program signs in with to a database of Amazon RDS or Amazon Aurora, in place
+/// of a password, as the database user `user`: IAM database authentication. `host` and `port`
+/// are those of the instance or the cluster, as the program connects to them, and
+/// `signing_region` is the region it is in. The token is good for 15 minutes; a connection
+/// that is open stays open after that.
+///
+/// It is what `generate_db_auth_token` of boto3 and the `rds` signers of the other AWS SDKs
+/// give. Fails as `InvalidRequest` for a host that is more than a name, and as the signer
+/// fails.
+pub fn rds(host: str, port: u16, user: str, signing_region: str) -> str needs { aws.Signer } fails { aws.Error } {
+    of_presigned(aws.Signer.presign(rds_request(host, port, user)?, signing_region, "rds-db", RDS_EXPIRES_S)?)
+}
+
+/// The token a program signs in with to a cluster of Amazon Aurora DSQL, as a database role
+/// other than `admin`: the action `DbConnect`. `host` is the endpoint of the cluster,
+/// `signing_region` the region it is in, and the token is good for `expires_s` seconds, 15
+/// minutes unless said. It is what `generate_db_connect_auth_token` of boto3 gives.
+pub fn dsql(host: str, signing_region: str, expires_s: u64 = 900) -> str needs { aws.Signer } fails { aws.Error } {
+    of_presigned(aws.Signer.presign(dsql_request(host, "DbConnect")?, signing_region, "dsql", expires_s)?)
+}
+
+/// `dsql` for the role `admin`: the action `DbConnectAdmin`. It is what
+/// `generate_db_connect_admin_auth_token` of boto3 gives.
+pub fn dsql_admin(host: str, signing_region: str, expires_s: u64 = 900) -> str needs { aws.Signer } fails { aws.Error } {
+    of_presigned(aws.Signer.presign(dsql_request(host, "DbConnectAdmin")?, signing_region, "dsql", expires_s)?)
+}

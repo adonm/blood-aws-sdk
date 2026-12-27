@@ -328,6 +328,36 @@ The runtime's own test, in the package `aws`, where the names are written withou
 
 No token from a real IAM Identity Center session has been sent to a service.
 
+## A token for a database {#database-tokens}
+
+A database of Amazon RDS or Amazon Aurora that has IAM database authentication on takes a token
+in place of a password, and so does a cluster of Amazon Aurora DSQL. The token is a presigned
+request without its scheme: the `aws.Signer` in scope signs it with the credentials it has, and
+nothing is sent.
+
+| Function | The token of | Good for |
+|---|---|---|
+| `aws.tokens.rds(host, port, user, signing_region)` | Amazon RDS and Aurora, for the database user `user` | 15 minutes |
+| `aws.tokens.dsql(host, signing_region, expires_s)` | Aurora DSQL, for a role other than `admin` (`DbConnect`) | `expires_s` seconds, 15 minutes unless said |
+| `aws.tokens.dsql_admin(host, signing_region, expires_s)` | Aurora DSQL, for the role `admin` (`DbConnectAdmin`) | The same |
+
+<<< @/../examples/guide_tests.blood#tokens-rds{blood}
+
+`host` and `port` are those the program connects to, and `signing_region` is the region of the
+database, which need not be the program's. The token is the password of the connection, which
+has to use TLS. It is asked for again for each new connection: a connection that is open stays
+open when its token has run out.
+
+The tokens are the ones boto3 makes: the tests hold `rds` to the vector of botocore's
+`generate_db_auth_token`, and `dsql` and `dsql_admin` to those of its
+`generate_db_connect_auth_token` and `generate_db_connect_admin_auth_token`
+(<SourceLink path="aws/tokens_tests.blood" />). No token has been given to a database: this
+library has no database driver.
+
+A host that is more than a name (a scheme, a port, a path) fails as `InvalidRequest`, and so
+does a lifetime the signer does not take, before anything is signed. There is no token for
+Amazon ElastiCache or Amazon MemoryDB here: no AWS SDK has a function for them to hold one to.
+
 ## Against an emulator
 
 AWS Emulator makes an access key for each run and writes it to a shared credentials file. The examples

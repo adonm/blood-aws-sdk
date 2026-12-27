@@ -1,0 +1,78 @@
+namespace aws.tokens
+
+priv fn at(unix_s: i64) -> std.time.Timestamp {
+    std.time.Timestamp { ns: unix_s * 1_000_000_000 }
+}
+
+// botocore, tests/unit/test_signers.py, TestGenerateDBAuthToken.test_generate_db_auth_token:
+// the keys `akid` and `skid`, at 2016-11-07T17:39:33Z. botocore holds the two URLs equal
+// whatever the order of their parameters; the signature is the same either way, since
+// Signature Version 4 sorts them.
+test "the token of Amazon RDS is the one botocore's own test expects" {
+    let creds = aws.Credentials { access_key_id: "akid", secret_access_key: "skid" }
+    let request = rds_request("prod-instance.us-east-1.rds.amazonaws.com", 3306, "someusername")?
+    let token = of_presigned(aws.sigv4.presign(request, creds, "us-east-1", "rds-db", at(1_478_540_373), 900)?)
+    assert token == "prod-instance.us-east-1.rds.amazonaws.com:3306/?Action=connect&DBUser=someusername&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20161107%2Fus-east-1%2Frds-db%2Faws4_request&X-Amz-Date=20161107T173933Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature=d1138cdbc0ca63eec012ec0fc6c2267e03642168f5884a7795320d4c18374c61"
+}
+
+// botocore, the same file, TestDSQLGenerateDBAuthToken: `ACCESS_KEY`, `SECRET_KEY` and the
+// session token `SESSION_TOKEN`, at 2024-11-07T17:39:33Z, for both actions.
+test "the tokens of Aurora DSQL are the ones botocore's own tests expect" {
+    let creds = aws.Credentials { access_key_id: "ACCESS_KEY", secret_access_key: "SECRET_KEY", session_token: "SESSION_TOKEN" }
+    let now = at(1_731_001_173)
+    let connect = of_presigned(aws.sigv4.presign(dsql_request("test.dsql.us-east-1.on.aws", "DbConnect")?, creds, "us-east-1", "dsql", now, 900)?)
+    assert connect == "test.dsql.us-east-1.on.aws/?Action=DbConnect&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ACCESS_KEY%2F20241107%2Fus-east-1%2Fdsql%2Faws4_request&X-Amz-Date=20241107T173933Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Security-Token=SESSION_TOKEN&X-Amz-Signature=57fe03e060348aaa21405c239bf02572bbc911076e94dcd65c12ae569dd8fcf4"
+    let admin = of_presigned(aws.sigv4.presign(dsql_request("test.dsql.us-east-1.on.aws", "DbConnectAdmin")?, creds, "us-east-1", "dsql", now, 900)?)
+    assert admin == "test.dsql.us-east-1.on.aws/?Action=DbConnectAdmin&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ACCESS_KEY%2F20241107%2Fus-east-1%2Fdsql%2Faws4_request&X-Amz-Date=20241107T173933Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Security-Token=SESSION_TOKEN&X-Amz-Signature=5ac084bc7cabccc19a52a5d1b5c24b50d3ce143f43b659bd484c91aaf555e190"
+}
+
+test "a token is signed by the signer in scope, for the region and the user it is asked for" {
+    let keys = aws.Credentials { access_key_id: "akid", secret_access_key: "skid", session_token: "tok/en" }
+    provide { std.sys.Clock.Test, aws.CredentialsProvider.Static(keys), aws.Signer.SigV4 } {
+        let token = rds("db.example.eu-west-1.rds.amazonaws.com", 5432, "app user", "eu-west-1")?
+        // The user is encoded, the session token travels in the token, and the clock is the test's.
+        assert token.starts_with("db.example.eu-west-1.rds.amazonaws.com:5432/?Action=connect&DBUser=app%20user&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F19700101%2Feu-west-1%2Frds-db%2Faws4_request&X-Amz-Date=19700101T000000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Security-Token=tok%2Fen&X-Amz-Signature=")
+        assert token.len() == token.find("X-Amz-Signature=")? + 16 + 64
+        // The same request gives the same token: nothing in it is random.
+        assert rds("db.example.eu-west-1.rds.amazonaws.com", 5432, "app user", "eu-west-1")? == token
+
+        let connect = dsql("abc.dsql.eu-west-1.on.aws", "eu-west-1")?
+        assert connect.starts_with("abc.dsql.eu-west-1.on.aws/?Action=DbConnect&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F19700101%2Feu-west-1%2Fdsql%2Faws4_request&X-Amz-Date=19700101T000000Z&X-Amz-Expires=900&")
+        let admin = dsql_admin("abc.dsql.eu-west-1.on.aws", "eu-west-1", 60)?
+        assert admin.starts_with("abc.dsql.eu-west-1.on.aws/?Action=DbConnectAdmin&") && admin.contains("&X-Amz-Expires=60&")
+        ()
+    }
+}
+
+test "a host that is more than a name, and a user that is none, are refused before anything is signed" {
+    let keys = aws.Credentials { access_key_id: "akid", secret_access_key: "skid" }
+    provide { std.sys.Clock.Test, aws.CredentialsProvider.Static(keys), aws.Signer.SigV4 } {
+        for host in ["", "https://db.example", "db.example:5432", "db.example/path", "user@db.example", "db.example?x=1", "db example"] {
+            let refused = try rds(host, 5432, "app", "eu-west-1")
+            assert refused is .Err(e) && e.kind == .Signing && e.code == aws.error.INVALID_REQUEST
+            let other = try dsql(host, "eu-west-1")
+            assert other is .Err(e) && e.code == aws.error.INVALID_REQUEST
+        }
+        let nobody = try rds("db.example", 5432, "", "eu-west-1")
+        assert nobody is .Err(e) && e.code == aws.error.INVALID_REQUEST && e.message.contains("none was named")
+        // How long a token is good for is the signer's to refuse.
+        let never = try dsql("abc.dsql.eu-west-1.on.aws", "eu-west-1", 0)
+        assert never is .Err(e) && e.kind == .Signing && e.code == aws.error.INVALID_REQUEST
+        ()
+    }
+}
+
+test "a token cannot be made without a signer that presigns" {
+    provide { NoPresign } {
+        let refused = try rds("db.example", 5432, "app", "eu-west-1")
+        assert refused is .Err(e) && e.kind == .Config
+        ()
+    }
+}
+
+/// A signer that signs and does nothing else: `presign` is the body the service gives it.
+priv layer NoPresign: aws.Signer {
+    fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
+        req.clone()
+    }
+}

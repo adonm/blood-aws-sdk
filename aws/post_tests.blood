@@ -1,0 +1,112 @@
+namespace aws.sigv4
+
+// The policies and the signatures of a presigned POST, held to what the AWS SDK for Python
+// makes: `generate_presigned_post` of botocore 1.45.8 with `signature_version='s3v4'`, the
+// keys of the AWS documentation, and its clock held at 2015-12-29T00:00:00Z. The policy is
+// compared as it travels, in base64, so every byte of the JSON is botocore's.
+
+priv fn post_creds(token: str = "") -> aws.Credentials {
+    aws.Credentials { access_key_id: "AKIAIOSFODNN7EXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", session_token: token.clone() }
+}
+
+priv fn post_now() -> std.time.Timestamp {
+    std.time.Timestamp { ns: 1_451_347_200 * 1_000_000_000 }
+}
+
+priv fn field(fields: Vec<aws.Header>, name: str) -> str {
+    for f in fields {
+        if f.name == name { return f.value.clone() }
+    }
+    ""
+}
+
+priv fn names(fields: Vec<aws.Header>) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in fields { out.push(f.name.clone()) }
+    out
+}
+
+priv const PLAIN_POLICY: str = "eyJleHBpcmF0aW9uIjogIjIwMTUtMTItMjlUMDE6MDA6MDBaIiwgImNvbmRpdGlvbnMiOiBbeyJidWNrZXQiOiAic2lndjRleGFtcGxlYnVja2V0In0sIHsia2V5IjogInVzZXIvdXNlcjEvcGhvdG8uanBnIn0sIHsieC1hbXotYWxnb3JpdGhtIjogIkFXUzQtSE1BQy1TSEEyNTYifSwgeyJ4LWFtei1jcmVkZW50aWFsIjogIkFLSUFJT1NGT0ROTjdFWEFNUExFLzIwMTUxMjI5L3VzLWVhc3QtMS9zMy9hd3M0X3JlcXVlc3QifSwgeyJ4LWFtei1kYXRlIjogIjIwMTUxMjI5VDAwMDAwMFoifV19"
+priv const NOTE: str = "caf\u{e9} \"quoted\" \\ \u{1f600}\ttab"
+priv const CONDITIONS_POLICY: str = "eyJleHBpcmF0aW9uIjogIjIwMTUtMTItMjlUMDA6MTU6MDBaIiwgImNvbmRpdGlvbnMiOiBbeyJhY2wiOiAicHVibGljLXJlYWQifSwgeyJ4LWFtei1tZXRhLW5vdGUiOiAiY2FmXHUwMGU5IFwicXVvdGVkXCIgXFwgXHVkODNkXHVkZTAwXHR0YWIifSwgWyJzdGFydHMtd2l0aCIsICIkQ29udGVudC1UeXBlIiwgImltYWdlLyJdLCBbImNvbnRlbnQtbGVuZ3RoLXJhbmdlIiwgMSwgMTA0ODU3NjBdLCB7ImJ1Y2tldCI6ICJteS1idWNrZXQifSwgWyJzdGFydHMtd2l0aCIsICIka2V5IiwgInVwbG9hZHMvIl0sIHsieC1hbXotYWxnb3JpdGhtIjogIkFXUzQtSE1BQy1TSEEyNTYifSwgeyJ4LWFtei1jcmVkZW50aWFsIjogIkFLSUFJT1NGT0ROTjdFWEFNUExFLzIwMTUxMjI5L2V1LXdlc3QtMS9zMy9hd3M0X3JlcXVlc3QifSwgeyJ4LWFtei1kYXRlIjogIjIwMTUxMjI5VDAwMDAwMFoifSwgeyJ4LWFtei1zZWN1cml0eS10b2tlbiI6ICJ0aGUvc2Vzc2lvbit0b2tlbj0ifV19"
+priv const DOTTED_POLICY: str = "eyJleHBpcmF0aW9uIjogIjIwMTUtMTItMjlUMDA6MDE6MDBaIiwgImNvbmRpdGlvbnMiOiBbeyJidWNrZXQiOiAibXkuZG90dGVkLmJ1Y2tldCJ9LCB7ImtleSI6ICJrIn0sIHsieC1hbXotYWxnb3JpdGhtIjogIkFXUzQtSE1BQy1TSEEyNTYifSwgeyJ4LWFtei1jcmVkZW50aWFsIjogIkFLSUFJT1NGT0ROTjdFWEFNUExFLzIwMTUxMjI5L2V1LXdlc3QtMS9zMy9hd3M0X3JlcXVlc3QifSwgeyJ4LWFtei1kYXRlIjogIjIwMTUxMjI5VDAwMDAwMFoifV19"
+
+test "the policy and the signature of a presigned POST are the ones botocore makes" {
+    // generate_presigned_post('sigv4examplebucket', 'user/user1/photo.jpg') in us-east-1, an hour.
+    let plain = post_fields(post_creds(), "us-east-1", "s3", post_now(), 3600, [
+        aws.PostCondition.Equals("bucket", "sigv4examplebucket"),
+        aws.PostCondition.Equals("key", "user/user1/photo.jpg"),
+    ])?
+    assert names(plain) == ["x-amz-algorithm", "x-amz-credential", "x-amz-date", "policy", "x-amz-signature"]
+    assert field(plain, "x-amz-algorithm") == "AWS4-HMAC-SHA256"
+    assert field(plain, "x-amz-credential") == "AKIAIOSFODNN7EXAMPLE/20151229/us-east-1/s3/aws4_request"
+    assert field(plain, "x-amz-date") == "20151229T000000Z"
+    assert field(plain, "policy") == PLAIN_POLICY
+    assert field(plain, "x-amz-signature") == "3364624b39010d9b06f5d9b8c9a18a6e478d261c048159c92f2fd6fa885f14e6"
+    // The same policy, as the text that is encoded.
+    let readable = post_policy("2015-12-29T01:00:00Z", [aws.PostCondition.Equals("bucket", "sigv4examplebucket"), aws.PostCondition.Equals("key", "user/user1/photo.jpg")], [plain[0].clone(), plain[1].clone(), plain[2].clone()])
+    assert std.enc.base64_str(std.bytes.of_str(readable), .Standard) == PLAIN_POLICY
+    assert readable == "{\"expiration\": \"2015-12-29T01:00:00Z\", \"conditions\": [{\"bucket\": \"sigv4examplebucket\"}, {\"key\": \"user/user1/photo.jpg\"}, {\"x-amz-algorithm\": \"AWS4-HMAC-SHA256\"}, {\"x-amz-credential\": \"AKIAIOSFODNN7EXAMPLE/20151229/us-east-1/s3/aws4_request\"}, {\"x-amz-date\": \"20151229T000000Z\"}]}"
+
+    // A dotted bucket in eu-west-1, a minute.
+    let dotted = post_fields(post_creds(), "eu-west-1", "s3", post_now(), 60, [
+        aws.PostCondition.Equals("bucket", "my.dotted.bucket"),
+        aws.PostCondition.Equals("key", "k"),
+    ])?
+    assert field(dotted, "policy") == DOTTED_POLICY
+    assert field(dotted, "x-amz-signature") == "799fdca08bc0f9aff9386ba4dda459a97ca8cd856aae0cdfa8316254eb95703b"
+}
+
+test "every kind of condition, a session token and text outside ASCII are signed as botocore signs them" {
+    // Fields acl and x-amz-meta-note, Conditions for both and for the type and the length, the
+    // key 'uploads/${filename}', a session token, in eu-west-1, fifteen minutes.
+    let fields = post_fields(post_creds("the/session+token="), "eu-west-1", "s3", post_now(), 900, [
+        aws.PostCondition.Equals("acl", "public-read"),
+        aws.PostCondition.Equals("x-amz-meta-note", NOTE),
+        aws.PostCondition.StartsWith("Content-Type", "image/"),
+        aws.PostCondition.ContentLengthRange(1, 10485760),
+        aws.PostCondition.Equals("bucket", "my-bucket"),
+        aws.PostCondition.StartsWith("key", "uploads/"),
+    ])?
+    assert names(fields) == ["x-amz-algorithm", "x-amz-credential", "x-amz-date", "x-amz-security-token", "policy", "x-amz-signature"]
+    assert field(fields, "x-amz-security-token") == "the/session+token="
+    assert field(fields, "policy") == CONDITIONS_POLICY
+    assert field(fields, "x-amz-signature") == "1d964f51decf00ffd2f6875e1a1eea126dc4cebc8751ab391c274dffe37e2cb7"
+}
+
+test "a policy that could not hold is refused before anything is signed" {
+    for expires_s in [0u64, 604_801u64] {
+        let refused = try post_fields(post_creds(), "eu-west-1", "s3", post_now(), expires_s, [])
+        assert refused is .Err(e) && e.kind == .Signing && e.code == aws.error.INVALID_REQUEST
+    }
+    let nameless = try post_fields(post_creds(), "eu-west-1", "s3", post_now(), 60, [aws.PostCondition.Equals("", "x")])
+    assert nameless is .Err(e) && e.code == aws.error.INVALID_REQUEST
+    let nameless_prefix = try post_fields(post_creds(), "eu-west-1", "s3", post_now(), 60, [aws.PostCondition.StartsWith("", "x")])
+    assert nameless_prefix is .Err(e) && e.code == aws.error.INVALID_REQUEST
+    let backwards = try post_fields(post_creds(), "eu-west-1", "s3", post_now(), 60, [aws.PostCondition.ContentLengthRange(2, 1)])
+    assert backwards is .Err(e) && e.code == aws.error.INVALID_REQUEST && e.message.contains("2 to 1 bytes")
+    // The longest a policy holds, and an object of exactly one length, are taken.
+    let most = post_fields(post_creds(), "eu-west-1", "s3", post_now(), 604_800, [aws.PostCondition.ContentLengthRange(5, 5)])?
+    assert field(most, "x-amz-signature").len() == 64
+}
+
+test "the signer in pure Blood signs a policy with its credentials at the time of its clock, and a signer that presigns nothing says so" {
+    provide { std.sys.Clock.Test, aws.CredentialsProvider.Static(post_creds("tok")), aws.Signer.SigV4 } {
+        let conditions: Vec<aws.PostCondition> = [aws.PostCondition.Equals("bucket", "b"), aws.PostCondition.Equals("key", "k")]
+        let signed = aws.Signer.presign_post(conditions, "eu-west-1", "s3", 60)?
+        assert signed == post_fields(post_creds("tok"), "eu-west-1", "s3", std.sys.Clock.wall(), 60, conditions)?
+        assert field(signed, "x-amz-date") == "19700101T000000Z"
+        ()
+    }
+    provide { SignsOnly } {
+        let refused = try aws.Signer.presign_post([], "eu-west-1", "s3", 60)
+        assert refused is .Err(e) && e.kind == .Config && e.code == aws.error.NO_PRESIGNING
+        ()
+    }
+}
+
+priv layer SignsOnly: aws.Signer {
+    fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
+        req.clone()
+    }
+}

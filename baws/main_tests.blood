@@ -161,6 +161,8 @@ priv fn plan_text(args: Vec<str>) -> str {
 test "add reads the project and its own option, and hands the generator everything else" {
     assert plan_text(["kinesis"]) == "project=. forced=false unchecked=false help=false rest=kinesis"
     assert plan_text(["kinesis", "--project", "../app", "--build-generator", "--no-check"]) == "project=../app forced=true unchecked=false help=false rest=kinesis --project ../app --no-check"
+    // `--test` is the generator's, and goes to it as it is.
+    assert plan_text(["kinesis", "--test", "--project=../app"]) == "project=../app forced=false unchecked=false help=false rest=kinesis --test --project=../app"
     assert plan_text(["--project=/srv/app", "kinesis", "--skip-runtime-check"]) == "project=/srv/app forced=false unchecked=true help=false rest=--project=/srv/app kinesis --skip-runtime-check"
     // The value of an option is a value, whatever it looks like.
     assert plan_text(["kinesis", "--out", "--build-generator"]) == "project=. forced=false unchecked=false help=false rest=kinesis --out --build-generator"

@@ -798,3 +798,16 @@ pub fn upload_part_copy(input: aws.s3.UploadPartCopyRequest, expires_s: u64) -> 
 pub fn write_get_object_response(input: aws.s3.WriteGetObjectResponseRequest, expires_s: u64) -> aws.Presigned needs { aws.Call } fails { aws.Error } {
     aws.internal.presign_rest<aws.s3.WriteGetObjectResponseRequest>(aws.s3.S3.api(), aws.RestOp { name: "WriteGetObjectResponse", method: "POST", uri: "/WriteGetObjectResponse", host_prefix: "{RequestRoute}.", bucket: "", checksum: false, unsigned_payload: true }, input, expires_s)?
 }
+
+/// The form a browser uploads the object `key` to `bucket` with, without credentials of its own:
+/// where to post it, and the fields it sends before the field `file`. Good for `expires_s` seconds,
+/// which is 604800 (seven days) at most: nothing is sent. A `key` that ends in `${filename}` is
+/// completed by Amazon S3 with the name of the file.
+///
+/// The policy that is signed holds `conditions`, the bucket and the key. The field of an `Equals`
+/// condition is in the fields that come back; the form states the field of a `StartsWith` condition
+/// itself. A condition that names a field the function writes (`bucket`, `key`, `policy`, those of
+/// the signature) is refused, as `InvalidRequest`. See `aws.Call.presign_post`.
+pub fn post_object(bucket: str, key: str, expires_s: u64, conditions: Vec<aws.PostCondition> = []) -> aws.PresignedPost needs { aws.Call } fails { aws.Error } {
+    aws.internal.presign_post(aws.s3.S3.api(), bucket, key, expires_s, conditions)?
+}

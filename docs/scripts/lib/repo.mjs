@@ -130,7 +130,8 @@ export function clients() {
       pages: count(`aws/${dir}/pages.blood`, /^pub fn /gm),
       waiters: count(`aws/${dir}/waiters.blood`, /^pub fn /gm),
       // A function for each operation that can be presigned: the file is there for Amazon S3 alone.
-      presign: count(`aws/${dir}/presign.blood`, /^pub fn /gm),
+      // `post_object`, the form of an upload from a browser, is in it too and is no operation.
+      presign: count(`aws/${dir}/presign.blood`, /^pub fn (?!post_object\()/gm),
       lines: linesOf(sources),
       rules: rulesOf(`aws/${dir}/endpoint_rules.blood`),
     })

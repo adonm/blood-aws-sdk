@@ -177,7 +177,7 @@ runtime of another release, it says so in one line on standard error.
 ```text
 baws add SERVICE [--project DIR] [--out DIR] [--namespace NAME]
                  [--models-commit COMMIT] [--models-url URL] [--models DIR] [--model FILE]
-                 [--skip-runtime-check] [--no-check] [--build-generator]
+                 [--test] [--skip-runtime-check] [--no-check] [--build-generator]
 ```
 
 The options are [the generator's](/guide/generating#options), with the same meaning, and one more:

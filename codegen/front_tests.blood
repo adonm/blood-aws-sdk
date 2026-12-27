@@ -105,6 +105,10 @@ test "the commands a refusal suggests name the release of the runtime the projec
     let (code, _, err) = fronted(forward, lock_at(later), ["add", "sqs", "--project", "/p"])
     assert code == 5
     assert err == "tool: `aws.sqs` is a package of this library already, and nothing was written. Depend on it:\n    blood pkg add github:guizmaii-opensource/blood-aws@v${later} --path aws/sqs --name aws.sqs --caps Clock,Env,Random\n"
+    // With `--test`, the package of the client's test layer is named too, at the same release.
+    let (code4, _, err4) = fronted(forward, lock_at(later), ["add", "sqs", "--test", "--project", "/p"])
+    assert code4 == 5
+    assert err4.ends_with("--caps Clock,Env,Random\nIts test layer is the package `aws.sqstest`, for the `test_deps` of a package whose tests provide it:\n    blood pkg add github:guizmaii-opensource/blood-aws@v${later} --path aws/sqstest --name aws.sqstest --caps Clock,Env,Random\n")
     // Where nothing looked at the lock file, the release of this generator, as before.
     let (code2, _, err2) = fronted(forward, lock_at(later), ["add", "sqs", "--project", "/p", "--skip-runtime-check"])
     assert code2 == 5 && std.text.contains(err2, "blood-aws@v${aws.VERSION} --path aws/sqs")

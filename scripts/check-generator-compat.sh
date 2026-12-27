@@ -16,7 +16,8 @@
 #   1. takes the sources of the REF (`git archive`; a tag that is not here is fetched);
 #   2. builds the REF's generator, from the REF's sources, with the Blood the REF pins;
 #   3. fetches the models of the services below at the commit the REF pins
-#      (the REF's own scripts/fetch-models.sh), and generates their clients;
+#      (the REF's own scripts/fetch-models.sh), and generates their clients, with their test
+#      layers when the REF's generator writes those (`--test`);
 #   4. type-checks those clients together with the runtime of this checkout
 #      (scripts/check-clients.sh);
 #   5. compares the clients checked in at the REF with those of this checkout
@@ -32,11 +33,12 @@
 # directory to generate from in place of step 3's fetch, for a machine without a network;
 # the models are then not the ones the REF pins, which does not matter to step 4.
 #
-# --coverage OUT reads a workspace written by `scripts/generate.sh --all` (every service) and
+# --coverage OUT reads a workspace written by `scripts/generate.sh --all --test` (every service) and
 # collects what generated code uses of the runtime: every `aws.` name outside comments and
 # strings (the `aws.internal` functions, the traits and types, the Support namespaces), and
 # every key of an `@aws....(...)` attribute, with its value where the value picks a path of
-# the runtime (protocol, format, time, auth). It prints how many of those names the clients
+# the runtime (protocol, format, time, auth). What the package of a client's test layer uses
+# (`aws/sqstest` beside `aws/sqs`) counts with the client. It prints how many of those names the clients
 # of SERVICES reach, and fails when one is reached by none, naming it and a service that
 # uses it: add that service to SERVICES. CI runs it in the job that generates every client.
 #
@@ -46,7 +48,7 @@
 set -eu
 
 # Directories of AWS's models. Together their clients use every name --coverage collects
-# (187 names over the 459 models on 2026-12-26). The first ten are the clients people use
+# (197 names over the 459 models and their test layers on 2026-12-27). The first ten are the clients people use
 # most, one for each protocol and kind of code: awsJson1.0, restXml with streamed bodies and
 # presigning, awsQuery, ec2Query, restJson1 with an event stream, awsJson1.1 with endpoint
 # discovery, rpcv2Cbor, a signed request event stream, a generated-only client, HTTP/2. The
@@ -120,7 +122,17 @@ packages = {d for d in os.listdir(root) if os.path.isfile(os.path.join(root, d, 
 absent = [p for p in listed if p not in packages]
 if absent:
     sys.exit(f'check-generator-compat.sh: SERVICES names what {sys.argv[1]} does not hold: {" ".join(absent)}')
-uses = {p: names_of(os.path.join(root, p), packages) for p in sorted(packages)}
+# The package of a client's test layer is beside it, `sqstest` beside `sqs`, and what it uses of
+# the runtime is counted with the client: the two are written by the same run.
+def names_with_layer(package):
+    out = names_of(os.path.join(root, package), packages)
+    layer = os.path.join(root, package + 'test')
+    if os.path.isfile(os.path.join(layer, 'test.blood')):
+        out |= names_of(layer, packages)
+    return out
+
+
+uses = {p: names_with_layer(p) for p in sorted(packages)}
 every = set().union(*uses.values())
 reached = set().union(*(uses[p] for p in listed))
 internal = {n for n in every if n.startswith('aws.internal.')}
@@ -209,6 +221,13 @@ for ref in $refs; do
         (cd "$work/gen" && BLOOD_TOOLCHAIN=$then_blood blood build aws.codegen.main --release -o "$work/aws-codegen" > /dev/null)
     fi
 
+    # A generator that writes test layers (`--test`, since 1.3.0) writes them here too, each a
+    # package beside its client: what they use of the runtime is kept like the rest.
+    layers=
+    # The usage of the generator under its own name is the one of 1.0.0, word for word, so
+    # the sources say whether the flag is there.
+    if grep -q -- '"--test"' "$then/codegen/cli.blood"; then layers=--test; fi
+
     if [ -n "${MODELS_DIR:-}" ]; then
         models=$MODELS_DIR
     else
@@ -232,7 +251,8 @@ for ref in $refs; do
             if [ -f "$candidate" ]; then model=$candidate; fi
         done
         [ -n "$model" ] || { echo "check-generator-compat.sh: no model for $service under $models" >&2; exit 1; }
-        "$work/aws-codegen" "$model" "$work/ws/aws/$(printf '%s' "$service" | tr -d '-')"
+        # shellcheck disable=SC2086
+        "$work/aws-codegen" $layers "$model" "$work/ws/aws/$(printf '%s' "$service" | tr -d '-')"
     done
     if ! sh "$root/scripts/check-clients.sh" "$work/ws"; then
         echo >&2

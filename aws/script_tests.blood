@@ -1,0 +1,108 @@
+namespace aws
+
+priv struct Ask {
+    name: str
+}
+
+priv struct Told {
+    greeting: str = ""
+}
+
+priv fn asked(name: str) -> Ask {
+    Ask { name: name.clone() }
+}
+
+priv fn told(greeting: str) -> Told {
+    Told { greeting: greeting.clone() }
+}
+
+/// The error of an answer that has to be one.
+priv fn told_failure(answer: Result<Told, Error>) -> Error {
+    match answer {
+        .Ok(_) => Error { kind: .Config, code: "NoFailure", message: "the answer was no failure" },
+        .Err(e) => e.clone(),
+    }
+}
+
+priv const OPERATION: str = "aws.test.Greeter.greet"
+
+test "a script answers in the order it was given, and keeps what it was asked" {
+    let s: Script<Ask, Told> = Script { queued: [], always: [], requests: [] }
+    s.returns(told("one"))
+    s.fails_with(Error.of_service("Throttled", 429))
+    s.returns(told("three"))
+    assert s.next(OPERATION, asked("a")).value()?.greeting == "one"
+    let e = told_failure(s.next(OPERATION, asked("b")))
+    assert e.code == "Throttled"
+    assert e.kind == .Service
+    assert e.status == 429
+    assert e.retryable
+    assert s.next(OPERATION, asked("c")).value()?.greeting == "three"
+    assert s.requests.len() == 3
+    assert s.requests[0].name == "a"
+    assert s.requests[2].name == "c"
+}
+
+test "a call the test scripted no answer for fails, says how many were scripted, and is kept" {
+    let s: Script<Ask, Told> = Script { queued: [], always: [], requests: [] }
+    s.returns(told("one"))
+    assert s.next(OPERATION, asked("a")).value()?.greeting == "one"
+    let e = told_failure(s.next(OPERATION, asked("b")))
+    assert e.kind == .Config
+    assert e.code == error.NOT_PROVIDED
+    assert e.message.contains("`aws.test.Greeter.greet` was called 2 times, and the test scripted 1 answers for it")
+    assert s.requests.len() == 2
+    // An operation nothing was scripted for at all says so the same way.
+    let none: Script<Ask, Told> = Script { queued: [], always: [], requests: [] }
+    let e = told_failure(none.next(OPERATION, asked("a")))
+    assert e.message.contains("was called 1 times, and the test scripted 0 answers for it")
+}
+
+test "the answer for every call comes after the queued ones, and the last one given counts" {
+    let s: Script<Ask, Told> = Script { queued: [], always: [], requests: [] }
+    s.always_returns(told("old"))
+    s.always_returns(told("ever"))
+    s.returns(told("first"))
+    assert s.next(OPERATION, asked("a")).value()?.greeting == "first"
+    assert s.next(OPERATION, asked("b")).value()?.greeting == "ever"
+    assert s.next(OPERATION, asked("c")).value()?.greeting == "ever"
+    s.always_fails_with(Error.of_service("Gone", 404))
+    let e = told_failure(s.next(OPERATION, asked("d")))
+    assert e.code == "Gone"
+    assert !e.retryable
+    assert s.requests.len() == 4
+}
+
+test "an error of a service made for a script is one a program reads as the client's" {
+    let e = Error.of_service("QueueDoesNotExist", 400)
+    assert e.is("QueueDoesNotExist")
+    assert e.kind == .Service
+    assert !e.retryable
+    assert Error.of_service("InternalError", 500).retryable
+    assert Error.of_service("ServiceUnavailable", 503).retryable
+}
+
+priv fn scripted_value(answer: Result<Told, Error>) -> Result<Told, Error> {
+    try aws.internal.scripted(answer)
+}
+
+test "what a generated layer gives is the scripted answer or its failure" {
+    assert scripted_value(.Ok(told("hello"))).value()?.greeting == "hello"
+    assert told_failure(scripted_value(.Err(Error.of_service("No", 400)))).code == "No"
+}
+
+test "a scripted payload is read as one that arrives, without a connection" {
+    provide { Call.Offline } {
+        let got = aws.internal.scripted_stream(.Ok(ScriptedBody { output: told("head"), body: std.bytes.of_str("the body") }))?
+        assert got.output.greeting == "head"
+        assert std.text.from_utf8_lossy(got.rest()?) == "the body"
+        let code = try {
+            let open = aws.internal.scripted_stream<Told>(.Err(Error.of_service("No", 400)))?
+            open.close()
+            "no failure"
+        } catch {
+            Error { code, .. } => code.clone(),
+        }
+        assert code == "No"
+    }
+}

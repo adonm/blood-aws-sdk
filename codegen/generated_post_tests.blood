@@ -1,0 +1,87 @@
+namespace aws.codegen
+
+// `aws.s3.presign.post_object`: the form of an upload from a browser. The policies and the
+// signatures are the ones botocore 1.45.8 (`generate_presigned_post`, `s3v4`) gives the same
+// bucket, key, conditions, keys and time; botocore posts to the global endpoint of the bucket
+// where this client posts to the endpoint of its region.
+
+priv fn form(post: aws.PresignedPost) -> str {
+    let out = ""
+    for f in post.fields {
+        if !out.is_empty() { out.push(" | ") }
+        out.push("${f.name}=${f.value}")
+    }
+    out
+}
+
+priv const POST_AT_ZERO: str = "x-amz-algorithm=AWS4-HMAC-SHA256 | x-amz-credential=AKIDEXAMPLE/19700101/eu-west-1/s3/aws4_request | x-amz-date=19700101T000000Z"
+
+test "the generated S3 client presigns the form of an upload from a browser, and sends nothing" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(sum_keys()), aws.Signer.SigV4, SumFake(s3_answer([], "")), aws.Call.Live(in_region("eu-west-1")) } {
+        let plain = aws.s3.presign.post_object("my-bucket", "k", 900)?
+        assert plain.url == "https://my-bucket.s3.eu-west-1.amazonaws.com/"
+        assert form(plain) == "key=k | ${POST_AT_ZERO} | policy=eyJleHBpcmF0aW9uIjogIjE5NzAtMDEtMDFUMDA6MTU6MDBaIiwgImNvbmRpdGlvbnMiOiBbeyJidWNrZXQiOiAibXktYnVja2V0In0sIHsia2V5IjogImsifSwgeyJ4LWFtei1hbGdvcml0aG0iOiAiQVdTNC1ITUFDLVNIQTI1NiJ9LCB7IngtYW16LWNyZWRlbnRpYWwiOiAiQUtJREVYQU1QTEUvMTk3MDAxMDEvZXUtd2VzdC0xL3MzL2F3czRfcmVxdWVzdCJ9LCB7IngtYW16LWRhdGUiOiAiMTk3MDAxMDFUMDAwMDAwWiJ9XX0= | x-amz-signature=fde6914433272ada42dab8d2c9bc83ac09d66180aebc35ad1076536dbd3d539d"
+
+        // The fields that are held to one value come back; the one that is free is the form's.
+        let picture = aws.s3.presign.post_object("my-bucket", "uploads/$${filename}", 900, [
+            aws.PostCondition.Equals("acl", "private"),
+            aws.PostCondition.Equals("Content-Type", "image/png"),
+            aws.PostCondition.StartsWith("x-amz-meta-owner", ""),
+            aws.PostCondition.ContentLengthRange(1, 1048576),
+        ])?
+        assert picture.url == "https://my-bucket.s3.eu-west-1.amazonaws.com/"
+        assert form(picture) == "acl=private | Content-Type=image/png | key=uploads/$${filename} | ${POST_AT_ZERO} | policy=eyJleHBpcmF0aW9uIjogIjE5NzAtMDEtMDFUMDA6MTU6MDBaIiwgImNvbmRpdGlvbnMiOiBbeyJhY2wiOiAicHJpdmF0ZSJ9LCB7IkNvbnRlbnQtVHlwZSI6ICJpbWFnZS9wbmcifSwgWyJzdGFydHMtd2l0aCIsICIkeC1hbXotbWV0YS1vd25lciIsICIiXSwgWyJjb250ZW50LWxlbmd0aC1yYW5nZSIsIDEsIDEwNDg1NzZdLCB7ImJ1Y2tldCI6ICJteS1idWNrZXQifSwgWyJzdGFydHMtd2l0aCIsICIka2V5IiwgInVwbG9hZHMvIl0sIHsieC1hbXotYWxnb3JpdGhtIjogIkFXUzQtSE1BQy1TSEEyNTYifSwgeyJ4LWFtei1jcmVkZW50aWFsIjogIkFLSURFWEFNUExFLzE5NzAwMTAxL2V1LXdlc3QtMS9zMy9hd3M0X3JlcXVlc3QifSwgeyJ4LWFtei1kYXRlIjogIjE5NzAwMTAxVDAwMDAwMFoifV19 | x-amz-signature=7eb275b3799bb8f38138df27cd08fe41b26d2206e6ecdb460720ffa695f0b20b"
+
+        // A bucket that cannot be part of a host name is posted to by path, as botocore posts to it.
+        let dotted = aws.s3.presign.post_object("my.dotted.bucket", "k", 60)?
+        assert dotted.url == "https://s3.eu-west-1.amazonaws.com/my.dotted.bucket"
+
+        // What the function writes itself is not the caller's to state.
+        for name in ["key", "Bucket", "policy", "X-Amz-Signature", "x-amz-date", "file"] {
+            let refused = try aws.s3.presign.post_object("my-bucket", "k", 60, [aws.PostCondition.Equals(name.clone(), "x")])
+            assert refused is .Err(e) && e.kind == .Config && e.code == "InvalidRequest"
+            let prefixed = try aws.s3.presign.post_object("my-bucket", "k", 60, [aws.PostCondition.StartsWith(name.clone(), "x")])
+            assert prefixed is .Err(e) && e.code == "InvalidRequest"
+        }
+        let nowhere = try aws.s3.presign.post_object("", "k", 60)
+        assert nowhere is .Err(e) && e.code == "InvalidRequest"
+        let nothing = try aws.s3.presign.post_object("my-bucket", "", 60)
+        assert nothing is .Err(e) && e.code == "InvalidRequest"
+        let never = try aws.s3.presign.post_object("my-bucket", "k", 0)
+        assert never is .Err(e) && e.kind == .Signing && e.code == "InvalidRequest"
+        let too_long = try aws.s3.presign.post_object("my-bucket", "k", 604_801)
+        assert too_long is .Err(e) && e.kind == .Signing
+
+        // A directory bucket and a Multi-Region Access Point take no upload by form.
+        let directory = try aws.s3.presign.post_object("mybucket--euw1-az1--x-s3", "k", 60)
+        assert directory is .Err(e) && e.code == "UnsupportedAuth"
+        let everywhere = try aws.s3.presign.post_object("arn:aws:s3::123456789012:accesspoint:mfzwi23gnjvgw.mrap", "k", 60)
+        assert everywhere is .Err(e) && e.code == "UnsupportedAuth"
+        assert SumSeenCtl.sent().is_empty()
+    }
+}
+
+test "a form is presigned for the endpoint the settings name, with a session token, through the layers over the call" {
+    let temporary = aws.Credentials { access_key_id: "ASIAEXAMPLE", secret_access_key: "secret", session_token: "a/b+c=" }
+    let local = aws.Config { region_name: "eu-west-1", endpoint_url: "http://localhost:9297" }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(temporary), aws.Signer.SigV4, SumFake(s3_answer([], "")), aws.Call.Live(local), aws.Call.S3Redirect(local), aws.Call.Retry.Simple(aws.RetryPolicy {}) } {
+        let post = aws.s3.presign.post_object("my-bucket", "k", 60)?
+        assert post.url == "http://localhost:9297/my-bucket"
+        let names: Vec<str> = []
+        for f in post.fields { names.push(f.name.clone()) }
+        assert names == ["key", "x-amz-algorithm", "x-amz-credential", "x-amz-date", "x-amz-security-token", "policy", "x-amz-signature"]
+        assert post.fields[4].value == "a/b+c="
+        // The fields are the ones the signer makes for the conditions of the bucket and the key.
+        let same = aws.sigv4.post_fields(temporary, "eu-west-1", "s3", std.sys.Clock.wall(), 60, [aws.PostCondition.Equals("bucket", "my-bucket"), aws.PostCondition.Equals("key", "k")])?
+        assert post.fields[5].value == same[4].value && post.fields[6].value == same[5].value
+        assert SumSeenCtl.sent().is_empty()
+    }
+}
+
+test "a client that answers every call itself presigns no form" {
+    provide { aws.Call.Offline } {
+        let refused = try aws.s3.presign.post_object("my-bucket", "k", 60)
+        assert refused is .Err(e) && e.kind == .Config && e.code == "NoPresigning"
+        ()
+    }
+}
