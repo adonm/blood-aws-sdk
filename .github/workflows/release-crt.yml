@@ -13,8 +13,11 @@ name: Release the CRT archives
 #
 #   gh workflow run release-crt.yml --ref v1.2.0
 #
-# The ref has to be the tag. A run started on a branch stops at its first job: what it built
-# would be signed as built from the branch, and the installers ask for the tag.
+# The ref has to be the tag: what is built is signed as built from the ref of the run, and
+# the installers ask for the tag. A run started by hand on a BRANCH is therefore no release
+# but a dry run, which is how a release is rehearsed (see "A dry run" below):
+#
+#   gh workflow run release-crt.yml --ref main
 #
 # Run again, how. A second run for a tag does not build the same bytes on every system: the
 # archives for macOS and Windows differ, and so may baws there (on Linux it is the same file
@@ -31,13 +34,45 @@ name: Release the CRT archives
 # (refs/tags/v1.2.0), this file's path and the commit, and the installer of that tag asks
 # for exactly those, so archives built any other way are not taken as v1.2.0's, and moving
 # the tag would break every `--source-digest` and every project that pinned it. The way out
-# is the next version. So try all of it first on a tag that is allowed to fail: publish a
-# pre-release v1.2.0-rc.1 from the commit that is to become v1.2.0, see this workflow attach
-# and `scripts/install-crt.sh --prebuilt --version v1.2.0-rc.1 --attestation require` and
-# `scripts/install-baws.sh --version v1.2.0-rc.1` install, and only then tag v1.2.0
-# (docs/project/contributing.md, "Releasing", has the commands). Attestations cannot be
-# deleted by this workflow either: those of a rehearsal stay, under the name of the
-# rehearsal's tag.
+# is the next version. So try it first, and only then tag v1.2.0: with a dry run of the
+# commit that is to become v1.2.0, and, when what a dry run leaves out has changed, on a tag
+# that is allowed to fail as well: publish a pre-release v1.2.0-rc.1 from that commit, see
+# this workflow attach and `scripts/install-crt.sh --prebuilt --version v1.2.0-rc.1
+# --attestation require` and `scripts/install-baws.sh --version v1.2.0-rc.1` install
+# (docs/project/contributing.md, "The rehearsal", has the commands). Attestations cannot be
+# deleted by this workflow either: those of such a pre-release stay, under the name of its
+# tag.
+#
+# A dry run. Started by hand on a branch (`gh workflow run release-crt.yml --ref BRANCH`, or
+# "Run workflow" on the Actions page), this workflow builds and checks everything a release
+# builds, with the workflow and the scripts of that branch, and publishes nothing:
+#
+#   - the four archives and the four programs are built by the same jobs, from an empty
+#     cache, under a version no release has: `v`, aws.VERSION of the commit and
+#     `-dryrun.N`, N being the number of the run (v1.2.0-dryrun.7). It is a version in the
+#     form the installers take, so each baws has to say `baws 1.2.0` as for the tag;
+#   - the files are held against the SHA-256 their build jobs gave, SHA256SUMS is written
+#     as a release publishes it, and the archive and the baws of the runner's system are
+#     installed from those files by the scripts of the branch (`dry_sums`, `dry_installs`);
+#   - nothing is signed, no release and no tag is read, made or written to. The files stay
+#     as artifacts of the run for seven days, where they can be downloaded and tried
+#     (`gh run download RUN`).
+#
+# Why a dry run signs nothing. An attestation cannot be taken back, and it would say that
+# this workflow of this repository built the file: true, and exactly what the looser forms
+# of the question accept (`gh attestation verify FILE --repo R`, or with --signer-workflow
+# and no --source-ref). Only the full question the installers ask, with `--source-ref
+# refs/tags/TAG`, would tell a dry run's file from a release's. So no file gets that
+# statement unless a release is to carry it, and the jobs of a dry run have no permission
+# to make one (no id-token, no attestations), nor any to write to the repository.
+#
+# What a dry run therefore does not try: the signing itself, the questions asked of GitHub
+# about it (`scripts/install-crt.sh --provenance` and `--attestation require`, `gh
+# attestation verify`), the comparison with what a release carries already, and the
+# attaching. When the jobs compare, attest or publish changed, or what the installers do
+# with an attestation, rehearse on a pre-release as well. A dry run's commit need not be
+# part of the default branch: it is how a change to this workflow is tried before it is
+# merged.
 #
 # The tag and the version. A release is tagged `v` and the version `aws.VERSION` carries, and
 # `baws version` prints that version. The first job holds the tag against it, and every baws
@@ -56,7 +91,8 @@ name: Release the CRT archives
 # What each job may do:
 #   tag       reads the tag, the release, aws/aws.blood of the checkout and the history of
 #             the default branch, which the commit of the tag has to be part of: a tag on
-#             a commit that was never merged is refused. It builds nothing.
+#             a commit that was never merged is refused. It builds nothing. For a dry run
+#             it reads aws/aws.blood alone, and gives the version the run builds under.
 #   archives  crt-archives.yml. Its build jobs make the archives from the pinned sources
 #             and nothing else, and give their SHA-256; its check jobs then run code from
 #             elsewhere (Blood) on copies of them. Its baws jobs build each program with
@@ -81,6 +117,14 @@ name: Release the CRT archives
 #             release carries. It alone may write to the repository's releases, and it
 #             checks out nothing and runs nothing of the repository and nothing that was
 #             built: `gh`, and the tools of the runner.
+# compare, attest, installs and publish run for a tag only. A dry run has two jobs in their
+# place, which read the repository and no more, and whose steps are the same text wherever
+# a step does not ask about a signature or a release:
+#   dry_sums      what attest does without the signing: the files are the ones the build
+#                 jobs made, and SHA256SUMS names them. It runs no code of the repository.
+#   dry_installs  what installs does without the questions of provenance: the two real
+#                 installs, of the archive (--attestation skip) and of baws. It runs
+#                 scripts of the branch and a program this run built.
 # No secret is used but the token GitHub gives each job. No job runs for a fork: neither
 # event exists there.
 on:
@@ -101,11 +145,24 @@ defaults:
 
 jobs:
   tag:
-    name: The run is for a tag
+    name: The run is for a tag, or is a dry run
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      # Of a dry run only: the jobs of a release take the name of the tag itself.
+      version: ${{ steps.dry.outputs.version }}
     steps:
+      # A release is published for a tag, so only a run started by hand comes here.
+      - name: A run on a branch is a dry run
+        if: github.ref_type != 'tag'
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ "$GITHUB_REF_TYPE" != branch ]; then
+            echo "::error::this run is for $GITHUB_REF ($GITHUB_REF_TYPE), by $GITHUB_EVENT_NAME: a release is for a tag, and a dry run is started by hand on a branch"
+            exit 1
+          fi
+          echo "::notice title=A dry run::This run is for the branch $GITHUB_REF_NAME, not for a tag: it builds and checks what a release builds, signs nothing and publishes nothing. For a release: gh workflow run release-crt.yml --ref v1.2.0"
       - name: The ref is a version tag
+        if: github.ref_type == 'tag'
         run: |
           if [ "$GITHUB_REF_TYPE" != tag ]; then
             echo "::error::this run is for $GITHUB_REF, which is no tag. Start it for the tag of a release: gh workflow run release-crt.yml --ref v1.2.0"
@@ -139,6 +196,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: The tag names the version of its commit
+        if: github.ref_type == 'tag'
         run: |
           release=$(sed -n 's/^pub const VERSION: str = "\([0-9][0-9.]*\)".*/\1/p' aws/aws.blood)
           named=${GITHUB_REF_NAME#v}
@@ -152,6 +210,7 @@ jobs:
       # have this workflow sign, as the repository's, a commit no branch ever held. The
       # tag of a rehearsal is held to the same.
       - name: The commit of the tag is part of the default branch
+        if: github.ref_type == 'tag'
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
@@ -171,6 +230,7 @@ jobs:
           echo "the tag $GITHUB_REF_NAME is at $commit, which is part of origin/$DEFAULT_BRANCH"
       # There has to be a release to attach to.
       - name: The tag has a release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -179,19 +239,43 @@ jobs:
             echo "::error::there is no release for the tag $GITHUB_REF_NAME: publish one, and this starts by itself"
             exit 1
           fi
+      # A dry run has no tag to take a version from. It builds under one no release has,
+      # which names the version of the commit as its tag will: every script that reads a
+      # version takes it, and each baws is asked to say the version before the hyphen.
+      - name: The version a dry run builds under
+        id: dry
+        if: github.ref_type != 'tag'
+        run: |
+          release=$(sed -n 's/^pub const VERSION: str = "\([0-9][0-9.]*\)".*/\1/p' aws/aws.blood)
+          if ! printf '%s\n' "$release" | grep -E -q -x '[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "::error file=aws/aws.blood::aws.VERSION of this commit is '$release', which is no version. Nothing was built."
+            exit 1
+          fi
+          version=v$release-dryrun.$GITHUB_RUN_NUMBER
+          # As scripts/install-baws.sh, scripts/install-baws.ps1 and scripts/package-baws.sh
+          # read one, which is the narrowest of the forms.
+          if ! printf '%s\n' "$version" | grep -E -q -x 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?'; then
+            echo "::error::$version is not a version the installers of baws take. Nothing was built."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "a dry run of $release at $GITHUB_SHA ($GITHUB_REF_NAME), under the version $version"
 
   archives:
     name: Archives
     needs: tag
     uses: ./.github/workflows/crt-archives.yml
     with:
-      version: ${{ github.ref_name }}
-      # The program of the check depends on the release as a user's does: by its tag.
-      revision: ${{ github.ref_name }}
+      # The name of the tag. A dry run has none: the version its first job gave.
+      version: ${{ github.ref_type == 'tag' && github.ref_name || needs.tag.outputs.version }}
+      # The program of the check depends on the release as a user's does: by its tag. In a
+      # dry run, on the commit of the run, as GitHub serves it.
+      revision: ${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
       # The build jobs then restore nothing: they have no other cache to read.
       cache: false
       macos: true
-      # Each baws has to say the version of the tag.
+      # Each baws has to say the version of the tag; in a dry run, the version the tag of
+      # this commit would name.
       tag: true
       # See the top of this file.
       windows_baws_best_effort: true
@@ -202,6 +286,8 @@ jobs:
   # refuse to attach gets no provenance that says it is the tag's.
   compare:
     name: Nothing that is published would be replaced
+    # A dry run has no release to compare with.
+    if: github.ref_type == 'tag'
     needs: archives
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -210,6 +296,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      # The name of the tag: this job runs for a tag only.
+      VERSION: ${{ github.ref_name }}
       BUILT_linux_x86_64: ${{ needs.archives.outputs.sha256_linux_x86_64 }}
       BUILT_linux_arm64: ${{ needs.archives.outputs.sha256_linux_arm64 }}
       BUILT_macos_arm64: ${{ needs.archives.outputs.sha256_macos_arm64 }}
@@ -228,13 +316,14 @@ jobs:
       # each system the archive, then the baws, each with the SHA-256 its build job gave. A
       # baws counts when it was built and ran on a second machine. The one for Windows may
       # be missing (see the top of this file): its name then goes to $RUNNER_TEMP/left-out.
+      # $VERSION is the name of the tag, and in a dry run the version it builds under.
       - &built
         name: What this run built
         run: |
           : > "$RUNNER_TEMP/built"
           : > "$RUNNER_TEMP/left-out"
           for platform in linux-x86_64 linux-arm64 macos-arm64 windows-x86_64; do
-            file=blood-aws-crt-$GITHUB_REF_NAME-$platform.tar.gz
+            file=blood-aws-crt-$VERSION-$platform.tar.gz
             name=BUILT_${platform//-/_}
             sum=${!name}
             if ! [[ $sum =~ ^[0-9a-f]{64}$ ]]; then
@@ -244,7 +333,7 @@ jobs:
             echo "$sum  $file" >> "$RUNNER_TEMP/built"
           done
           for platform in linux-x86_64 linux-arm64 macos-arm64 windows-x86_64; do
-            file=baws-$GITHUB_REF_NAME-$platform
+            file=baws-$VERSION-$platform
             if [ "$platform" = windows-x86_64 ]; then file=$file.exe; fi
             name=BAWS_${platform//-/_}
             sum=${!name}
@@ -254,7 +343,7 @@ jobs:
               echo "$sum  $file" >> "$RUNNER_TEMP/built"
             elif [ "$platform" = windows-x86_64 ]; then
               echo "$file" >> "$RUNNER_TEMP/left-out"
-              echo "::warning title=No baws for Windows in $GITHUB_REF_NAME::$file was not built, or did not run on a second machine (SHA-256 '$sum', ran '$ran'): the jobs \"Build baws\" and \"baws runs where nothing was built\" for Windows say why. It is best effort: the release goes on without it, SHA256SUMS will not name it, and the release notes have to say so."
+              echo "::warning title=No baws for Windows in $VERSION::$file was not built, or did not run on a second machine (SHA-256 '$sum', ran '$ran'): the jobs \"Build baws\" and \"baws runs where nothing was built\" for Windows say why. It is best effort: the release goes on without it, SHA256SUMS will not name it, and the release notes have to say so."
             else
               echo "::error::$file was not built, or did not run on a second machine (SHA-256 '$sum', ran '$ran'). Nothing was signed and nothing was attached."
               exit 1
@@ -301,6 +390,8 @@ jobs:
 
   attest:
     name: Sign where the archives and baws were built
+    # Never in a dry run: see "Why a dry run signs nothing" at the top of this file.
+    if: github.ref_type == 'tag'
     needs: [archives, compare]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -311,6 +402,8 @@ jobs:
       # To store the attestations with the repository, where `gh attestation verify` finds them.
       attestations: write
     env:
+      # The name of the tag: this job runs for a tag only.
+      VERSION: ${{ github.ref_name }}
       BUILT_linux_x86_64: ${{ needs.archives.outputs.sha256_linux_x86_64 }}
       BUILT_linux_arm64: ${{ needs.archives.outputs.sha256_linux_arm64 }}
       BUILT_macos_arm64: ${{ needs.archives.outputs.sha256_macos_arm64 }}
@@ -325,19 +418,22 @@ jobs:
       BAWS_RAN_windows_x86_64: ${{ needs.archives.outputs.baws_ran_windows_x86_64 }}
     steps:
       - *built
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - &archives_of_the_run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: crt-*
           merge-multiple: true
           path: ${{ runner.temp }}/release
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - &baws_of_the_run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: baws-*
           merge-multiple: true
           path: ${{ runner.temp }}/release
       # An artifact can be replaced by any job of the run, and the check jobs ran code from
       # elsewhere. What a build job says it made cannot be: its outputs are its own.
-      - name: The files are the ones the build jobs made
+      - &made
+        name: The files are the ones the build jobs made
         run: |
           cd "$RUNNER_TEMP/release"
           # The sums of an earlier try of this job, when it is run again: they are written anew.
@@ -370,7 +466,8 @@ jobs:
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: ${{ runner.temp }}/release/SHA256SUMS
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - &sums
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: crt-sums
           path: ${{ runner.temp }}/release/SHA256SUMS
@@ -384,6 +481,8 @@ jobs:
   # nothing, and what attaches is another job, which runs neither.
   installs:
     name: What is about to be attached installs as a user installs it
+    # A dry run has dry_installs for it, which asks nothing about a signature.
+    if: github.ref_type == 'tag'
     needs: [archives, attest]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -394,6 +493,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      # The name of the tag: this job runs for a tag only.
+      VERSION: ${{ github.ref_name }}
       # The installers ask about this repository, whatever it is called by then.
       CRT_REPOSITORY: ${{ github.repository }}
       BAWS_REPOSITORY: ${{ github.repository }}
@@ -413,20 +514,13 @@ jobs:
       - *built
       # For scripts/install-crt.sh and scripts/install-baws.sh, of the tag. The token is not
       # left in the checkout.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &scripts_of_the_ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # crt-* is the four archives and the sums the job before signed (crt-sums).
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: crt-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/release
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: baws-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/release
+      - *archives_of_the_run
+      - *baws_of_the_run
       - &theirs
         name: The files are the ones the build jobs made, and the sums are theirs
         run: |
@@ -487,21 +581,27 @@ jobs:
       # the files that are about to be attached, laid out as a release serves them. What it
       # installed runs and names the tag's version, and the command it prints for the user
       # is run as it printed it: GitHub has to answer it for the installed file.
-      - name: The baws of this system installs as a user installs it, and the command it prints holds
+      # In two steps, the first of which a dry run takes as it is (there $VERSION is the
+      # version it builds under, and the command that is printed names a tag nobody made).
+      - &baws_installs
+        name: The baws of this system installs as a user installs it, and prints the command this workflow checks
         run: |
           mkdir "$RUNNER_TEMP/as-a-release"
-          ln -s "$RUNNER_TEMP/release" "$RUNNER_TEMP/as-a-release/$GITHUB_REF_NAME"
+          ln -s "$RUNNER_TEMP/release" "$RUNNER_TEMP/as-a-release/$VERSION"
           BAWS_RELEASE_BASE="file://$RUNNER_TEMP/as-a-release" BAWS_INSTALL_DIR="$RUNNER_TEMP/baws-installed" \
-            scripts/install-baws.sh --version "$GITHUB_REF_NAME" | tee "$RUNNER_TEMP/install-baws.out"
+            scripts/install-baws.sh --version "$VERSION" | tee "$RUNNER_TEMP/install-baws.out"
           installed=$RUNNER_TEMP/baws-installed/baws
-          cmp "$installed" "$RUNNER_TEMP/release/baws-$GITHUB_REF_NAME-linux-x86_64"
-          scripts/check-baws-runs.sh "$installed" --tag "$GITHUB_REF_NAME"
+          cmp "$installed" "$RUNNER_TEMP/release/baws-$VERSION-linux-x86_64"
+          scripts/check-baws-runs.sh "$installed" --tag "$VERSION"
           said=$(grep -F 'gh attestation verify' "$RUNNER_TEMP/install-baws.out")
-          want="    gh attestation verify $installed --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release-crt.yml --source-ref refs/tags/$GITHUB_REF_NAME --deny-self-hosted-runners"
+          want="    gh attestation verify $installed --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release-crt.yml --source-ref refs/tags/$VERSION --deny-self-hosted-runners"
           if [ "$said" != "$want" ]; then
             echo "::error::scripts/install-baws.sh does not print the command this job checks. It printed: $said"
             exit 1
           fi
+      - name: The command it prints holds
+        run: |
+          installed=$RUNNER_TEMP/baws-installed/baws
           # Those words and no others, so nothing of a file is handed to a shell.
           gh attestation verify "$installed" --repo "$GITHUB_REPOSITORY" \
             --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-crt.yml" \
@@ -512,6 +612,8 @@ jobs:
   # artifacts are downloaded anew and held once more against what the build jobs gave.
   publish:
     name: Attach the archives and baws to the release
+    # Never in a dry run, which publishes nothing.
+    if: github.ref_type == 'tag'
     needs: [archives, attest, installs]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -521,6 +623,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      # The name of the tag: this job runs for a tag only.
+      VERSION: ${{ github.ref_name }}
       BUILT_linux_x86_64: ${{ needs.archives.outputs.sha256_linux_x86_64 }}
       BUILT_linux_arm64: ${{ needs.archives.outputs.sha256_linux_arm64 }}
       BUILT_macos_arm64: ${{ needs.archives.outputs.sha256_macos_arm64 }}
@@ -536,16 +640,8 @@ jobs:
     steps:
       - *built
       # crt-* is the four archives and the sums the job before signed (crt-sums).
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: crt-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/release
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: baws-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/release
+      - *archives_of_the_run
+      - *baws_of_the_run
       - *theirs
       # An asset of a release is what users have checked sums of. One that is there already
       # is left alone when it is the same file, and stops the run when it is another: a
@@ -622,4 +718,109 @@ jobs:
               echo "> This release carries no prebuilt \`baws\` for Windows: the bootstrap \`scripts/install-baws.ps1\` finds none for $GITHUB_REF_NAME. On Windows, build it in a clone of the tag: \`blood build baws.main --release -o baws.exe\`."
             } >> "$GITHUB_STEP_SUMMARY"
             echo "::warning title=No baws for Windows in $GITHUB_REF_NAME::$(cat "$RUNNER_TEMP/left-out") is not attached: the summary of this job has the sentence the release notes need."
+          fi
+
+  # ---- A dry run: the two jobs that stand for compare, attest, installs and publish. ----
+  #
+  # What attest does, without the signing: the files are the ones the build jobs made, and
+  # SHA256SUMS is written as a release publishes it. It may read the repository, no more,
+  # and it runs no code of it.
+  dry_sums:
+    name: Dry run / The files are the ones that were built, and their sums
+    if: github.ref_type != 'tag'
+    needs: [tag, archives]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.tag.outputs.version }}
+      BUILT_linux_x86_64: ${{ needs.archives.outputs.sha256_linux_x86_64 }}
+      BUILT_linux_arm64: ${{ needs.archives.outputs.sha256_linux_arm64 }}
+      BUILT_macos_arm64: ${{ needs.archives.outputs.sha256_macos_arm64 }}
+      BUILT_windows_x86_64: ${{ needs.archives.outputs.sha256_windows_x86_64 }}
+      BAWS_linux_x86_64: ${{ needs.archives.outputs.baws_sha256_linux_x86_64 }}
+      BAWS_linux_arm64: ${{ needs.archives.outputs.baws_sha256_linux_arm64 }}
+      BAWS_macos_arm64: ${{ needs.archives.outputs.baws_sha256_macos_arm64 }}
+      BAWS_windows_x86_64: ${{ needs.archives.outputs.baws_sha256_windows_x86_64 }}
+      BAWS_RAN_linux_x86_64: ${{ needs.archives.outputs.baws_ran_linux_x86_64 }}
+      BAWS_RAN_linux_arm64: ${{ needs.archives.outputs.baws_ran_linux_arm64 }}
+      BAWS_RAN_macos_arm64: ${{ needs.archives.outputs.baws_ran_macos_arm64 }}
+      BAWS_RAN_windows_x86_64: ${{ needs.archives.outputs.baws_ran_windows_x86_64 }}
+    steps:
+      - *built
+      - *archives_of_the_run
+      - *baws_of_the_run
+      - *made
+      # Not signed. The artifact has the name it has for a release.
+      - *sums
+
+  # What installs does, without the questions of provenance, which nothing here could
+  # answer: the whole of an install of the archive and of baws for the system of this
+  # runner, from the files a release would attach, by the scripts of the branch. It may
+  # read the repository, no more: it runs those scripts and a baws this run built.
+  dry_installs:
+    name: Dry run / What was built installs as a user installs it
+    if: github.ref_type != 'tag'
+    needs: [tag, archives, dry_sums]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      # The installers ask about this repository, whatever it is called by then.
+      CRT_REPOSITORY: ${{ github.repository }}
+      BAWS_REPOSITORY: ${{ github.repository }}
+      VERSION: ${{ needs.tag.outputs.version }}
+      BUILT_linux_x86_64: ${{ needs.archives.outputs.sha256_linux_x86_64 }}
+      BUILT_linux_arm64: ${{ needs.archives.outputs.sha256_linux_arm64 }}
+      BUILT_macos_arm64: ${{ needs.archives.outputs.sha256_macos_arm64 }}
+      BUILT_windows_x86_64: ${{ needs.archives.outputs.sha256_windows_x86_64 }}
+      BAWS_linux_x86_64: ${{ needs.archives.outputs.baws_sha256_linux_x86_64 }}
+      BAWS_linux_arm64: ${{ needs.archives.outputs.baws_sha256_linux_arm64 }}
+      BAWS_macos_arm64: ${{ needs.archives.outputs.baws_sha256_macos_arm64 }}
+      BAWS_windows_x86_64: ${{ needs.archives.outputs.baws_sha256_windows_x86_64 }}
+      BAWS_RAN_linux_x86_64: ${{ needs.archives.outputs.baws_ran_linux_x86_64 }}
+      BAWS_RAN_linux_arm64: ${{ needs.archives.outputs.baws_ran_linux_arm64 }}
+      BAWS_RAN_macos_arm64: ${{ needs.archives.outputs.baws_ran_macos_arm64 }}
+      BAWS_RAN_windows_x86_64: ${{ needs.archives.outputs.baws_ran_windows_x86_64 }}
+    steps:
+      - *built
+      - *scripts_of_the_ref
+      - *archives_of_the_run
+      - *baws_of_the_run
+      - *theirs
+      # As the step of `installs`, but on the SHA-256 alone: sums, unpacking, manifest.
+      - name: The archive of this system installs as a user installs it, its provenance not asked
+        run: |
+          CRT_INSTALL_ROOT="$RUNNER_TEMP/installed" scripts/install-crt.sh --prebuilt \
+            --version "$VERSION" --from "$RUNNER_TEMP/release" --attestation skip
+          test -f "$RUNNER_TEMP/installed/usr/local/lib/blood-aws-crt/libaws-c-auth.a"
+      - *baws_installs
+      - name: Say what the dry run did, and what it did not
+        run: |
+          {
+            echo "### A dry run of the release workflow: nothing was signed, nothing was published"
+            echo
+            echo "Built from commit \`$GITHUB_SHA\` of \`$GITHUB_REF_NAME\`, under the version \`$VERSION\`, which no release has. This is \`SHA256SUMS\` as a release of this commit would carry it, with the name of its tag in place of \`$VERSION\`, and with other sums for macOS and Windows, where two builds are not the same bytes:"
+            echo
+            echo '```text'
+            cat "$RUNNER_TEMP/release/SHA256SUMS"
+            echo '```'
+            echo
+            echo "The files are artifacts of this run for seven days:"
+            echo
+            echo '```sh'
+            echo "gh run download $GITHUB_RUN_ID --repo $GITHUB_REPOSITORY --dir dry-run"
+            echo '```'
+            echo
+            echo "Not tried, because it needs a tag and a release: the signing (attestations), what the installers ask GitHub about it (\`scripts/install-crt.sh --provenance\`, \`--attestation require\`, \`gh attestation verify\`), the comparison with what a release carries already, and the attaching. When those changed since the last release, rehearse on a pre-release as well: docs/project/contributing.md, \"The rehearsal\"."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -s "$RUNNER_TEMP/left-out" ]; then
+            {
+              echo
+              echo "### No \`baws\` for Windows in this dry run"
+              echo
+              echo "\`$(cat "$RUNNER_TEMP/left-out")\` could not be built, or did not run. A release of this commit would go on without it, and its notes would have to say so: the jobs \"Build baws\" and \"baws runs where nothing was built\" for Windows say why."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi

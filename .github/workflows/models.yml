@@ -1,0 +1,112 @@
+name: AWS models
+
+# Looks, once a day, whether AWS's API models (https://github.com/aws/api-models-aws) have
+# moved past the commit this repository pins (COMMIT in scripts/fetch-models.sh), and says
+# what it finds in one issue. It pushes nothing: taking the update is a change a person
+# makes, with the commands the issue gives. Also by hand: Actions, "AWS models", "Run
+# workflow".
+#
+# All of the looking is scripts/watch-models.sh, which runs the same way on a clone:
+#
+#   - the latest commit of the models is the pinned one: the run ends, green, and says
+#     nothing. An issue that is still open is closed;
+#   - it is another: the checked-in clients are written anew from the newer models by the
+#     generator of this repository, in a scratch copy of the checkout, and
+#     scripts/check-models-update.sh says whether the update only adds, or changes or
+#     removes something a program may name. The services and operations of all models are
+#     counted before and after. The issue "AWS models moved: <pinned> → <latest>" (label
+#     `models`) is opened, or rewritten when it is open already: there is one, not one a
+#     day, and rewriting it notifies nobody.
+#
+# The run is green in both cases, and when the update breaks something or the generator
+# refuses one of the newer models too: those are findings, and the issue says them. It is
+# red only when it could not look: GitHub did not answer, Blood could not be installed, the
+# generator did not build or crashed, the script itself is broken. So a red run is about
+# this repository, never about what AWS published.
+#
+# What each job may do:
+#   look   reads the repository and fetches the models. It runs the generator on models
+#          nobody here has read yet, and Blood, which is fetched from elsewhere: so it may
+#          write nothing, and what it found leaves it as an artifact.
+#   issue  may write issues, and nothing else. It builds nothing and runs nothing that was
+#          built: it checks out the script and hands the title and the text of the artifact
+#          to `gh` as they are. What comes out of a model is inside code blocks of that text
+#          (see scripts/watch-models.sh).
+# No secret is used but the token GitHub gives each job. A schedule runs on the default
+# branch only; GitHub switches the schedules of a repository off after sixty days without
+# a commit, and says so by e-mail.
+on:
+  schedule:
+    # Every day at 04:43 UTC.
+    - cron: "43 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: models
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  look:
+    name: Where AWS's models are
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Blood alone: the generator links no CRT, and `blood check` builds none.
+      - uses: ./.github/actions/setup
+        with:
+          crt: "false"
+      - name: Compare the pinned models with the latest
+        env:
+          MODELS_WATCH_DIR: ${{ runner.temp }}/models
+          MODELS_WATCH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          scripts/watch-models.sh --out "$RUNNER_TEMP/watch"
+          {
+            echo "### $(cat "$RUNNER_TEMP/watch/summary")"
+            if [ -f "$RUNNER_TEMP/watch/body.md" ]; then
+              echo
+              cat "$RUNNER_TEMP/watch/body.md"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: models-watch
+          path: ${{ runner.temp }}/watch
+          if-no-files-found: error
+          retention-days: 14
+
+  issue:
+    name: One issue says it
+    needs: look
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # For the script, which is all this job runs.
+      contents: read
+      # To open, rewrite and close the issue, and to make its label once.
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: models-watch
+          path: ${{ runner.temp }}/watch
+      - name: Open, rewrite or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: scripts/watch-models.sh --issue "$RUNNER_TEMP/watch"

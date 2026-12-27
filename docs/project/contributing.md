@@ -141,6 +141,8 @@ Depending on what you touched:
 | A `package.blood`, or the C flags of `aws.crt` | `scripts/check-consumer.sh` |
 | The Lambda runtime, `aws/lambda_runtime/`, its example, or `baws lambda` | `scripts/check-lambda.sh`, which needs `musl-dev`, `curl` and `unzip`, and fetches AWS's emulator |
 | The generator's `add` or `list`, the catalog, or `COMMIT` of `scripts/fetch-models.sh` | `scripts/check-add-client.sh MODELS_DIR` |
+| The release workflow, a workflow it calls, or a script they run | [A dry run](#rehearsal) of the release workflow on your branch, once it is pushed |
+| `scripts/watch-models.sh`, or the workflow that runs it | `scripts/watch-models.sh --self-test` |
 | This website, `docs/` | `cd docs && npm ci && npm run build` |
 
 [Scripts](/reference/scripts) describes each of them.
@@ -186,7 +188,8 @@ a page, and those are not compiled: prefer a region. See
 
 - Blood's version is pinned in `workspace.blood`. CI installs the version it names, and so should you.
 - AWS's models are pinned by commit in `scripts/fetch-models.sh`, and the CRT's libraries by tag in
-  `scripts/build-crt.sh`.
+  `scripts/build-crt.sh`. A workflow looks every day whether the models have moved, and
+  [keeps one issue about it](#models-move).
 - `blood lint` stays at zero findings.
 - Generated packages are checked in, so that a program builds without the models or the generator.
 - The numbers in the documentation are computed from the sources or read from
@@ -204,7 +207,7 @@ every generated client in parallel shards, and one final job to require.
 
 | Job | What it does |
 |---|---|
-| Check, test, lint | `blood check`, `blood test`, which runs the fuzz targets from a fixed seed, `scripts/check-surface.sh` and its `--self-test`, and the `--self-test` of `scripts/check-models-update.sh` (all new in 1.0.0), `blood lint`, the {{ $facts.examples.length }} examples built against the CRT, `scripts/check-real-aws.sh`, which sends one request to the real Amazon SQS, and `scripts/check-consumer.sh`, twice: a program outside the workspace that depends on the packages from a repository made out of the checkout, then from the pushed commit as GitHub serves it. For a pushed tag, a third time, by the tag's name. Also `scripts/check-add-client.sh`, with the models fetched by `scripts/fetch-models.sh`: the client of a service that is not checked in, generated into such a program. Since 1.1.0 also `baws`: built and run where there is nothing, `scripts/check-add-client.sh --baws`, `scripts/check-install-baws.sh`, `scripts/check-baws-runs.sh --tag` with the tag this commit would get, and `scripts/check-brew-formula.sh` |
+| Check, test, lint | `blood check`, `blood test`, which runs the fuzz targets from a fixed seed, `scripts/check-surface.sh` and its `--self-test`, and the `--self-test` of `scripts/check-models-update.sh` (all new in 1.0.0) and of `scripts/watch-models.sh` (new in 1.3.0), `blood lint`, the {{ $facts.examples.length }} examples built against the CRT, `scripts/check-real-aws.sh`, which sends one request to the real Amazon SQS, and `scripts/check-consumer.sh`, twice: a program outside the workspace that depends on the packages from a repository made out of the checkout, then from the pushed commit as GitHub serves it. For a pushed tag, a third time, by the tag's name. Also `scripts/check-add-client.sh`, with the models fetched by `scripts/fetch-models.sh`: the client of a service that is not checked in, generated into such a program. Since 1.1.0 also `baws`: built and run where there is nothing, `scripts/check-add-client.sh --baws`, `scripts/check-install-baws.sh`, `scripts/check-baws-runs.sh --tag` with the tag this commit would get, and `scripts/check-brew-formula.sh` |
 | macOS (arm64), Linux (arm64), Windows (x86-64) | The same, without the lint, on the other platforms Blood publishes a toolchain for. On Windows also without `scripts/check-consumer.sh`: a fetched package [finds no CRT there](/project/limits#platform). The jobs of the other rows run on Linux x86-64. macOS and Linux also run `scripts/check-add-client.sh`, with the model fetched from GitHub, and Windows runs `blood run aws.codegen.main -- add kms` in the checkout. Since 1.1.0 each builds `baws` and runs it where there is nothing; Windows runs `scripts/check-install-baws-ps1.sh`, the check of the bootstrap for PowerShell, and macOS names `baws` as a release does and runs the named file |
 | CRT archives / Build and pack | For Linux x86-64, Linux arm64 and Windows x86-64: `scripts/package-crt.sh --build`, the CRT built the way a release builds it and packed. The job runs nothing else, hands the archive over as an artifact and gives its SHA-256. The Linux archives are built on Ubuntu 22.04, the oldest system GitHub runs. The archive for macOS is built and checked by steps of the macOS job above |
 | CRT archives / Install and link | On another machine, the artifact is compared with that SHA-256. Then `scripts/check-prebuilt.sh --install`: the installer refuses what it must, installs the archive under `/usr/local`, and `scripts/check-consumer.sh` links a program outside the workspace against it. Then `scripts/install-crt.sh --prebuilt --vendor` unpacks the archive into the clone, an example is built on it and `scripts/check-real-aws.sh` runs it. On Windows `check-prebuilt.sh` runs without `--install`, and the `--vendor` steps are the whole use of the archive. |
@@ -229,16 +232,23 @@ first release it did so for, after [the rehearsal](#rehearsal) below.
 
 <SourceLink path=".github/workflows/release-crt.yml" /> runs when a release is published, a
 pre-release too, and for its tag. It can be started again by hand for a tag that has a release:
-`gh workflow run release-crt.yml --ref v1.2.0`. A run started on a branch stops at its first job.
+`gh workflow run release-crt.yml --ref v1.2.0`. From 1.3.0, a run started by hand on a branch is
+[a dry run](#rehearsal): it builds and checks what a release builds, and publishes nothing.
+Before, such a run stopped at its first job.
 
-| Job | What it does |
-|---|---|
-| The run is for a tag | The ref is a version tag in the form the installers of `baws` take, the version it names is `aws.VERSION` of its commit, that commit is part of the default branch, and the tag has a release |
-| Archives | The four jobs of <SourceLink path=".github/workflows/crt-archives.yml" /> above, for the four systems, macOS included, without any cache: the Blood that builds `baws` is installed afresh. Each `baws` has to say the version of the tag |
-| Nothing that is published would be replaced | Before anything is signed: where the release already carries one of the files, or `SHA256SUMS`, this run has to have built that very file, and the release may carry no archive or `baws` this run did not build. It runs no code of the repository |
-| Sign where the archives and baws were built | Compares each file with the SHA-256 its build job gave, writes one `SHA256SUMS` for the archives and the programs, and stores a GitHub artifact attestation for each file. It runs no code of the repository |
-| What is about to be attached installs as a user installs it | Asks about each archive what an install asks, with `scripts/install-crt.sh --provenance` and the commit of the tag, and about each `baws` with the `gh attestation verify` command its installer prints. It makes one whole `--prebuilt` install into a scratch directory with `--attestation require`, and one install of `baws` by `scripts/install-baws.sh`, which is then run. It runs scripts of the tag and a program the run built, and may write nothing |
-| Attach the archives and baws to the release | Once the job before has passed: compares each file with the SHA-256 its build job gave once more, and attaches the eight files and `SHA256SUMS`. An asset that is already attached is left alone when it is the same file, and stops the run when it is another. It alone may write to the release, and it checks out nothing: no script of the repository and no program that was built runs in it |
+| Job | For a tag | In a dry run | What it does |
+|---|---|---|---|
+| The run is for a tag, or is a dry run | runs | runs | For a tag: the ref is a version tag in the form the installers of `baws` take, the version it names is `aws.VERSION` of its commit, that commit is part of the default branch, and the tag has a release. In a dry run: the run was started by hand on a branch, and the version it builds under is `v`, `aws.VERSION` and `-dryrun.N`, as `v1.2.0-dryrun.7` |
+| Archives | runs | runs | The four jobs of <SourceLink path=".github/workflows/crt-archives.yml" /> above, for the four systems, macOS included, without any cache: the Blood that builds `baws` is installed afresh. Each `baws` has to say the version of the tag, and in a dry run the version its tag would name |
+| Nothing that is published would be replaced | runs | skipped | Before anything is signed: where the release already carries one of the files, or `SHA256SUMS`, this run has to have built that very file, and the release may carry no archive or `baws` this run did not build. It runs no code of the repository |
+| Sign where the archives and baws were built | runs | skipped | Compares each file with the SHA-256 its build job gave, writes one `SHA256SUMS` for the archives and the programs, and stores a GitHub artifact attestation for each file. It runs no code of the repository |
+| What is about to be attached installs as a user installs it | runs | skipped | Asks about each archive what an install asks, with `scripts/install-crt.sh --provenance` and the commit of the tag, and about each `baws` with the `gh attestation verify` command its installer prints. It makes one whole `--prebuilt` install into a scratch directory with `--attestation require`, and one install of `baws` by `scripts/install-baws.sh`, which is then run. It runs scripts of the tag and a program the run built, and may write nothing |
+| Attach the archives and baws to the release | runs | skipped | Once the job before has passed: compares each file with the SHA-256 its build job gave once more, and attaches the eight files and `SHA256SUMS`. An asset that is already attached is left alone when it is the same file, and stops the run when it is another. It alone may write to the release, and it checks out nothing: no script of the repository and no program that was built runs in it |
+| Dry run / The files are the ones that were built, and their sums (new in 1.3.0) | skipped | runs | What the signing job does, without the signing: compares each file with the SHA-256 its build job gave and writes `SHA256SUMS` as a release publishes it. It may read the repository and no more |
+| Dry run / What was built installs as a user installs it (new in 1.3.0) | skipped | runs | The two whole installs of the job for a tag, by the scripts of the branch: the archive with `--attestation skip`, and `baws` by `scripts/install-baws.sh`, which is then run. Its summary has `SHA256SUMS` and says what was not tried. It may read the repository and no more |
+
+The steps the two kinds of run share are written once in the workflow, so a dry run runs the
+text a release runs. What decides the kind is the ref alone: a tag, or a branch.
 
 What is strict and what is not:
 
@@ -253,15 +263,49 @@ What is strict and what is not:
   `SHA256SUMS` from the release, and starts the run again.
 
 The workflow, the scripts and the pins are those of the tag, never those of a branch. So a mistake
-found in them after a tag cannot be corrected for that tag: the way out is the next version. The
-comment at the top of the workflow says to rehearse on a pre-release such as `v0.7.0-rc.1` first.
+found in them after a tag cannot be corrected for that tag: the way out is the next version. That
+is what the rehearsal is for.
 
 #### The rehearsal {#rehearsal}
 
-Before a release whose workflow or scripts changed since the last one, publish a pre-release from
-the commit that is to be released, with `aws.VERSION` already set to the new version. The commit
-has to be on the default branch already: the first job refuses a tag, a rehearsal's too, whose
-commit is not part of it. For 1.2.0:
+Before a release whose workflow, scripts or installers changed since the last one, run the
+release workflow as a dry run on the commit that is to be released, with `aws.VERSION` already
+set to the new version. It needs no tag, no release and nothing of your own machine but `gh`, or
+the "Run workflow" button of the Actions page:
+
+```sh
+gh workflow run release-crt.yml --repo guizmaii-opensource/blood-aws --ref main
+gh run watch --repo guizmaii-opensource/blood-aws \
+  "$(gh run list --repo guizmaii-opensource/blood-aws --workflow release-crt.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId')"
+```
+
+The ref is a branch, `main` or the branch of a change to the workflow that is not merged yet: a
+dry run does not ask that its commit be part of the default branch. It builds the four archives
+and the four programs from an empty cache, as a release does, runs every check of them, writes
+`SHA256SUMS` and installs the archive and `baws` of the runner's system from those files. The
+summary of its last job has the sums. The files are artifacts of the run for seven days, under
+the version `v1.2.0-dryrun.N`:
+
+```sh
+gh run download RUN --repo guizmaii-opensource/blood-aws --dir dry-run
+```
+
+A dry run publishes nothing and signs nothing. An attestation cannot be taken back, and one made
+on a branch would still say that the release workflow of this repository built the file: only
+the whole question the installers ask, with `--source-ref refs/tags/TAG`, would tell it from a
+release's. So the jobs of a dry run have no permission to sign and none to write to the
+repository.
+
+That leaves four things a dry run does not try: the signing, what the installers ask GitHub about
+it (`scripts/install-crt.sh --provenance`, `--attestation require`, `gh attestation verify`), the
+comparison with what a release already carries, and the attaching. When one of the jobs for a tag
+only changed since the last release (the table above), or what `scripts/install-crt.sh`,
+`scripts/install-baws.sh`, `scripts/install-baws.ps1` or `baws crt` do with an attestation,
+rehearse on a pre-release as well, as every release before 1.3.0 was rehearsed.
+
+**The fallback: a pre-release.** Publish a pre-release from the commit that is to be released.
+The commit has to be on the default branch already: the first job refuses a tag, a rehearsal's
+too, whose commit is not part of it. For 1.2.0:
 
 ```sh
 gh release create v1.2.0-rc.1 --repo guizmaii-opensource/blood-aws --target COMMIT --prerelease \
@@ -286,7 +330,7 @@ Windows. On Windows, [the line for PowerShell](/reference/baws#install) with `v1
 three places it names the version.
 
 Afterwards delete the pre-release and its tag. The attestations stay, under the name of the
-rehearsal's tag, and cannot be deleted by the workflow:
+pre-release's tag, and cannot be deleted by the workflow:
 
 ```sh
 gh release delete v1.2.0-rc.1 --repo guizmaii-opensource/blood-aws --cleanup-tag --yes
@@ -309,6 +353,47 @@ How it is put together:
 - The workflow's token can only read the repository.
 - Actions are pinned by commit, which Dependabot keeps current.
 - A newer push to the same branch cancels the run of the older one.
+
+### When AWS's models move {#models-move}
+
+New in 1.3.0. <SourceLink path=".github/workflows/models.yml" /> runs
+[`scripts/watch-models.sh`](/reference/scripts#watch-models) every day at 04:43 UTC. When the
+latest commit of [AWS's models](https://github.com/aws/api-models-aws) is the pinned one, the run
+ends and says nothing. When it is another, the script writes the checked-in clients anew from the
+newer models in a scratch copy of the checkout, and `scripts/check-models-update.sh` says whether
+the update only adds. The result is one issue, `AWS models moved: <pinned> → <latest>`, with the
+label `models`: the two commits, the services and operations before and after, the services that
+came or went, the verdict, and the commands that take the update. The issue is rewritten each day
+while the pin is behind, which notifies nobody, and closed when the pin has caught up.
+
+The workflow pushes nothing, and its run is green whatever the models did: a red run means that it
+could not look. The job that reads the models and runs the generator may write nothing, and the
+job that writes the issue runs nothing that was built.
+
+To see the same on your machine, or to try it on two `models` directories:
+
+```sh
+scripts/watch-models.sh
+scripts/watch-models.sh --local OLD_MODELS NEW_MODELS
+```
+
+To take the update, on a branch. The issue has these lines with the two commits written out:
+
+```sh
+sed -i.bak 's/^COMMIT=.*/COMMIT=NEW_COMMIT/' scripts/fetch-models.sh && rm scripts/fetch-models.sh.bak
+git grep -l OLD_COMMIT -- codegen docs | xargs sed -i.bak 's/OLD_COMMIT/NEW_COMMIT/g' && find codegen docs -name '*.bak' -delete
+models="${TMPDIR:-/tmp}/api-models-aws"
+scripts/fetch-models.sh "$models"                 # every model, at the new commit
+scripts/index-models.sh "$models/models"          # codegen/index.blood, the catalog of `add` and `list`
+scripts/generate.sh "$models/models"              # the checked-in clients, and blood check
+blood test && blood lint
+scripts/check-add-client.sh "$models/models"
+```
+
+The second line moves the commit where tests of the generator and two pages of this site quote
+it. The issue speaks for the checked-in clients only. Before a release,
+[`scripts/check-models-update.sh`](/reference/scripts#check-models-update) is run on every
+client, and [Releasing](#releasing), step 2, says which kind of release carries the update.
 
 ### The website's workflow
 
@@ -341,7 +426,8 @@ Blood has no registry, so a release is a tag of this repository: `v` and the ver
    notes have to name.
 3. Push, and wait for CI to pass on that commit.
    When the release workflow, the scripts it runs or the installers changed since the last
-   release, [rehearse it](#rehearsal) on a pre-release `vX.Y.Z-rc.1` of that commit now.
+   release, [rehearse it](#rehearsal) now: a dry run of the workflow on that commit, and a
+   pre-release `vX.Y.Z-rc.1` of it as well when what a dry run leaves out changed.
 4. Publish a release on GitHub at that commit, with what it holds and what changed since the one
    before. The notes list, each under its own heading: what an update of the models changed or
    removed, what a new Blood forced, a default of the SDKs that changed, a diagnostic code or a

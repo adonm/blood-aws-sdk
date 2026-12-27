@@ -32,6 +32,7 @@ its top. Run them from the root of the repository.
 | [`fuzz-diff.py`](#fuzz-diff) | Holds the CBOR, JSON and event-stream readers against decoders written apart from the library |
 | [`check-surface.sh`](#check-surface) | Compares the public declarations the compatibility promise covers with `api/surface.txt`, and says which kind of release a difference needs |
 | [`check-models-update.sh`](#check-models-update) | Says whether a models update only adds to the generated clients, or changes or removes |
+| [`watch-models.sh`](#watch-models) | Says whether AWS's models have moved past the pinned commit, and what the newer ones would do to the checked-in clients. Run daily by a workflow, which keeps one issue about it. New in 1.3.0 |
 | [`check-generator-compat.sh`](#check-generator-compat) | Builds clients written by the generators of earlier releases, and by the one of the commit under test, against this runtime |
 | [`blood_decls.py`](#blood-decls) | The reader of Blood declarations that `check-surface.sh`, `check-models-update.sh` and `check-generator-compat.sh` share |
 | [`crt-pins.sh`](#crt-pins) | Writes the table of the CRT that `baws doctor` carries. New in 1.1.0 |
@@ -1049,6 +1050,84 @@ itself, through [`check-generator-compat.sh`](#check-generator-compat): for each
 under test. When the pinned models move it is run by hand on every client, before the release is
 cut. It needs `python3`, and builds nothing.
 
+## `watch-models.sh` {#watch-models}
+
+New in 1.3.0.
+
+```sh
+scripts/watch-models.sh                                  # asks GitHub where AWS's models are
+scripts/watch-models.sh --local OLD_MODELS NEW_MODELS    # two directories of this machine, no network
+scripts/watch-models.sh --out DIR ...                    # keeps what it found in DIR
+scripts/watch-models.sh --issue DIR                      # makes the issues say what DIR says
+scripts/watch-models.sh --print DIR                      # prints the `gh` commands --issue would run
+scripts/watch-models.sh --self-test
+```
+
+Says whether [AWS's models](https://github.com/aws/api-models-aws) have moved past the commit
+[`fetch-models.sh`](#fetch-models) pins, and what taking the newer ones would do to the checked-in
+clients. It changes nothing in the checkout. What it finds is the title and the text of one GitHub
+issue, and [a workflow](#models-daily) runs it once a day.
+
+Without `--local` it asks GitHub for the latest commit of the models' default branch. When that is
+the pinned commit it says so and ends. Otherwise it fetches the models at both commits with
+`fetch-models.sh`, into `$MODELS_WATCH_DIR` (default `~/.cache/blood-aws/models-watch`), and
+compares them. `--local` compares two `models` directories as they are: `OLD_MODELS` stands for
+the pinned models, `NEW_MODELS` for the latest, and it prints the title and the text.
+`MODELS_OLD_COMMIT` and `MODELS_NEW_COMMIT` name the two commits in that text.
+
+The comparison has three steps, and only the first is the script's own:
+
+1. It reads every model of both directories and counts the services and their operations, the
+   way the [coverage of this site](/services/) counts them. It names the services that came or
+   went and the models that changed. When no model changed, it ends here.
+2. It copies the files of the checkout into a scratch directory and runs
+   [`generate.sh`](#generate) on the newer models there: the generator of the checkout writes the
+   checked-in clients anew, and `blood check` type-checks the workspace with them.
+3. [`check-models-update.sh --adds`](#check-models-update) compares the checked-in clients with
+   the new ones. Its status is the answer: the update only adds, or it changes or removes
+   something a program may name.
+
+"Old" is always the clients as they are checked in, which CI holds to what the generator writes
+from the pinned models on every push. `OLD_MODELS` is read for the counts alone. The clients of
+the services that are not checked in are not generated: the commands in the text of the issue do
+that, by hand, before a release.
+
+With `--out DIR`, the directory holds what was found:
+
+| File | What it holds |
+|---|---|
+| `state` | `current`: the pin is the latest commit, or no model changed since. `moved` otherwise |
+| `class` | For `moved`. `same`: the checked-in clients come out as they are. `adds`: the update only adds. `breaking`: it changes or removes. `failed`: the generator refuses one of the newer models, the clients only gained something and the workspace no longer type-checks, or the comparison cannot read what was generated. The text has the end of the log |
+| `checks` | For `moved`. `no` when the clients were written and the workspace did not type-check with them: code of this repository names something that went. `breaking` then stands, and the text has the end of the log |
+| `title` | `AWS models moved: <pinned> → <latest>`, seven digits of each commit |
+| `body.md` | The text of the issue: both commits, the services and operations before and after, the verdict, what `check-models-update.sh` printed, the models that changed, and the commands that take the update |
+| `summary` | One line, for a log |
+| `counts.txt`, `generate.log`, `update.out` | What the text was written from |
+
+`--issue DIR` keeps at most one issue open: the newest open one with the label `models` and a
+title that starts `AWS models moved:`. For `moved` it rewrites that issue, title and text, or
+opens one when there is none. An edit sends no notification, so a pin that stays behind for a
+month is one notification. For `current` it closes the issue with a comment. An older open one
+of the same label and title is closed as replaced, and the label is made when the repository has
+none of that name. It needs `gh`, `GH_TOKEN` and `GH_REPO`. `--print DIR` runs the commands that
+read and prints the ones that would write.
+
+Everything that comes out of a model goes into the text inside code blocks, cut to a length GitHub
+takes, and never into a command: a name in a model cannot mention a person or start a link.
+
+The exit status is 0 whenever the script could say what it found. A breaking update and a
+generator that refuses a newer model are findings, and the issue says them. It is 1 when the
+self-test fails, and 2 when the script could not look: a usage error, no `python3`, no Blood when
+models changed, GitHub did not answer, a directory that holds no models, a generator that did not
+build, crashed or was killed, `gh` refused.
+
+`--self-test` needs no models, no Blood and no network. It counts models it writes itself, writes
+the text for each class, checks that nothing of a model is outside a code block, and runs
+`--issue` against a `gh` of its own for an issue to open, one to rewrite, an older one to close
+and a pin that caught up. CI runs it on every push.
+
+It needs `python3`, `git` and `tar`, and for models that changed what `generate.sh` needs.
+
 ## `check-generator-compat.sh` {#check-generator-compat}
 
 ```sh
@@ -1400,6 +1479,21 @@ length and a seed where they are given. Four jobs share the targets, five minute
 unless another length is given, and each job draws a seed and prints it first. The lines of a
 failure are kept as the artifact `fuzz-failure-N`. [What is tested](/project/testing#fuzzing) has
 the rest.
+
+## The models, daily {#models-daily}
+
+New in 1.3.0. <SourceLink path=".github/workflows/models.yml" /> is no script either. It runs
+[`watch-models.sh`](#watch-models) every day at 04:43 UTC, and by hand from the Actions page.
+
+| Job | What it does | What it may do |
+|---|---|---|
+| Where AWS's models are | Installs Blood and runs `watch-models.sh --out`. What it found is in the summary of the run and in the artifact `models-watch`, kept 14 days | Read the repository |
+| One issue says it | `watch-models.sh --issue` on that artifact. It builds nothing and runs nothing that was built | Write issues |
+
+The run is green whatever the models did: an update that breaks, or one the generator refuses, is
+said in the issue. It is red only when it could not look, so a red run is about this repository
+and not about AWS. It pushes nothing. Taking the update is a change a person makes, with the
+commands the issue gives: [Contributing](/project/contributing#models-move) has them too.
 
 ## The website's scripts
 
