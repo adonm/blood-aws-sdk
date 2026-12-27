@@ -6,6 +6,13 @@ inputs:
   crt:
     description: Whether the job needs the AWS Common Runtime (anything that builds or runs aws.crt).
     default: "true"
+  cache:
+    description: >-
+      Whether the Blood toolchain may be restored from a cache of an earlier run, and saved
+      for a later one. "false" for a job that builds what a release carries: a cache is
+      written by any run of the repository, so the toolchain is then installed afresh, by its
+      own installer, which holds it against the SHA-256 sums of its release.
+    default: "true"
 runs:
   using: composite
   steps:
@@ -21,7 +28,7 @@ runs:
         echo "version=$version" >> "$GITHUB_OUTPUT"
 
     - name: Restore the Blood toolchain
-      if: runner.os != 'Windows'
+      if: runner.os != 'Windows' && inputs.cache == 'true'
       id: toolchain
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:

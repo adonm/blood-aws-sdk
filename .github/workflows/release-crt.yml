@@ -1,8 +1,11 @@
 name: Release the CRT archives
 
-# Attaches the AWS Common Runtime, built for each system, to a release: the archives that
-# `scripts/install-crt.sh --prebuilt --version TAG` installs, their SHA256SUMS, and for each
-# archive a signed statement of where it was built (a GitHub artifact attestation).
+# Attaches to a release what is built for each system: the AWS Common Runtime, as the
+# archives that `scripts/install-crt.sh --prebuilt --version TAG` and `baws crt install`
+# install; `baws`, the command-line tool, as the programs that `scripts/install-baws.sh
+# --version TAG` and `scripts/install-baws.ps1` install (from 1.1.0); one SHA256SUMS that
+# names all of them; and for each file a signed statement of where it was built (a GitHub
+# artifact attestation).
 #
 # It runs when a release is published, a pre-release too, and for its tag: the workflow, the
 # scripts and the pins it uses are the ones of the tag, never those of a branch. It can be
@@ -11,7 +14,16 @@ name: Release the CRT archives
 #   gh workflow run release-crt.yml --ref v1.0.0
 #
 # The ref has to be the tag. A run started on a branch stops at its first job: what it built
-# would be signed as built from the branch, and the installer asks for the tag.
+# would be signed as built from the branch, and the installers ask for the tag.
+#
+# Run again, how. A second run for a tag does not build the same bytes on every system: the
+# archives for macOS and Windows differ, and so may baws there (on Linux it is the same file
+# every time, which CI checks on every push). So when a job of a run failed, re-run the
+# failed jobs of THAT run (`gh run rerun RUN --failed`): what was built stays, by its
+# SHA-256, and only what failed is done again. A new run (`gh workflow run`, as above) is
+# for a release that carries nothing yet; where the release carries a file already, a new
+# run has to have built that very file, or it stops before it signs anything, and a person
+# decides: delete the file from the release, and SHA256SUMS with it, and run again.
 #
 # What cannot be mended after a tag. The file that runs is this file as the tag has it, and
 # so are the scripts: a mistake in them found after v1.0.0 was tagged cannot be corrected
@@ -21,25 +33,46 @@ name: Release the CRT archives
 # the tag would break every `--source-digest` and every project that pinned it. The way out
 # is the next version. So try all of it first on a tag that is allowed to fail: publish a
 # pre-release v1.0.0-rc.1 from the commit that is to become v1.0.0, see this workflow attach
-# and `scripts/install-crt.sh --prebuilt --version v1.0.0-rc.1 --attestation require`
-# install, and only then tag v1.0.0. Attestations cannot be deleted by this workflow either:
-# those of a rehearsal stay, under the name of the rehearsal's tag.
+# and `scripts/install-crt.sh --prebuilt --version v1.0.0-rc.1 --attestation require` and
+# `scripts/install-baws.sh --version v1.0.0-rc.1` install, and only then tag v1.0.0
+# (docs/project/contributing.md, "Releasing", has the commands). Attestations cannot be
+# deleted by this workflow either: those of a rehearsal stay, under the name of the
+# rehearsal's tag.
+#
+# The tag and the version. A release is tagged `v` and the version `aws.VERSION` carries, and
+# `baws version` prints that version. The first job holds the tag against it, and every baws
+# is run and has to say it, before anything is signed: v1.1.0 and the rehearsal v1.1.0-rc.1
+# both take `baws 1.1.0`. A tag in a form the installers of baws do not take (build metadata
+# after a `+`) is refused at the first job as well.
+#
+# Windows, and baws there, is best effort. Blood calls its toolchain for Windows
+# experimental. A baws for Windows that cannot be built, or does not run on a second
+# machine, does not hold back the release: the four archives and the three other programs
+# are signed and attached, SHA256SUMS has seven lines, and the run says so three times: a
+# warning of the job that failed, a warning of `compare`, and a paragraph in the summary of
+# `publish` with the sentence the release notes then need. Nothing else is best effort: the
+# archive for Windows, and everything for Linux and macOS, ends the run when it fails.
 #
 # What each job may do:
+#   tag       reads the tag, the release and aws/aws.blood of the checkout. It builds nothing.
 #   archives  crt-archives.yml. Its build jobs make the archives from the pinned sources
 #             and nothing else, and give their SHA-256; its check jobs then run code from
-#             elsewhere (Blood) on copies of them. It reads the repository, no more.
+#             elsewhere (Blood) on copies of them. Its baws jobs build each program with
+#             Blood, which no cache serves here, and give its SHA-256; a second job runs
+#             each on another machine. It reads the repository, no more.
 #   compare   compares what the build jobs say they made with what the release carries
 #             already, before anything is signed: a second run for a tag does not build
-#             the same bytes on every system, and would otherwise sign archives that
-#             publish then refuses to attach. It reads the release, no more, and runs no
-#             code of the repository.
+#             the same bytes on every system, and would otherwise sign files that publish
+#             then refuses to attach. It reads the release, no more, and runs no code of
+#             the repository.
 #   attest    signs, after it has seen that the files are the ones the build jobs made. It
 #             may ask GitHub for the identity of this run and store attestations. It runs
 #             no code of the repository.
-#   publish   attaches, after it has asked about each archive what an install asks
-#             (scripts/install-crt.sh --provenance, and one real --prebuilt install into a
-#             scratch directory). It alone may write to the repository's releases.
+#   publish   attaches, after it has asked about each file what an install asks
+#             (scripts/install-crt.sh --provenance and one real --prebuilt install into a
+#             scratch directory; `gh attestation verify` as scripts/install-baws.sh prints
+#             it, and one real install of baws by that script, which is then run). It alone
+#             may write to the repository's releases.
 # No secret is used but the token GitHub gives each job. No job runs for a fork: neither
 # event exists there.
 on:
@@ -76,7 +109,35 @@ jobs:
             echo "::error::the tag $GITHUB_REF_NAME is not a version: v1.0.0, or v1.0.0-rc.1"
             exit 1
           fi
-      # Before the minutes of building: there has to be a release to attach to.
+          # As scripts/install-baws.sh, scripts/install-baws.ps1 and scripts/package-baws.sh
+          # read one, which is narrower: a baws under another name could not be installed.
+          if ! printf '%s\n' "$GITHUB_REF_NAME" |
+            grep -E -q -x 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?'; then
+            echo "::error::the tag $GITHUB_REF_NAME is not a version the installers of baws take: v1.0.0, or v1.0.0-rc.1, with nothing after a + and no second hyphen"
+            exit 1
+          fi
+          # The installers ask GitHub for a file signed by this workflow, by this path, at
+          # this tag. Should the file ever be renamed, it is said here and not by a user.
+          if [ "$GITHUB_WORKFLOW_REF" != "$GITHUB_REPOSITORY/.github/workflows/release-crt.yml@$GITHUB_REF" ]; then
+            echo "::error::this workflow runs as $GITHUB_WORKFLOW_REF, and the installers ask for $GITHUB_REPOSITORY/.github/workflows/release-crt.yml@$GITHUB_REF"
+            exit 1
+          fi
+      # Before the minutes of building: the version every package of the tag carries is the
+      # one the tag names, which is what each baws will be asked to say.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag names the version of its commit
+        run: |
+          release=$(sed -n 's/^pub const VERSION: str = "\([0-9][0-9.]*\)".*/\1/p' aws/aws.blood)
+          named=${GITHUB_REF_NAME#v}
+          named=${named%%-*}
+          if [ -z "$release" ] || [ "$named" != "$release" ]; then
+            echo "::error file=aws/aws.blood::the tag $GITHUB_REF_NAME names the version $named, and aws.VERSION of its commit is '$release'. A release is tagged v and the version its packages carry; nothing was built."
+            exit 1
+          fi
+          echo "the tag $GITHUB_REF_NAME names $named, which is aws.VERSION"
+      # There has to be a release to attach to.
       - name: The tag has a release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -98,10 +159,14 @@ jobs:
       # The build jobs then restore nothing: they have no other cache to read.
       cache: false
       macos: true
+      # Each baws has to say the version of the tag.
+      tag: true
+      # See the top of this file.
+      windows_baws_best_effort: true
 
   # An asset of a release is what users have checked sums of, and an attestation cannot be
-  # taken back. So where the release carries an archive already, this run has to have built
-  # that very file, or it stops here, before the signing: an archive that publish would
+  # taken back. So where the release carries a file already, this run has to have built
+  # that very file, or it stops here, before the signing: a file that publish would
   # refuse to attach gets no provenance that says it is the tag's.
   compare:
     name: Nothing that is published would be replaced
@@ -117,31 +182,93 @@ jobs:
       BUILT_linux_arm64: ${{ needs.archives.outputs.sha256_linux_arm64 }}
       BUILT_macos_arm64: ${{ needs.archives.outputs.sha256_macos_arm64 }}
       BUILT_windows_x86_64: ${{ needs.archives.outputs.sha256_windows_x86_64 }}
+      BAWS_linux_x86_64: ${{ needs.archives.outputs.baws_sha256_linux_x86_64 }}
+      BAWS_linux_arm64: ${{ needs.archives.outputs.baws_sha256_linux_arm64 }}
+      BAWS_macos_arm64: ${{ needs.archives.outputs.baws_sha256_macos_arm64 }}
+      BAWS_windows_x86_64: ${{ needs.archives.outputs.baws_sha256_windows_x86_64 }}
+      BAWS_RAN_linux_x86_64: ${{ needs.archives.outputs.baws_ran_linux_x86_64 }}
+      BAWS_RAN_linux_arm64: ${{ needs.archives.outputs.baws_ran_linux_arm64 }}
+      BAWS_RAN_macos_arm64: ${{ needs.archives.outputs.baws_ran_macos_arm64 }}
+      BAWS_RAN_windows_x86_64: ${{ needs.archives.outputs.baws_ran_windows_x86_64 }}
     steps:
+      # The same step, word for word, opens the three jobs that follow the building. It
+      # writes $RUNNER_TEMP/built, which is SHA256SUMS as this run has to publish it: for
+      # each system the archive, then the baws, each with the SHA-256 its build job gave. A
+      # baws counts when it was built and ran on a second machine. The one for Windows may
+      # be missing (see the top of this file): its name then goes to $RUNNER_TEMP/left-out.
+      - &built
+        name: What this run built
+        run: |
+          : > "$RUNNER_TEMP/built"
+          : > "$RUNNER_TEMP/left-out"
+          for platform in linux-x86_64 linux-arm64 macos-arm64 windows-x86_64; do
+            file=blood-aws-crt-$GITHUB_REF_NAME-$platform.tar.gz
+            name=BUILT_${platform//-/_}
+            sum=${!name}
+            if ! [[ $sum =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::the job that builds $file gave no SHA-256 ('$sum'). Nothing was signed and nothing was attached."
+              exit 1
+            fi
+            echo "$sum  $file" >> "$RUNNER_TEMP/built"
+          done
+          for platform in linux-x86_64 linux-arm64 macos-arm64 windows-x86_64; do
+            file=baws-$GITHUB_REF_NAME-$platform
+            if [ "$platform" = windows-x86_64 ]; then file=$file.exe; fi
+            name=BAWS_${platform//-/_}
+            sum=${!name}
+            name=BAWS_RAN_${platform//-/_}
+            ran=${!name}
+            if [[ $sum =~ ^[0-9a-f]{64}$ ]] && [ "$ran" = true ]; then
+              echo "$sum  $file" >> "$RUNNER_TEMP/built"
+            elif [ "$platform" = windows-x86_64 ]; then
+              echo "$file" >> "$RUNNER_TEMP/left-out"
+              echo "::warning title=No baws for Windows in $GITHUB_REF_NAME::$file was not built, or did not run on a second machine (SHA-256 '$sum', ran '$ran'): the jobs \"Build baws\" and \"baws runs where nothing was built\" for Windows say why. It is best effort: the release goes on without it, SHA256SUMS will not name it, and the release notes have to say so."
+            else
+              echo "::error::$file was not built, or did not run on a second machine (SHA-256 '$sum', ran '$ran'). Nothing was signed and nothing was attached."
+              exit 1
+            fi
+          done
+          echo "SHA256SUMS of this run:"
+          cat "$RUNNER_TEMP/built"
       - name: What the release carries already is what this run built
         run: |
           mkdir "$RUNNER_TEMP/there"
           gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/assets"
-          for platform in linux-x86_64 linux-arm64 macos-arm64 windows-x86_64; do
-            file=blood-aws-crt-$GITHUB_REF_NAME-$platform.tar.gz
-            name=BUILT_${platform//-/_}
-            built=${!name}
-            test "${#built}" -eq 64
+          while read -r built file; do
             if grep -q -x -F "$file" "$RUNNER_TEMP/assets"; then
-              gh release download "$GITHUB_REF_NAME" --pattern "$file" --dir "$RUNNER_TEMP/there"
-              there=$(sha256sum "$RUNNER_TEMP/there/$file" | cut -d' ' -f1)
+              gh release download "$GITHUB_REF_NAME" --pattern "$file" --dir "$RUNNER_TEMP/there" < /dev/null
+              there=$(cd "$RUNNER_TEMP/there" && sha256sum "$file" | cut -d' ' -f1)
               if [ "$there" != "$built" ]; then
-                echo "::error::the release $GITHUB_REF_NAME already carries another $file (SHA-256 $there; this run built $built). Nothing was signed and nothing was attached. If the published one is to be replaced, delete it from the release and run this again."
+                echo "::error::the release $GITHUB_REF_NAME already carries another $file (SHA-256 $there; this run built $built). Nothing was signed and nothing was attached. A run that failed is finished by re-running its failed jobs, which keeps what it built. If the published one is to be replaced, delete it and SHA256SUMS from the release and run this again."
                 exit 1
               fi
               echo "$file is attached already, the same file"
             else
               echo "$file is not attached yet"
             fi
-          done
+          done < "$RUNNER_TEMP/built"
+          # The sums that are published name what is published: they are these, or this
+          # run would sign a file they do not name (a baws for Windows that an earlier run
+          # could not build, say).
+          if grep -q -x -F SHA256SUMS "$RUNNER_TEMP/assets"; then
+            gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS --dir "$RUNNER_TEMP/there"
+            if ! cmp -s "$RUNNER_TEMP/built" "$RUNNER_TEMP/there/SHA256SUMS"; then
+              echo "::error::the release $GITHUB_REF_NAME already carries a SHA256SUMS that is not the one of this run. Nothing was signed and nothing was attached. If the published one is to be replaced, delete it from the release and run this again."
+              diff "$RUNNER_TEMP/there/SHA256SUMS" "$RUNNER_TEMP/built" || true
+              exit 1
+            fi
+            echo "SHA256SUMS is attached already, the same file"
+          fi
+          # And nothing of these names that this run did not build: a baws for Windows of
+          # an earlier run, where this one built none, would stay without a line in the sums.
+          stray=$(grep -E -x '(blood-aws-crt-|baws-).*' "$RUNNER_TEMP/assets" | grep -v -x -F -f <(cut -c67- "$RUNNER_TEMP/built") || true)
+          if [ -n "$stray" ]; then
+            echo "::error::the release $GITHUB_REF_NAME carries what this run did not build: $(echo "$stray" | tr '\n' ' '). Nothing was signed and nothing was attached. Delete it from the release, and SHA256SUMS with it, and run this again; or re-run the failed jobs of the run that built it."
+            exit 1
+          fi
 
   attest:
-    name: Sign where the archives were built
+    name: Sign where the archives and baws were built
     needs: [archives, compare]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -151,53 +278,77 @@ jobs:
       id-token: write
       # To store the attestations with the repository, where `gh attestation verify` finds them.
       attestations: write
+    env:
+      BUILT_linux_x86_64: ${{ needs.archives.outputs.sha256_linux_x86_64 }}
+      BUILT_linux_arm64: ${{ needs.archives.outputs.sha256_linux_arm64 }}
+      BUILT_macos_arm64: ${{ needs.archives.outputs.sha256_macos_arm64 }}
+      BUILT_windows_x86_64: ${{ needs.archives.outputs.sha256_windows_x86_64 }}
+      BAWS_linux_x86_64: ${{ needs.archives.outputs.baws_sha256_linux_x86_64 }}
+      BAWS_linux_arm64: ${{ needs.archives.outputs.baws_sha256_linux_arm64 }}
+      BAWS_macos_arm64: ${{ needs.archives.outputs.baws_sha256_macos_arm64 }}
+      BAWS_windows_x86_64: ${{ needs.archives.outputs.baws_sha256_windows_x86_64 }}
+      BAWS_RAN_linux_x86_64: ${{ needs.archives.outputs.baws_ran_linux_x86_64 }}
+      BAWS_RAN_linux_arm64: ${{ needs.archives.outputs.baws_ran_linux_arm64 }}
+      BAWS_RAN_macos_arm64: ${{ needs.archives.outputs.baws_ran_macos_arm64 }}
+      BAWS_RAN_windows_x86_64: ${{ needs.archives.outputs.baws_ran_windows_x86_64 }}
     steps:
+      - *built
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: crt-*
           merge-multiple: true
-          path: ${{ runner.temp }}/crt
+          path: ${{ runner.temp }}/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: baws-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release
       # An artifact can be replaced by any job of the run, and the check jobs ran code from
       # elsewhere. What a build job says it made cannot be: its outputs are its own.
-      - name: The archives are the ones the build jobs made
-        env:
-          BUILT_linux_x86_64: ${{ needs.archives.outputs.sha256_linux_x86_64 }}
-          BUILT_linux_arm64: ${{ needs.archives.outputs.sha256_linux_arm64 }}
-          BUILT_macos_arm64: ${{ needs.archives.outputs.sha256_macos_arm64 }}
-          BUILT_windows_x86_64: ${{ needs.archives.outputs.sha256_windows_x86_64 }}
+      - name: The files are the ones the build jobs made
         run: |
-          cd "$RUNNER_TEMP/crt"
+          cd "$RUNNER_TEMP/release"
+          # The sums of an earlier try of this job, when it is run again: they are written anew.
+          rm -f SHA256SUMS
+          # A baws for Windows that was built and did not run is an artifact still: it is
+          # not signed and goes no further.
+          while read -r file; do
+            if [ -e "$file" ]; then
+              echo "$file is left out: it did not run"
+              rm -f "$file"
+            fi
+          done < "$RUNNER_TEMP/left-out"
           ls -l
-          # One archive for each system, and nothing else, goes into the sums.
-          for platform in linux-x86_64 linux-arm64 macos-arm64 windows-x86_64; do
-            file=blood-aws-crt-$GITHUB_REF_NAME-$platform.tar.gz
+          # One file for each line, and nothing else, goes into the sums.
+          while read -r built file; do
             test -f "$file"
-            name=BUILT_${platform//-/_}
-            built=${!name}
             now=$(sha256sum "$file" | cut -d' ' -f1)
-            if [ "${#built}" -ne 64 ] || [ "$now" != "$built" ]; then
-              echo "::error::$file is not the file its build job made: its SHA-256 is $now, and the job gave '$built'. Nothing was signed."
+            if [ "$now" != "$built" ]; then
+              echo "::error::$file is not the file its build job made: its SHA-256 is $now, and the job gave $built. Nothing was signed."
               exit 1
             fi
             echo "$file is the file its build job made"
-          done
-          test "$(find . -type f | wc -l)" -eq 4
-          sha256sum blood-aws-crt-*.tar.gz > SHA256SUMS
+          done < "$RUNNER_TEMP/built"
+          test "$(find . -type f | wc -l)" -eq "$(wc -l < "$RUNNER_TEMP/built")"
+          cp "$RUNNER_TEMP/built" SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
           cat SHA256SUMS
-      # Build provenance for each archive named in the sums: this workflow, this tag, this
+      # Build provenance for each file named in the sums: this workflow, this tag, this
       # commit, GitHub's runner. v4.2.2, by its commit.
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-checksums: ${{ runner.temp }}/crt/SHA256SUMS
+          subject-checksums: ${{ runner.temp }}/release/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: crt-sums
-          path: ${{ runner.temp }}/crt/SHA256SUMS
+          path: ${{ runner.temp }}/release/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
+          # When this job is run again after it stored them once: the same text.
+          overwrite: true
 
   publish:
-    name: Attach the archives to the release
+    name: Attach the archives and baws to the release
     needs: [archives, attest]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -209,35 +360,49 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      # The installer asks about this repository, whatever it is called by then.
+      # The installers ask about this repository, whatever it is called by then.
       CRT_REPOSITORY: ${{ github.repository }}
+      BAWS_REPOSITORY: ${{ github.repository }}
+      BUILT_linux_x86_64: ${{ needs.archives.outputs.sha256_linux_x86_64 }}
+      BUILT_linux_arm64: ${{ needs.archives.outputs.sha256_linux_arm64 }}
+      BUILT_macos_arm64: ${{ needs.archives.outputs.sha256_macos_arm64 }}
+      BUILT_windows_x86_64: ${{ needs.archives.outputs.sha256_windows_x86_64 }}
+      BAWS_linux_x86_64: ${{ needs.archives.outputs.baws_sha256_linux_x86_64 }}
+      BAWS_linux_arm64: ${{ needs.archives.outputs.baws_sha256_linux_arm64 }}
+      BAWS_macos_arm64: ${{ needs.archives.outputs.baws_sha256_macos_arm64 }}
+      BAWS_windows_x86_64: ${{ needs.archives.outputs.baws_sha256_windows_x86_64 }}
+      BAWS_RAN_linux_x86_64: ${{ needs.archives.outputs.baws_ran_linux_x86_64 }}
+      BAWS_RAN_linux_arm64: ${{ needs.archives.outputs.baws_ran_linux_arm64 }}
+      BAWS_RAN_macos_arm64: ${{ needs.archives.outputs.baws_ran_macos_arm64 }}
+      BAWS_RAN_windows_x86_64: ${{ needs.archives.outputs.baws_ran_windows_x86_64 }}
     steps:
-      # For scripts/install-crt.sh, of the tag. The token is not left in the checkout.
+      - *built
+      # For scripts/install-crt.sh and scripts/install-baws.sh, of the tag. The token is not
+      # left in the checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # crt-* is the four archives and the sums the job before signed (crt-sums).
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: crt-*
           merge-multiple: true
-          path: ${{ runner.temp }}/crt
-      - name: The archives are the ones the build jobs made, and the sums are theirs
-        env:
-          BUILT_linux_x86_64: ${{ needs.archives.outputs.sha256_linux_x86_64 }}
-          BUILT_linux_arm64: ${{ needs.archives.outputs.sha256_linux_arm64 }}
-          BUILT_macos_arm64: ${{ needs.archives.outputs.sha256_macos_arm64 }}
-          BUILT_windows_x86_64: ${{ needs.archives.outputs.sha256_windows_x86_64 }}
+          path: ${{ runner.temp }}/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: baws-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release
+      - name: The files are the ones the build jobs made, and the sums are theirs
         run: |
-          cd "$RUNNER_TEMP/crt"
-          test "$(find . -type f | wc -l)" -eq 5
-          test "$(wc -l < SHA256SUMS)" -eq 4
-          for platform in linux-x86_64 linux-arm64 macos-arm64 windows-x86_64; do
-            file=blood-aws-crt-$GITHUB_REF_NAME-$platform.tar.gz
-            name=BUILT_${platform//-/_}
-            built=${!name}
-            test "${#built}" -eq 64
-            grep -q -x -F "$built  $file" SHA256SUMS
-          done
+          cd "$RUNNER_TEMP/release"
+          while read -r file; do
+            rm -f "$file"
+          done < "$RUNNER_TEMP/left-out"
+          ls -l
+          # The sums that were signed are the list of this run, line for line.
+          cmp "$RUNNER_TEMP/built" SHA256SUMS
+          test "$(find . -type f | wc -l)" -eq "$(($(wc -l < SHA256SUMS) + 1))"
           sha256sum --check --strict SHA256SUMS
       # What a user's install will ask of GitHub, asked here first, in the installer's own
       # words: this workflow, this repository, this tag, this commit, GitHub's runners. An
@@ -245,11 +410,29 @@ jobs:
       # there after the signing.)
       - name: Each archive has the provenance an install asks for
         run: |
-          for file in "$RUNNER_TEMP"/crt/blood-aws-crt-*.tar.gz; do
+          for file in "$RUNNER_TEMP"/release/blood-aws-crt-*.tar.gz; do
             try=1
             until scripts/install-crt.sh --provenance "$file" --version "$GITHUB_REF_NAME" --source-digest "$GITHUB_SHA"; do
               if [ "$try" -ge 5 ]; then
                 echo "::error::${file##*/} has no provenance that scripts/install-crt.sh accepts. Nothing was attached."
+                exit 1
+              fi
+              try=$((try + 1))
+              sleep 20
+            done
+          done
+      # The same of each baws, with the command scripts/install-baws.sh and
+      # scripts/install-baws.ps1 print for the user to run, and the commit as well.
+      - name: Each baws has the provenance its installer says to ask for
+        run: |
+          for file in "$RUNNER_TEMP"/release/baws-*; do
+            try=1
+            until gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-crt.yml" \
+              --source-ref "refs/tags/$GITHUB_REF_NAME" --deny-self-hosted-runners \
+              --source-digest "$GITHUB_SHA"; do
+              if [ "$try" -ge 5 ]; then
+                echo "::error::${file##*/} has no provenance that \`gh attestation verify\` accepts. Nothing was attached."
                 exit 1
               fi
               try=$((try + 1))
@@ -262,24 +445,51 @@ jobs:
       - name: The archive of this system installs as a user installs it
         run: |
           CRT_INSTALL_ROOT="$RUNNER_TEMP/installed" scripts/install-crt.sh --prebuilt \
-            --version "$GITHUB_REF_NAME" --from "$RUNNER_TEMP/crt" \
+            --version "$GITHUB_REF_NAME" --from "$RUNNER_TEMP/release" \
             --attestation require --source-digest "$GITHUB_SHA"
           test -f "$RUNNER_TEMP/installed/usr/local/lib/blood-aws-crt/libaws-c-auth.a"
+      # The same for baws: the bootstrap of the tag takes the program of this system from
+      # the files that are about to be attached, laid out as a release serves them. What it
+      # installed runs and names the tag's version, and the command it prints for the user
+      # is run as it printed it: GitHub has to answer it for the installed file.
+      - name: The baws of this system installs as a user installs it, and the command it prints holds
+        run: |
+          mkdir "$RUNNER_TEMP/as-a-release"
+          ln -s "$RUNNER_TEMP/release" "$RUNNER_TEMP/as-a-release/$GITHUB_REF_NAME"
+          BAWS_RELEASE_BASE="file://$RUNNER_TEMP/as-a-release" BAWS_INSTALL_DIR="$RUNNER_TEMP/baws-installed" \
+            scripts/install-baws.sh --version "$GITHUB_REF_NAME" | tee "$RUNNER_TEMP/install-baws.out"
+          installed=$RUNNER_TEMP/baws-installed/baws
+          cmp "$installed" "$RUNNER_TEMP/release/baws-$GITHUB_REF_NAME-linux-x86_64"
+          scripts/check-baws-runs.sh "$installed" --tag "$GITHUB_REF_NAME"
+          said=$(grep -F 'gh attestation verify' "$RUNNER_TEMP/install-baws.out")
+          want="    gh attestation verify $installed --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release-crt.yml --source-ref refs/tags/$GITHUB_REF_NAME --deny-self-hosted-runners"
+          if [ "$said" != "$want" ]; then
+            echo "::error::scripts/install-baws.sh does not print the command this job checks. It printed: $said"
+            exit 1
+          fi
+          # Those words and no others, so nothing of a file is handed to a shell.
+          gh attestation verify "$installed" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-crt.yml" \
+            --source-ref "refs/tags/$GITHUB_REF_NAME" --deny-self-hosted-runners
       # An asset of a release is what users have checked sums of. One that is there already
       # is left alone when it is the same file, and stops the run when it is another: a
       # second run does not build the same bytes on every system (see scripts/package-crt.sh),
       # and replacing a published file is for a person to decide, by deleting it first. The
-      # job compare asked the same of the archives before the signing; this asks again,
-      # of the files themselves and of the sums, at the moment of attaching.
+      # job compare asked the same before the signing; this asks again, of the files
+      # themselves and of the sums, at the moment of attaching.
       - name: Nothing that is published is replaced
         run: |
-          cd "$RUNNER_TEMP/crt"
+          cd "$RUNNER_TEMP/release"
           mkdir "$RUNNER_TEMP/there"
           gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/assets"
           : > "$RUNNER_TEMP/upload"
-          for file in blood-aws-crt-*.tar.gz SHA256SUMS; do
+          # The sums go last: where they are, the files they name are too.
+          cut -c67- SHA256SUMS > "$RUNNER_TEMP/names"
+          echo SHA256SUMS >> "$RUNNER_TEMP/names"
+          while read -r file; do
+            test -f "$file"
             if grep -q -x -F "$file" "$RUNNER_TEMP/assets"; then
-              gh release download "$GITHUB_REF_NAME" --pattern "$file" --dir "$RUNNER_TEMP/there"
+              gh release download "$GITHUB_REF_NAME" --pattern "$file" --dir "$RUNNER_TEMP/there" < /dev/null
               if ! cmp -s "$file" "$RUNNER_TEMP/there/$file"; then
                 echo "::error::the release $GITHUB_REF_NAME already carries another $file. Nothing was attached. If the published one is to be replaced, delete it from the release and run this again."
                 exit 1
@@ -288,16 +498,18 @@ jobs:
             else
               echo "$file" >> "$RUNNER_TEMP/upload"
             fi
-          done
-      # The sums go last: where they are, the archives they name are too.
+          done < "$RUNNER_TEMP/names"
+          stray=$(grep -E -x '(blood-aws-crt-|baws-).*' "$RUNNER_TEMP/assets" | grep -v -x -F -f "$RUNNER_TEMP/names" || true)
+          if [ -n "$stray" ]; then
+            echo "::error::the release $GITHUB_REF_NAME carries what this run did not build: $(echo "$stray" | tr '\n' ' '). Nothing was attached. Delete it from the release, and SHA256SUMS with it, and run this again."
+            exit 1
+          fi
       - name: Attach
         run: |
-          cd "$RUNNER_TEMP/crt"
-          for file in blood-aws-crt-*.tar.gz SHA256SUMS; do
-            if grep -q -x -F "$file" "$RUNNER_TEMP/upload"; then
-              gh release upload "$GITHUB_REF_NAME" "$file"
-            fi
-          done
+          cd "$RUNNER_TEMP/release"
+          while read -r file; do
+            gh release upload "$GITHUB_REF_NAME" "$file" < /dev/null
+          done < "$RUNNER_TEMP/upload"
           {
             echo "### Attached to $GITHUB_REF_NAME"
             echo
@@ -305,10 +517,33 @@ jobs:
             cat SHA256SUMS
             echo '```'
             echo
-            echo "Built from commit \`$GITHUB_SHA\`. Install one with"
+            echo "Built from commit \`$GITHUB_SHA\`. Install the CRT with"
             echo
             echo '```sh'
             echo "scripts/install-crt.sh --prebuilt --version $GITHUB_REF_NAME --attestation require"
             echo "scripts/install-crt.sh --prebuilt --version $GITHUB_REF_NAME --source-digest $GITHUB_SHA   # and that very commit"
             echo '```'
+            echo
+            echo "and \`baws\` with"
+            echo
+            echo '```sh'
+            echo "curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_REF_NAME/scripts/install-baws.sh | sh -s -- --version $GITHUB_REF_NAME"
+            echo '```'
+            echo
+            echo "What the release notes give a reader to check, for a \`baws\` they downloaded:"
+            echo
+            echo '```sh'
+            echo "gh attestation verify baws-$GITHUB_REF_NAME-linux-x86_64 --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release-crt.yml --source-ref refs/tags/$GITHUB_REF_NAME --source-digest $GITHUB_SHA --deny-self-hosted-runners"
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ -s "$RUNNER_TEMP/left-out" ]; then
+            {
+              echo
+              echo "### No \`baws\` for Windows in $GITHUB_REF_NAME"
+              echo
+              echo "\`$(cat "$RUNNER_TEMP/left-out")\` could not be built, or did not run: it is not attached and \`SHA256SUMS\` does not name it. Everything else is attached. Add this to the release notes:"
+              echo
+              echo "> This release carries no prebuilt \`baws\` for Windows: \`scripts/install-baws.ps1 -Version $GITHUB_REF_NAME\` finds none. On Windows, build it in a clone of the tag: \`blood build baws.main --release -o baws.exe\`."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=No baws for Windows in $GITHUB_REF_NAME::$(cat "$RUNNER_TEMP/left-out") is not attached: the summary of this job has the sentence the release notes need."
+          fi

@@ -36,6 +36,11 @@ its top. Run them from the root of the repository.
 | [`crt-pins.sh`](#crt-pins) | Writes the table of the CRT that `baws doctor` carries. New in 1.1.0 |
 | [`install-baws.sh`, `install-baws.ps1`](#install-baws) | Install `baws` from the program a release carries, without Blood and without a clone. New in 1.1.0 |
 | [`check-install-baws.sh`](#check-install-baws) | Checks `install-baws.sh` against releases made up in a temporary directory. New in 1.1.0 |
+| [`check-install-baws-ps1.sh`](#check-install-baws-ps1) | Checks `install-baws.ps1` with `pwsh`, the same way. New in 1.1.0 |
+| [`package-baws.sh`](#package-baws) | Names a built `baws` as a release carries it, and gives its SHA-256. New in 1.1.0 |
+| [`check-baws-runs.sh`](#check-baws-runs) | Runs a built `baws` where there is nothing, and holds its version against the checkout or a tag. New in 1.1.0 |
+| [`brew-formula.sh`](#brew-formula) | Writes the Homebrew formula of `baws` from the `SHA256SUMS` of a release. New in 1.1.0 |
+| [`check-brew-formula.sh`](#check-brew-formula) | Checks `brew-formula.sh` on sums made up for it. New in 1.1.0 |
 
 [Compatibility](/project/compatibility#covered) says which of these scripts keep their names,
 options and exit statuses from one release to the next. What a script prints is not kept.
@@ -1107,7 +1112,19 @@ the last step answers: it names the repository, the release workflow, the tag an
 
 `install-baws.sh` is one function that its last line calls, so a download that breaks off runs
 nothing. `baws.exe` needs the Visual C++ runtime (`VCRUNTIME140.dll`), which the Visual Studio
-Build Tools bring. `install-baws.ps1` has been run on no Windows by a job of CI.
+Build Tools bring.
+
+A release whose workflow could not build a `baws` for Windows carries none, and its `SHA256SUMS`
+has no line for it: `install-baws.ps1` then ends with status 1 and says so. The notes of such a
+release say it too. See [the release workflow](/project/contributing#release-crt).
+
+To check by hand who built a program that was downloaded, with the commit of the tag as well:
+
+```sh
+gh attestation verify baws-v1.1.0-linux-x86_64 --repo guizmaii-opensource/blood-aws \
+  --signer-workflow guizmaii-opensource/blood-aws/.github/workflows/release-crt.yml \
+  --source-ref refs/tags/v1.1.0 --deny-self-hosted-runners
+```
 
 ## `check-install-baws.sh` {#check-install-baws}
 
@@ -1145,6 +1162,126 @@ the releases are directories the check makes, read through `BAWS_RELEASE_BASE`.
   with TLS 1.2.
 
 CI runs it with `--baws` on Linux and macOS.
+
+## `check-install-baws-ps1.sh` {#check-install-baws-ps1}
+
+*New in 1.1.0.*
+
+```sh
+scripts/check-install-baws-ps1.sh                  # the script, against releases made up here
+scripts/check-install-baws-ps1.sh --baws PROGRAM   # and PROGRAM, installed by it, runs
+```
+
+Checks `install-baws.ps1` with the PowerShell of the machine, `pwsh`; on Windows it runs in Git
+Bash, as the steps of CI do. It is shorter than the check above: what the two scripts share in
+words is checked there. The releases are directories it makes, read through `BAWS_RELEASE_BASE`.
+
+- **On any system that has `pwsh`**: the script is PowerShell that `pwsh` reads whole; a version
+  that is none, or a `BAWS_REPOSITORY` that is none, ends with status 2 before anything is read.
+  On a system that is not Windows the script then ends with status 3 and the line that builds from
+  source, and the check stops there.
+- **A good install**, on Windows: `baws.exe` is the file of the release; the lines that follow say
+  where it is, its SHA-256 and the `gh attestation verify` command with the repository, the
+  workflow and the tag. With `--baws PROGRAM` the installed program is run.
+- **What it has to refuse**, with status 1, leaving nothing and leaving a `baws.exe` that was there
+  as it was: a program that is another than `SHA256SUMS` lists; `SHA256SUMS` without a line for
+  it, which is what a release without a `baws` for Windows looks like, with two, or with one that
+  is no SHA-256; a release without the program or without `SHA256SUMS`.
+- A `BAWS_RELEASE_BASE` that is neither `https://` nor a directory by its full path: status 2.
+
+CI runs it with `--baws` in the Windows job.
+
+## `package-baws.sh` {#package-baws}
+
+*New in 1.1.0.*
+
+```sh
+scripts/package-baws.sh VERSION PROGRAM OUT
+```
+
+Copies `PROGRAM`, which `blood build baws.main --release` wrote on this machine, to
+`OUT/baws-VERSION-PLATFORM`, where the platform is the one of this machine as the installers name
+it, with `.exe` after it on Windows. It prints the line of `SHA256SUMS` for that file. The file is
+the program byte for byte: nothing is packed, stripped or signed. `VERSION` has the form the
+installers take, `v1.1.0` or `v1.1.0-rc.1`; anything else is status 2. The job that builds `baws`
+for a release calls it, and CI does on every push.
+
+## `check-baws-runs.sh` {#check-baws-runs}
+
+*New in 1.1.0.*
+
+```sh
+scripts/check-baws-runs.sh PROGRAM                # `version` is held against the checkout
+scripts/check-baws-runs.sh PROGRAM --tag v1.1.0   # and against the tag of a release
+```
+
+Runs a built `baws` in an empty directory, with an empty home and a bare environment:
+
+- `PROGRAM version` says `baws X.Y.Z`, the `aws.VERSION` of the checkout, and the Blood that
+  `workspace.blood` pins.
+- With `--tag`, that version is also the one the tag names: `v1.1.0` and its rehearsal
+  `v1.1.0-rc.1` both name 1.1.0. A tag of another version ends with status 1.
+- `PROGRAM list sqs` prints the line of Amazon SQS.
+- Nothing was written into the directory or the home.
+
+It builds nothing and needs no Blood. The release workflow runs it on each program, on a machine
+that did not build it, before anything is signed.
+
+## `brew-formula.sh` {#brew-formula}
+
+*New in 1.1.0.*
+
+```sh
+scripts/brew-formula.sh VERSION [SHA256SUMS-file]
+scripts/brew-formula.sh v1.1.0 > Formula/baws.rb     # in a clone of the tap
+```
+
+Prints the Homebrew formula of `baws` for a release: the class `Baws`, with one address and one
+SHA-256 for each of `baws-VERSION-macos-arm64`, `-linux-x86_64` and `-linux-arm64`. The sums are
+those of the release's `SHA256SUMS`: the file given, or without one the release's own, fetched
+over HTTPS alone. With `BAWS_REPOSITORY` another repository is asked.
+
+- A formula is written only when the sums name each of the three programs once, with a SHA-256.
+  Otherwise nothing is printed and the status is 1. So it runs after the release workflow has
+  attached its files.
+- The file of a release is the bare program, so `install` puts the file of the download into
+  `bin` as `baws` and makes it executable.
+- A Mac with an Intel processor has no program in a release. The formula loads there, and its
+  `install` ends with a line that says so and names `blood build baws.main --release -o baws`.
+- For a pre-release the formula's test asks for the version the program names: 1.1.0 for
+  `v1.1.0-rc.1`. A formula of a pre-release is for a rehearsal, not for the tap.
+
+| Status | Meaning |
+|---|---|
+| 0 | The formula was written |
+| 1 | Refused, or the sums could not be fetched. Nothing was written |
+| 2 | The arguments were wrong |
+
+[Releasing](/project/contributing#releasing) says when to run it.
+
+## `check-brew-formula.sh` {#check-brew-formula}
+
+*New in 1.1.0.*
+
+```sh
+scripts/check-brew-formula.sh
+```
+
+Checks `brew-formula.sh` on a `SHA256SUMS` it makes, with the eight lines a release has. Nothing
+is fetched.
+
+- The formula has three addresses, each followed by the SHA-256 of that very program, and nothing
+  of Windows or of the CRT.
+- It is refused, and nothing is printed, when the line of one of the three programs is missing,
+  is there twice, or holds no SHA-256; a version that is none is status 2.
+- When `ruby` is installed, the formula is valid Ruby (`ruby -c`), and it is run against a
+  stand-in for Homebrew's `Formula` that plays each system: each gets the address and the sum of
+  its own program, `install` puts the download into `bin/baws`, the formula's test passes with a
+  `baws` of that version and fails with another, and on a Mac with an Intel processor `install`
+  ends with the line that builds from source. Without `ruby` this part is left out, and the check
+  says so.
+
+Homebrew itself is not run. CI runs the check in the Linux x86-64 job.
 
 ## `blood_decls.py` {#blood-decls}
 

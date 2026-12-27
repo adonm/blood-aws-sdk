@@ -462,7 +462,7 @@ echo "$good  blood-aws-crt-$version-plan9-mips.tar.gz" >"$work/other/SHA256SUMS"
 attempt 3 "there is no archive for this system" "sums that name no archive for this system" -- --version "$version" --from "$work/other" --attestation skip
 
 # 11. Provenance. Each `gh` below is a script that answers as said and writes down what it
-# was asked.
+# was asked (for baws on Windows, the same as a program: see below).
 gh_that() {
   mkdir -p "$work/gh-$1"
   {
@@ -474,6 +474,46 @@ gh_that() {
     echo "esac"
   } >"$work/gh-$1/gh"
   chmod +x "$work/gh-$1/gh"
+  # On Windows baws starts the file it finds on the PATH itself, gh.exe or gh.com, as
+  # Windows would: a script for sh is no program there, and the gh of the machine would be
+  # asked in place of the one that is played (it is not logged in on a runner, so half of
+  # what follows passed by chance and the rest could not). So there the same gh is also a
+  # program, compiled here; its lines end as a program of Windows ends them.
+  if [ "$on_windows" = yes ] && [ -n "$baws" ]; then
+    {
+      echo '#include <stdio.h>'
+      echo '#include <string.h>'
+      echo 'int main(int argc, char **argv) {'
+      echo "  FILE *asked = fopen(\"$(cygpath -m "$work/gh-$1/asked")\", \"ab\");"
+      echo '  if (asked == NULL) return 97;'
+      echo '  for (int i = 1; i < argc; i++) fprintf(asked, "%s%s", i > 1 ? " " : "", argv[i]);'
+      echo '  fputc(10, asked);'
+      echo '  fclose(asked);'
+      echo '  if (argc > 1 && strcmp(argv[1], "auth") == 0) {'
+      echo '    fputs("You are not logged into any GitHub hosts, says a gh that is played", stderr);'
+      echo '    fputc(10, stderr);'
+      echo "    return $2;"
+      echo '  }'
+      echo '  if (argc > 1 && strcmp(argv[1], "attestation") == 0) {'
+      echo '    puts("the answer of a gh that is played");'
+      echo "    return $3;"
+      echo '  }'
+      echo '  return 0;'
+      echo '}'
+    } >"$work/gh-$1/gh.c"
+    # The compiler Blood itself needs on Windows, with its linker or with Visual Studio's.
+    "${CC:-clang}" -fuse-ld=lld -o "$work/gh-$1/gh.exe" "$work/gh-$1/gh.c" >"$work/gh-$1/cc.log" 2>&1 ||
+      "${CC:-clang}" -o "$work/gh-$1/gh.exe" "$work/gh-$1/gh.c" >>"$work/gh-$1/cc.log" 2>&1 ||
+      fail "the gh that is played could not be compiled for baws on Windows:" "$(cat "$work/gh-$1/cc.log")"
+    # It answers as the script does, or what follows would say nothing about baws.
+    : >"$work/gh-$1/asked"
+    status=0
+    "$work/gh-$1/gh.exe" auth status >"$work/gh-$1/tried" 2>&1 || status=$?
+    if [ "$status" -ne "$2" ] || ! grep -q 'says a gh that is played' "$work/gh-$1/tried" || ! grep -q -x 'auth status' "$work/gh-$1/asked"; then
+      fail "the gh that is played, compiled for Windows, does not answer as its script does (status $status):" "$(cat "$work/gh-$1/tried")"
+    fi
+    : >"$work/gh-$1/asked"
+  fi
 }
 # last WHAT: the last line of the last run is the notice in capitals.
 last() {

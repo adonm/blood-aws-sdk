@@ -656,6 +656,20 @@ test "a gh that is not logged in: nothing is checked and what it said is shown, 
     }
 }
 
+test "what a gh of Windows says, with a carriage return at each line end, is shown with the line ends of baws" {
+    let said = "You are not logged into any GitHub hosts, says a gh that is played\r\nTo log in, run: gh auth login\r\n"
+    provide { std.sys.Stdio.Capture, FakeToolsOn(windows_machine(), [fails_with("gh", "auth status", 1, said), ToolRule { program: "gh", has: "attestation verify", ran: ToolRan { code: 1, out: "the answer of a gh that is played\r\nand a second line\r\n" } }]) } {
+        let got = ask("auto", "")
+        assert got.code == 0 && got.said == "not checked"
+        assert got.err == "baws: `gh auth status` fails, and says:\n    You are not logged into any GitHub hosts, says a gh that is played\n    To log in, run: gh auth login\n== build provenance: NOT CHECKED: gh is installed, but `gh auth status` fails: it is not logged in, or its token is no longer taken.\n"
+        assert !std.text.contains(got.err, "\r")
+        let required = ask("require", "")
+        assert required.code == 1
+        assert required.err == "the answer of a gh that is played\nand a second line\nbaws: `gh auth status` fails too: gh may not be logged in (gh auth login).\n"
+        ()
+    }
+}
+
 test "a gh that finds no attestation stops the install, whatever was said about attestation" {
     provide { std.sys.Stdio.Capture, FakeTools([answers("gh", "auth status", ""), fails_with("gh", "attestation verify", 1, "no attestations found\n")]) } {
         for attestation in ["auto", "require"] {

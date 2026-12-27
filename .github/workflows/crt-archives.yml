@@ -10,10 +10,14 @@ name: CRT archives
 # publishes nothing:
 # the archives end as artifacts of the run, which the caller may then attach to a release.
 #
+# It also builds `baws`, the command-line tool (baws/), as a release carries it: one program
+# for each system, named baws-<version>-<platform> (scripts/package-baws.sh), and runs each on
+# a machine that built nothing.
+#
 # Two callers. ci.yml calls it on every push, so that a release is never the first time the
 # packing runs. release-crt.yml calls it for a tag, and attaches what it built.
 #
-# Two jobs for each system, and what is in which is the point:
+# Two jobs for each system and each of the two things, and what is in which is the point:
 #
 #   build  checks out, builds the pinned sources of the CRT with the compiler of the runner's
 #          image, packs, hands the archive over as an artifact at once and gives its SHA-256
@@ -26,6 +30,28 @@ name: CRT archives
 # runs code this repository does not pin by its hash. An artifact can be replaced by a later
 # job of the same run, so the SHA-256 the build job gave is what counts: the check job
 # compares the artifact with it, and release-crt.yml does before it signs.
+#
+# The same two jobs for baws, with one difference that cannot be helped:
+#
+#   baws        builds the program, names it and gives its SHA-256 as an output of the job.
+#               The compiler is Blood, so this job, unlike `build`, does run what is fetched
+#               by a tag of another repository: the toolchain workspace.blood pins, taken by
+#               its own installer, which holds it against the sums of its release. For a
+#               release (cache: false) it is installed afresh and no cache is read. On Linux
+#               the program is linked against musl (musl-dev, of the runner's system), is
+#               one static file, and a second build from an empty cache has to give the same
+#               bytes.
+#   baws_smoke  takes the artifact on another machine, which has no Blood, compares it with
+#               that SHA-256 and runs it where there is nothing (scripts/check-baws-runs.sh):
+#               `version`, which for a tag has to name the tag's version, and `list sqs`.
+#
+# Windows. Blood calls its toolchain for Windows experimental. With
+# `windows_baws_best_effort` (a release, whose workflow cannot be mended once it is tagged)
+# the two jobs of baws for Windows, and the steps of `check` that build and run baws there,
+# do not decide the run: a baws for Windows that cannot be built or does not run is said
+# with a warning, its outputs stay empty, and the caller goes on without it. Everything
+# else decides the run, on every system, and without that input (CI) all of Windows does
+# too: there a failure has to be seen.
 on:
   workflow_call:
     inputs:
@@ -51,6 +77,20 @@ on:
           already has: runners for macOS are scarce, and one job waits for them, not two.
         type: boolean
         default: true
+      tag:
+        description: >-
+          Whether `version` is a tag of this repository, as for a release. Each baws then has
+          to say the version the tag names (`baws 1.1.0` for v1.1.0 and for v1.1.0-rc.1), or
+          its job fails. CI has no tag, and holds `baws version` against the checkout alone.
+        type: boolean
+        default: false
+      windows_baws_best_effort:
+        description: >-
+          Whether a baws for Windows that cannot be built, or does not run, is said and left
+          out rather than failing the run. For a release: the other programs and the archives
+          are not held back by it. Never for CI, which is where it has to be seen.
+        type: boolean
+        default: false
     outputs:
       sha256_linux_x86_64:
         description: The SHA-256 of the archive for linux-x86_64, as the job that built it computed it.
@@ -64,6 +104,32 @@ on:
       sha256_macos_arm64:
         description: The same for macos-arm64. Empty when it was not built here.
         value: ${{ jobs.build.outputs.sha256_macos_arm64 }}
+      baws_sha256_linux_x86_64:
+        description: The SHA-256 of baws for linux-x86_64, as the job that built it computed it.
+        value: ${{ jobs.baws.outputs.sha256_linux_x86_64 }}
+      baws_sha256_linux_arm64:
+        description: The same for linux-arm64.
+        value: ${{ jobs.baws.outputs.sha256_linux_arm64 }}
+      baws_sha256_windows_x86_64:
+        description: The same for windows-x86_64. Empty when it could not be built (see windows_baws_best_effort).
+        value: ${{ jobs.baws.outputs.sha256_windows_x86_64 }}
+      baws_sha256_macos_arm64:
+        description: The same for macos-arm64. Empty when it was not built here.
+        value: ${{ jobs.baws.outputs.sha256_macos_arm64 }}
+      baws_ran_linux_x86_64:
+        description: >-
+          "true" when the baws for linux-x86_64 was the file its build job made and ran on
+          another machine. A program without it is not one to publish.
+        value: ${{ jobs.baws_smoke.outputs.ran_linux_x86_64 }}
+      baws_ran_linux_arm64:
+        description: The same for linux-arm64.
+        value: ${{ jobs.baws_smoke.outputs.ran_linux_arm64 }}
+      baws_ran_windows_x86_64:
+        description: The same for windows-x86_64.
+        value: ${{ jobs.baws_smoke.outputs.ran_windows_x86_64 }}
+      baws_ran_macos_arm64:
+        description: The same for macos-arm64.
+        value: ${{ jobs.baws_smoke.outputs.ran_macos_arm64 }}
 
 permissions:
   contents: read
@@ -201,26 +267,30 @@ jobs:
           fi
       # The same with `baws crt install`, `crt verify` and `crt remove` in place of the
       # script (scripts/check-prebuilt.sh --baws). baws links no CRT, so building it brings
-      # none into this job. On Windows the step does not decide the job yet: baws has run
-      # these commands on no Windows before this workflow, and until a run has shown them
-      # there a failure is said and the release goes on, with the script, which is checked.
+      # none into this job. This baws is the job's own: what a release carries is built by
+      # the job `baws` below. On Windows, in CI, these steps decide the job as on every
+      # system (the whole suite has passed against baws.exe there). For a release
+      # (windows_baws_best_effort) they do not: a failure of baws on Windows is said, and the
+      # archive this job checks with the script is attached all the same.
       - name: Build baws, and run it where there is nothing
         id: baws
+        continue-on-error: ${{ runner.os == 'Windows' && inputs.windows_baws_best_effort }}
         uses: ./.github/actions/baws
         with:
           out: ${{ runner.temp }}/baws
       - name: baws refuses what the installer refuses, installs the archive, and a program links against it
-        continue-on-error: ${{ runner.os == 'Windows' }}
+        continue-on-error: ${{ runner.os == 'Windows' && inputs.windows_baws_best_effort }}
         env:
           BAWS: ${{ steps.baws.outputs.program }}
           REVISION: ${{ inputs.revision }}
+          BEST_EFFORT: ${{ inputs.windows_baws_best_effort }}
         run: |
           # A failure that does not decide the job is one nobody sees: it is said where the
           # run is summed up, on every way out of this step.
           said() {
             status=$?
-            if [ "$status" -ne 0 ] && [ "$RUNNER_OS" = Windows ]; then
-              echo "::warning title=baws on Windows::scripts/check-prebuilt.sh --baws failed with status $status. The step does not decide the job on Windows (continue-on-error): read its log."
+            if [ "$status" -ne 0 ] && [ "$RUNNER_OS" = Windows ] && [ "$BEST_EFFORT" = true ]; then
+              echo "::warning title=baws on Windows::scripts/check-prebuilt.sh --baws failed with status $status. For a release the step does not decide the job on Windows (windows_baws_best_effort): read its log."
             fi
           }
           trap said EXIT
@@ -233,12 +303,14 @@ jobs:
           fi
       # --vendor with baws, held against --vendor with the script in the step below: the two
       # directories have to be the same files, on every system. It is moved away, so that the
-      # script fills a clone that has none. On Windows a baws that fails here is said, as above.
+      # script fills a clone that has none. On Windows, for a release, a baws that fails here
+      # is said, as above.
       - name: baws unpacks the archive into aws/crt/vendor of the clone
         id: baws_vendor
-        continue-on-error: ${{ runner.os == 'Windows' }}
+        continue-on-error: ${{ runner.os == 'Windows' && inputs.windows_baws_best_effort }}
         env:
           BAWS: ${{ steps.baws.outputs.program }}
+          BEST_EFFORT: ${{ inputs.windows_baws_best_effort }}
         run: |
           test ! -e aws/crt/vendor
           # Whatever comes of it, the step below finds a clone without one; and a failure
@@ -246,8 +318,8 @@ jobs:
           said() {
             status=$?
             rm -rf aws/crt/vendor
-            if [ "$status" -ne 0 ] && [ "$RUNNER_OS" = Windows ]; then
-              echo "::warning title=baws on Windows::baws crt install --vendor failed with status $status. The step does not decide the job on Windows (continue-on-error), and the directory it fills is not held against the script's: read its log."
+            if [ "$status" -ne 0 ] && [ "$RUNNER_OS" = Windows ] && [ "$BEST_EFFORT" = true ]; then
+              echo "::warning title=baws on Windows::baws crt install --vendor failed with status $status. For a release the step does not decide the job on Windows (windows_baws_best_effort), and the directory it fills is not held against the script's: read its log."
             fi
           }
           trap said EXIT
@@ -273,3 +345,162 @@ jobs:
         run: |
           blood build examples.list.main --release -o "$PROGRAM"
           scripts/check-real-aws.sh "$PROGRAM"
+
+  # baws as a release carries it. On Linux it is built where the checks of the archives run,
+  # and not on the older system the archives are built on: Blood asks for a newer Clang than
+  # that has, and a program linked against musl needs nothing of the system it runs on.
+  baws:
+    name: Build baws
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{ fromJSON(inputs.macos
+            && '[{"platform":"linux-x86_64","key":"linux_x86_64","runner":"ubuntu-24.04"},{"platform":"linux-arm64","key":"linux_arm64","runner":"ubuntu-24.04-arm"},{"platform":"windows-x86_64","key":"windows_x86_64","runner":"windows-2025"},{"platform":"macos-arm64","key":"macos_arm64","runner":"macos-15"}]'
+            || '[{"platform":"linux-x86_64","key":"linux_x86_64","runner":"ubuntu-24.04"},{"platform":"linux-arm64","key":"linux_arm64","runner":"ubuntu-24.04-arm"},{"platform":"windows-x86_64","key":"windows_x86_64","runner":"windows-2025"}]') }}
+    runs-on: ${{ matrix.runner }}
+    # Windows, for a release: see the top of this file.
+    continue-on-error: ${{ inputs.windows_baws_best_effort && matrix.platform == 'windows-x86_64' }}
+    timeout-minutes: 30
+    # Each job of the matrix sets the one that is its own.
+    outputs:
+      sha256_linux_x86_64: ${{ steps.pack.outputs.sha256_linux_x86_64 }}
+      sha256_linux_arm64: ${{ steps.pack.outputs.sha256_linux_arm64 }}
+      sha256_windows_x86_64: ${{ steps.pack.outputs.sha256_windows_x86_64 }}
+      sha256_macos_arm64: ${{ steps.pack.outputs.sha256_macos_arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Blood alone, and for a release not from a cache: a cache is written by any run of
+      # the repository.
+      - uses: ./.github/actions/setup
+        with:
+          crt: "false"
+          cache: ${{ inputs.cache }}
+      # Built, on Linux a second time from an empty cache, and run where there is nothing.
+      # For a tag, `baws version` has to name it.
+      - name: Build baws, and run it where there is nothing
+        id: built
+        uses: ./.github/actions/baws
+        with:
+          out: ${{ runner.temp }}/baws-built
+          tag: ${{ inputs.tag && inputs.version || '' }}
+      - name: Name it as a release does, and give its SHA-256
+        id: pack
+        env:
+          VERSION: ${{ inputs.version }}
+          PROGRAM: ${{ steps.built.outputs.program }}
+          ASSET: baws-${{ inputs.version }}-${{ matrix.platform }}${{ runner.os == 'Windows' && '.exe' || '' }}
+          KEY: ${{ matrix.key }}
+        run: |
+          line=$(scripts/package-baws.sh "$VERSION" "$PROGRAM" "$RUNNER_TEMP/baws-release")
+          echo "$line"
+          # The program of this job's system and no other, under the name the installers ask for.
+          sum=${line%% *}
+          test "${#sum}" -eq 64
+          test "$line" = "$sum  $ASSET"
+          cd "$RUNNER_TEMP/baws-release"
+          test -f "$ASSET"
+          test "$(find . -type f | wc -l | tr -d ' ')" -eq 1
+          echo "sha256_$KEY=$sum" >> "$GITHUB_OUTPUT"
+          {
+            echo "### $ASSET"
+            echo
+            echo '```text'
+            echo "sha256: $sum"
+            echo "bytes:  $(wc -c < "$ASSET" | tr -d ' ')"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # At once, and as the last thing this job does.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: baws-${{ matrix.platform }}
+          path: ${{ runner.temp }}/baws-release/baws-${{ inputs.version }}-${{ matrix.platform }}${{ runner.os == 'Windows' && '.exe' || '' }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+      # A failure that does not decide the run is one nobody sees: it is said where the run
+      # is summed up.
+      - name: Say that there is no baws for Windows
+        if: failure() && runner.os == 'Windows' && inputs.windows_baws_best_effort
+        run: |
+          echo "::warning title=No baws for Windows::baws could not be built for Windows, or the one that was built did not run: read the log of this job. The job does not decide the run (windows_baws_best_effort): the caller goes on without baws-$VERSION-windows-x86_64.exe."
+        env:
+          VERSION: ${{ inputs.version }}
+
+  # Each program on another machine than the one that built it, which is how it is used: one
+  # that has no Blood, no musl and no clone but this checkout, from which only the script of
+  # the check is run. The artifact is held against the SHA-256 its build job gave first.
+  baws_smoke:
+    name: baws runs where nothing was built
+    needs: baws
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{ fromJSON(inputs.macos
+            && '[{"platform":"linux-x86_64","key":"linux_x86_64","runner":"ubuntu-24.04"},{"platform":"linux-arm64","key":"linux_arm64","runner":"ubuntu-24.04-arm"},{"platform":"windows-x86_64","key":"windows_x86_64","runner":"windows-2025"},{"platform":"macos-arm64","key":"macos_arm64","runner":"macos-15"}]'
+            || '[{"platform":"linux-x86_64","key":"linux_x86_64","runner":"ubuntu-24.04"},{"platform":"linux-arm64","key":"linux_arm64","runner":"ubuntu-24.04-arm"},{"platform":"windows-x86_64","key":"windows_x86_64","runner":"windows-2025"}]') }}
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ inputs.windows_baws_best_effort && matrix.platform == 'windows-x86_64' }}
+    timeout-minutes: 15
+    outputs:
+      ran_linux_x86_64: ${{ steps.ran.outputs.ran_linux_x86_64 }}
+      ran_linux_arm64: ${{ steps.ran.outputs.ran_linux_arm64 }}
+      ran_windows_x86_64: ${{ steps.ran.outputs.ran_windows_x86_64 }}
+      ran_macos_arm64: ${{ steps.ran.outputs.ran_macos_arm64 }}
+    env:
+      VERSION: ${{ inputs.version }}
+      ASSET: baws-${{ inputs.version }}-${{ matrix.platform }}${{ matrix.platform == 'windows-x86_64' && '.exe' || '' }}
+      SHA256: ${{ needs.baws.outputs[format('sha256_{0}', matrix.key)] }}
+    steps:
+      # Without one there is nothing to take: the build job failed, which on Windows, for a
+      # release, did not end the run. Its own log says why.
+      - name: The build job made a program
+        run: |
+          if [ "${#SHA256}" -ne 64 ]; then
+            echo "::error::the job that builds $ASSET gave no SHA-256: it made no program"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: baws-${{ matrix.platform }}
+          path: ${{ runner.temp }}/baws
+      - name: The program is the one the build job made
+        run: |
+          cd "$RUNNER_TEMP/baws"
+          test "$(find . -type f | wc -l | tr -d ' ')" -eq 1
+          # sha256sum on Linux and in Git Bash, shasum on macOS.
+          if command -v sha256sum > /dev/null; then
+            now=$(sha256sum "$ASSET" | cut -d' ' -f1)
+          else
+            now=$(shasum -a 256 "$ASSET" | cut -d' ' -f1)
+          fi
+          echo "$now  $ASSET"
+          test "$now" = "$SHA256"
+      # A copy, made executable as an installer makes it: an artifact keeps no such bit, and
+      # neither does the file of a release.
+      - name: It runs in an empty directory, with an empty home and a bare environment
+        id: ran
+        env:
+          KEY: ${{ matrix.key }}
+          TAG: ${{ inputs.tag && inputs.version || '' }}
+          EXE: ${{ matrix.platform == 'windows-x86_64' && '.exe' || '' }}
+        run: |
+          mkdir "$RUNNER_TEMP/baws-run"
+          cp "$RUNNER_TEMP/baws/$ASSET" "$RUNNER_TEMP/baws-run/baws$EXE"
+          chmod 755 "$RUNNER_TEMP/baws-run/baws$EXE"
+          if [ -n "$TAG" ]; then
+            scripts/check-baws-runs.sh "$RUNNER_TEMP/baws-run/baws$EXE" --tag "$TAG"
+          else
+            scripts/check-baws-runs.sh "$RUNNER_TEMP/baws-run/baws$EXE"
+          fi
+          echo "ran_$KEY=true" >> "$GITHUB_OUTPUT"
+      - name: Say that there is no baws for Windows
+        if: failure() && runner.os == 'Windows' && inputs.windows_baws_best_effort
+        run: |
+          echo "::warning title=No baws for Windows::$ASSET was not built, is not the file its build job made, or does not run on another machine: read the log of this job and of the job that builds it. The job does not decide the run (windows_baws_best_effort): the caller goes on without it."

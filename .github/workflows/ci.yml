@@ -104,6 +104,31 @@ jobs:
         env:
           BAWS: ${{ steps.baws.outputs.program }}
         run: scripts/check-install-baws.sh --baws "$BAWS"
+      # What the release workflow asks of each baws before it signs one, here on every push:
+      # the program says the version a tag of this commit would name, v and aws.VERSION, and
+      # the tag of its rehearsal; a tag of another version is refused. Then it is named as
+      # a release names it (scripts/package-baws.sh).
+      - name: baws names the version a tag of this commit would name, and is packed as a release packs it
+        env:
+          BAWS: ${{ steps.baws.outputs.program }}
+        run: |
+          release=$(sed -n 's/^pub const VERSION: str = "\([0-9][0-9.]*\)".*/\1/p' aws/aws.blood)
+          scripts/check-baws-runs.sh "$BAWS" --tag "v$release"
+          scripts/check-baws-runs.sh "$BAWS" --tag "v$release-rc.1"
+          # Without the annotation the script writes for a workflow: this refusal is wanted.
+          if GITHUB_ACTIONS='' scripts/check-baws-runs.sh "$BAWS" --tag v0.0.0; then
+            echo "::error::scripts/check-baws-runs.sh takes this baws for the one of v0.0.0"
+            exit 1
+          fi
+          line=$(scripts/package-baws.sh "v$release" "$BAWS" "$RUNNER_TEMP/baws-release")
+          echo "$line"
+          (cd "$RUNNER_TEMP/baws-release" && echo "$line" | sha256sum --check --strict)
+          test "${line#*  }" = "baws-v$release-linux-x86_64"
+      # The Homebrew formula of baws is written from the SHA256SUMS of a release
+      # (scripts/brew-formula.sh). Checked on sums made up for it, and as Ruby against a
+      # stand-in for Homebrew, which is not run here.
+      - name: The Homebrew formula of baws is written from the sums of a release, and refused without them
+        run: scripts/check-brew-formula.sh
 
   # The other platforms this is built for. The jobs above run on Linux x86-64.
   platforms:
@@ -174,12 +199,40 @@ jobs:
           BAWS: ${{ steps.baws.outputs.program }}
         run: scripts/check-add-client.sh --baws "$BAWS"
       # The bootstrap of baws (scripts/install-baws.sh), as in the job above. It is a
-      # script for sh: Windows has scripts/install-baws.ps1, which no job runs yet.
+      # script for sh: Windows has scripts/install-baws.ps1, which the step after it runs.
       - name: The bootstrap installs baws from a release, refuses what it must, and is the line baws prints
         if: runner.os != 'Windows'
         env:
           BAWS: ${{ steps.baws.outputs.program }}
         run: scripts/check-install-baws.sh --baws "$BAWS"
+      # scripts/install-baws.ps1, with the PowerShell of the runner: pwsh reads the whole of
+      # it, and against releases made up in a temporary directory it installs the baws.exe
+      # built above, which then runs, and refuses a wrong sum, a release without the program
+      # or without a line for it, and a version that is none (scripts/check-install-baws-ps1.sh).
+      - name: The bootstrap for PowerShell installs baws from a release, and refuses what it must
+        if: runner.os == 'Windows'
+        env:
+          BAWS: ${{ steps.baws.outputs.program }}
+        run: |
+          pwsh -NoProfile -Command "[scriptblock]::Create((Get-Content -Raw scripts/install-baws.ps1)) | Out-Null"
+          scripts/check-install-baws-ps1.sh --baws "$BAWS"
+      # baws as a release carries it, for macOS: named by scripts/package-baws.sh, and the
+      # named file run where there is nothing. The other systems have jobs for it in "CRT
+      # archives" ("Build baws", "baws runs where nothing was built"); macOS has these steps,
+      # as for the archive below, because one job waits for a runner there, not three.
+      - name: baws is packed as a release packs it, and the packed program runs (macOS)
+        if: runner.os == 'macOS'
+        env:
+          BAWS: ${{ steps.baws.outputs.program }}
+        run: |
+          line=$(scripts/package-baws.sh v0.0.0 "$BAWS" "$RUNNER_TEMP/baws-release")
+          echo "$line"
+          test "${line#*  }" = baws-v0.0.0-macos-arm64
+          (cd "$RUNNER_TEMP/baws-release" && echo "$line" | shasum -a 256 --check)
+          mkdir "$RUNNER_TEMP/baws-run"
+          cp "$RUNNER_TEMP/baws-release/baws-v0.0.0-macos-arm64" "$RUNNER_TEMP/baws-run/baws"
+          chmod 755 "$RUNNER_TEMP/baws-run/baws"
+          scripts/check-baws-runs.sh "$RUNNER_TEMP/baws-run/baws"
       # The archive of the CRT a release carries, for macOS: built and packed as a release
       # does it, then installed in place of the copy above (--install; the copy is put back
       # afterwards), and the same program links against it. The other systems have a job for
@@ -224,8 +277,12 @@ jobs:
           rm -rf aws/kms
 
   # The archives of the CRT that a release carries, built, packed, installed and linked
-  # against on every push, so that a release is not the first time any of it runs. Nothing
-  # is published: release-crt.yml does that, for a tag. macOS is in the job above.
+  # against on every push, and baws built, named and run on a second machine as a release
+  # does it, so that a release is not the first time any of it runs. Nothing is published:
+  # release-crt.yml does that, for a tag. macOS is in the job above. The version is no tag
+  # here (tag: false), so each baws is held against aws.VERSION of the checkout; and Windows
+  # decides the run as every system does (windows_baws_best_effort: false), which for a
+  # release it does not.
   archives:
     name: CRT archives
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
@@ -237,6 +294,8 @@ jobs:
       revision: ${{ github.event_name == 'push' && github.sha || '' }}
       cache: true
       macos: false
+      tag: false
+      windows_baws_best_effort: false
 
   shim:
     name: C shim under sanitizers

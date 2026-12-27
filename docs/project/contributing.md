@@ -96,10 +96,12 @@ every generated client in parallel shards, and one final job to require.
 
 | Job | What it does |
 |---|---|
-| Check, test, lint | `blood check`, `blood test`, which runs the fuzz targets from a fixed seed, `scripts/check-surface.sh` and its `--self-test`, and the `--self-test` of `scripts/check-models-update.sh` (all new in 1.0.0), `blood lint`, the {{ $facts.examples.length }} examples built against the CRT, `scripts/check-real-aws.sh`, which sends one request to the real Amazon SQS, and `scripts/check-consumer.sh`, twice: a program outside the workspace that depends on the packages from a repository made out of the checkout, then from the pushed commit as GitHub serves it. For a pushed tag, a third time, by the tag's name. Since 0.7.0 also `scripts/check-add-client.sh`, with the models fetched by `scripts/fetch-models.sh`: the client of a service that is not checked in, generated into such a program |
-| macOS (arm64), Linux (arm64), Windows (x86-64) | The same, without the lint, on the other platforms Blood publishes a toolchain for. On Windows also without `scripts/check-consumer.sh`: a fetched package [finds no CRT there](/project/limits#platform). The jobs of the other rows run on Linux x86-64. Since 0.7.0 macOS and Linux also run `scripts/check-add-client.sh`, with the model fetched from GitHub, and Windows runs `blood run aws.codegen.main -- add kms` in the checkout |
+| Check, test, lint | `blood check`, `blood test`, which runs the fuzz targets from a fixed seed, `scripts/check-surface.sh` and its `--self-test`, and the `--self-test` of `scripts/check-models-update.sh` (all new in 1.0.0), `blood lint`, the {{ $facts.examples.length }} examples built against the CRT, `scripts/check-real-aws.sh`, which sends one request to the real Amazon SQS, and `scripts/check-consumer.sh`, twice: a program outside the workspace that depends on the packages from a repository made out of the checkout, then from the pushed commit as GitHub serves it. For a pushed tag, a third time, by the tag's name. Since 0.7.0 also `scripts/check-add-client.sh`, with the models fetched by `scripts/fetch-models.sh`: the client of a service that is not checked in, generated into such a program. Since 1.1.0 also `baws`: built and run where there is nothing, `scripts/check-add-client.sh --baws`, `scripts/check-install-baws.sh`, `scripts/check-baws-runs.sh --tag` with the tag this commit would get, and `scripts/check-brew-formula.sh` |
+| macOS (arm64), Linux (arm64), Windows (x86-64) | The same, without the lint, on the other platforms Blood publishes a toolchain for. On Windows also without `scripts/check-consumer.sh`: a fetched package [finds no CRT there](/project/limits#platform). The jobs of the other rows run on Linux x86-64. Since 0.7.0 macOS and Linux also run `scripts/check-add-client.sh`, with the model fetched from GitHub, and Windows runs `blood run aws.codegen.main -- add kms` in the checkout. Since 1.1.0 each builds `baws` and runs it where there is nothing; Windows runs `scripts/check-install-baws-ps1.sh`, the check of the bootstrap for PowerShell, and macOS names `baws` as a release does and runs the named file |
 | CRT archives / Build and pack (new in 0.7.0) | For Linux x86-64, Linux arm64 and Windows x86-64: `scripts/package-crt.sh --build`, the CRT built the way a release builds it and packed. The job runs nothing else, hands the archive over as an artifact and gives its SHA-256. The Linux archives are built on Ubuntu 22.04, the oldest system GitHub runs. The archive for macOS is built and checked by steps of the macOS job above |
 | CRT archives / Install and link (new in 0.7.0) | On another machine, the artifact is compared with that SHA-256. Then `scripts/check-prebuilt.sh --install`: the installer refuses what it must, installs the archive under `/usr/local`, and `scripts/check-consumer.sh` links a program outside the workspace against it. Then `scripts/install-crt.sh --prebuilt --vendor` unpacks the archive into the clone, an example is built on it and `scripts/check-real-aws.sh` runs it. On Windows `check-prebuilt.sh` runs without `--install`, and the `--vendor` steps are the whole use of the archive. |
+| CRT archives / Build baws (new in 1.1.0) | For Linux x86-64, Linux arm64 and Windows x86-64: `baws` built as a release carries it, on Linux against musl and twice, the two builds being the same bytes; named by `scripts/package-baws.sh`, handed over as an artifact, and its SHA-256 given. The macOS job above does the same in its own steps |
+| CRT archives / baws runs where nothing was built (new in 1.1.0) | On another machine, without Blood: the artifact is compared with that SHA-256 and `scripts/check-baws-runs.sh` runs it in an empty directory with a bare environment |
 | Clients written by an earlier generator still build (new in 1.0.0) | `scripts/check-generator-compat.sh`, twice. For each release that `api/generator-compat.txt` lists, it builds that release's generator, generates 26 clients with it, type-checks them against the runtime of the checkout, and compares the clients checked in at that release with today's. The list holds `v1.0.0`, so that run checks the generator of 1.0.0. The second run does the same for the commit under test, so that a generator is checked before its release is listed |
 | C shim under sanitizers | `scripts/check-shim.sh` |
 | Examples against AWS Emulator | `scripts/install-aws-emulator.sh`, then `scripts/integration.sh` |
@@ -113,7 +115,8 @@ A run takes {{ $facts.measured.timings.ci }}.
 
 *New in 0.7.0.* v0.7.0 is the first release it runs for. It was rehearsed on the pre-release
 `v0.7.0-rc.1`: it built and attested the four archives and attached them to the release with
-`SHA256SUMS`.
+`SHA256SUMS`. From 1.1.0 it also builds, attests and attaches `baws` for each system; that part
+has run for no tag yet, and [the rehearsal](#rehearsal) below is how it is tried first.
 
 <SourceLink path=".github/workflows/release-crt.yml" /> runs when a release is published, a
 pre-release too, and for its tag. It can be started again by hand for a tag that has a release:
@@ -121,14 +124,60 @@ pre-release too, and for its tag. It can be started again by hand for a tag that
 
 | Job | What it does |
 |---|---|
-| The run is for a tag | The ref is a version tag, and the tag has a release |
-| Archives | The two jobs of <SourceLink path=".github/workflows/crt-archives.yml" /> above, for the four systems, macOS included, without any cache |
-| Sign where the archives were built | Compares each archive with the SHA-256 its build job gave, writes `SHA256SUMS`, and stores a GitHub artifact attestation for each archive. It runs no code of the repository |
-| Attach the archives to the release | Asks about each archive what an install asks, with `scripts/install-crt.sh --provenance` and the commit of the tag, and makes one whole `--prebuilt` install into a scratch directory with `--attestation require`. Then it attaches the four archives and `SHA256SUMS`. An asset that is already attached is left alone when it is the same file, and stops the run when it is another |
+| The run is for a tag | The ref is a version tag in the form the installers of `baws` take, the version it names is `aws.VERSION` of its commit, and the tag has a release |
+| Archives | The four jobs of <SourceLink path=".github/workflows/crt-archives.yml" /> above, for the four systems, macOS included, without any cache: the Blood that builds `baws` is installed afresh. Each `baws` has to say the version of the tag |
+| Nothing that is published would be replaced | Before anything is signed: where the release already carries one of the files, or `SHA256SUMS`, this run has to have built that very file, and the release may carry no archive or `baws` this run did not build. It runs no code of the repository |
+| Sign where the archives and baws were built | Compares each file with the SHA-256 its build job gave, writes one `SHA256SUMS` for the archives and the programs, and stores a GitHub artifact attestation for each file. It runs no code of the repository |
+| Attach the archives and baws to the release | Asks about each archive what an install asks, with `scripts/install-crt.sh --provenance` and the commit of the tag, and about each `baws` with the `gh attestation verify` command its installer prints. It makes one whole `--prebuilt` install into a scratch directory with `--attestation require`, and one install of `baws` by `scripts/install-baws.sh`, which is then run. Then it attaches the eight files and `SHA256SUMS`. An asset that is already attached is left alone when it is the same file, and stops the run when it is another |
+
+What is strict and what is not:
+
+- Everything for Linux and macOS, and the archive for Windows, ends the run when it fails.
+- `baws` for Windows is best effort, for a release only. When it cannot be built, or does not run
+  on the second machine, the other seven files are signed and attached, `SHA256SUMS` has seven
+  lines, and the run says so in warnings and in the summary of the last job, which holds the
+  sentence the release notes then need. In CI the same jobs decide the run.
+- A run that failed is finished with `gh run rerun RUN --failed`, which keeps what its build jobs
+  made. A new run for the same tag builds other bytes on macOS and Windows, and stops before it
+  signs anything when the release already carries a file: a person then deletes that file and
+  `SHA256SUMS` from the release, and starts the run again.
 
 The workflow, the scripts and the pins are those of the tag, never those of a branch. So a mistake
 found in them after a tag cannot be corrected for that tag: the way out is the next version. The
 comment at the top of the workflow says to rehearse on a pre-release such as `v0.7.0-rc.1` first.
+
+#### The rehearsal {#rehearsal}
+
+Before a release whose workflow or scripts changed since the last one, publish a pre-release from
+the commit that is to be released, with `aws.VERSION` already set to the new version. For 1.1.0:
+
+```sh
+gh release create v1.1.0-rc.1 --repo guizmaii-opensource/blood-aws --target COMMIT --prerelease \
+  --title "blood-aws 1.1.0-rc.1 (rehearsal)" --notes "A rehearsal of the release workflow. Not a release."
+gh run watch --repo guizmaii-opensource/blood-aws \
+  "$(gh run list --repo guizmaii-opensource/blood-aws --workflow release-crt.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
+```
+
+Then check, on a machine with `gh` logged in:
+
+```sh
+gh release view v1.1.0-rc.1 --repo guizmaii-opensource/blood-aws --json assets --jq '.assets[].name'
+scripts/install-crt.sh --prebuilt --version v1.1.0-rc.1 --attestation require
+BAWS_INSTALL_DIR="$PWD/rc-bin" scripts/install-baws.sh --version v1.1.0-rc.1
+rc-bin/baws version        # baws 1.1.0
+scripts/brew-formula.sh v1.1.0-rc.1 > /tmp/baws.rb && ruby -c /tmp/baws.rb
+```
+
+and run the `gh attestation verify` line the installer printed. The list has nine names: four
+archives, four programs and `SHA256SUMS`; eight when the run warned that there is no `baws` for
+Windows. On Windows, `install-baws.ps1 -Version v1.1.0-rc.1`.
+
+Afterwards delete the pre-release and its tag. The attestations stay, under the name of the
+rehearsal's tag, and cannot be deleted by the workflow:
+
+```sh
+gh release delete v1.1.0-rc.1 --repo guizmaii-opensource/blood-aws --cleanup-tag --yes
+```
 
 How it is put together:
 
@@ -173,6 +222,8 @@ Blood has no registry, so a release is a tag of this repository: `v` and the ver
    the run over every client is by hand. When `api/surface.txt` changed, its diff says what the
    notes have to name.
 3. Push, and wait for CI to pass on that commit.
+   When the release workflow, the scripts it runs or the installers changed since the last
+   release, [rehearse it](#rehearsal) on a pre-release `vX.Y.Z-rc.1` of that commit now.
 4. Publish a release on GitHub at that commit, with what it holds and what changed since the one
    before. The notes list, each under its own heading: what an update of the models changed or
    removed, what a new Blood forced, a default of the SDKs that changed, a diagnostic code or a
@@ -182,11 +233,47 @@ Blood has no registry, so a release is a tag of this repository: `v` and the ver
    gh release create vX.Y.Z --target COMMIT --title "blood-aws X.Y.Z" --notes-file NOTES.md
    ```
 
+   The notes also say how to install `baws` and how to check who built it, with the tag and the
+   commit written out:
+
+   ````md
+   ## baws
+
+   ```sh
+   curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/vX.Y.Z/scripts/install-baws.sh | sh -s -- --version vX.Y.Z
+   ```
+
+   Each program and each archive of this release was built by the release workflow on GitHub's
+   runners, from the tag, at commit COMMIT. To check one you downloaded:
+
+   ```sh
+   gh attestation verify baws-vX.Y.Z-linux-x86_64 --repo guizmaii-opensource/blood-aws \
+     --signer-workflow guizmaii-opensource/blood-aws/.github/workflows/release-crt.yml \
+     --source-ref refs/tags/vX.Y.Z --source-digest COMMIT --deny-self-hosted-runners
+   ```
+   ````
+
+   [The release workflow](#release-crt) starts by itself and attaches the archives, the programs
+   and `SHA256SUMS`. When it ends, read the summary of its last job. If it says that there is no
+   `baws` for Windows, add the sentence it gives to the notes (`gh release edit vX.Y.Z --notes-file
+   NOTES.md`): the release has seven files and its `SHA256SUMS` seven lines.
+
 5. CI runs once more for the tag, and this time `scripts/check-consumer.sh` also fetches the packages
    by the tag's name, which is the command [In a project of your own](/guide/your-project#from-git)
    gives.
 
-6. For 1.0.0 and every later minor, add the tag to `api/generator-compat.txt` in the change that
+6. Once the files are attached, write the Homebrew formula from the release's `SHA256SUMS` and push
+   it to the tap, `guizmaii-opensource/homebrew-tap`. In a clone of the tap:
+
+   ```sh
+   /path/to/blood-aws/scripts/brew-formula.sh vX.Y.Z > Formula/baws.rb
+   git add Formula/baws.rb && git commit -m "baws X.Y.Z" && git push
+   ```
+
+   The script refuses, and writes nothing, when the release lacks one of the three programs
+   Homebrew installs. On a machine with Homebrew, `brew install guizmaii-opensource/tap/baws` and
+   `brew test baws` then try it. Not for a pre-release.
+7. For 1.0.0 and every later minor, add the tag to `api/generator-compat.txt` in the change that
    follows the release, so that CI keeps compiling what its generator wrote.
 
 A tag is never moved: `package.lock` pins the commit a tag named when it was fetched, and a program

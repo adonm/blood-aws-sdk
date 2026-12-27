@@ -55,15 +55,37 @@ HTTPS alone, refuses a program whose SHA-256 is not the one the release lists, a
 is, not who made it. `install-baws.ps1` does the same into `%LOCALAPPDATA%\blood-aws\bin`.
 `baws version` prints the line of its own version, for the system it runs on.
 
+The programs are built by [the release workflow](/project/contributing#release-crt), in the run
+that builds the archives of the CRT, on GitHub's own runners: Linux x86-64 and arm64 against musl,
+so that one static file runs on any Linux; macOS arm64; Windows x86-64. Each is run on a second
+machine, where `baws version` has to name the version of the tag, and gets a GitHub artifact
+attestation before it is attached. To ask GitHub who built a program you downloaded:
+
+```sh
+gh attestation verify baws-v1.1.0-linux-x86_64 --repo guizmaii-opensource/blood-aws \
+  --signer-workflow guizmaii-opensource/blood-aws/.github/workflows/release-crt.yml \
+  --source-ref refs/tags/v1.1.0 --deny-self-hosted-runners
+```
+
+The program for Windows is best effort: Blood calls its toolchain for Windows experimental, and a
+release whose run could not build `baws.exe`, or could not run it, is published without it. Its
+notes then say so, `SHA256SUMS` has no line for it, and `install-baws.ps1` ends with status 1.
+
 On Windows `baws.exe` needs the Visual C++ runtime (`VCRUNTIME140.dll`). The Visual Studio Build
 Tools, which Blood itself needs there, bring it, and so does Microsoft's Visual C++
 Redistributable.
 
-**Homebrew**, from 1.1.0, on macOS and Linux:
+**Homebrew**, from 1.1.0, on macOS (arm64) and Linux (x86-64 and arm64):
 
 ```sh
 brew install guizmaii-opensource/tap/baws
 ```
+
+The formula installs the same program of the release, held against the SHA-256 the release lists
+for it; Homebrew builds nothing. It is written by
+[`scripts/brew-formula.sh`](/reference/scripts#brew-formula) after each release. On a Mac with an
+Intel processor, which no release carries a `baws` for, the install ends with the line that builds
+it from source.
 
 **From source**, at any commit, in a clone, with the Blood the clone pins and nothing else: it
 links no CRT. This is the way on a system no release carries a `baws` for.
@@ -421,15 +443,24 @@ and the status is 2.
   of `install-crt.sh --prebuilt` with a built `baws` in its place: every archive the script has to
   refuse, the sums, the provenance with a `gh` that is played, the decisions about `sudo` with a
   `sudo` that is played, and with `--install` the install under `/usr/local` for real. In CI on
-  Linux x86-64 and arm64 and on macOS; on Windows it runs and does not decide the job yet. The
-  same workflow holds `aws/crt/vendor` as `baws` fills it against the one the script fills.
+  Linux x86-64 and arm64, on macOS and on Windows, where a `gh.exe` compiled by the suite plays
+  `gh`, because `baws` starts no script there. The same workflow holds `aws/crt/vendor` as `baws`
+  fills it against the one the script fills. For a release these steps do not decide the run on
+  Windows.
 - [`scripts/check-install-baws.sh --baws PROGRAM`](/reference/scripts#check-install-baws) checks
   the bootstrap against releases made up in a temporary directory, and runs the line
-  `baws version` prints. In CI on Linux and macOS. `install-baws.ps1` is run by no job yet.
+  `baws version` prints. In CI on Linux and macOS.
+  [`scripts/check-install-baws-ps1.sh`](/reference/scripts#check-install-baws-ps1) checks
+  `install-baws.ps1` with `pwsh` in the Windows job: a good install of the `baws.exe` built there,
+  and what it has to refuse.
+- [`scripts/check-brew-formula.sh`](/reference/scripts#check-brew-formula) checks the script that
+  writes the Homebrew formula. Homebrew itself is run by no job.
 - Both of those suites end at once when what is under `/usr/local` of a CRT changes during a part
   of them that installs nothing there.
 - A test feeds hostile text through every place a project's text reaches a command `doctor`
   prints, on the three systems: no such text is outside quotes.
 - A test holds the two texts root runs against those of `install-crt.sh`, byte for byte.
 - CI builds it on the four systems and runs `version` and `list sqs` in an empty directory with an
-  empty environment (<SourceLink path=".github/actions/baws/action.yml" />).
+  empty environment (<SourceLink path=".github/actions/baws/action.yml" />,
+  [`scripts/check-baws-runs.sh`](/reference/scripts#check-baws-runs)). On every push it is also
+  built, named and run on a second machine the way a release does it.

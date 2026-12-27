@@ -138,7 +138,7 @@ function Install-Baws {
                 Refuse @("could not fetch ${url}: $($_.Exception.Message)")
             }
         }
-        if ((Get-Item -LiteralPath $To).Length -gt $Limit) { Refuse @("$Name is larger than $Limit bytes: not what a release holds") }
+        if ((Get-Item -LiteralPath $To -Force).Length -gt $Limit) { Refuse @("$Name is larger than $Limit bytes: not what a release holds") }
     }
 
     $work = Join-Path ([System.IO.Path]::GetTempPath()) ('baws-install.' + [System.IO.Path]::GetRandomFileName())
