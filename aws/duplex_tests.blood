@@ -15,7 +15,7 @@ impl EventInput for EvSay {
     fn to_message(event: EvSay) -> aws.eventstream.Message fails { Error } {
         match event {
             .Tick(tick) => aws.eventstream.Message.event("tick", "application/json", std.bytes.of_str(std.json.encode(tick))),
-            .Chunk(chunk) => aws.eventstream.Message.event("chunk", "application/octet-stream", (chunk.bytes ?? Blob { bytes: [] }).bytes),
+            .Chunk(chunk) => aws.eventstream.Message.event("chunk", "application/octet-stream", (chunk.bytes.clone() ?? Blob { bytes: [] }).bytes),
             .Unknown(member) => fail aws.internal.unknown_event("EvSay", member.name),
         }
     }

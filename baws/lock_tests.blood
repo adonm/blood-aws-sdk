@@ -46,9 +46,9 @@ test "a lock file gives each package its address, version, ref and commit" {
 }
 
 test "a manifest gives the name of its package and the Blood it pins, not those of a dependency" {
-    let manifest = "Package {\n    deps: [Dep { name: \"aws\", source: .Git { url: \"u\", tag: \"v1.0.0\" } }]\n    name: \"app\"\n    toolchain: \"0.0.23\"\n}\n"
+    let manifest = "Package {\n    deps: [Dep { name: \"aws\", source: .Git { url: \"u\", tag: \"v1.0.0\" } }]\n    name: \"app\"\n    toolchain: \"0.0.24\"\n}\n"
     assert manifest_field(manifest, "Package", "name") == .Some("app")
-    assert manifest_field(manifest, "Package", "toolchain") == .Some("0.0.23")
+    assert manifest_field(manifest, "Package", "toolchain") == .Some("0.0.24")
     assert manifest_field(manifest, "Workspace", "toolchain") is .None
     assert manifest_field("Workspace { members: [\"aws\"], toolchain: \"0.0.22\" }", "Workspace", "toolchain") == .Some("0.0.22")
     assert manifest_field("", "Package", "name") is .None
@@ -116,6 +116,6 @@ test "what a lock file gives a package goes to a command only when it is an addr
     assert address_fault("") != "" && address_fault("https://") != "" && address_fault("git@:x") != "" && address_fault("file://relative") != ""
     assert is_commit(COMMIT)
     assert !is_commit("85dbec3") && !is_commit("85DBEC34B7A5B6DAE474A131CAE3FF406459F467") && !is_commit("${COMMIT}0") && !is_commit("")
-    assert is_toolchain("0.0.23") && !is_toolchain("") && !is_toolchain("0.0.23; rm") && !is_toolchain("--help")
+    assert is_toolchain("0.0.24") && !is_toolchain("") && !is_toolchain("0.0.24; rm") && !is_toolchain("--help")
     assert shown("a\tb\u{e9}") == "a?b??"
 }

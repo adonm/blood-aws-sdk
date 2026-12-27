@@ -216,14 +216,14 @@ test "doctor finds a blood that is missing, another than the project pins, or ol
         assert the_finding(examined()?) == "the project pins Blood 0.0.22, and the runtime of ${aws.VERSION} is written for ${BLOOD}: cd /p && blood toolchain use ${BLOOD}"
         ()
     }
-    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(tools_with([fails_with("blood", "--version", 1, "error: no toolchain 0.0.23\n")])) } {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(tools_with([fails_with("blood", "--version", 1, "error: no toolchain 0.0.24\n")])) } {
         lay_good()?
-        assert the_finding(examined()?) == "`blood --version` does not say which Blood it is in `/p` (error: no toolchain 0.0.23): ${unix_line}"
+        assert the_finding(examined()?) == "`blood --version` does not say which Blood it is in `/p` (error: no toolchain 0.0.24): ${unix_line}"
         ()
     }
-    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeToolsOn(windows_machine(), tools_with([fails_with("blood", "--version", 1, "error: no toolchain 0.0.23\n")])) } {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeToolsOn(windows_machine(), tools_with([fails_with("blood", "--version", 1, "error: no toolchain 0.0.24\n")])) } {
         lay_good()?
-        assert the_finding(examined()?) == "`blood --version` does not say which Blood it is in `/p` (error: no toolchain 0.0.23): ${windows_line}"
+        assert the_finding(examined()?) == "`blood --version` does not say which Blood it is in `/p` (error: no toolchain 0.0.24): ${windows_line}"
         ()
     }
 }
@@ -757,5 +757,7 @@ test "a manifest lists its files as a SHA-256 and a path inside the two places" 
     assert manifest_value("version: v1.0.0\nplatform: linux-arm64\n", "platform") == "linux-arm64"
     assert manifest_value("version: v1.0.0\n", "platform") == ""
     assert blood_version_of("warning: ignoring an old cache\nblood 0.0.23 (#304e45c1, store vintage #ce5d0f30)\n") == "0.0.23"
+    // Blood 0.0.24 no longer says the hash of its build.
+    assert blood_version_of("blood 0.0.24 (store vintage #e480e909)\n") == "0.0.24"
     assert blood_version_of("blood --help\n") == "" && blood_version_of("") == ""
 }

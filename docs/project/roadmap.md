@@ -156,7 +156,7 @@ call that goes both ways of SageMaker Runtime HTTP/2, came after 0.7.0, with
   the error came with: {{ $n($t.modeled_errors) }} errors in
   {{ $t.services_with_modeled_errors }} services. Every operation still fails with one
   `aws.Error`, and no calling code changes. Left: a `fails` row for each operation, which
-  [Blood 0.0.23 does not take](/project/limits#errors-rows), and the error members that travel in
+  [Blood 0.0.24 does not take](/project/limits#errors-rows), and the error members that travel in
   a header of an awsJson or rpcv2Cbor answer.
 
 ### Retries, pagination and waiters {#retries-pagination-and-waiters}
@@ -455,7 +455,7 @@ Windows the workspace builds and its tests pass in CI: see [Limits](/project/lim
 Since 0.7.0 a clone needs no C build there: `scripts/install-crt.sh --prebuilt --vendor` with the
 tag of a release unpacks its archive into the clone.
 Two things are missing. A program outside a clone that depends on `aws.crt` from Git does not link:
-Blood 0.0.23 refuses a directory outside the package on Windows, wherever the CRT is put. CI tried
+Blood 0.0.24 refuses a directory outside the package on Windows, wherever the CRT is put. CI tried
 it. And a request waits for its response inside a C call, because Blood's poller takes sockets only
 on Windows. Both wait on Blood: the first on a tree of Windows among those a package may name, or on
 a way for a package to build what it links.

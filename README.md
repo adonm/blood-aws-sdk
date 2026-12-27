@@ -17,7 +17,7 @@
   <a href="https://github.com/guizmaii-opensource/blood-aws/actions/workflows/ci.yml"><img src="https://github.com/guizmaii-opensource/blood-aws/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/guizmaii-opensource/blood-aws/actions/workflows/website.yml"><img src="https://github.com/guizmaii-opensource/blood-aws/actions/workflows/website.yml/badge.svg?branch=main" alt="Website"></a>
   <a href="https://github.com/guizmaii-opensource/blood-aws/releases/latest"><img src="https://img.shields.io/github/v/release/guizmaii-opensource/blood-aws?color=dc1f3a" alt="Latest release"></a>
-  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.23-dc1f3a" alt="Blood 0.0.23"></a>
+  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.24-dc1f3a" alt="Blood 0.0.24"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-blue" alt="License: Apache 2.0"></a>
 </p>
 
@@ -33,7 +33,7 @@
 
 > [!WARNING]
 > **On a pre-alpha language, and never yet against AWS itself.** Blood makes no compatibility
-> promise, and this is written against 0.0.23. No request has been accepted by AWS itself: the
+> promise, and this is written against 0.0.24. No request has been accepted by AWS itself: the
 > project has no AWS credentials, so AWS Emulator, AWS's own local emulator, stands in for AWS,
 > and the signatures rest on AWS's published test vectors and on the emulator checking every
 > request. Linux and macOS, and Windows inside a clone only. [Limits](#limits) has the rest, and
@@ -236,9 +236,9 @@ You need Linux (x86-64 or arm64) or macOS (arm64), `git`, `cmake`, `ninja` or `m
 Clang 16 or newer.
 
 ```sh
-# Blood 0.0.23
+# Blood 0.0.24
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-sh install.sh --version 0.0.23
+sh install.sh --version 0.0.24
 export PATH="$HOME/.blood/bin:$PATH"
 
 git clone https://github.com/guizmaii-opensource/blood-aws.git
@@ -355,7 +355,7 @@ file is the release's and not who built it, and the last line says
 processor, macOS on x86-64) the script installs nothing and exits with status 3. Building from
 source stays the default and trusts only the pinned sources. On Windows the archive has one use,
 `--vendor` in a clone: a program outside the clone that depends on `aws.crt` from Git does not
-link there, because Blood 0.0.23 refuses a directory outside the package on Windows.
+link there, because Blood 0.0.24 refuses a directory outside the package on Windows.
 [In a project of your own](https://guizmaii-opensource.github.io/blood-aws/guide/your-project)
 has the details.
 
@@ -642,7 +642,7 @@ only reads, with real credentials would close that gap.
   pool, but signing and resolving credentials do.
 - **rpcv2Cbor has met AWS Emulator, and not AWS**: EventBridgeV2 answers two examples there. No request of this protocol has been sent to AWS itself.
 - **Windows only inside a clone**: the workspace builds there and its tests pass, but a program
-  of your own cannot depend on the packages yet: Blood 0.0.23 refuses the directory the CRT is
+  of your own cannot depend on the packages yet: Blood 0.0.24 refuses the directory the CRT is
   installed in. The CRT is built from source by a script, or taken from the archive
   of a release. No install from an archive has been run on macOS or Windows outside CI.
 

@@ -207,7 +207,7 @@ without a C build. `--vendor` works the same on Linux and macOS: see
 
 Nothing is installed outside a clone on Windows, and the script refuses to try. A program outside
 the clone that depends on `aws.crt` from Git cannot link there, wherever the libraries are put:
-Blood 0.0.23 resolves `/usr/local/include/blood-aws-crt` to the drive, no longer counts it among the
+Blood 0.0.24 resolves `/usr/local/include/blood-aws-crt` to the drive, no longer counts it among the
 directories a package may name, and stops with
 
 ```text
@@ -493,7 +493,7 @@ blood pkg lock
 blood check
 ```
 
-Nothing else does it, on Blood 0.0.23. `blood pkg add` with the new tag, for one package while the
+Nothing else does it, on Blood 0.0.24. `blood pkg add` with the new tag, for one package while the
 others are at the old one, changes nothing, and `blood pkg update` keeps what a tag pins:
 
 ```text
@@ -513,6 +513,41 @@ run `scripts/build-crt.sh` and `scripts/install-crt.sh` again from a clone of th
 builds only what is no longer up to date.
 `scripts/install-crt.sh --prebuilt --version` with the new tag does the same
 [from the release's archive](#crt-upgrade).
+
+## Moving your project to Blood 0.0.24 {#blood-0-0-24}
+
+Blood 0.0.24 does not compile `v1.1.0`. It no longer lets an owning part be taken out of a borrowed
+value, and the runtime did that in two lines of one function, so `blood check` stops in a program
+that depends on `v1.1.0`. Every release since `v0.4.0` has those two lines:
+
+```text
+[access] rejected view_escapes: borrowed view (borrowed at expr 17) (aws:aws.duplex_write) at .blood/pkgs/…/duplex.blood:152:19 (expr 40)
+error: 1 definition(s) refused
+```
+
+So a project moves to Blood 0.0.24 and to the release written for it at once, or stays on Blood
+0.0.23 with `v1.1.0`. With Blood 0.0.24 installed, write the tag of that release in the lines of
+`package.blood` that name this library, then:
+
+```sh
+blood toolchain use 0.0.24
+blood pkg lock
+blood check
+```
+
+Nothing this library declares changed, and no generated client did. Your own code can meet the
+rule that stopped the runtime. Where `chunk` is borrowed, as what a `match` arm or a `for` binds and
+an element taken with `[i]` are, Blood 0.0.24 refuses the first line and takes the second:
+
+```blood
+let bytes = (chunk.bytes ?? aws.Blob { bytes: [] }).bytes
+let bytes = (chunk.bytes.clone() ?? aws.Blob { bytes: [] }).bytes
+```
+
+`blood rewrite --to 0.0.24 --from 0.0.23` shows what Blood's own migration rules would change in a
+project, and writes nothing without `--apply`. In this repository it changed the pin and nothing else.
+The packages in the cache of your account stay where they are: a project whose tags do not change
+needs no `blood pkg fetch`, and its `package.lock` stays byte for byte the same.
 
 ## Moving your project to Blood 0.0.23 {#blood-0-0-23}
 
@@ -554,8 +589,10 @@ project is not read any more and can be deleted.
   checked, built and run there, and with `v0.2.0` it was checked. A clone of either tag pins 0.0.22,
   and Blood 0.0.23 refuses a pin older than itself until `BLOOD_TOOLCHAIN=0.0.22` names an installed
   0.0.22. `v0.1.0` was written against 0.0.19: neither 0.0.22 nor
-  0.0.23 compiles it, and it links on Linux only.
-- **Not on Windows.** A program that depends on `aws.crt` from Git does not link there: Blood 0.0.23
+  0.0.23 compiles it, and it links on Linux only. Blood 0.0.24
+  [refuses one function of the runtime](#blood-0-0-24) as every release from `v0.4.0` to `v1.1.0`
+  has it; the three releases before those were not tried on it.
+- **Not on Windows.** A program that depends on `aws.crt` from Git does not link there: Blood 0.0.24
   refuses a directory outside the package on Windows. So this way of depending on the library is for
   Linux and macOS: see [step 1](#crt-windows) and [Limits](/project/limits#platform).
 - **The CRT is a second step.** It is built from source by the two scripts above, or

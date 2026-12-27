@@ -144,7 +144,7 @@
 # Run it in Git Bash, as scripts/build-crt.sh is. Only two things exist there: --prebuilt
 # with --vendor, and --provenance. Nothing is installed outside a clone, because a program
 # that depends on aws.crt from Git cannot link on Windows wherever the libraries are put:
-# Blood 0.0.23 resolves /usr/local/include/blood-aws-crt to the drive (C:/usr/local/...),
+# Blood 0.0.24 resolves /usr/local/include/blood-aws-crt to the drive (C:/usr/local/...),
 # no longer counts it among the system directories a package may name, and stops with
 # "include directory C:/usr/local/include/blood-aws-crt resolves outside package root". So
 # on Windows a program is built in a clone of this repository, as a package of its
@@ -219,7 +219,7 @@ case "$(uname -s)" in
       echo "install-crt.sh: on Windows only --prebuilt --version vX.Y.Z --vendor exists: it unpacks the archive" \
         "into aws/crt/vendor of this clone, for programs built in the clone." >&2
       echo "    Nothing is installed outside a clone there, because a program that depends on aws.crt from Git" \
-        "cannot link on Windows: Blood 0.0.23 refuses a directory outside the package" \
+        "cannot link on Windows: Blood 0.0.24 refuses a directory outside the package" \
         "(\"include directory C:/usr/local/include/blood-aws-crt resolves outside package root\")." >&2
       exit 1
     fi

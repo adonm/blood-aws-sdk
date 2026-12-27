@@ -25,7 +25,7 @@ priv const PLAIN_MODEL: str = r#"{
     }
 }"#
 
-priv const APP_MANIFEST: str = "Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.23\"\n}\n"
+priv const APP_MANIFEST: str = "Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.24\"\n}\n"
 
 /// A project at `/p` whose package is `app`, with the lock file `lock` when it is not
 /// empty, and the plain model at `/m/plain.json`. The machine has its temporary directory,
@@ -218,7 +218,7 @@ test "a project on a branch gets the generator of its commit: built with blood i
         let home = under(work, "generator")
         let program = under(work, "aws-codegen")
         // The Blood the project pins builds it, from the address and the commit of its lock file.
-        assert calls[1] == "blood toolchain use 0.0.23 (in ${home})"
+        assert calls[1] == "blood toolchain use 0.0.24 (in ${home})"
         assert calls[2] == "blood pkg add https://github.com/guizmaii-opensource/blood-aws.git --rev ${COMMIT} --path aws --caps Clock,Env,Random (in ${home})"
         assert calls[3] == "blood pkg add https://github.com/guizmaii-opensource/blood-aws.git --rev ${COMMIT} --path codegen --name aws.codegen --caps Clock,Env,Random,Fs,Stdio,Process (in ${home})"
         assert calls[4] == "blood build generator.main -o ${program} (in ${home})"
@@ -336,7 +336,7 @@ test "a project that does not depend on the runtime is told how to, and one told
 test "in a clone of the repository add names the command that runs the generator of its sources, and ends with 2" {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(building(0)) } {
         std.sys.Fs.make_dir_all("/c/aws")?
-        std.sys.Fs.write_atomic("/c/workspace.blood", "Workspace { members: [\"aws\", \"aws/*\"], toolchain: \"0.0.23\" }\n")?
+        std.sys.Fs.write_atomic("/c/workspace.blood", "Workspace { members: [\"aws\", \"aws/*\"], toolchain: \"0.0.24\" }\n")?
         std.sys.Fs.write_atomic("/c/aws/package.blood", "Package {\n    name: \"aws\"\n    version: \"${aws.VERSION}\"\n}\n")?
         let got = run_captured(["add", "Amazon Kinesis", "--project", "/c", "--build-generator"])
         assert got.code == 2 && got.out == ""
@@ -362,7 +362,7 @@ test "a project is read with the lock file and the pin of the workspace above it
         std.sys.Fs.make_dir_all("/alone")?
         std.sys.Fs.write_atomic("/alone/package.blood", APP_MANIFEST)?
         let alone = read_project("/alone")?
-        assert alone.pin == "0.0.23" && alone.lock == "" && alone.lock_dir == ""
+        assert alone.pin == "0.0.24" && alone.lock == "" && alone.lock_dir == ""
         let missing = try read_project("/nowhere")
         let .Err(e) = missing else {
             assert false

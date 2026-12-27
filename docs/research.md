@@ -24,8 +24,9 @@ Short answers:
 
 Everything below was checked against Blood 0.0.19, which the first release was written against,
 and the sources named in [Sources](#sources). The project moved to Blood 0.0.22 after that, and
-then to 0.0.23: what [the first move](#what-blood-0-0-22-changed) and
-[the second](#what-blood-0-0-23-changed) changed is one short section each.
+then to 0.0.23 and to 0.0.24: what [the first move](#what-blood-0-0-22-changed),
+[the second](#what-blood-0-0-23-changed) and [the third](#what-blood-0-0-24-changed) changed
+is one short section each.
 
 ## Blood, as far as this project needs it
 
@@ -822,6 +823,41 @@ refuses the derive of EC2's client for the work it takes, `Box<T>` has neither `
 nor `std.Default`, a task pool lets 254 threads hold a task and starts one for a task that
 waits behind C calls about every 0.4 seconds, and neither version compiles `v0.1.0`.
 
+### What Blood 0.0.24 changed {#what-blood-0-0-24-changed}
+
+The move from 0.0.23 to 0.0.24 changed two lines of the runtime and six lines of tests,
+besides the pin and the comments that name a version. Nothing that is declared changed, and
+the generator writes the checked-in clients byte for byte as it did.
+
+- **An owning part is no longer taken out of a borrowed value.** The release notes say it
+  as "taking an owning/linear part from a borrowed value needs `.clone()`". The runtime did
+  it in `duplex_write` (`aws/duplex.blood`), which kept the chain of the next event out of a
+  result it had only borrowed, and six lines of the tests did it where they wrote
+  `(x.member ?? T {}).part` with `x` an element of a list or what a `match` arm binds. Each
+  got a `.clone()`. So Blood 0.0.24 refuses `v1.1.0`, and every release since `v0.4.0`, as a
+  dependency: `blood check` stops at `aws.duplex_write` in a program that depends on one.
+- **Generated code is taken as it was.** The clients the generator of `v1.0.0` wrote compile
+  against this runtime on 0.0.24 (`scripts/check-generator-compat.sh`), and so do the
+  clients that are checked in.
+- **Blood's own migration found nothing else.** `blood rewrite --to 0.0.24 --from 0.0.23`,
+  a form that is new in this release, runs the 135 rules the release carries: in this
+  workspace it raises the pin and proposes no other change.
+- **`blood --version` no longer says the hash of the build**: `blood 0.0.24 (store vintage
+  #e480e909)`. `baws doctor` reads the second word and is not touched by it.
+- **A type check takes as long as before.** The first check of this workspace took 51
+  seconds on 0.0.23 and 56 on 0.0.24, one after the other on four processors that other
+  work was sharing.
+
+Looked at again and as they were: the checkout that pins an older Blood is refused the same
+way, the fetcher reads no SHA-256 repository, `std.Json` has no form for a
+`std.time.Timestamp` and `Box<T>` has neither `std.Json` nor `std.Default`, the JSON
+deriver takes 253 required members or 498 optional ones, an attribute of a deriver on a
+type still sends each of its constants through the compiler's VM, a task pool lets 254
+threads hold a task and starts one for a task that waits behind C calls about every 0.4
+seconds, a function that forks in a loop and calls a closure it was given is refused, and
+the list of directories a package may name outside itself has no place for Windows. The
+release has no toolchain for macOS on x86-64.
+
 ## What is left
 
 Done since the first version of this document: restJson1, restXml with S3, awsQuery and
@@ -864,7 +900,7 @@ arrive. What remains, in rough order of value:
    of its error, and `error.of(e)` reads the members from the response `aws.Error` keeps:
    6,051 errors in 456 services, and 1,833,222 generated lines where there were 1,728,574.
    The operations still fail with one `aws.Error`. A `fails { }` row for each operation is
-   not what Blood 0.0.23 takes: `try` wraps one failure, a function cannot fail with a type
+   not what Blood 0.0.24 takes: `try` wraps one failure, a function cannot fail with a type
    it is given as a parameter, and `?` converts nothing between error types.
 5. **Pagination and waiters**, generated from the `paginated` and `waitable` traits: 4,088
    and 262 operations. Done in 0.5.0: each
@@ -921,7 +957,7 @@ them.
 
 ## Sources
 
-- Blood: <https://github.com/anomalyco/blood> at tags `v0.0.19`, `v0.0.22` and `v0.0.23` (README, `docs/`, `std/`,
+- Blood: <https://github.com/anomalyco/blood> at tags `v0.0.19`, `v0.0.22`, `v0.0.23` and `v0.0.24` (README, `docs/`, `std/`,
   `pkg/`, and the toolchain's bundled language reference; `docs/guide/packages.md` and the
   fetcher in `compiler/drive/pkg_git/` for how packages are published and fetched)
 - zio-aws: <https://github.com/zio/zio-aws> (README, `docs/wrappers.md`, `docs/aspects.md`,

@@ -152,7 +152,7 @@ expect() {
   got=$?
   set -e
   unchanged "$*" || exit 1
-  # Blood 0.0.23 says on every command that it ignores an older cache directory.
+  # Blood 0.0.24 says on every command that it ignores an older cache directory.
   grep -v 'ignoring' "$work/out" >"$work/said" || true
   if [ "$got" -ne "$want" ] || ! grep -q -F -e "$text" "$work/said"; then
     cat "$work/said" >&2
