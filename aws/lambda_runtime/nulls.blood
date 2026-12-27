@@ -1,0 +1,86 @@
+/// The second reading of an event, new in 1.4.0: without the members it gives as `null`.
+///
+/// AWS says `null` for what an event has none of (`"queryStringParameters": null`), and a
+/// structure whose member is a plain text, list or map does not read a `null` there. The
+/// structures of the events added in 1.4.0 take one for every member. For the others, the
+/// derived ones of 1.3.0 and those a program declares, an event that is not read as it
+/// stands is read once more as if every member that is `null` had been left out: what the
+/// structure reads a missing member as, it then reads the `null` as.
+///
+/// An event that is read as it stands is not touched: a `null` it has is read by whatever
+/// member takes it, in a `std.json.Value` too.
+namespace aws.lambda_runtime
+
+/// Copies the JSON value at `at` to `out` without the members of its objects, at any
+/// depth, whose value is `null`. A `null` in a list stays: its place counts.
+priv fn copy_without_nulls(bytes: [u8], mut at: u64, depth: u64, mut out: Vec<u8>) fails { std.json.Bad } {
+    let start = std.json.skip_ws(bytes, at)
+    if start < bytes.len() && bytes[start] == '{' {
+        aws.internal.json_open(bytes, mut at, depth)?
+        out.push('{')
+        let first = true
+        let wrote = false
+        let found: u64 = 0
+        loop {
+            let .Some(_) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            let value = std.json.skip_ws(bytes, at)
+            if value + 4 <= bytes.len() && bytes[value] == 'n' && bytes[value + 1] == 'u' && bytes[value + 2] == 'l' && bytes[value + 3] == 'l' {
+                at = value + 4
+                continue
+            }
+            if wrote { out.push(',') }
+            wrote = true
+            // The key as it was written, between its quotes.
+            let end = found
+            let _ = std.json.get_str(bytes, mut end)?
+            out.push_bytes(bytes[found..end])
+            out.push(':')
+            copy_without_nulls(bytes, mut at, depth + 1, mut out)?
+        }
+        out.push('}')
+        return
+    }
+    if start < bytes.len() && bytes[start] == '[' {
+        aws.internal.json_open_list(bytes, mut at, depth)?
+        out.push('[')
+        let first = true
+        while aws.internal.json_item(bytes, mut at, first)? {
+            if !first { out.push(',') }
+            first = false
+            copy_without_nulls(bytes, mut at, depth + 1, mut out)?
+        }
+        out.push(']')
+        return
+    }
+    at = start
+    std.json.skip_value_at(bytes, mut at, depth + 1)?
+    out.push_bytes(bytes[start..at])
+}
+
+/// `payload` without the members that are `null`; nothing when it is no JSON.
+priv fn without_nulls(payload: [u8]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    let copied = try copy_without_nulls(payload, mut at, 0, mut out)
+    if copied is .Err(_) { return .None }
+    // What follows the value is not made to go away with the nulls.
+    if std.json.skip_ws(payload, at) != payload.len() { return .None }
+    .Some(out)
+}
+
+/// The event `payload` as an `E`: as it stands, or else without its `null` members. What
+/// is no `E` either way fails with what the first reading said.
+priv fn read_event<E: std.Json>(payload: [u8]) -> E fails { std.json.Bad } {
+    let read: Result<E, std.json.Bad> = try std.json.decode_bytes<E>(payload)
+    match read {
+        .Ok(event) => event,
+        .Err(bad) => {
+            let .Some(bare) = without_nulls(payload) else { fail bad }
+            let again: Result<E, std.json.Bad> = try std.json.decode_bytes<E>(bare)
+            match again {
+                .Ok(event) => event,
+                .Err(_) => fail bad,
+            }
+        },
+    }
+}

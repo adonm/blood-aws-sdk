@@ -3,12 +3,20 @@ namespace aws.lambda_runtime
 /// One thing a `Scripted` Runtime API was told.
 pub struct Told {
     /// `response` for an answer, `error` for the failure of an invocation, `init-error` for a
-    /// failure to start.
+    /// failure to start. From 1.4.0 also `stream`, for an answer that was streamed
+    /// (`run_streaming`), told when the stream ended.
     pub what: str
     /// The invocation it is about; empty for `init-error`.
     pub request_id: str = ""
-    /// What was sent: the answer as text, or the failure as the JSON Lambda is sent.
+    /// What was sent: the answer as text, or the failure as the JSON Lambda is sent. For a
+    /// `stream`, all that was written to it, as text: with an HTTP head, that head as JSON,
+    /// eight bytes of 0, and the body.
     pub body: str = ""
+    /// New in 1.4.0. For a `stream`, its content type; empty for anything else.
+    pub content_type: str = ""
+    /// New in 1.4.0. For a `stream` that ended as one that failed, the failure as the JSON
+    /// Lambda is sent; empty for one that ended in order, and for anything else.
+    pub failure: str = ""
 }
 
 priv struct Tape {
@@ -16,6 +24,11 @@ priv struct Tape {
     priv left: Vec<Invocation>
     priv told: Vec<Told> = []
     priv asked: bool = false
+    /// The answer that is being streamed: its invocation (empty when there is none), its
+    /// content type and what was written to it so far.
+    priv stream_id: str = ""
+    priv stream_type: str = ""
+    priv stream_body: Vec<u8> = []
 }
 
 priv fn new_tape(events: Vec<Invocation>) -> std.sync.Mutex<Tape> {
@@ -31,6 +44,32 @@ priv fn new_tape(events: Vec<Invocation>) -> std.sync.Mutex<Tape> {
 priv fn tape_next(mut t: Tape) -> Option<Invocation> {
     t.asked = true
     t.left.try_pop()
+}
+
+priv fn tape_stream_open(mut t: Tape, request_id: str, content_type: str) fails { aws.Error } {
+    if !t.stream_id.is_empty() { fail no_such_stream(request_id, t.stream_id) }
+    t.stream_id = request_id.clone()
+    t.stream_type = content_type.clone()
+    t.stream_body = []
+}
+
+priv fn tape_stream_write(mut t: Tape, request_id: str, bytes: Vec<u8>) fails { aws.Error } {
+    if t.stream_id.is_empty() || t.stream_id != request_id { fail no_such_stream(request_id, t.stream_id) }
+    t.stream_body.push_bytes(bytes)
+}
+
+priv fn tape_stream_close(mut t: Tape, request_id: str, failure: Option<Failure>) fails { aws.Error } {
+    if t.stream_id.is_empty() || t.stream_id != request_id { fail no_such_stream(request_id, t.stream_id) }
+    t.told.push(Told {
+        what: "stream",
+        request_id: request_id.clone(),
+        body: std.text.from_utf8_lossy(t.stream_body),
+        content_type: t.stream_type.clone(),
+        failure: if failure is .Some(f) { std.json.encode(f) } else { "" },
+    })
+    t.stream_id = ""
+    t.stream_type = ""
+    t.stream_body = []
 }
 
 /// Reads back what a `Scripted` Runtime API was told. The layer gives it beside `RuntimeApi`.
@@ -62,6 +101,21 @@ pub layer RuntimeApi.Scripted(events: Vec<Invocation>): RuntimeApi, Recorded {
         tape.with { mut t =>
             if !t.asked { t.told.push(Told { what: "init-error", body: std.json.encode(failure) }) }
         }
+    }
+
+    fn stream_open(request_id: str, content_type: str) fails { aws.Error } {
+        let done: Result<(), aws.Error> = tape.with { mut t => try tape_stream_open(mut t, request_id, content_type) }
+        done?
+    }
+
+    fn stream_write(request_id: str, bytes: Vec<u8>) fails { aws.Error } {
+        let done: Result<(), aws.Error> = tape.with { mut t => try tape_stream_write(mut t, request_id, bytes) }
+        done?
+    }
+
+    fn stream_close(request_id: str, failure: Option<Failure>) fails { aws.Error } {
+        let done: Result<(), aws.Error> = tape.with { mut t => try tape_stream_close(mut t, request_id, failure) }
+        done?
     }
 
     fn told() -> Vec<Told> {

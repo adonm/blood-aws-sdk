@@ -585,6 +585,10 @@ has to say:
 | An event of an HTTP API again | Status 200: the function went on, and the six events were answered by one process |
 | A SIGTERM, to the function while it waits | The function ends with the status 0, as the emulator's log says it |
 | An event, to a function started without the variable it needs | The failure to start, with its type and its message |
+| *New in 1.4.0.* An event, to the function set to [stream its answer](/guide/lambda#streaming) (`GREETING_MODE=stream`) | The head of an HTTP answer as JSON, eight bytes of 0, and the greeting: the emulator takes the streamed answer and hands it over whole |
+| The same for the path the handler fails before it writes | The error of that invocation |
+| The same for the path the handler fails after its first bytes | Those bytes and no more. The emulator says nothing of the trailers the stream ends with |
+| An event again | The greeting, streamed: the connection is in order after a stream that ended with trailers |
 
 That it is one process, and the SIGTERM, need a `pgrep` to find the function with, and are left
 out without one. The SIGTERM is the script's, because the emulator sends none.

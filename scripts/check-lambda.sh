@@ -19,7 +19,14 @@
 #     function in chunks (`Transfer-Encoding: chunked`), which a small one does not show;
 #   - a SIGTERM, which the script sends the function while it waits, ends it with the
 #     status 0 (where there is a pgrep to find the function with);
-#   - a function that cannot start (no GREETING) tells Lambda why, and ends.
+#   - a function that cannot start (no GREETING) tells Lambda why, and ends;
+#   - the same function set to stream its answer (GREETING_MODE=stream, response streaming,
+#     new in 1.4.0) sends the head of an HTTP answer, eight bytes of 0 and the body, which
+#     the emulator takes and hands over whole; a failure before the first byte is the
+#     error of its invocation; a stream that fails after its first bytes ends with the
+#     trailers that say so, and the function serves the next event on the same
+#     connection. The emulator hands over what was written before the failure and says
+#     nothing of the trailers: that Lambda reads them is not checked here.
 #
 # This is the emulator, not the service: nothing here runs on AWS Lambda. What the emulator
 # does not have - the sandbox of Lambda, its freezing of a function between invocations,
@@ -219,6 +226,35 @@ invoke_large() {
   say "$1 ($(wc -c <"$work/event.json") bytes)"
 }
 
+# invoke_stream WHAT EVENT BODY [whole]: sends the event to the function that streams, and
+# holds the bytes of the answer against the head of an HTTP answer as JSON, eight bytes of
+# 0, and BODY: the answer has to start with them, or with `whole` to be them and no more.
+# The answer goes by a file: it has bytes of 0, which no variable of a shell holds.
+invoke_stream() {
+  curl --silent --show-error --noproxy '*' --max-time 60 --data "$2" --output "$work/stream.got" \
+    "http://127.0.0.1:$PORT/2015-03-31/functions/function/invocations" || {
+    cat "$work/emulator.log" >&2
+    fail "$1: the emulator did not answer the event $2"
+  }
+  {
+    printf '{"statusCode":200,"headers":{"content-type":"text/plain"},"cookies":[]}'
+    printf '\0\0\0\0\0\0\0\0'
+    printf '%s' "$3"
+  } >"$work/stream.want"
+  want=$(wc -c <"$work/stream.want")
+  if [ "${4:-}" = whole ]; then
+    cp "$work/stream.got" "$work/stream.head"
+  else
+    head -c "$want" "$work/stream.got" >"$work/stream.head"
+  fi
+  if ! cmp -s "$work/stream.want" "$work/stream.head"; then
+    echo "the answer, with its bytes of 0 as dots: $(tr '\000' '.' <"$work/stream.got" | head -c 400)" >&2
+    cat "$work/emulator.log" >&2
+    fail "$1: the answer is not the HTTP head, eight bytes of 0 and \`$3\` ($(wc -c <"$work/stream.got") bytes, and $want were to match)"
+  fi
+  say "$1"
+}
+
 # expect WHAT TEXT...: the last answer has every TEXT in it.
 expect() {
   what=$1
@@ -303,6 +339,20 @@ check_function() {
   start "$2" GREETING=
   invoke "$(http_event / '' '')"
   expect "$1: a function that cannot start tells Lambda why" '"errorType":"NoGreeting"' '"errorMessage":"config error NoGreeting: the variable GREETING is not set"'
+  stop_emulator
+
+  # The function that streams its answer. The emulator takes the request in chunks with
+  # `Lambda-Runtime-Function-Response-Mode: streaming` and hands the bytes over whole.
+  : >"$work/emulator.log"
+  start "$2" GREETING=hello GREETING_MODE=stream
+  invoke_stream "$1: a streamed answer is the HTTP head, eight bytes of 0 and the body" \
+    "$(http_event /hello name=Ada '"queryStringParameters":{"name":"Ada"},')" 'hello Ada
+this is '
+  invoke "$(http_event /fail '' '')"
+  expect "$1: a failure before the first byte of a stream is the error of its invocation" '"errorType":"AskedToFail"'
+  invoke_stream "$1: a stream that fails after its first bytes ends there" "$(http_event /cut '' '')" 'hello ' whole
+  invoke_stream "$1: the function that streams goes on after both" "$(http_event / '' '')" 'hello world
+this is '
   stop_emulator
 }
 

@@ -1032,6 +1032,24 @@ pub fn main() -> u8 needs { std.sys.Host } {
 }
 // #endregion lambda-aws
 
+// #region lambda-kinesis
+/// A function behind a Kinesis data stream (the event is new in 1.4.0): the records come in
+/// the order of their shard, and the answer names the first one that is no text. Lambda
+/// hands the batch over again from that record on, where the event source mapping reports
+/// failures by item.
+priv fn first_unreadable(event: aws.lambda_runtime.events.KinesisEvent) -> aws.lambda_runtime.events.KinesisBatchResponse {
+    for record in event.records {
+        let text = try record.kinesis.data.to_text()
+        if text is .Err(_) {
+            return aws.lambda_runtime.events.KinesisBatchResponse {
+                batch_item_failures: [aws.lambda_runtime.events.BatchItemFailure { item_identifier: record.kinesis.sequence_number.clone() }],
+            }
+        }
+    }
+    aws.lambda_runtime.events.KinesisBatchResponse { batch_item_failures: [] }
+}
+// #endregion lambda-kinesis
+
 // #region lambda-raw
 /// A function whose event is no JSON structure of this library, and whose answer is text:
 /// the handler gets the bytes of the event and gives the bytes of the answer.

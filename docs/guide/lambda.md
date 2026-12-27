@@ -132,6 +132,12 @@ in `aws.lambda_runtime.events`, after the events AWS documents:
 | Amazon SQS | `SqsEvent` | `SqsBatchResponse`, where the event source mapping reports failures by item; otherwise anything |
 | A notification of Amazon S3 | `S3Event` | Not read |
 | Amazon EventBridge, a rule or a schedule | `EventBridgeEvent` | Not read |
+| A REST API of Amazon API Gateway, or an HTTP API with payload format 1.0. *New in 1.4.0* | `ApiGatewayProxyRequest` | `ApiGatewayProxyResponse` |
+| An Application Load Balancer. *New in 1.4.0* | `AlbTargetGroupRequest` | `AlbTargetGroupResponse` |
+| Amazon SNS. *New in 1.4.0* | `SnsEvent` | Not read |
+| Amazon DynamoDB Streams. *New in 1.4.0* | `DynamoDbEvent` | `DynamoDbBatchResponse`, where the event source mapping reports failures by item; otherwise anything |
+| Amazon Kinesis Data Streams. *New in 1.4.0* | `KinesisEvent` | `KinesisBatchResponse`, the same way |
+| A job of Amazon S3 Batch Operations, schema versions 1.0 and 2.0. *New in 1.4.0* | `S3BatchJobEvent` | `S3BatchJobResponse` |
 
 A member AWS sends that a structure does not have is skipped, and one that is left out is read as
 empty, so an event that gained a member is still read. The time of an S3 record and of an
@@ -139,9 +145,32 @@ EventBridge event is a `std.time.Timestamp`. The `detail` of an EventBridge even
 `authorizer` of an HTTP request are `std.json.Value`: their shape is the sender's.
 [The reference](/reference/lambda-runtime#events) has every field.
 
-Not there: a REST API of API Gateway (payload format 1.0), an Application Load Balancer, Amazon
-SNS, DynamoDB and Kinesis streams, and the rest. For those, and for an event of your own, the
-event type is a structure of yours with `@derive(std.Json)`, or `std.json.Value`.
+The attributes of an item in a DynamoDB record are `std.json.Value` too, in the JSON of DynamoDB
+(`{"S":"text"}`): the package does not depend on the client of DynamoDB.
+
+For any other source, and for an event of your own, the event type is a structure of yours with
+`@derive(std.Json)`, or `std.json.Value`.
+
+### `null` in an event {#null}
+
+AWS says `null` for what an event has none of: a REST API sends
+`"queryStringParameters": null`, and Amazon SNS `"Subject": null`. AWS's own runtimes do not
+agree on which members may be `null` or missing, so, *from 1.4.0*, no such member makes an event
+one the handler is not given:
+
+- The structures added in 1.4.0 read every member that is `null`, left out, or of another type
+  than expected (a number as a text, a text as a number) as the most permissive of
+  aws-lambda-go and aws-lambda-rust-runtime does: [the reference](/reference/lambda-runtime#events)
+  has the rules.
+- The structures of 1.3.0 keep the types of their fields, and a `null` for a plain text or map
+  of theirs is not read by `std.json.decode`. `run` and `run_streaming` read such an event once
+  more as if its `null` members had been left out, which reads it. The same holds for a
+  structure of yours.
+
+A function behind a Kinesis stream, which names the record Lambda is to hand the batch over
+again from:
+
+<<< @/../examples/guide.blood#lambda-kinesis{blood}
 
 A function behind a queue, with a client of this library:
 
@@ -150,6 +179,34 @@ A function behind a queue, with a client of this library:
 A handler that reads the bytes of the event and answers with bytes, for what is no JSON:
 
 <<< @/../examples/guide.blood#lambda-raw{blood}
+
+## Streaming the answer {#streaming}
+
+*New in 1.4.0.* `run_streaming` is `run` for a handler that writes its answer to a
+`ResponseStream` as it makes it, in place of returning it whole. Lambda passes the bytes on as
+they come to a caller that asked for a stream: a function URL whose invoke mode is
+`RESPONSE_STREAM`, or the operation `InvokeWithResponseStream`. That is set on the function. Any
+other caller gets the same bytes when the stream is over.
+
+The function of this page, streaming (`GREETING_MODE=stream`):
+
+<<< @/../examples/lambda_function/function.blood#streaming{blood}
+
+- **For a function URL the handler sets the HTTP head first**, `set_http_head`: the status, the
+  headers and the cookies of the answer. It goes out before the first byte, as Lambda reads it.
+  Without one, the stream is bytes with a content type (`set_content_type`), which is what a
+  caller of `InvokeWithResponseStream` gets.
+- **Nothing is sent before the first `write`.** A handler that fails until then has failed its
+  invocation, and Lambda is told so as for `run`.
+- **After the first `write` the stream is the answer.** A handler that fails then ends a stream
+  that was cut: the failure goes out at the end of it, and Lambda tells the caller. The status of
+  an HTTP answer has gone out by then and cannot change.
+- **A `write` fails when the Runtime API does**, and `run_streaming` then ends with that
+  failure, whatever the handler made of it: nothing more can be said on that connection.
+
+[The reference](/reference/lambda-runtime#streaming) has the declarations and what goes over the
+wire. It has run under the emulator, which takes a streamed answer and hands it over whole, and
+never on AWS Lambda.
 
 ## Calling AWS from the function {#calling-aws}
 
@@ -216,6 +273,10 @@ place of AWS under the real SQS client:
 
 <<< @/../examples/guide_tests.blood#lambda-test{blood}
 
+A streamed answer is told once, as `stream`, with all that was written to it (*new in 1.4.0*):
+
+<<< @/../examples/lambda_function/function_tests.blood#test-streaming{blood}
+
 ### Under the emulator {#emulator}
 
 AWS publishes the emulator of the Runtime API as one program, `aws-lambda-rie`. It starts a
@@ -236,7 +297,12 @@ the function has to say.
 ## What is not there {#limits}
 
 - **A run on AWS Lambda.** See the top of this page.
-- **Response streaming**, the Extensions API and the Telemetry API.
+- **The Extensions API and the Telemetry API.** The package is the runtime of a function. It
+  registers no extension and subscribes to no telemetry, and a Blood program that is itself an
+  external extension is not what it is for.
+- **The invocation id of an answer.** AWS's runtime for Rust reads a
+  `Lambda-Runtime-Invocation-Id` header off an invocation and sends it back with the answer, so
+  that Lambda can refuse an answer that comes too late. This package neither reads nor sends it.
 - **More than one invocation at a time.** One task asks for an invocation and answers it, which
   is how Lambda runs a function of `provided.al2023`.
 - **A second try.** A request to the Runtime API that fails is not sent again. Unless it is an

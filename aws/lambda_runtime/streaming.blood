@@ -1,0 +1,224 @@
+/// Response streaming, new in 1.4.0: an answer the function sends as it makes it, in place
+/// of one it hands over whole. Lambda passes the bytes on as they come to a caller that
+/// asked for a stream: a function URL whose invoke mode is `RESPONSE_STREAM`, or the
+/// operation `InvokeWithResponseStream`. Any other caller gets the same bytes when the
+/// answer is over.
+///
+/// The protocol is the one of Lambda's Runtime API for a runtime of its own, as AWS's
+/// runtimes for Node.js and for Rust speak it:
+///
+///   - `POST /2018-06-01/runtime/invocation/{id}/response` with
+///     `Lambda-Runtime-Function-Response-Mode: streaming` and `Transfer-Encoding: chunked`;
+///   - a failure after the first byte went out is said in two trailers,
+///     `Lambda-Runtime-Function-Error-Type` and `Lambda-Runtime-Function-Error-Body`, the
+///     second the base64 of the failure as JSON;
+///   - for a function URL the answer may start with the head of an HTTP answer: the
+///     content type `application/vnd.awslambda.http-integration-response`, then that head
+///     as JSON (`statusCode`, `headers`, `cookies`), eight bytes of 0, and the body.
+///
+/// Sources: `src/ResponseStream.js` and `src/HttpResponseStream.js` of
+/// https://github.com/aws/aws-lambda-nodejs-runtime-interface-client, and
+/// `lambda-runtime/src/requests.rs` of https://github.com/awslabs/aws-lambda-rust-runtime.
+///
+/// It has been run under the emulator of the Runtime API that AWS publishes
+/// (`scripts/check-lambda.sh`), which takes such an answer and hands its bytes to its caller
+/// whole, and says nothing of the trailers. Nothing here has run on AWS Lambda.
+namespace aws.lambda_runtime
+
+/// The content type of a stream that starts with the head of an HTTP answer.
+priv const HTTP_INTEGRATION_CONTENT_TYPE: str = "application/vnd.awslambda.http-integration-response"
+
+/// How many bytes of 0 stand between the head of an HTTP answer and its body.
+priv const HEAD_DELIMITER_LEN: u64 = 8
+
+/// The head of an HTTP answer that is streamed to a function URL: what
+/// `ResponseStream.set_http_head` takes. Lambda reads it off the start of the stream and
+/// answers the caller of the URL with this status, these headers and these cookies, and
+/// with what the handler writes as the body.
+@derive(std.Json, Default)
+pub struct StreamedHttpHead {
+    /// The HTTP status.
+    @std.Json(rename: "statusCode")
+    pub status_code: u16 = 200
+    /// The headers of the answer, `content-type` above all.
+    @std.Json(omit_empty: true)
+    pub headers: Option<Map<str, str>> = .None
+    /// Each as a `Set-Cookie` header would hold it.
+    pub cookies: Vec<str> = []
+}
+
+/// Where a handler of `run_streaming` writes its answer. Nothing is sent before the first
+/// `write`: until then the content type and the HTTP head may be set, and a handler that
+/// fails has failed its invocation as one of `run` does.
+pub struct ResponseStream {
+    priv request_id: str
+    priv content_type: str = "application/octet-stream"
+    /// What goes out before the first byte of the handler: the HTTP head and its delimiter.
+    priv prelude: Vec<u8> = []
+    priv opened: bool = false
+    priv written: u64 = 0
+    /// The failure of the Runtime API that ended the stream: the loop ends with it.
+    priv broken: Option<aws.Error> = .None
+}
+
+priv fn too_late(what: str) -> aws.Error {
+    aws.Error { kind: .Config, code: aws.error.INVALID_INPUT, message: "${what} of a streamed answer is set before its first byte is written, and bytes were written" }
+}
+
+/// True when `text` may be the value of a header: no line break and no other control
+/// character, and not empty.
+priv fn header_text_ok(text: str) -> bool {
+    if text.is_empty() { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < ' ' || c == 127 { return false }
+    }
+    true
+}
+
+priv fn bad_content_type() -> aws.Error {
+    aws.Error { kind: .Config, code: aws.error.INVALID_INPUT, message: "the content type of a streamed answer is the value of a header, and what was given is empty or has a control character" }
+}
+
+/// Sets the content type of the stream, which is `application/octet-stream` when none is
+/// set. It is what a caller of `InvokeWithResponseStream` is told; for a function URL the
+/// content type of the answer is a header of `set_http_head`. It fails as `InvalidInput`
+/// once bytes were written, and for a text that is no value of a header.
+pub fn ResponseStream.set_content_type(mut s: ResponseStream, content_type: str) fails { aws.Error } {
+    if s.opened { fail too_late("the content type") }
+    if !header_text_ok(content_type) { fail bad_content_type() }
+    s.content_type = content_type.clone()
+}
+
+/// Makes the stream the answer to a function URL: `head` goes out before the first byte,
+/// as the JSON Lambda reads the status, the headers and the cookies from, and the content
+/// type of the stream becomes `application/vnd.awslambda.http-integration-response`. It
+/// fails as `InvalidInput` once bytes were written.
+pub fn ResponseStream.set_http_head(mut s: ResponseStream, head: StreamedHttpHead) fails { aws.Error } {
+    if s.opened { fail too_late("the HTTP head") }
+    s.content_type = HTTP_INTEGRATION_CONTENT_TYPE
+    // JSON has no byte of 0 in it, so the first eight of them end the head.
+    s.prelude = std.bytes.of_str(std.json.encode(head))
+    for _ in 0..HEAD_DELIMITER_LEN { s.prelude.push(0) }
+}
+
+/// How many bytes the handler wrote so far: the HTTP head is not counted.
+pub fn ResponseStream.written(s: ResponseStream) -> u64 {
+    s.written
+}
+
+/// Keeps `e`, a failure of the Runtime API, as what ended the stream, and gives it back.
+priv fn stream_broke(mut s: ResponseStream, e: aws.Error) -> aws.Error {
+    s.broken = .Some(e.clone())
+    e.clone()
+}
+
+/// Begins the answer where it was not begun: the request, and the HTTP head if one is set.
+priv fn stream_begin(mut s: ResponseStream) needs { RuntimeApi } fails { aws.Error } {
+    if s.broken is .Some(e) { fail e.clone() }
+    if s.opened { return }
+    let begun = try RuntimeApi.stream_open(s.request_id, s.content_type)
+    if begun is .Err(e) { fail stream_broke(mut s, e) }
+    s.opened = true
+    if s.prelude.is_empty() { return }
+    let sent = try RuntimeApi.stream_write(s.request_id, s.prelude)
+    if sent is .Err(e) { fail stream_broke(mut s, e) }
+}
+
+/// Sends `bytes` as the next of the answer. The first call begins the answer: from then on
+/// the invocation has an answer, and a failure of the handler is the end of a stream that
+/// was cut, which Lambda tells the caller, and no longer an answer of its own.
+///
+/// It fails when the Runtime API does: the connection broke, or Lambda took no more. The
+/// loop then ends with that failure, whatever the handler makes of it.
+pub fn ResponseStream.write(mut s: ResponseStream, bytes: [u8]) needs { RuntimeApi } fails { aws.Error } {
+    stream_begin(mut s)?
+    if bytes.len() == 0 { return }
+    let chunk: Vec<u8> = []
+    chunk.push_bytes(bytes)
+    let sent = try RuntimeApi.stream_write(s.request_id, chunk)
+    if sent is .Err(e) { fail stream_broke(mut s, e) }
+    s.written += bytes.len()
+}
+
+/// `write` for a text.
+pub fn ResponseStream.write_text(mut s: ResponseStream, text: str) needs { RuntimeApi } fails { aws.Error } {
+    s.write(std.bytes.of_str(text))?
+}
+
+/// Ends the stream of one invocation after its handler returned `outcome`.
+priv fn stream_settle(mut s: ResponseStream, outcome: Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error } {
+    // A stream the Runtime API ended is the Runtime API failing: there is no telling what
+    // of the request went out, and nothing more can be said on its connection.
+    if s.broken is .Some(e) { fail e.clone() }
+    let failure: Option<Failure> = .None
+    if outcome is .Err(e) {
+        // Nothing went out yet: the invocation failed, as one of `run` does.
+        if !s.opened {
+            RuntimeApi.report(s.request_id, Failure.of(e))?
+            return
+        }
+        failure = .Some(Failure.of(e))
+    }
+    // A handler that wrote nothing has answered with nothing: an empty stream, with its
+    // head where one was set.
+    stream_begin(mut s)?
+    let closed = try RuntimeApi.stream_close(s.request_id, failure)
+    let .Err(e) = closed else { return }
+    if !refuses_this_one(e) { fail e }
+    // Lambda took the request and refused the answer for what it is: the failure of this
+    // invocation, as for an answer of `run`.
+    let refused = Failure {
+        error_message: "the function streamed ${s.written} bytes, and Lambda did not take the answer (HTTP ${e.status}): ${e.message}",
+        error_type: if e.status == 413 { ANSWER_TOO_LARGE } else { ANSWER_REFUSED },
+        stack_trace: [],
+    }
+    let told = try RuntimeApi.report(s.request_id, refused)
+    if told is .Err(again) {
+        if !refuses_this_one(again) { fail again }
+    }
+}
+
+/// New in 1.4.0. `run` for a handler that streams its answer: each event is read as `E`
+/// and given to `handler` with its `Context` and a `ResponseStream`, and what the handler
+/// writes to the stream is sent to Lambda as it is written. When the handler returns, the
+/// stream ends.
+///
+/// A handler that fails before it wrote anything has failed its invocation, which is
+/// reported as `run` reports it. One that fails after its first `write` ends a stream that
+/// is already the answer: the failure goes out at the end of it (`Failure.of`, in the
+/// trailers of the request), and Lambda tells the caller that the stream was cut. An event
+/// that is no `E` is reported as `InvalidEvent`, without the handler being asked. The loop
+/// goes on after each of these.
+///
+/// It fails when the Runtime API does, as `run` does, and also when a `write` failed: a
+/// stream that broke half way leaves nothing to go on with.
+///
+/// Lambda streams to a caller only where the function is set up for it: a function URL
+/// with the invoke mode `RESPONSE_STREAM`, or `InvokeWithResponseStream`. For a function
+/// URL the handler calls `ResponseStream.set_http_head` first.
+pub fn run_streaming<E: std.Json>(handler: (E, Context, mut ResponseStream) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error } {
+    loop {
+        let .Some(inv) = RuntimeApi.next()? else { break }
+        let id = inv.context.request_id.clone()
+        let read: Result<E, std.json.Bad> = try read_event<E>(inv.payload)
+        match read {
+            .Err(b) => RuntimeApi.report(id, Failure.of(invalid_event(b)))?,
+            .Ok(event) => {
+                let stream = ResponseStream { request_id: id }
+                let outcome = handler(event, inv.context, mut stream)
+                stream_settle(mut stream, outcome)?
+            },
+        }
+    }
+}
+
+/// New in 1.4.0. `run_streaming` for a handler that reads the event itself, as bytes.
+pub fn run_streaming_raw(handler: (Vec<u8>, Context, mut ResponseStream) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error } {
+    loop {
+        let .Some(inv) = RuntimeApi.next()? else { break }
+        let stream = ResponseStream { request_id: inv.context.request_id.clone() }
+        let outcome = handler(inv.payload, inv.context, mut stream)
+        stream_settle(mut stream, outcome)?
+    }
+}

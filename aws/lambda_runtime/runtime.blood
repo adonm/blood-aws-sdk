@@ -107,6 +107,28 @@ pub service RuntimeApi {
     /// invocation was asked for. Lambda takes it only then, so once `next` was asked this
     /// does nothing.
     fn init_failed(failure: Failure) fails { aws.Error }
+
+    /// Support. New in 1.4.0. Begins the answer of the invocation `request_id` as a stream
+    /// (Lambda's response streaming), of the content type `content_type`. `run_streaming`
+    /// is what calls this and the two below, through the `ResponseStream` it hands a
+    /// handler: a program does not, and a layer that wraps `RuntimeApi` passes them on with
+    /// `..`. One stream is open at a time, and nothing else is asked of the Runtime API
+    /// until `stream_close` ended it.
+    fn stream_open(request_id: str, content_type: str) fails { aws.Error } {
+        fail aws.internal.not_provided("aws.lambda_runtime.RuntimeApi.stream_open (${request_id}, ${content_type})")
+    }
+
+    /// Support. New in 1.4.0. Sends `bytes` as the next of the answer `stream_open` began
+    /// for `request_id`.
+    fn stream_write(request_id: str, bytes: Vec<u8>) fails { aws.Error } {
+        fail aws.internal.not_provided("aws.lambda_runtime.RuntimeApi.stream_write (${request_id}, ${bytes.len()} bytes)")
+    }
+
+    /// Support. New in 1.4.0. Ends the answer `stream_open` began for `request_id`: in
+    /// order, or, with a `failure`, as one that failed after a part of it was sent.
+    fn stream_close(request_id: str, failure: Option<Failure>) fails { aws.Error } {
+        fail aws.internal.not_provided("aws.lambda_runtime.RuntimeApi.stream_close (${request_id}, ${if failure is .Some(_) { "failed" } else { "in order" }})")
+    }
 }
 
 /// Where the Runtime API is, as Lambda says it in `AWS_LAMBDA_RUNTIME_API`: an address and a
@@ -186,7 +208,7 @@ pub fn run<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws.Erro
     loop {
         let .Some(inv) = RuntimeApi.next()? else { break }
         let id = inv.context.request_id.clone()
-        let read: Result<E, std.json.Bad> = try std.json.decode_bytes<E>(inv.payload)
+        let read: Result<E, std.json.Bad> = try read_event<E>(inv.payload)
         match read {
             .Err(b) => RuntimeApi.report(id, Failure.of(invalid_event(b)))?,
             .Ok(event) => {

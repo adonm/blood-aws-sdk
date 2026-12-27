@@ -30,7 +30,13 @@ priv fn read_request(conn: std.os.Fd) -> Option<str> needs { std.sys.Net } fails
     loop {
         if head_end(seen.view_of()) is .Some(end) {
             let head = std.text.from_utf8_lossy(seen.view_range(0, end))
-            if seen.len() >= end + 4 + length_in(head) { return .Some(std.text.from_utf8_lossy(seen.view_of())) }
+            if std.text.contains(head, "\r\nTransfer-Encoding: chunked") {
+                // A body in chunks is whole where the reader of chunks of this package says so.
+                let whole = (try read_chunks(mut Chunks { at: end + 4 }, seen.view_of())).ok() ?? true
+                if whole { return .Some(std.text.from_utf8_lossy(seen.view_of())) }
+            } else if seen.len() >= end + 4 + length_in(head) {
+                return .Some(std.text.from_utf8_lossy(seen.view_of()))
+            }
         }
         if std.sys.Net.recv_upto(conn, mut seen, 65_536)? == 0 { return .None }
     }
@@ -431,5 +437,118 @@ test "after a SIGTERM the invocation at hand is answered and no other is asked f
         assert asked.len() == 2
         assert std.text.starts_with(asked[0], "GET /2018-06-01/runtime/invocation/next ")
         assert std.text.starts_with(asked[1], "POST /2018-06-01/runtime/invocation/r-1/response ") && std.text.ends_with(asked[1], "\r\n\r\n{\"n\":42}")
+    }
+}
+
+priv fn must_next() -> Invocation needs { RuntimeApi } fails { aws.Error } {
+    RuntimeApi.next()? ?? fail aws.Error { kind: .Config, code: "Test", message: "Live said the function is to end" }
+}
+
+/// Streams three answers over the live Runtime API, the way `run_streaming` does, and then
+/// meets a server that refuses the fourth; what the calls after it failed with comes back.
+priv fn stream_round(endpoint: str) -> Vec<aws.Error> needs { std.sys.Net } fails { aws.Error } {
+    provide { RuntimeApi.Live(endpoint) } {
+        let out: Vec<aws.Error> = []
+        let first = must_next()?
+        RuntimeApi.stream_open(first.context.request_id, "text/plain")?
+        RuntimeApi.stream_write(first.context.request_id, std.bytes.of_str("hello "))?
+        RuntimeApi.stream_write(first.context.request_id, [])?
+        // While a stream is open, no other is begun and none but it is written to.
+        let other = try RuntimeApi.stream_open("other", "text/plain")
+        if other is .Err(e) { out.push(e) }
+        let wrong = try RuntimeApi.stream_write("other", std.bytes.of_str("x"))
+        if wrong is .Err(e) { out.push(e) }
+        RuntimeApi.stream_write(first.context.request_id, std.bytes.of_str("0123456789abcdefg"))?
+        RuntimeApi.stream_close(first.context.request_id, .None)?
+
+        let second = must_next()?
+        RuntimeApi.stream_open(second.context.request_id, "application/vnd.awslambda.http-integration-response")?
+        RuntimeApi.stream_write(second.context.request_id, std.bytes.of_str("part"))?
+        RuntimeApi.stream_close(second.context.request_id, .Some(Failure { error_message: "cut", error_type: "CutShort", stack_trace: [] }))?
+
+        let third = must_next()?
+        let bad = try RuntimeApi.stream_open(third.context.request_id, "text/plain\r\nX-More: 1")
+        if bad is .Err(e) { out.push(e) }
+        RuntimeApi.stream_open(third.context.request_id, "application/octet-stream")?
+        let refused = try RuntimeApi.stream_close(third.context.request_id, .None)
+        if refused is .Err(e) { out.push(e) }
+        // The stream is over either way: the connection is where the next request starts.
+        RuntimeApi.report(third.context.request_id, Failure { error_message: "too large", error_type: "Function.ResponseSizeTooLarge", stack_trace: [] })?
+        out
+    }
+}
+
+test "the live Runtime API streams an answer in chunks, and says a failure in its trailers" {
+    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let replies: Vec<Reply> = [
+            next_reply("s-1", "{}"),
+            accepted_reply(),
+            next_reply("s-2", "{}"),
+            accepted_reply(),
+            next_reply("s-3", "{}"),
+            Reply { status: 413, body: "{\"errorMessage\":\"too large\",\"errorType\":\"RequestEntityTooLarge\"}\n" },
+            accepted_reply(),
+        ]
+        let asked: Vec<str> = []
+        let outcome = scope {
+            let client: std.tasks.Task<Vec<aws.Error>, aws.Error> = fork { stream_round(endpoint)? }
+            asked = serve_script(listener, replies)
+            std.tasks.Task.join(move client)
+        }
+        let failed = outcome?
+        assert asked.len() == 7
+        let head = "POST /2018-06-01/runtime/invocation/s-1/response HTTP/1.1\r\nHost: ${endpoint}\r\nUser-Agent: blood-aws-lambda-runtime/${aws.VERSION}\r\nLambda-Runtime-Function-Response-Mode: streaming\r\nTransfer-Encoding: chunked\r\nTrailer: Lambda-Runtime-Function-Error-Type, Lambda-Runtime-Function-Error-Body\r\nContent-Type: text/plain\r\n\r\n"
+        // Nothing of the calls that were refused went out, and no chunk for no bytes.
+        assert asked[1] == "${head}6\r\nhello \r\n11\r\n0123456789abcdefg\r\n0\r\n\r\n"
+        assert !std.text.contains(asked[1], "Content-Length")
+        assert std.text.starts_with(asked[3], "POST /2018-06-01/runtime/invocation/s-2/response HTTP/1.1\r\n")
+        assert std.text.contains(asked[3], "\r\nContent-Type: application/vnd.awslambda.http-integration-response\r\n\r\n4\r\npart\r\n0\r\n")
+        let body = std.enc.base64_str(std.bytes.of_str("{\"errorMessage\":\"cut\",\"errorType\":\"CutShort\",\"stackTrace\":[]}"), .Standard)
+        assert std.text.ends_with(asked[3], "\r\n0\r\nLambda-Runtime-Function-Error-Type: CutShort\r\nLambda-Runtime-Function-Error-Body: ${body}\r\n\r\n")
+        // A stream of nothing is a request with the last chunk alone.
+        assert std.text.ends_with(asked[5], "\r\nContent-Type: application/octet-stream\r\n\r\n0\r\n\r\n")
+        assert std.text.starts_with(asked[6], "POST /2018-06-01/runtime/invocation/s-3/error HTTP/1.1\r\n")
+
+        assert failed.len() == 4
+        assert failed[0].failed_as(aws.error.INVALID_INPUT) && failed[1].failed_as(aws.error.INVALID_INPUT) && failed[2].failed_as(aws.error.INVALID_INPUT)
+        assert failed[3].kind == .Service && failed[3].is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && failed[3].status == 413
+    }
+}
+
+priv fn streams_all(endpoint: str) needs { std.sys.Net } fails { aws.Error } {
+    provide { RuntimeApi.Live(endpoint) } {
+        run_streaming_raw({ payload, _ctx, out =>
+            try {
+                let headers: Map<str, str> = Map.new()
+                headers.insert("content-type", "text/plain")
+                out.set_http_head(StreamedHttpHead { headers: .Some(headers) })?
+                out.write(payload)?
+            }
+        })?
+    }
+}
+
+test "run_streaming over the live Runtime API sends the HTTP head, the delimiter and the body, and goes on" {
+    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let replies: Vec<Reply> = [next_reply("u-1", "one"), accepted_reply(), next_reply("u-2", "two"), accepted_reply()]
+        let asked: Vec<str> = []
+        let outcome = scope {
+            let client: std.tasks.Task<(), aws.Error> = fork { streams_all(endpoint)? }
+            asked = serve_script(listener, replies)
+            std.tasks.Task.join(move client)
+        }
+        // The server closed after the second answer: the loop ends with the connection.
+        assert outcome is .Err(_)
+        assert asked.len() == 4
+        // 0x38 bytes: the head as JSON, 48 of them, and the eight of 0.
+        let prelude = "{\"statusCode\":200,\"headers\":{\"content-type\":\"text/plain\"},\"cookies\":[]}\x00\x00\x00\x00\x00\x00\x00\x00"
+        assert std.text.ends_with(asked[1], "\r\nContent-Type: application/vnd.awslambda.http-integration-response\r\n\r\n${hex_of(prelude.len())}\r\n${prelude}\r\n3\r\none\r\n0\r\n\r\n")
+        assert std.text.starts_with(asked[3], "POST /2018-06-01/runtime/invocation/u-2/response HTTP/1.1\r\n") && std.text.ends_with(asked[3], "\r\n3\r\ntwo\r\n0\r\n\r\n")
     }
 }

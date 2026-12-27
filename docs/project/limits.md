@@ -31,6 +31,26 @@ functions of the Python and Node.js runtimes inside its own process, and answers
 a `provided.al2023` function with `InvalidRuntimeException` (read in its source at v1.0.1413,
 not run).
 
+[Response streaming](/guide/lambda#streaming), new in 1.4.0, has met the same emulator and no
+more: it takes the streamed answer of a function and hands it to its caller whole, and says
+nothing of the trailers a stream that failed ends with. That Lambda passes the bytes on as they
+come, reads the head of an HTTP answer off the start of a stream, and tells a caller that a
+stream was cut, is what AWS's runtimes for Node.js and for Rust rely on by sending the same
+bytes; no run has shown it for this one.
+
+The Lambda Extensions API and the Telemetry API are not supported: `aws.lambda_runtime` is the
+runtime of a function, which registers no extension and subscribes to no telemetry stream, and
+nothing in it makes a Blood program an external extension.
+
+[The events](/reference/lambda-runtime#events) are written by hand after the declarations and the
+samples of two of AWS's runtimes, of Powertools for AWS Lambda and of the AWS SAM CLI, which do
+not agree with each other on every member. The
+structures added in 1.4.0 read a member that is `null`, missing or of another type; those of
+1.3.0 that derive `std.Json` refuse a `null` for a plain member when they are read with
+`std.json.decode`, and are read by `run` only through a second reading without the `null`
+members. No event here was produced by AWS for this project: each test reads a sample that AWS
+publishes with a runtime or with the SAM CLI.
+
 [What is tested](/project/testing#emulator) lists what the emulator has answered, protocol by
 protocol, and [what it cannot serve](/project/testing#emulator-cannot): HTTP/2, bearer tokens,
 SigV4A, virtual-host addressing, three credential providers, a check of trailer checksums. For

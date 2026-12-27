@@ -132,6 +132,104 @@ priv fn live_init_failed(link: Option<std.os.Fd>, endpoint: str, failure: Failur
     accepted(ask(link, endpoint, "POST", "/${API_VERSION}/runtime/init/error", failure_headers(failure), failure_body(failure))?, "the failure to start")?
 }
 
+/// The head of the request that answers the invocation as a stream: the body follows in
+/// chunks, and after the last one the trailers named here may say that the answer failed.
+priv fn stream_request_head(endpoint: str, path: str, content_type: str) -> Vec<u8> {
+    let head = "POST ${path} HTTP/1.1\r\nHost: ${endpoint}\r\nUser-Agent: blood-aws-lambda-runtime/${aws.VERSION}\r\n"
+    head.push("Lambda-Runtime-Function-Response-Mode: streaming\r\n")
+    head.push("Transfer-Encoding: chunked\r\n")
+    head.push("Trailer: Lambda-Runtime-Function-Error-Type, Lambda-Runtime-Function-Error-Body\r\n")
+    head.push("Content-Type: ${content_type}\r\n\r\n")
+    std.bytes.of_str(head)
+}
+
+/// `bytes` as one chunk of a body: its size in hexadecimal, a line break, the bytes, a
+/// line break. Not for no bytes: a chunk of none is the end of the body.
+priv fn chunk_bytes(bytes: [u8]) -> Vec<u8> {
+    let digits = "0123456789abcdef"
+    let size: Vec<u8> = []
+    let n = bytes.len()
+    while n > 0 {
+        size.push(digits.byte(n % 16))
+        n = n / 16
+    }
+    let out: Vec<u8> = []
+    let i = size.len()
+    while i > 0 {
+        i -= 1
+        out.push(size[i])
+    }
+    out.push_bytes(std.bytes.of_str("\r\n"))
+    out.push_bytes(bytes)
+    out.push_bytes(std.bytes.of_str("\r\n"))
+    out
+}
+
+/// The end of a body in chunks: the chunk of no bytes, the trailers that say the answer
+/// failed where it did, and the empty line.
+priv fn stream_end_bytes(failure: Option<Failure>) -> Vec<u8> {
+    let end = "0\r\n"
+    if failure is .Some(f) {
+        end.push("Lambda-Runtime-Function-Error-Type: ${failure_headers(f)[1].value}\r\n")
+        end.push("Lambda-Runtime-Function-Error-Body: ${std.enc.base64_str(failure_body(f), .Standard)}\r\n")
+    }
+    end.push("\r\n")
+    std.bytes.of_str(end)
+}
+
+priv fn new_stream_state() -> std.sync.Mutex<str> {
+    std.sync.Mutex.new("")
+}
+
+/// The id of the invocation whose answer is being streamed; empty when none is.
+priv fn stream_of(streaming: std.sync.Mutex<str>) -> str {
+    streaming.with { mut s => s.clone() }
+}
+
+priv fn set_stream(streaming: std.sync.Mutex<str>, request_id: str) {
+    streaming.with { mut s => s = request_id.clone() }
+}
+
+priv fn no_such_stream(request_id: str, open: str) -> aws.Error {
+    aws.Error {
+        kind: .Config,
+        code: aws.error.INVALID_INPUT,
+        message: if open.is_empty() { "no answer is being streamed, and one for the invocation `${request_id}` was written to or ended" } else { "the answer of the invocation `${open}` is being streamed, and one for `${request_id}` was begun, written to or ended" },
+    }
+}
+
+priv fn live_stream_open(link: Option<std.os.Fd>, endpoint: str, streaming: std.sync.Mutex<str>, request_id: str, content_type: str) needs { std.sys.Net } fails { aws.Error } {
+    let .Some(conn) = link else { fail no_link() }
+    let open = stream_of(streaming)
+    if !open.is_empty() { fail no_such_stream(request_id, open) }
+    if !header_text_ok(content_type) { fail bad_content_type() }
+    let path = path_of(request_id, "response")?
+    let sent = try std.sys.Net.send(conn, stream_request_head(endpoint, path, content_type))
+    if sent is .Err(e) { fail broken(e, "POST ${path}") }
+    set_stream(streaming, request_id)
+}
+
+priv fn live_stream_write(link: Option<std.os.Fd>, streaming: std.sync.Mutex<str>, request_id: str, bytes: Vec<u8>) needs { std.sys.Net } fails { aws.Error } {
+    let .Some(conn) = link else { fail no_link() }
+    let open = stream_of(streaming)
+    if open.is_empty() || open != request_id { fail no_such_stream(request_id, open) }
+    if bytes.is_empty() { return }
+    let sent = try std.sys.Net.send(conn, chunk_bytes(bytes))
+    if sent is .Err(e) { fail broken(e, "streaming the answer of the invocation ${request_id}") }
+}
+
+priv fn live_stream_close(link: Option<std.os.Fd>, streaming: std.sync.Mutex<str>, request_id: str, failure: Option<Failure>) needs { std.sys.Net } fails { aws.Error } {
+    let .Some(conn) = link else { fail no_link() }
+    let open = stream_of(streaming)
+    if open.is_empty() || open != request_id { fail no_such_stream(request_id, open) }
+    // Whatever comes of it, this stream is over: the request ends here or the connection does.
+    set_stream(streaming, "")
+    let doing = "the streamed answer of the invocation ${request_id}"
+    let sent = try std.sys.Net.send(conn, stream_end_bytes(failure))
+    if sent is .Err(e) { fail broken(e, doing) }
+    accepted(read_answer(conn, doing)?, doing)?
+}
+
 /// The Runtime API Lambda runs beside the function, at `endpoint`: what `endpoint()` reads
 /// from `AWS_LAMBDA_RUNTIME_API`. One connection, opened when the layer is provided, which
 /// fails where there is nothing to connect to.
@@ -142,6 +240,7 @@ pub layer RuntimeApi.Live(endpoint: str): RuntimeApi needs { std.sys.Net } fails
     let link: Option<std.os.Fd> = open_link(endpoint)?
     defer close_link(move link)
     let asked: std.sync.Mutex<bool> = new_flag()
+    let streaming: std.sync.Mutex<str> = new_stream_state()
 
     fn next() -> Option<Invocation> fails { aws.Error } {
         mark_asked(asked)
@@ -159,6 +258,18 @@ pub layer RuntimeApi.Live(endpoint: str): RuntimeApi needs { std.sys.Net } fails
     fn init_failed(failure: Failure) fails { aws.Error } {
         if was_asked(asked) { return }
         live_init_failed(link, endpoint, failure)?
+    }
+
+    fn stream_open(request_id: str, content_type: str) fails { aws.Error } {
+        live_stream_open(link, endpoint, streaming, request_id, content_type)?
+    }
+
+    fn stream_write(request_id: str, bytes: Vec<u8>) fails { aws.Error } {
+        live_stream_write(link, streaming, request_id, bytes)?
+    }
+
+    fn stream_close(request_id: str, failure: Option<Failure>) fails { aws.Error } {
+        live_stream_close(link, streaming, request_id, failure)?
     }
 }
 
@@ -235,6 +346,7 @@ pub layer RuntimeApi.Graceful(endpoint: str): RuntimeApi needs { std.sys.Net, st
     let watch: Option<std.sys.SignalWatcher> = open_watch()
     defer close_watch(move watch)
     let asked: std.sync.Mutex<bool> = new_flag()
+    let streaming: std.sync.Mutex<str> = new_stream_state()
 
     fn next() -> Option<Invocation> fails { aws.Error } {
         mark_asked(asked)
@@ -252,5 +364,17 @@ pub layer RuntimeApi.Graceful(endpoint: str): RuntimeApi needs { std.sys.Net, st
     fn init_failed(failure: Failure) fails { aws.Error } {
         if was_asked(asked) { return }
         live_init_failed(link, endpoint, failure)?
+    }
+
+    fn stream_open(request_id: str, content_type: str) fails { aws.Error } {
+        live_stream_open(link, endpoint, streaming, request_id, content_type)?
+    }
+
+    fn stream_write(request_id: str, bytes: Vec<u8>) fails { aws.Error } {
+        live_stream_write(link, streaming, request_id, bytes)?
+    }
+
+    fn stream_close(request_id: str, failure: Option<Failure>) fails { aws.Error } {
+        live_stream_close(link, streaming, request_id, failure)?
     }
 }

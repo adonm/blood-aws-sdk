@@ -235,3 +235,42 @@ test "the type of a failure goes into a header as what a header takes" {
     let none = failure_headers(Failure { error_message: "m", error_type: "", stack_trace: [] })
     assert (aws.find_header(none, "Lambda-Runtime-Function-Error-Type") ?? "") == "Unhandled"
 }
+
+test "an answer that is streamed is a request in chunks, which this reads back as it wrote it" {
+    let head = std.text.from_utf8_lossy(stream_request_head("127.0.0.1:9001", "/2018-06-01/runtime/invocation/r1/response", "text/plain"))
+    assert head == "POST /2018-06-01/runtime/invocation/r1/response HTTP/1.1\r\nHost: 127.0.0.1:9001\r\nUser-Agent: blood-aws-lambda-runtime/${aws.VERSION}\r\nLambda-Runtime-Function-Response-Mode: streaming\r\nTransfer-Encoding: chunked\r\nTrailer: Lambda-Runtime-Function-Error-Type, Lambda-Runtime-Function-Error-Body\r\nContent-Type: text/plain\r\n\r\n"
+
+    assert std.text.from_utf8_lossy(chunk_bytes("a")) == "1\r\na\r\n"
+    assert std.text.from_utf8_lossy(chunk_bytes("0123456789abcde")) == "f\r\n0123456789abcde\r\n"
+    assert std.text.from_utf8_lossy(chunk_bytes("0123456789abcdef")) == "10\r\n0123456789abcdef\r\n"
+    // Every size up to a few hundred, and some large ones: what is written is what the
+    // reader of chunks of this package reads, with the end after it.
+    let text = long_text(70_000)
+    let sizes: Vec<u64> = [255, 256, 4095, 4096, 65_535, 65_536, 70_000]
+    for n in 1..300u64 { sizes.push(n) }
+    for n in sizes {
+        let wire = chunk_bytes(text[0..n])
+        assert std.text.starts_with(std.text.from_utf8_lossy(wire), "${hex_of(n)}\r\n")
+        wire.push_bytes(stream_end_bytes(.None))
+        let back = dechunked(wire, 4096)?
+        assert back.len() == n && std.text.from_utf8_lossy(back) == text[0..n]
+    }
+
+    assert std.text.from_utf8_lossy(stream_end_bytes(.None)) == "0\r\n\r\n"
+    // A failure after the first byte: its type as a header takes it, and the JSON Lambda
+    // reads a failure from, in base64.
+    let failure = Failure { error_message: "cut\r\nshort", error_type: "Cut Short", stack_trace: [] }
+    let end = std.text.from_utf8_lossy(stream_end_bytes(.Some(failure)))
+    let body = std.enc.base64_str(std.bytes.of_str("{\"errorMessage\":\"cut\\r\\nshort\",\"errorType\":\"Cut Short\",\"stackTrace\":[]}"), .Standard)
+    assert end == "0\r\nLambda-Runtime-Function-Error-Type: CutShort\r\nLambda-Runtime-Function-Error-Body: ${body}\r\n\r\n"
+    assert !std.text.contains(body, "\r") && !std.text.contains(body, "\n")
+    // The trailers are lines after the last chunk: the body before them is whole.
+    let wire = chunk_bytes("abc")
+    wire.push_bytes(std.bytes.of_str(end))
+    assert std.text.from_utf8_lossy(dechunked(wire, 3)?) == "abc"
+}
+
+test "the content type of a stream is what a header takes" {
+    assert header_text_ok("text/event-stream") && header_text_ok("application/json; charset=utf-8")
+    assert !header_text_ok("") && !header_text_ok("text/plain\r\nX-More: 1") && !header_text_ok("a\nb") && !header_text_ok("a\x00b") && !header_text_ok("a\x7fb")
+}

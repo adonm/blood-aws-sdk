@@ -56,6 +56,35 @@ priv fn answer(settings: Settings, request: aws.lambda_runtime.events.ApiGateway
 }
 // #endregion handler
 
+// #region streaming
+/// One invocation whose answer is streamed (new in 1.4.0): the head of the HTTP answer, as
+/// a function URL takes it, and then the body as it is made. A failure before the first
+/// `write` is the failure of the invocation; one after it ends a stream that was cut.
+priv fn stream(settings: Settings, request: aws.lambda_runtime.events.ApiGatewayV2HttpRequest, ctx: aws.lambda_runtime.Context, mut out: aws.lambda_runtime.ResponseStream) needs { aws.lambda_runtime.RuntimeApi } fails { aws.Error } {
+    if request.raw_path == "/fail" { fail aws.Error { kind: .Config, code: "AskedToFail", message: "the path /fail fails" } }
+    let query = request.query_string_parameters ?? Map.new()
+    let headers: Map<str, str> = Map.new()
+    headers.insert("content-type", "text/plain")
+    out.set_http_head(aws.lambda_runtime.StreamedHttpHead { status_code: 200, headers: .Some(headers) })?
+    out.write_text("${settings.greeting} ")?
+    if request.raw_path == "/cut" { fail aws.Error { kind: .Config, code: "CutShort", message: "the path /cut fails after ${out.written()} bytes" } }
+    out.write_text("${query.get("name") ?? "world"}\n")?
+    out.write_text("this is ${ctx.request_id}\n")?
+}
+
+/// `serve` for the function that streams.
+priv fn serve_streaming() needs { aws.lambda_runtime.RuntimeApi, std.sys.Env } fails { aws.Error } {
+    aws.lambda_runtime.start({ =>
+        try {
+            let settings = settings()?
+            aws.lambda_runtime.run_streaming<aws.lambda_runtime.events.ApiGatewayV2HttpRequest>({ request, ctx, out =>
+                try stream(settings, request, ctx, mut out)
+            })?
+        }
+    })?
+}
+// #endregion streaming
+
 // #region serve
 /// The whole function: what it sets up, then one invocation after the other until Lambda
 /// asks it to end. A failure before the first invocation is told to Lambda as a failure to
@@ -73,7 +102,8 @@ priv fn serve() needs { aws.lambda_runtime.RuntimeApi, std.sys.Env, std.sys.Cloc
 
 priv fn live() needs { std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error } {
     provide { aws.lambda_runtime.RuntimeApi.Graceful(aws.lambda_runtime.endpoint()?) } {
-        serve()?
+        // GREETING_MODE=stream: the same greeting, as an answer that is streamed.
+        if (std.sys.Env.var("GREETING_MODE") ?? "") == "stream" { serve_streaming()? } else { serve()? }
     }
 }
 

@@ -425,7 +425,9 @@ That is what one maintainer can keep.
   service whose own doc comment starts with `Support.` is out of the promise, in a type that is
   otherwise covered. In 1.0.0 these are `aws.Api.endpoint_params`, the fields `address`, `copy`,
   `session` and `bucket_region` of `aws.Request`, `aws.Call.begin_events`, `aws.Call.frame` and
-  `aws.Signer.sign_event`. Each field has a default and each operation a body, so a literal and
+  `aws.Signer.sign_event`. 1.4.0 adds `stream_open`, `stream_write` and `stream_close` of
+  `aws.lambda_runtime.RuntimeApi`, which [`run_streaming`](/reference/lambda-runtime#streaming)
+  calls. Each field has a default and each operation a body, so a literal and
   a layer leave them out, and a wrapping layer passes the operations on with `..`.
 - **The functions of `aws.EventInput`, `aws.EventUnion` and `aws.RestOutput`.** The three traits
   are promised as bounds only: a program may name one where a signature asks for it

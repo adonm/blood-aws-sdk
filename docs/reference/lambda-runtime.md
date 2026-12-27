@@ -1,6 +1,6 @@
 ---
 title: The Lambda runtime
-description: The package aws.lambda_runtime, declaration by declaration - the RuntimeApi service and its three layers, run, run_raw and start, what a handler is given, the failure Lambda is told, the event structures, the error codes and the environment it reads.
+description: The package aws.lambda_runtime, declaration by declaration - the RuntimeApi service and its three layers, run, run_raw and start, response streaming, what a handler is given, the failure Lambda is told, the event structures and how they read null, the error codes and the environment it reads.
 ---
 
 # The Lambda runtime: `aws.lambda_runtime`
@@ -40,11 +40,58 @@ A handler answers with a `Result`: a closure cannot name the failure it fails wi
 `{ event, ctx => try handle(event, ctx) }` is how a function that `fails { aws.Error }` becomes
 one.
 
+*New in 1.4.0.* An event that `run` does not read as `E` as it stands is read once more as if
+each of its members that is `null` had been left out, at any depth; a `null` in a list stays.
+AWS says `null` for what an event has none of, and a structure whose member is a plain text, list
+or map reads no `null` there. An event that is read as it stands is not touched, so a
+`std.json.Value` keeps the `null`s it has. What is no `E` either way is `InvalidEvent`, with
+what the first reading said. `run_streaming` reads its events the same way.
+
+## Response streaming {#streaming}
+
+*New in 1.4.0.* An answer the function sends as it makes it.
+
+<<< @/.vitepress/excerpts/lambda-streaming.blood
+
+| Declaration | What it does |
+|---|---|
+| `run_streaming` | `run` for a handler that is given a `ResponseStream` and writes its answer to it. When the handler returns, the stream ends. An event that is no `E` is reported as `InvalidEvent`. A handler that fails before its first `write` has failed its invocation, as one of `run`. One that fails after it ends a stream that is already the answer: the failure goes out in the trailers of the request. The loop goes on after each. It fails when the Runtime API does, and when a `write` failed, whatever the handler made of that failure |
+| `run_streaming_raw` | `run_streaming` for a handler that takes the bytes of the event |
+| `ResponseStream.write`, `write_text` | Sends the next bytes of the answer. The first call begins the answer. A call with no bytes sends nothing. It fails when the Runtime API does |
+| `ResponseStream.set_content_type` | The content type of the stream; `application/octet-stream` when none is set. `InvalidInput` once bytes were written, and for a text with a control character |
+| `ResponseStream.set_http_head` | Makes the stream the answer to a function URL: the `StreamedHttpHead` goes out before the first byte, as JSON, with eight bytes of 0 after it, and the content type becomes `application/vnd.awslambda.http-integration-response`. `InvalidInput` once bytes were written |
+| `ResponseStream.written` | How many bytes the handler wrote so far, without the HTTP head |
+
+A `ResponseStream` is made by `run_streaming` and by nothing else: its fields are private.
+
+On the wire it is what Lambda's Runtime API takes from a runtime of its own, as AWS's runtimes
+for [Node.js](https://github.com/aws/aws-lambda-nodejs-runtime-interface-client/blob/main/src/ResponseStream.js)
+and for [Rust](https://github.com/awslabs/aws-lambda-rust-runtime/blob/main/lambda-runtime/src/requests.rs)
+send it: `POST /2018-06-01/runtime/invocation/{id}/response` with
+`Lambda-Runtime-Function-Response-Mode: streaming`, `Transfer-Encoding: chunked` and
+`Trailer: Lambda-Runtime-Function-Error-Type, Lambda-Runtime-Function-Error-Body`; each `write`
+is one chunk; a stream that failed ends with those two trailers, the second the base64 of
+[the failure](#failure) as JSON. An answer Lambda refuses at the end of the stream with a status
+from 400 to 499 is reported as the failure of its invocation, as `run` does for an answer.
+
+Lambda passes a stream on as it comes only to a caller that asked for one: a function URL whose
+invoke mode is `RESPONSE_STREAM`, or `InvokeWithResponseStream`. That is set on the function, not
+here. The emulator AWS publishes takes a streamed answer and hands it to its caller whole, the
+HTTP head and the eight bytes of 0 included, and says nothing of the trailers;
+[`check-lambda.sh`](/reference/scripts#check-lambda) runs that. Nothing of it has run on AWS
+Lambda.
+
 ## The Runtime API {#runtime-api}
 
 <<< @/.vitepress/excerpts/lambda-service.blood
 
 <<< @/.vitepress/excerpts/lambda-layers.blood
+
+The three operations `stream_open`, `stream_write` and `stream_close`, new in 1.4.0, are what
+[`run_streaming`](#streaming) calls. They are marked `Support.`, so they are
+[outside the promise](/project/compatibility#not-covered): a program does not call them. Each
+has a body, which fails as `NotProvided`, so a layer of `RuntimeApi` written for 1.3.0 still
+compiles and serves `run`; one that wraps `RuntimeApi` passes them on by ending in `..`.
 
 | Layer | What it is |
 |---|---|
@@ -100,10 +147,29 @@ hold, or `Unhandled` when nothing is left of it.
 `Told.what` is `response`, `error` or `init-error`. A failure to start is recorded only before
 the first invocation was asked for, as the live layers send it only then.
 
+*New in 1.4.0.* A streamed answer is told once, when its stream ends, as `stream`: `body` is all
+that was written, the HTTP head and its eight bytes of 0 included, `content_type` the content
+type of the stream, and `failure` the failure of a stream that was cut, as JSON, or empty.
+
 ## Events {#events}
 
 In `aws.lambda_runtime.events`. Every structure derives `std.Json` and `Default`, or implements
 them; a member that is left out of an event is read as empty.
+
+AWS publishes no model of these events, and its own runtimes do not declare them alike: a
+member that [aws-lambda-go](https://github.com/aws/aws-lambda-go/tree/main/events) has as a text,
+[aws-lambda-rust-runtime](https://github.com/awslabs/aws-lambda-rust-runtime/tree/main/lambda-events)
+has as a text that may be missing or `null`. How a structure here reads what is not as expected
+depends on when it was added:
+
+| | A member that is `null` | A member of another type |
+|---|---|---|
+| The structures added in 1.4.0, and `S3Record` and `EventBridgeEvent` | Read as empty: `""`, 0, `false`, an empty list or map, nothing for an `Option` | A text that comes as a number or `true` is read as its text; a number that comes as a text or with a fraction is read as the number, and what is no number as 0; a list or a map that is something else is empty; a time of `S3Record` or `EventBridgeEvent` that is none is the start of the Unix epoch |
+| The other structures of 1.3.0, which derive `std.Json` | Read as nothing where the member is an `Option`; refused where it is a plain text, number, list, map or structure. Under `run` and `run_streaming` the event is then [read again without its `null` members](#loop), which reads it | Refused |
+
+The second row cannot change in 1.x without the type of a field or the derived `std.Json`
+changing, which [the promise](/project/compatibility#rules) does not allow. What every structure
+still refuses is what is no JSON, and a member given twice.
 
 An HTTP API of Amazon API Gateway with payload format 2.0, and a Lambda function URL:
 
@@ -120,6 +186,41 @@ A notification of Amazon S3:
 Amazon EventBridge:
 
 <<< @/.vitepress/excerpts/lambda-events-eventbridge.blood
+
+*New in 1.4.0*, each after the declarations and the samples of aws-lambda-go and of
+aws-lambda-rust-runtime, held against the parser models of Powertools for AWS Lambda (Python and
+TypeScript) and read from the templates of `sam local generate-event` as well. Where a field is not named as its member of the event is, its comment
+gives the name.
+
+A REST API of Amazon API Gateway (the Lambda proxy integration, payload format 1.0), and an HTTP
+API set to that format. API Gateway says `null` for the headers, parameters, variables and body a
+request has none of:
+
+<<< @/.vitepress/excerpts/lambda-events-rest.blood
+
+An Application Load Balancer whose target is the function:
+
+<<< @/.vitepress/excerpts/lambda-events-alb.blood
+
+Amazon SNS:
+
+<<< @/.vitepress/excerpts/lambda-events-sns.blood
+
+Amazon DynamoDB Streams. The attributes of an item are the JSON of DynamoDB (`{"S":"text"}`), as
+`std.json.Value`: the package does not depend on the client of DynamoDB.
+
+<<< @/.vitepress/excerpts/lambda-events-dynamodb.blood
+
+Amazon Kinesis Data Streams. `data` is the bytes that were put, read from base64:
+
+<<< @/.vitepress/excerpts/lambda-events-kinesis.blood
+
+A job of Amazon S3 Batch Operations, in both of its schema versions: `1.0` names the bucket in
+`s3BucketArn`, `2.0` in `s3Bucket`, and gives the job its `userArguments`:
+
+<<< @/.vitepress/excerpts/lambda-events-s3-batch.blood
+
+`SqsMessage.md5_of_message_attributes` is new in 1.4.0 as well.
 
 ## The environment {#environment}
 

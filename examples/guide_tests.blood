@@ -1403,3 +1403,14 @@ test "a raw handler answers the bytes of an event with bytes" {
         ()
     }
 }
+
+test "a function behind a Kinesis stream names the first record it could not read" {
+    // "aGk=" is "hi"; "/w==" is the byte 0xff, which is no text.
+    let events: Vec<aws.lambda_runtime.Invocation> = [aws.lambda_runtime.Invocation.of("r1", "{\"Records\":[{\"kinesis\":{\"sequenceNumber\":\"1\",\"data\":\"aGk=\"}},{\"kinesis\":{\"sequenceNumber\":\"2\",\"data\":\"/w==\"}},{\"kinesis\":{\"sequenceNumber\":\"3\",\"data\":\"aGk=\"}}]}"), aws.lambda_runtime.Invocation.of("r2", "{\"Records\":[{\"kinesis\":{\"sequenceNumber\":\"4\",\"data\":\"aGk=\"}}]}")]
+    provide { aws.lambda_runtime.RuntimeApi.Scripted(events) } {
+        aws.lambda_runtime.run<aws.lambda_runtime.events.KinesisEvent, aws.lambda_runtime.events.KinesisBatchResponse>({ event, _ctx => .Ok(first_unreadable(event)) })?
+        let told = aws.lambda_runtime.Recorded.told()
+        assert told.len() == 2 && told[0].body == "{\"batchItemFailures\":[{\"itemIdentifier\":\"2\"}]}" && told[1].body == "{\"batchItemFailures\":[]}"
+        ()
+    }
+}

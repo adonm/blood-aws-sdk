@@ -31,3 +31,29 @@ test "without its variable the function does not start, and Lambda is told why" 
         ()
     }
 }
+
+// #region test-streaming
+test "the function that streams sends the HTTP head and the greeting, and says where a stream was cut" {
+    let events: Vec<aws.lambda_runtime.Invocation> = [
+        aws.lambda_runtime.Invocation.of("r1", "{\"rawPath\":\"/hello\",\"queryStringParameters\":{\"name\":\"Ada\"}}"),
+        aws.lambda_runtime.Invocation.of("r2", "{\"rawPath\":\"/fail\"}"),
+        aws.lambda_runtime.Invocation.of("r3", "{\"rawPath\":\"/cut\"}"),
+    ]
+    provide { aws.lambda_runtime.RuntimeApi.Scripted(events), std.sys.Env.Test } {
+        std.sys.Env.Test.set("GREETING", "hello")
+        serve_streaming()?
+        let told = aws.lambda_runtime.Recorded.told()
+        assert told.len() == 3
+        assert told[0].what == "stream" && told[0].content_type == "application/vnd.awslambda.http-integration-response"
+        // The head as JSON, eight bytes of 0, and what the handler wrote.
+        assert told[0].body == "{\"statusCode\":200,\"headers\":{\"content-type\":\"text/plain\"},\"cookies\":[]}\x00\x00\x00\x00\x00\x00\x00\x00hello Ada\nthis is r1\n"
+        assert told[0].failure == ""
+        // Before the first write: the failure of the invocation.
+        assert told[1].what == "error" && std.text.contains(told[1].body, "\"errorType\":\"AskedToFail\"")
+        // After it: the end of a stream that was cut.
+        assert told[2].what == "stream" && std.text.ends_with(told[2].body, "hello ")
+        assert told[2].failure == "{\"errorMessage\":\"config error CutShort: the path /cut fails after 6 bytes\",\"errorType\":\"CutShort\",\"stackTrace\":[]}"
+        ()
+    }
+}
+// #endregion test-streaming

@@ -308,3 +308,256 @@ test "the trace header of an invocation is a trace context: the trace, the paren
     assert (Context { request_id: "r-4", trace_id: "Root=1-5bef4de7-ad49b0e87f6ef6c87fc2e700;Sampled=1" }).trace_parent() is .None
     assert (Context { request_id: "r-5", trace_id: "not a header" }).trace_parent() is .None
 }
+
+// ---- Response streaming
+
+/// Streams a greeting in two parts. `nobody` fails before anything is written, `cut` after
+/// the first part, and `quiet` writes nothing.
+priv fn stream_greeting(ask: Ask, ctx: Context, mut out: ResponseStream) needs { RuntimeApi } fails { aws.Error } {
+    if ask.name == "nobody" { fail aws.Error { kind: .Config, code: "NoSuchName", message: "nobody is no name" } }
+    if ask.name == "quiet" { return }
+    out.write_text("hello ")?
+    // No bytes are no chunk: a chunk of none would end the stream.
+    out.write([])?
+    if ask.name == "cut" { fail aws.Error { kind: .Config, code: "CutShort", message: "cut after ${out.written()} bytes" } }
+    out.write(std.bytes.of_str("${ask.name}, this is ${ctx.request_id}"))?
+}
+
+test "a streaming handler's writes are the answer, and a failure is told as it stands when it happens" {
+    let events: Vec<Invocation> = [
+        Invocation.of("r1", "{\"name\":\"Ada\"}"),
+        Invocation.of("r2", "{\"name\":\"nobody\"}"),
+        Invocation.of("r3", "{\"name\":\"cut\"}"),
+        Invocation.of("r4", "{\"name\":\"quiet\"}"),
+        Invocation.of("r5", "[1]"),
+        Invocation.of("r6", "{\"name\":\"Grace\"}"),
+    ]
+    provide { RuntimeApi.Scripted(events) } {
+        run_streaming<Ask>({ ask, ctx, out => try stream_greeting(ask, ctx, mut out) })?
+        let told = Recorded.told()
+        assert told.len() == 6
+        assert told[0].what == "stream" && told[0].request_id == "r1" && told[0].body == "hello Ada, this is r1"
+        assert told[0].content_type == "application/octet-stream" && told[0].failure == ""
+        // Before the first write the invocation has no answer yet: it failed, as one of `run`.
+        assert told[1].what == "error" && told[1].request_id == "r2" && told[1].content_type == ""
+        assert told[1].body == "{\"errorMessage\":\"config error NoSuchName: nobody is no name\",\"errorType\":\"NoSuchName\",\"stackTrace\":[]}"
+        // After it the stream is the answer, and ends as one that failed.
+        assert told[2].what == "stream" && told[2].request_id == "r3" && told[2].body == "hello "
+        assert told[2].failure == "{\"errorMessage\":\"config error CutShort: cut after 6 bytes\",\"errorType\":\"CutShort\",\"stackTrace\":[]}"
+        // A handler that wrote nothing answered with nothing.
+        assert told[3].what == "stream" && told[3].request_id == "r4" && told[3].body == "" && told[3].failure == ""
+        assert told[4].what == "error" && told[4].request_id == "r5" && std.text.contains(told[4].body, "\"errorType\":\"InvalidEvent\"")
+        assert told[5].what == "stream" && told[5].body == "hello Grace, this is r6"
+        ()
+    }
+}
+
+priv fn stream_page(payload: Vec<u8>, mut out: ResponseStream) needs { RuntimeApi } fails { aws.Error } {
+    let path = std.text.from_utf8_lossy(payload)
+    if path == "typed" {
+        out.set_content_type("text/event-stream")?
+        out.write_text("data: 1\n\n")?
+        // Once bytes went out, the head of the stream is what it is.
+        let late = try out.set_content_type("text/plain")
+        let later = try out.set_http_head(StreamedHttpHead {})
+        if late is .Err(a) && later is .Err(b) {
+            if a.failed_as(aws.error.INVALID_INPUT) && b.failed_as(aws.error.INVALID_INPUT) { out.write_text("data: late\n\n")? }
+        }
+        return
+    }
+    if path == "bad" {
+        let bad = try out.set_content_type("text/plain\r\nLambda-Runtime-Function-Response-Mode: buffered")
+        if bad is .Err(e) && e.failed_as(aws.error.INVALID_INPUT) { out.write_text("refused")? }
+        return
+    }
+    let headers: Map<str, str> = Map.new()
+    headers.insert("content-type", "text/html")
+    out.set_http_head(StreamedHttpHead { status_code: if path == "missing" { 404 } else { 200 }, headers: .Some(headers), cookies: if path == "cookie" { ["a=b"] } else { [] } })?
+    if path == "empty" { return }
+    out.write_text("<p>${path}</p>")?
+}
+
+test "a stream for a function URL starts with its HTTP head, eight bytes of 0, and then the body" {
+    let events: Vec<Invocation> = [Invocation.of("r1", "cookie"), Invocation.of("r2", "missing"), Invocation.of("r3", "empty"), Invocation.of("r4", "typed"), Invocation.of("r5", "bad")]
+    provide { RuntimeApi.Scripted(events) } {
+        run_streaming_raw({ payload, _ctx, out => try stream_page(payload, mut out) })?
+        let told = Recorded.told()
+        assert told.len() == 5
+        let nul = "\x00\x00\x00\x00\x00\x00\x00\x00"
+        assert nul.len() == 8
+        assert told[0].what == "stream" && told[0].content_type == "application/vnd.awslambda.http-integration-response"
+        assert told[0].body == "{\"statusCode\":200,\"headers\":{\"content-type\":\"text/html\"},\"cookies\":[\"a=b\"]}${nul}<p>cookie</p>"
+        assert told[1].body == "{\"statusCode\":404,\"headers\":{\"content-type\":\"text/html\"},\"cookies\":[]}${nul}<p>missing</p>"
+        // The head goes out for a body of nothing too.
+        assert told[2].content_type == "application/vnd.awslambda.http-integration-response"
+        assert told[2].body == "{\"statusCode\":200,\"headers\":{\"content-type\":\"text/html\"},\"cookies\":[]}${nul}"
+        assert told[3].content_type == "text/event-stream" && told[3].body == "data: 1\n\ndata: late\n\n"
+        assert told[4].content_type == "application/octet-stream" && told[4].body == "refused"
+        assert std.json.encode(StreamedHttpHead {}) == "{\"statusCode\":200,\"cookies\":[]}"
+        ()
+    }
+}
+
+/// A Runtime API around the one in scope whose streams end badly: the end of a stream is
+/// answered with `close_status` (1: the connection broke; 0: taken), and a write of the
+/// bytes `break` breaks the connection.
+priv layer RuntimeApi.StreamsBadly(close_status: u16, report_status: u16): RuntimeApi needs { RuntimeApi } {
+    fn stream_write(request_id: str, bytes: Vec<u8>) fails { aws.Error } {
+        if std.text.from_utf8_lossy(bytes) == "break" { fail gone() }
+        RuntimeApi.stream_write(request_id, bytes)?
+    }
+
+    fn stream_close(request_id: str, failure: Option<Failure>) fails { aws.Error } {
+        RuntimeApi.stream_close(request_id, failure)?
+        if close_status == 1 { fail gone() }
+        if close_status != 0 { fail refusal(close_status, "{\"errorType\":\"RequestEntityTooLarge\"}") }
+    }
+
+    fn report(request_id: str, failure: Failure) fails { aws.Error } {
+        if report_status != 0 { fail refusal(report_status, "{\"errorType\":\"InvalidStateTransition\"}") }
+        RuntimeApi.report(request_id, failure)?
+    }
+
+    ..
+}
+
+priv fn stream_bytes(payload: Vec<u8>, mut out: ResponseStream) needs { RuntimeApi } fails { aws.Error } {
+    out.write(payload)?
+}
+
+test "a stream Lambda refuses at its end is the failure of its invocation, and one that breaks ends the loop" {
+    provide { RuntimeApi.Scripted([Invocation.of("r1", "0123456789"), Invocation.of("r2", "b")]), RuntimeApi.StreamsBadly(413, 0) } {
+        run_streaming_raw({ payload, _ctx, out => try stream_bytes(payload, mut out) })?
+        let told = Recorded.told()
+        assert told.len() == 4
+        assert told[0].what == "stream" && told[0].request_id == "r1" && told[1].what == "error" && told[1].request_id == "r1"
+        let failure: Failure = std.json.decode(told[1].body)?
+        assert failure.error_type == "Function.ResponseSizeTooLarge"
+        assert failure.error_message == "the function streamed 10 bytes, and Lambda did not take the answer (HTTP 413): the Lambda Runtime API refused it: {\"errorType\":\"RequestEntityTooLarge\"}"
+        assert told[2].what == "stream" && told[2].request_id == "r2" && told[3].what == "error"
+        ()
+    }
+    // Refused for another reason, and Lambda takes no failure for it either: still not the
+    // end of the function.
+    provide { RuntimeApi.Scripted([Invocation.of("r1", "a"), Invocation.of("r2", "b")]), RuntimeApi.StreamsBadly(400, 403) } {
+        run_streaming_raw({ payload, _ctx, out => try stream_bytes(payload, mut out) })?
+        assert Recorded.told().len() == 2
+        ()
+    }
+    // A status from 500 on, and a connection that broke, at the end of a stream or in it.
+    for status in [500u16, 1] {
+        provide { RuntimeApi.Scripted([Invocation.of("r1", "a"), Invocation.of("r2", "b")]), RuntimeApi.StreamsBadly(status, 0) } {
+            let got = try run_streaming_raw({ payload, _ctx, out => try stream_bytes(payload, mut out) })
+            assert got is .Err(_)
+            assert Recorded.told().len() == 1
+            ()
+        }
+    }
+    provide { RuntimeApi.Scripted([Invocation.of("r1", "break"), Invocation.of("r2", "b")]), RuntimeApi.StreamsBadly(0, 0) } {
+        // Whatever the handler makes of the failure of its write, the loop ends with it.
+        let got = try run_streaming_raw({ payload, _ctx, out =>
+            let wrote = try stream_bytes(payload, mut out)
+            if wrote is .Err(_) { return .Ok(()) }
+            .Ok(())
+        })
+        assert got is .Err(_)
+        if got is .Err(e) { assert e.kind == .Transport && e.failed_as(aws.error.CONNECTION_ERROR) }
+        assert Recorded.told().is_empty()
+        ()
+    }
+}
+
+/// A Runtime API written before 1.4.0: it gives the four operations there were.
+priv layer RuntimeApi.Older: RuntimeApi needs { RuntimeApi } {
+    fn next() -> Option<Invocation> fails { aws.Error } {
+        RuntimeApi.next()?
+    }
+
+    fn respond(request_id: str, payload: Vec<u8>) fails { aws.Error } {
+        RuntimeApi.respond(request_id, payload)?
+    }
+
+    fn report(request_id: str, failure: Failure) fails { aws.Error } {
+        RuntimeApi.report(request_id, failure)?
+    }
+
+    fn init_failed(failure: Failure) fails { aws.Error } {
+        RuntimeApi.init_failed(failure)?
+    }
+}
+
+test "a layer that gives no streams still serves, and says so when a stream is asked of it" {
+    provide { RuntimeApi.Scripted([Invocation.of("r1", "{\"name\":\"Ada\"}")]), RuntimeApi.Older } {
+        run<Ask, Said>({ ask, ctx => try greet(ask, ctx) })?
+        assert Recorded.told().len() == 1
+        ()
+    }
+    provide { RuntimeApi.Scripted([Invocation.of("r1", "a")]), RuntimeApi.Older } {
+        let got = try run_streaming_raw({ payload, _ctx, out => try stream_bytes(payload, mut out) })
+        assert got is .Err(_)
+        if got is .Err(e) { assert e.failed_as(aws.error.NOT_PROVIDED) && std.text.contains(e.message, "aws.lambda_runtime.RuntimeApi.stream_open") }
+        ()
+    }
+}
+
+test "the operations of a stream are refused out of their order" {
+    provide { RuntimeApi.Scripted([]) } {
+        let unopened = try RuntimeApi.stream_write("r1", std.bytes.of_str("a"))
+        assert unopened is .Err(_)
+        RuntimeApi.stream_open("r1", "text/plain")?
+        let second = try RuntimeApi.stream_open("r2", "text/plain")
+        let other = try RuntimeApi.stream_close("r2", .None)
+        assert second is .Err(_) && other is .Err(_)
+        if second is .Err(e) { assert e.failed_as(aws.error.INVALID_INPUT) }
+        RuntimeApi.stream_close("r1", .None)?
+        let again = try RuntimeApi.stream_close("r1", .None)
+        assert again is .Err(_)
+        assert Recorded.told().len() == 1
+        ()
+    }
+}
+
+// ---- An event with members that are null
+
+priv fn path_of_request(request: aws.lambda_runtime.events.ApiGatewayV2HttpRequest) -> Said {
+    Said { greeting: "${request.raw_path} ${request.headers.len()} ${request.request_context.http.method}" }
+}
+
+test "an event that says null where its structure has a plain member is read as if the member were left out" {
+    assert std.text.from_utf8_lossy(without_nulls("{\"a\":null,\"b\":{\"c\":null,\"d\":[null,{\"e\":null,\"f\":\"null\"}]},\"g\" : null , \"h\":\"x\\\"y\",\"i\":null}") ?? []) == "{\"b\":{\"d\":[null,{\"f\":\"null\"}]},\"h\":\"x\\\"y\"}"
+    assert std.text.from_utf8_lossy(without_nulls(" null ") ?? []) == "null" && std.text.from_utf8_lossy(without_nulls("{}") ?? []) == "{}"
+    assert without_nulls("{\"a\":") is .None
+
+    let events: Vec<Invocation> = [
+        // An event of an HTTP API with null for what the structure of 1.3.0 has as a plain
+        // text, map and structure.
+        Invocation.of("r1", "{\"version\":null,\"rawPath\":\"/p\",\"headers\":null,\"requestContext\":{\"http\":{\"method\":\"GET\",\"path\":null},\"time\":null,\"timeEpoch\":null},\"body\":null}"),
+        Invocation.of("r2", "{\"name\":null}"),
+        Invocation.of("r3", "{\"name\":[null]}"),
+    ]
+    provide { RuntimeApi.Scripted(events) } {
+        run<aws.lambda_runtime.events.ApiGatewayV2HttpRequest, Said>({ request, _ctx => .Ok(path_of_request(request)) })?
+        let told = Recorded.told()
+        assert told.len() == 3 && told[0].what == "response" && told[0].body == "{\"greeting\":\"/p 0 GET\"}"
+        ()
+    }
+    provide { RuntimeApi.Scripted(events) } {
+        run<Ask, Said>({ ask, ctx => try greet(ask, ctx) })?
+        let told = Recorded.told()
+        assert told[1].what == "response" && told[1].body == "{\"greeting\":\"hello , this is r2\"}"
+        // Without its nulls it is no `Ask` either: the failure is the one of the event as it stands.
+        assert told[2].what == "error" && std.text.contains(told[2].body, "\"errorType\":\"InvalidEvent\"")
+        ()
+    }
+    // An event that is read as it stands keeps its nulls.
+    provide { RuntimeApi.Scripted([Invocation.of("r1", "{\"a\":null,\"b\":[null]}")]) } {
+        run<std.json.Value, std.json.Value>({ event, _ctx => .Ok(event.clone()) })?
+        assert Recorded.told()[0].body == "{\"a\":null,\"b\":[null]}"
+        ()
+    }
+    provide { RuntimeApi.Scripted([Invocation.of("r1", "{\"name\":null}")]) } {
+        run_streaming<Ask>({ ask, _ctx, out => try out.write_text("hello ${ask.name}.") })?
+        assert Recorded.told()[0].what == "stream" && Recorded.told()[0].body == "hello ."
+        ()
+    }
+}

@@ -511,6 +511,57 @@ export const SOURCES = {
     decl('aws/lambda_runtime/events.blood', 'struct', 'S3RequestParameters'),
   ],
   'lambda-events-eventbridge.blood': [decl('aws/lambda_runtime/events.blood', 'struct', 'EventBridgeEvent')],
+  // New in 1.4.0: response streaming, and the events of six more sources.
+  'lambda-streaming.blood': [
+    signatures('aws/lambda_runtime/streaming.blood', [
+      'run_streaming',
+      'run_streaming_raw',
+      'ResponseStream.set_content_type',
+      'ResponseStream.set_http_head',
+      'ResponseStream.write',
+      'ResponseStream.write_text',
+      'ResponseStream.written',
+    ]),
+    decl('aws/lambda_runtime/streaming.blood', 'struct', 'StreamedHttpHead'),
+  ],
+  'lambda-events-rest.blood': [
+    decl('aws/lambda_runtime/events.blood', 'struct', 'ApiGatewayProxyRequest'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'ApiGatewayProxyRequestContext'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'ApiGatewayIdentity'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'ApiGatewayProxyResponse'),
+  ],
+  'lambda-events-alb.blood': [
+    decl('aws/lambda_runtime/events.blood', 'struct', 'AlbTargetGroupRequest'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'AlbRequestContext'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'AlbTargetGroup'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'AlbTargetGroupResponse'),
+  ],
+  'lambda-events-sns.blood': [
+    decl('aws/lambda_runtime/events.blood', 'struct', 'SnsEvent'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'SnsRecord'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'SnsMessage'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'SnsMessageAttribute'),
+  ],
+  'lambda-events-dynamodb.blood': [
+    decl('aws/lambda_runtime/events.blood', 'struct', 'DynamoDbEvent'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'DynamoDbRecord'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'DynamoDbStreamRecord'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'DynamoDbIdentity'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'DynamoDbBatchResponse'),
+  ],
+  'lambda-events-kinesis.blood': [
+    decl('aws/lambda_runtime/events.blood', 'struct', 'KinesisEvent'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'KinesisEventRecord'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'KinesisRecord'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'KinesisBatchResponse'),
+  ],
+  'lambda-events-s3-batch.blood': [
+    decl('aws/lambda_runtime/events.blood', 'struct', 'S3BatchJobEvent'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'S3BatchJob'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'S3BatchJobTask'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'S3BatchJobResponse'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'S3BatchJobResult'),
+  ],
   'lambda-function-package.blood': [() => read('examples/lambda_function/package.blood').trimEnd()],
 
   // The transfer manager, `aws.s3transfer`: its numbers, its options, what its functions take and

@@ -1,0 +1,191 @@
+/// How the events added in 1.4.0 are read: member by member, and so that no member makes
+/// the whole event one the handler is not given.
+///
+/// AWS publishes no model of its events, and its own runtimes do not agree on them: what
+/// aws-lambda-go declares as a text, aws-lambda-rust-runtime declares as a text that may be
+/// missing or `null`; one has a time where the other has a number. So each member is read
+/// as the most permissive of them reads it:
+///
+///   - a member that is left out, or `null`, is read as empty: `""`, 0, `false`, an empty
+///     list or map, or nothing for an `Option`;
+///   - a text that comes as a number or as `true` is read as its text, and a number that
+///     comes as a text (`"1024"`) or with a fraction where none was expected is read as the
+///     number; one that is no number at all is read as 0;
+///   - a list or a map that comes as something else is read as empty, and a `null` in a
+///     map of texts as `""`.
+///
+/// What is refused is what is no JSON, a member given twice, and a structure, a list of
+/// structures or a blob that is something else than it has to be.
+namespace aws.lambda_runtime.events
+
+/// The text of the value at `at`, which is moved past it: a string as it is, `null` as
+/// `""`, and anything else as the JSON it is.
+priv fn text_at(bytes: [u8], mut at: u64, depth: u64) -> str fails { std.json.Bad } {
+    let start = std.json.skip_ws(bytes, at)
+    if start < bytes.len() && bytes[start] == '"' {
+        at = start
+        return std.json.get_str(bytes, mut at)?
+    }
+    at = start
+    std.json.skip_value_at(bytes, mut at, depth + 1)?
+    let raw = std.text.from_utf8_lossy(bytes[start..at])
+    if raw == "null" { "" } else { raw }
+}
+
+/// True when the value at `at` is `null`; `at` is then moved past it.
+priv fn null_at(bytes: [u8], mut at: u64) -> bool {
+    let p = std.json.skip_ws(bytes, at)
+    if p + 4 <= bytes.len() && bytes[p] == 'n' && bytes[p + 1] == 'u' && bytes[p + 2] == 'l' && bytes[p + 3] == 'l' {
+        at = p + 4
+        return true
+    }
+    false
+}
+
+priv fn opt_text_at(bytes: [u8], mut at: u64, depth: u64) -> Option<str> fails { std.json.Bad } {
+    if null_at(bytes, mut at) { return .None }
+    .Some(text_at(bytes, mut at, depth)?)
+}
+
+/// A number with a fraction, from a number or from a text that holds one; 0 for anything
+/// else.
+priv fn float_at(bytes: [u8], mut at: u64, depth: u64) -> f64 fails { std.json.Bad } {
+    let raw = text_at(bytes, mut at, depth)?
+    let value = (try std.json.decode<f64>(raw.trim())).ok() ?? 0.0
+    if std.f64.is_finite(value) { value } else { 0.0 }
+}
+
+/// A whole number, from a number or from a text that holds one; one with a fraction is cut
+/// to its whole part, and anything else is 0.
+priv fn int_at(bytes: [u8], mut at: u64, depth: u64) -> i64 fails { std.json.Bad } {
+    let raw = text_at(bytes, mut at, depth)?
+    let whole = (try std.num.parse_i64(raw.trim())).ok()
+    if whole is .Some(n) { return n }
+    let value = (try std.json.decode<f64>(raw.trim())).ok() ?? 0.0
+    // Beyond what an `i64` holds there is no number to give.
+    if !std.f64.is_finite(value) || value >= 9.0e18 || value <= -9.0e18 { return 0 }
+    std.f64.trunc(value).to_i64()
+}
+
+/// An HTTP status; 0 for what is none.
+priv fn status_at(bytes: [u8], mut at: u64, depth: u64) -> u16 fails { std.json.Bad } {
+    let n = int_at(bytes, mut at, depth)?
+    if n < 0 || n > 65_535 { 0 } else { n.to_u16() }
+}
+
+/// `true`, also as the text `"true"`; false for anything else.
+priv fn flag_at(bytes: [u8], mut at: u64, depth: u64) -> bool fails { std.json.Bad } {
+    text_at(bytes, mut at, depth)? == "true"
+}
+
+/// True when the value at `at` starts with `open`. When it does not, `at` is moved past it.
+priv fn opens_at(bytes: [u8], mut at: u64, depth: u64, open: u8) -> bool fails { std.json.Bad } {
+    let p = std.json.skip_ws(bytes, at)
+    if p < bytes.len() && bytes[p] == open { return true }
+    std.json.skip_value_at(bytes, mut at, depth + 1)?
+    false
+}
+
+/// A list of texts; empty for what is no list.
+priv fn texts_at(bytes: [u8], mut at: u64, depth: u64) -> Vec<str> fails { std.json.Bad } {
+    let out: Vec<str> = []
+    if !opens_at(bytes, mut at, depth, '[')? { return out }
+    aws.internal.json_open_list(bytes, mut at, depth)?
+    let first = true
+    while aws.internal.json_item(bytes, mut at, first)? {
+        first = false
+        out.push(text_at(bytes, mut at, depth + 1)?)
+    }
+    out
+}
+
+/// A map of texts; empty for what is no object.
+priv fn text_map_at(bytes: [u8], mut at: u64, depth: u64) -> Map<str, str> fails { std.json.Bad } {
+    let out: Map<str, str> = Map.new()
+    if !opens_at(bytes, mut at, depth, '{')? { return out }
+    aws.internal.json_open(bytes, mut at, depth)?
+    let first = true
+    loop {
+        let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+        out.insert(key, text_at(bytes, mut at, depth + 1)?)
+    }
+    out
+}
+
+/// A map of lists of texts; empty for what is no object.
+priv fn texts_map_at(bytes: [u8], mut at: u64, depth: u64) -> Map<str, Vec<str>> fails { std.json.Bad } {
+    let out: Map<str, Vec<str>> = Map.new()
+    if !opens_at(bytes, mut at, depth, '{')? { return out }
+    aws.internal.json_open(bytes, mut at, depth)?
+    let first = true
+    loop {
+        let .Some(key) = aws.internal.json_key(bytes, mut at, mut first)? else { break }
+        out.insert(key, texts_at(bytes, mut at, depth + 1)?)
+    }
+    out
+}
+
+priv fn opt_text_map_at(bytes: [u8], mut at: u64, depth: u64) -> Option<Map<str, str>> fails { std.json.Bad } {
+    if null_at(bytes, mut at) { return .None }
+    .Some(text_map_at(bytes, mut at, depth)?)
+}
+
+priv fn opt_texts_map_at(bytes: [u8], mut at: u64, depth: u64) -> Option<Map<str, Vec<str>>> fails { std.json.Bad } {
+    if null_at(bytes, mut at) { return .None }
+    .Some(texts_map_at(bytes, mut at, depth)?)
+}
+
+/// The member `key` as a `T`, or the empty `T` for `null`.
+priv fn of_at<T: std.Json + std.Default>(bytes: [u8], mut at: u64, depth: u64, key: str) -> T fails { std.json.Bad } {
+    if null_at(bytes, mut at) { return std.Default.default() }
+    aws.internal.json_value<T>(bytes, mut at, depth, key)?
+}
+
+/// The member `key` as a `T`, or nothing for `null`.
+priv fn opt_at<T: std.Json>(bytes: [u8], mut at: u64, depth: u64, key: str) -> Option<T> fails { std.json.Bad } {
+    if null_at(bytes, mut at) { return .None }
+    .Some(aws.internal.json_value<T>(bytes, mut at, depth, key)?)
+}
+
+/// An instant as AWS writes one in an event (`2015-10-08T16:53:06Z`); the start of the
+/// Unix epoch for `null` and for what is no instant.
+priv fn instant_at(bytes: [u8], mut at: u64, depth: u64, key: str) -> std.time.Timestamp fails { std.json.Bad } {
+    let from = at
+    let read = try aws.internal.json_value<aws.internal.WireDateTime>(bytes, mut at, depth, key)
+    match read {
+        .Ok(wire) => aws.internal.Wire.plain(wire),
+        .Err(_) => {
+            at = from
+            aws.internal.json_skip(bytes, mut at, depth)?
+            std.time.Timestamp { ns: 0 }
+        },
+    }
+}
+
+// ---- For the two structures of 1.3.0 whose `std.Json` is written out (`S3Record`,
+// `EventBridgeEvent`): the same readers, behind the check that a member comes once.
+
+priv fn lenient_text(bytes: [u8], mut at: u64, depth: u64, key: str, found: u64, mut seen: u64, member: u64) -> str fails { std.json.Bad } {
+    aws.internal.json_once(mut seen, member, found, key)?
+    text_at(bytes, mut at, depth)?
+}
+
+priv fn lenient_instant(bytes: [u8], mut at: u64, depth: u64, key: str, found: u64, mut seen: u64, member: u64) -> std.time.Timestamp fails { std.json.Bad } {
+    aws.internal.json_once(mut seen, member, found, key)?
+    instant_at(bytes, mut at, depth, key)?
+}
+
+priv fn lenient_of<T: std.Json + std.Default>(bytes: [u8], mut at: u64, depth: u64, key: str, found: u64, mut seen: u64, member: u64) -> T fails { std.json.Bad } {
+    aws.internal.json_once(mut seen, member, found, key)?
+    of_at<T>(bytes, mut at, depth, key)?
+}
+
+priv fn lenient_text_map(bytes: [u8], mut at: u64, depth: u64, key: str, found: u64, mut seen: u64, member: u64) -> Map<str, str> fails { std.json.Bad } {
+    aws.internal.json_once(mut seen, member, found, key)?
+    text_map_at(bytes, mut at, depth)?
+}
+
+priv fn lenient_texts(bytes: [u8], mut at: u64, depth: u64, key: str, found: u64, mut seen: u64, member: u64) -> Vec<str> fails { std.json.Bad } {
+    aws.internal.json_once(mut seen, member, found, key)?
+    texts_at(bytes, mut at, depth)?
+}
