@@ -121,7 +121,7 @@ first release it did so for, after [the rehearsal](#rehearsal) below.
 
 <SourceLink path=".github/workflows/release-crt.yml" /> runs when a release is published, a
 pre-release too, and for its tag. It can be started again by hand for a tag that has a release:
-`gh workflow run release-crt.yml --ref v1.1.0`. A run started on a branch stops at its first job.
+`gh workflow run release-crt.yml --ref v1.2.0`. A run started on a branch stops at its first job.
 
 | Job | What it does |
 |---|---|
@@ -153,11 +153,11 @@ comment at the top of the workflow says to rehearse on a pre-release such as `v0
 Before a release whose workflow or scripts changed since the last one, publish a pre-release from
 the commit that is to be released, with `aws.VERSION` already set to the new version. The commit
 has to be on the default branch already: the first job refuses a tag, a rehearsal's too, whose
-commit is not part of it. For 1.1.0:
+commit is not part of it. For 1.2.0:
 
 ```sh
-gh release create v1.1.0-rc.1 --repo guizmaii-opensource/blood-aws --target COMMIT --prerelease \
-  --title "blood-aws 1.1.0-rc.1 (rehearsal)" --notes "A rehearsal of the release workflow. Not a release."
+gh release create v1.2.0-rc.1 --repo guizmaii-opensource/blood-aws --target COMMIT --prerelease \
+  --title "blood-aws 1.2.0-rc.1 (rehearsal)" --notes "A rehearsal of the release workflow. Not a release."
 gh run watch --repo guizmaii-opensource/blood-aws \
   "$(gh run list --repo guizmaii-opensource/blood-aws --workflow release-crt.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
 ```
@@ -165,23 +165,23 @@ gh run watch --repo guizmaii-opensource/blood-aws \
 Then check, on a machine with `gh` logged in:
 
 ```sh
-gh release view v1.1.0-rc.1 --repo guizmaii-opensource/blood-aws --json assets --jq '.assets[].name'
-scripts/install-crt.sh --prebuilt --version v1.1.0-rc.1 --attestation require
-BAWS_INSTALL_DIR="$PWD/rc-bin" scripts/install-baws.sh --version v1.1.0-rc.1
-rc-bin/baws version        # baws 1.1.0
-scripts/brew-formula.sh v1.1.0-rc.1 > /tmp/baws.rb && ruby -c /tmp/baws.rb
+gh release view v1.2.0-rc.1 --repo guizmaii-opensource/blood-aws --json assets --jq '.assets[].name'
+scripts/install-crt.sh --prebuilt --version v1.2.0-rc.1 --attestation require
+BAWS_INSTALL_DIR="$PWD/rc-bin" scripts/install-baws.sh --version v1.2.0-rc.1
+rc-bin/baws version        # baws 1.2.0
+scripts/brew-formula.sh v1.2.0-rc.1 > /tmp/baws.rb && ruby -c /tmp/baws.rb
 ```
 
 and run the `gh attestation verify` line the installer printed. The list has nine names: four
 archives, four programs and `SHA256SUMS`; eight when the run warned that there is no `baws` for
-Windows. On Windows, [the line for PowerShell](/reference/baws#install) with `v1.1.0-rc.1` in the
+Windows. On Windows, [the line for PowerShell](/reference/baws#install) with `v1.2.0-rc.1` in the
 three places it names the version.
 
 Afterwards delete the pre-release and its tag. The attestations stay, under the name of the
 rehearsal's tag, and cannot be deleted by the workflow:
 
 ```sh
-gh release delete v1.1.0-rc.1 --repo guizmaii-opensource/blood-aws --cleanup-tag --yes
+gh release delete v1.2.0-rc.1 --repo guizmaii-opensource/blood-aws --cleanup-tag --yes
 ```
 
 How it is put together:

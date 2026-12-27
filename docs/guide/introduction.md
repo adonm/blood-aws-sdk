@@ -87,7 +87,7 @@ It is young, and the language under it is early pre-alpha:
 - It runs on Linux and macOS. On Windows it builds and passes its tests inside a clone of this
   repository, and a program of your own cannot depend on it yet. The CRT is built from source by a
   script, or taken from [the archive of a release](/guide/your-project#crt-archive).
-- [`baws`](/reference/baws) is experimental in 1.1.0 and outside the compatibility promise.
+- [`baws`](/reference/baws) is experimental in 1.2.0 too and outside the compatibility promise.
 
 [Limits](/project/limits) has the whole list, and [Roadmap](/project/roadmap) what separates it from
 an SDK you would run in production.

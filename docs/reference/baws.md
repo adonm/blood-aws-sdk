@@ -20,8 +20,8 @@ baws crt install          # the CRT archive of the release the project pins, che
 baws version
 ```
 
-::: warning Experimental in 1.1.0
-`baws` is experimental in 1.1.0, outside
+::: warning Experimental in 1.2.0
+`baws` is experimental in 1.2.0 as it was in 1.1.0, outside
 [the compatibility promise](/project/compatibility#not-covered): its commands, its options, its
 exit statuses and what it prints may change in a minor release. A later minor release brings it
 in. It is built and run in CI on Linux x86-64 and arm64, macOS and Windows; the suite
@@ -34,7 +34,7 @@ unchanged, and they are covered: `add-client.sh` and `install-crt.sh` stay throu
 A release from 1.1.0 on carries a prebuilt `baws` for each system it carries an archive of the CRT
 for: `baws-<version>-linux-x86_64`, `-linux-arm64`, `-macos-arm64` and `-windows-x86_64.exe`, each
 with a line in the release's `SHA256SUMS`. There are three ways to get it: the bootstrap of the
-release, Homebrew, and from source. Whichever way it comes, `baws` is experimental in 1.1.0 and
+release, Homebrew, and from source. Whichever way it comes, `baws` is experimental in 1.2.0 and
 outside [the compatibility promise](/project/compatibility#not-covered). There is no
 `baws` for a Mac with an Intel processor: Blood has no toolchain for that system.
 
@@ -43,13 +43,13 @@ the tag of a release: there is no "latest", so the line installs the same progra
 year.
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.1.0/scripts/install-baws.sh | sh -s -- --version v1.1.0
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.2.0/scripts/install-baws.sh | sh -s -- --version v1.2.0
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
-$f = Join-Path $env:TEMP 'install-baws-v1.1.0.ps1'; try { irm https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.1.0/scripts/install-baws.ps1 -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f -Version v1.1.0 } catch { throw }
+$f = Join-Path $env:TEMP 'install-baws-v1.2.0.ps1'; try { irm https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.2.0/scripts/install-baws.ps1 -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f -Version v1.2.0 } catch { throw }
 ```
 
 The line saves the bootstrap under a name of its own in your temporary directory and runs that
@@ -75,9 +75,9 @@ machine, where `baws version` has to name the version of the tag, and gets a Git
 attestation before it is attached. To ask GitHub who built a program you downloaded:
 
 ```sh
-gh attestation verify baws-v1.1.0-linux-x86_64 --repo guizmaii-opensource/blood-aws \
+gh attestation verify baws-v1.2.0-linux-x86_64 --repo guizmaii-opensource/blood-aws \
   --signer-workflow guizmaii-opensource/blood-aws/.github/workflows/release-crt.yml \
-  --source-ref refs/tags/v1.1.0 --deny-self-hosted-runners
+  --source-ref refs/tags/v1.2.0 --deny-self-hosted-runners
 ```
 
 What the attestation says is which workflow built the file, from which commit, on whose machine.
@@ -323,7 +323,7 @@ The three are [`scripts/install-crt.sh`](/reference/scripts#install-crt) `--preb
 `--provenance` and `--remove`, written again in Blood: the same options under the same names, the
 same environment, the same checks in the same order, the same exit statuses, and the same last
 line. Where [the guide](/guide/your-project#crt-archive) writes
-`scripts/install-crt.sh --prebuilt --version v1.1.0`, `baws crt install --version v1.1.0` does the
+`scripts/install-crt.sh --prebuilt --version v1.2.0`, `baws crt install --version v1.2.0` does the
 same, and needs no clone and no script.
 
 | Option | Meaning |
@@ -380,7 +380,7 @@ refused as by the script: such a manifest is one `baws` does not read (status 1)
 name no archive (status 3).
 
 The version is a tag, `vX.Y.Z` or `vX.Y.Z-rc.N`. `baws` refuses a number written with a zero
-in front (`v09.9.9`, `v1.01.0`, `v1.1.0-rc.01`), which is the tag of no release; the script takes any
+in front (`v09.9.9`, `v1.01.0`, `v1.2.0-rc.01`), which is the tag of no release; the script takes any
 digits there, and then finds no such release.
 
 The temporary directory is made in `TMPDIR` (`TEMP` on Windows), or in `/tmp`. A `TMPDIR` that

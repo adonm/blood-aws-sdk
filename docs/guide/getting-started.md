@@ -48,7 +48,7 @@ a release can take the same libraries from the release's archive in place of thi
 CMake and no C build. On Windows it is run in Git Bash:
 
 ```sh
-scripts/install-crt.sh --prebuilt --version v1.1.0 --vendor
+scripts/install-crt.sh --prebuilt --version v1.2.0 --vendor
 ```
 
 It checks the archive and unpacks it into `aws/crt/vendor`. The archive has to be of the libraries
@@ -136,12 +136,12 @@ A program in a repository of its own depends on the packages through `blood pkg`
 *New in 1.1.0, and experimental.* [`baws`](/reference/baws) is the project's command-line tool:
 `baws add kinesis` writes the client of a service into a project, `baws doctor` says what the
 project needs on its machine, and `baws crt install` installs the CRT archive of a release. It is
-outside [the compatibility promise](/project/compatibility#not-covered) in 1.1.0. There are three
+outside [the compatibility promise](/project/compatibility#not-covered) in 1.2.0 too. There are three
 ways to get it:
 
 ```sh
 # 1. The bootstrap of the release: no Blood, no clone. On Windows: the line for PowerShell in the reference of baws
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.1.0/scripts/install-baws.sh | sh -s -- --version v1.1.0
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.2.0/scripts/install-baws.sh | sh -s -- --version v1.2.0
 
 # 2. Homebrew, on macOS (arm64) and Linux (x86-64 and arm64)
 brew install guizmaii-opensource/tap/baws

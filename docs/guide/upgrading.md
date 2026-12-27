@@ -5,8 +5,9 @@ description: Every change a program written for blood-aws 0.7.0 has to make for 
 
 # Upgrading
 
-From 0.7.0 to 1.0.0, which is most of this page, and [from 1.0.0 to 1.1.0](#to-1-1-0), which asks
-for nothing. A program on [a release before 0.7.0](#before-0-7) has more to read, at the end.
+From 0.7.0 to 1.0.0, which is most of this page, [from 1.0.0 to 1.1.0](#to-1-1-0), which asks
+for nothing, and [from 1.1.0 to 1.2.0](#to-1-2-0), which asks for a newer Blood. A program on
+[a release before 0.7.0](#before-0-7) has more to read, at the end.
 
 1.0.0 is the first version that [promises to keep programs compiling](/project/compatibility).
 Before it could, the names and types that 0.7.0 got wrong had to be put right, so this is the
@@ -21,11 +22,12 @@ What travels on the wire did not change, but for the retry layer's two headers a
 listed under [behaviour](#behaviour).
 
 A program that is on 1.0.0 already has nothing to change for 1.1.0:
-[From 1.0.0 to 1.1.0](#to-1-1-0), at the end of this page.
+[From 1.0.0 to 1.1.0](#to-1-1-0), near the end of this page. From there
+[to 1.2.0](#to-1-2-0) it moves to Blood 0.0.24.
 
 ## Move to the new version {#move}
 
-- **Blood.** 1.0.0 is written for Blood {{ $facts.blood_version }}, as 0.7.0 was.
+- **Blood.** 1.0.0 is written for Blood 0.0.23, as 0.7.0 was.
 - **The packages.** Fetch every package of blood-aws at the new tag. They are released together
   and do not mix: [In a project of your own](/guide/your-project).
 - **The CRT.** Install the CRT of the new release, built from source or from its archive. The
@@ -389,7 +391,7 @@ and nothing listed under [behaviour](#behaviour) changed again.
 
 - **Move.** Write `v1.1.0` where `package.blood` says `v1.0.0`, in the line of every package of
   blood-aws, and fetch: the packages are released together and
-  [do not mix](/guide/your-project). Blood is {{ $facts.blood_version }}, as for 1.0.0.
+  [do not mix](/guide/your-project). Blood is 0.0.23, as for 1.0.0.
 - **The CRT.** The libraries, their pins, the patch and the C file are those of 1.0.0. An
   installed CRT of 1.0.0 serves a program on 1.1.0; a clone at the tag takes the archive of
   `v1.1.0`.
@@ -410,6 +412,59 @@ What is new:
 - **A generated client records its generator**, in the line named above.
 - **`add --project DIR` takes a link to a directory.** The generator of 1.0.0 answered that such
   a `DIR` is not a directory.
+
+## From 1.1.0 to 1.2.0 {#to-1-2-0}
+
+What changes is the Blood the library is written for: 1.2.0 is written for Blood 0.0.24, where
+1.1.0 and 1.0.0 were written for 0.0.23. Nothing else does. 1.2.0 is a minor release because
+[a release that follows a Blood it needs a change for is one](/project/compatibility#blood), and
+Blood 0.0.24 needed one: two lines of the runtime.
+
+**The two move together.** Blood 0.0.24 does not take `v1.1.0`, nor any release since `v0.4.0`:
+`blood check` stops in a program that depends on one, at a function of the runtime,
+`aws.duplex_write`. And
+`v1.2.0` pins Blood 0.0.24. So a program stays on Blood 0.0.23 with `v1.1.0`, or moves both:
+
+1. Install Blood 0.0.24: [Getting started](/guide/getting-started) has the lines.
+2. Give your project that pin.
+3. Write `v1.2.0` where `package.blood` says `v1.1.0`, in the line of every package of blood-aws:
+   the packages are released together and [do not mix](/guide/your-project).
+4. Fetch, and check.
+
+```sh
+blood toolchain use 0.0.24
+blood pkg lock
+blood check
+```
+
+What stays as it was:
+
+- **The public API is the one of 1.0.0.** <SourceLink path="api/surface.txt" /> did not change, and
+  nothing listed under [behaviour](#behaviour) changed again.
+- **The checked-in clients.** One line of each changed, the comment in `service.blood` that
+  [records the generator](/reference/generated-packages), which now says 1.2.0. No declaration did.
+- **Clients you generated into your project.** Those the generators of 1.0.0 and 1.1.0 wrote
+  compile against the runtime of 1.2.0 as they are:
+  [a check in CI](/project/compatibility#generated-yours) builds them with both generators.
+- **The CRT.** The libraries, their pins, the patch and the C file are those of 1.1.0. An installed
+  CRT of 1.1.0 serves a program on 1.2.0; a clone at the tag takes the archive of `v1.2.0`.
+- **`baws`** has the commands, options and exit statuses of 1.1.0, and is still experimental.
+
+What can ask for a change is in your own code, and it comes from Blood, not from this library.
+Blood 0.0.24 no longer lets an owning part be taken out of a borrowed value: it wants a `.clone()`
+there. What a `match` arm or a `for` binds is borrowed, and so is an element taken with `[i]`. With
+`chunk` such a value, Blood 0.0.24 refuses the first line and takes the second, which Blood 0.0.23
+takes too:
+
+```blood
+let bytes = (chunk.bytes ?? aws.Blob { bytes: [] }).bytes
+let bytes = (chunk.bytes.clone() ?? aws.Blob { bytes: [] }).bytes
+```
+
+The refusal is `rejected view_escapes: borrowed view`, with the line it is about.
+`blood rewrite --to 0.0.24 --from 0.0.23` shows what Blood's own migration rules would change in a
+project, and writes nothing without `--apply`: [Moving your project to Blood
+0.0.24](/guide/your-project#blood-0-0-24) has more.
 
 ## From a release before 0.7.0 {#before-0-7}
 

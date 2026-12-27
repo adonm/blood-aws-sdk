@@ -146,7 +146,7 @@ release() {
   printf '%s  %s\n' "$(printf 'crt' | { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; } | cut -d' ' -f1)" "blood-aws-crt-$v-$platform.tar.gz" >>"$rel/SHA256SUMS"
 }
 
-V=v1.1.0
+V=v1.2.0
 asset=baws-$V-$platform
 release good "$V"
 base=file://$work/good
@@ -288,7 +288,7 @@ expect 0 "installed: $work/star-bin/baws" "SHA256SUMS written with a star before
 # Status 2, before anything is read: the release directory does not even exist.
 nl='
 '
-for bad in latest "" 1.1.0 v1.1 v1 v1.1.0.0 "v1.1.0 " " v1.1.0" V1.1.0 "v1.1.0/../x" "../v1.1.0" "v1.1.0;id" "v1.1.0\$(id)" "v1.1.0-" "v1.1.0-rc 1" "v1.1.0${nl}v1.1.0" "v1.1.0${nl}" "-h1" "v1.1.0+build"; do
+for bad in latest "" 1.2.0 v1.2 v1 v1.2.0.0 "v1.2.0 " " v1.2.0" V1.2.0 "v1.2.0/../x" "../v1.2.0" "v1.2.0;id" "v1.2.0\$(id)" "v1.2.0-" "v1.2.0-rc 1" "v1.2.0${nl}v1.2.0" "v1.2.0${nl}" "-h1" "v1.2.0+build"; do
   rm -rf "$work/none"
   run env BAWS_RELEASE_BASE="file://$work/nowhere" BAWS_INSTALL_DIR="$work/none" sh "$script" --version "$bad"
   if [ "$got" -ne 2 ]; then

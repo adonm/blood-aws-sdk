@@ -194,7 +194,7 @@ The project's command-line tool, new in 1.1.0: one program a release carries for
 arm64, macOS arm64 and Windows x86-64. `baws add kinesis` writes the client of a service into a
 project of your own, `baws list` reads the catalog, `baws doctor` says what the project needs on
 its machine, and `baws crt install` installs the CRT archive of a release. It is experimental in
-1.1.0 and outside [the compatibility promise](/project/compatibility#not-covered); the scripts
+1.2.0 too and outside [the compatibility promise](/project/compatibility#not-covered); the scripts
 `add-client.sh` and `install-crt.sh` stay through 1.x. [`baws`](/reference/baws) is its reference,
 and [Limits](/project/limits#baws) says what it does not do.
 

@@ -1,13 +1,14 @@
 ---
 title: Roadmap
-description: What 1.0.0 is and what it is not, what 1.1.0 adds, what each release before held, and what remains - a request accepted by AWS itself, HTTP/2 against a service, and what waits on Blood and on aws-c-http.
+description: What 1.0.0 is and what it is not, what 1.1.0 and 1.2.0 add, what 1.3.0 is to bring, what each release before held, and what remains - a request accepted by AWS itself, HTTP/2 against a service, and what waits on Blood and on aws-c-http.
 ---
 
 # Roadmap
 
-1.1.0 is the version these pages describe. 1.0.0 was the first that
-[promises to keep programs compiling](/project/compatibility), and 1.1.0 is the first minor
-release under that promise. It is not the end of the list:
+1.2.0 is the version these pages describe. 1.0.0 was the first that
+[promises to keep programs compiling](/project/compatibility), 1.1.0 was the first minor
+release under that promise, and 1.2.0 is the one that follows Blood to 0.0.24. It is not the end
+of the list: [1.3.0](#planned-1-3-0) is planned, and
 [What remains](#what-remains) says what separates blood-aws from an SDK you would run in production
 without a second thought. Nothing to come has a date.
 
@@ -20,11 +21,53 @@ without a second thought. Nothing to come has a date.
 | 0.7.0 | Distribution: every client one command away, the rule for versions, the CRT without building it by hand | <a :href="$facts.repository + '/issues/8'" target="_blank" rel="noreferrer">#8</a>, but for the two items named [below](#not-in-0-7-0). Released |
 | 1.0.0 | The promise: a public API that was reviewed and is written down, a policy on what a version may change, fuzzing, and every protocol against AWS's emulator | <a :href="$facts.repository + '/issues/9'" target="_blank" rel="noreferrer">#9</a>, but for what is said [below](#not-in-1-0-0). Released |
 | 1.1.0 | `baws`, the project's command-line tool, in every release and experimental; a generated client records its generator | Released. No program on 1.0.0 has anything to change: [below](#released-1-1-0) |
+| 1.2.0 | Blood 0.0.24 | Released. A program moves to Blood 0.0.24 with it, and changes nothing else: [below](#released-1-2-0) |
+| 1.3.0 | A Lambda runtime, generated test layers, signing utilities, and upkeep | <a :href="$facts.repository + '/issues/11'" target="_blank" rel="noreferrer">#11</a>, planned: [below](#planned-1-3-0) |
 
 The plan has fewer releases than it had. The issues were written when this work was planned as more
 versions, and what was left moved up twice: 0.5.0 was released as one version where four were
 planned, and 0.6.0 holds what issues #6 and #7 list, where each had a version of its own. An issue
 may still carry an older number in its title. This page is the plan.
+
+## Planned for 1.3.0 {#planned-1-3-0}
+
+*Issue #11*, which was written for 1.2.0: the move to Blood 0.0.24 was released on its own under
+that number, and the rest of the list moved up. Nothing in it may change a program on 1.2.0.
+
+- **A Lambda runtime.** A package to write an AWS Lambda function in Blood: the loop over
+  Lambda's runtime API, a handler that takes the event and answers, and errors reported as Lambda
+  wants them. Typed events for the common sources (API Gateway, SQS, S3, EventBridge) and raw
+  JSON for the rest. `baws` packages the function as one static program named `bootstrap`, in a
+  zip. An example function, run in CI against Lambda's runtime interface emulator, and a guide
+  page.
+- **Generated test layers.** For each client a second layer, where a test scripts the answers and
+  reads what was asked: `Sqs.Test` beside `Sqs.Live`. Written by the generator for every service,
+  and by `baws add`, with a guide page on testing a program without AWS and without the emulator.
+- **Signing utilities.** RDS IAM authentication tokens, CloudFront signed URLs and signed
+  cookies, and S3 presigned POST.
+- **Upkeep.** A daily job that checks AWS's models for updates and says what changed. The checks
+  of the repository written in Blood where Blood can do it, in place of the shell scripts. And
+  `baws` under the compatibility promise, with `baws.exe` required in a release.
+
+## Released in 1.2.0 {#released-1-2-0}
+
+1.2.0 is written for Blood 0.0.24, and that is all of it. Blood 0.0.24 no longer lets an owning
+part be taken out of a borrowed value, and refuses two lines of the runtime that did so, in
+`aws/duplex.blood`. So it takes no release from 0.4.0 to 1.1.0, and
+[a release that follows Blood is a minor](/project/compatibility#blood).
+
+- **Nothing that is declared changed.** `api/surface.txt` is the file of 1.0.0. The generator
+  writes the checked-in clients as it did, but for the line that records it. Clients written by
+  the generators of 1.0.0 and 1.1.0 compile against this runtime.
+- **The CRT is the one of 1.1.0**: its libraries, their pins, the patch and the C file.
+- **A program moves to Blood 0.0.24 and to 1.2.0 at once**:
+  [From 1.1.0 to 1.2.0](/guide/upgrading#to-1-2-0). Its own code may meet the rule that stopped
+  the runtime, and that page shows what to write.
+- **No `baws` for a Mac with an Intel processor, and none can be built there.** Blood has no
+  toolchain for that system. The pages, the bootstrap and the Homebrew formula said to build it
+  from source; they say what is true now, and `scripts/install-baws.sh` ends there with status 3.
+
+What 1.2.0 leaves is what 1.1.0 left, and [what Blood 0.0.24 did not change](/research#what-blood-0-0-24-changed).
 
 ## Released in 1.1.0 {#released-1-1-0}
 
@@ -500,7 +543,7 @@ the transfer manager does not do.
 
 ## The main risk
 
-Blood itself: pre-alpha, with an FFI and a capability model that may change. 1.1.0 is written for
+Blood itself: pre-alpha, with an FFI and a capability model that may change. 1.2.0 is written for
 Blood {{ $facts.blood_version }}, and [a minor version follows Blood](/project/compatibility#blood)
 when it refuses code it took, with what a program has to change. The split used here
 limits the exposure. The FFI surface is {{ $facts.native_functions }} C functions, the generated

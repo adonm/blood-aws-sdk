@@ -16,7 +16,7 @@ description: The tests behind blood-aws - unit tests, SigV4 test vectors, fuzzin
 | `examples` (the snippets of this site) | {{ $n($facts.tests.examples) }} |
 | `baws` (the command-line tool) | {{ $n($facts.tests.baws) }} |
 
-1.0.0 had 1,220 tests. What 1.1.0 adds is mostly the tests of `baws`.
+1.0.0 had 1,220 tests. What 1.1.0 added is mostly the tests of `baws`, and 1.2.0 adds none.
 
 With the other checks:
 

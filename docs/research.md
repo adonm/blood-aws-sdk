@@ -75,7 +75,7 @@ a package that granted the capability. A C call keeps the worker thread it runs 
 returns.
 
 **Packages.** Blood has no registry. A dependency is a Git repository at a tag, a branch or
-a commit (`blood pkg add github:owner/repo@v1.1.0`, with `--path` for a folder of it), and
+a commit (`blood pkg add github:owner/repo@v1.2.0`, with `--path` for a folder of it), and
 publishing a library is pushing it and tagging it. Packages travel as source: `blood pkg`
 puts the files under `.blood/pkgs/` of the program, `package.lock` pins the commit and a
 BLAKE3 hash of them, and the compiler builds them with the program. The hundred or so
@@ -527,7 +527,7 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
 
 [What is tested](/project/testing) lists the commands. In summary:
 
-- 1,344 unit tests in 1.1.0, where 1.0.0 had 1,220, 0.7.0 had 1,133, 0.6.0 had 1,062 and 0.5.0 had 856: the runtime against a scripted transport, the binding against an in-test
+- 1,344 unit tests in 1.2.0, as in 1.1.0, where 1.0.0 had 1,220, 0.7.0 had 1,133, 0.6.0 had 1,062 and 0.5.0 had 856: the runtime against a scripted transport, the binding against an in-test
   server, the transfer manager against a fake of the S3 client, the generator, the snippets of the website, and the twelve generated clients against a
   fake `aws.Call` with the requests and responses of the API references, with answers of STS,
   SNS and EC2 recorded in botocore's test suite, and for EventBridgeV2 with answers written
@@ -836,6 +836,7 @@ the generator writes the checked-in clients byte for byte as it did.
   `(x.member ?? T {}).part` with `x` an element of a list or what a `match` arm binds. Each
   got a `.clone()`. So Blood 0.0.24 refuses `v1.1.0`, and every release since `v0.4.0`, as a
   dependency: `blood check` stops at `aws.duplex_write` in a program that depends on one.
+  1.2.0 is the release with the change, and it brings nothing else.
 - **Generated code is taken as it was.** The clients the generator of `v1.0.0` wrote compile
   against this runtime on 0.0.24 (`scripts/check-generator-compat.sh`), and so do the
   clients that are checked in.

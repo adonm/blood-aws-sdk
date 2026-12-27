@@ -263,8 +263,17 @@ These may change in any release:
 ## When Blood moves {#blood}
 
 Each release names one version of Blood, in <SourceLink path="workspace.blood" />, and is built
-and tested with that one. 1.1.0 is written for Blood {{ $facts.blood_version }}. A release is
+and tested with that one. 1.2.0 is written for Blood {{ $facts.blood_version }}. A release is
 promised for the Blood it names and for no other.
+
+| Release | Written for |
+|---|---|
+| 1.2.0 | Blood 0.0.24 |
+| 1.1.0, 1.0.0 | Blood 0.0.23 |
+
+1.2.0 is the first release that followed a Blood this way. Blood 0.0.24 refused two lines of the
+runtime, so it takes no release before 1.2.0 back to 0.4.0, and 1.2.0 changed nothing that is
+declared: [From 1.1.0 to 1.2.0](/guide/upgrading#to-1-2-0).
 
 Blood is pre-alpha. A new version of it can refuse code the last one took.
 
@@ -389,7 +398,7 @@ That is what one maintainer can keep.
   for those [listed above](#covered). The text is for people.
 - **The scripts for contributors**, the fuzzing and the three checks of this page among them, and
   the caches under `~/.cache/blood-aws`.
-- **[`baws`](/reference/baws), the command-line tool.** It is new and experimental in 1.1.0,
+- **[`baws`](/reference/baws), the command-line tool.** It is new in 1.1.0 and experimental in 1.2.0 too,
   outside this promise: its commands, options and exit statuses may change in a minor release.
   A later minor release brings it in. So may what `aws.codegen` declares for it: `run_as`, `Front`, `RuntimeCheck`,
   `models_commit`, `client_note`, `ClientNote`, `generator_note` and `GeneratorNote`. So may the
@@ -399,7 +408,7 @@ That is what one maintainer can keep.
   `add-client.sh` and `install-crt.sh` are [covered](#covered) as before, and stay through 1.x.
 - **The line a generated client records its generator in**, new in 1.1.0: the
   `// Generator: aws.codegen ...` comment in [`service.blood`](/reference/generated-packages).
-  Neither its presence nor its format is covered in 1.1.0. It is a comment: no program compiles
+  Neither its presence nor its format is covered in 1.2.0. It is a comment: no program compiles
   differently for it.
 - **The examples, the tests and `aws.conformance`.** `examples.Traced` is a layer of the examples.
 - **The behaviours listed as [not specified](#unspecified).**

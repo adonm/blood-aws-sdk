@@ -208,7 +208,7 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   `blood run aws.codegen.main -- add <service>` in a clone, `scripts/add-client.sh` in a project
   of your own. The model is fetched at a pinned commit and checked by size and SHA-256 against
   a catalog. The AWS Common Runtime built with each release, for Linux x86-64 and arm64, macOS
-  arm64 and Windows x86-64: `scripts/install-crt.sh --prebuilt --version v1.1.0` checks an
+  arm64 and Windows x86-64: `scripts/install-crt.sh --prebuilt --version v1.2.0` checks an
   archive and installs it. One rule for versions.
 - **New in 1.0.0: a promise, and what stands behind it.** [Compatibility][site-compatibility] says
   what a patch, a minor and a major version may change, and three checks hold the library to
@@ -222,9 +222,13 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   into it, `baws list` reads the catalog, `baws doctor` says what the project needs on its
   machine and how to mend it, and `baws crt install` installs the CRT archive of a release. Each
   release carries it for Linux x86-64 and arm64, macOS arm64 and Windows x86-64
-  ([how to get it][site-baws]). It is experimental in 1.1.0, outside the compatibility promise.
+  ([how to get it][site-baws]). It is experimental in 1.2.0 too, outside the compatibility promise.
   A generated client now records which generator wrote it. Nothing changes for a program on
   1.0.0.
+- **New in 1.2.0: Blood 0.0.24.** The release follows Blood, and brings nothing else. Blood
+  0.0.24 refuses two lines of the runtime as 1.1.0 has them, so a program moves to Blood 0.0.24
+  and to 1.2.0 at once, and changes nothing that names this library:
+  [From 1.1.0 to 1.2.0][site-upgrading-1-2-0].
 - **Tested.** 1,344 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
   tests of AWS's models, 28 fuzz targets for everything that reads what a service sends, the C
   code under sanitizers, and seventeen example programs against AWS Emulator on every push, one of
@@ -320,11 +324,11 @@ package gets no capability it was not handed: every package here asks for `.Cloc
 
 ```sh
 # The CRT, where a fetched package finds it: /usr/local/{include,lib}/blood-aws-crt
-git clone --depth 1 --branch v1.1.0 https://github.com/guizmaii-opensource/blood-aws.git
+git clone --depth 1 --branch v1.2.0 https://github.com/guizmaii-opensource/blood-aws.git
 (cd blood-aws && scripts/build-crt.sh && sudo scripts/install-crt.sh)
 
 # In your project: the runtime, the binding to the CRT, and one line for each service
-REPO=github:guizmaii-opensource/blood-aws@v1.1.0
+REPO=github:guizmaii-opensource/blood-aws@v1.2.0
 blood pkg add $REPO --path aws     --caps Clock,Env,Random
 blood pkg add $REPO --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
 blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
@@ -337,12 +341,12 @@ the archive of your system, checks it and installs it, with no CMake and no C bu
 
 ```sh
 # Linux, macOS. No sudo in front: the script asks for it once, for the copy.
-scripts/install-crt.sh --prebuilt --version v1.1.0
-scripts/install-crt.sh --prebuilt --version v1.1.0 --attestation require   # stop if the provenance cannot be checked
+scripts/install-crt.sh --prebuilt --version v1.2.0
+scripts/install-crt.sh --prebuilt --version v1.2.0 --attestation require   # stop if the provenance cannot be checked
 sudo scripts/install-crt.sh --remove
 
 # Linux, macOS, Windows (Git Bash): into aws/crt/vendor of a clone, in place of scripts/build-crt.sh
-scripts/install-crt.sh --prebuilt --version v1.1.0 --vendor
+scripts/install-crt.sh --prebuilt --version v1.2.0 --vendor
 ```
 
 The archive's SHA-256 has to be the one in the release's `SHA256SUMS`, and every file inside has
@@ -370,12 +374,12 @@ not published generated.
 
 Since 1.1.0 `baws`, the project's command-line tool, does both without a clone and without
 building a generator: `baws add kinesis` in the project, and `baws crt install` for the archive of
-the CRT. It is experimental in 1.1.0, outside the compatibility promise; the two scripts stay.
+the CRT. It is experimental in 1.2.0 too, outside the compatibility promise; the two scripts stay.
 There are three ways to get it:
 
 ```sh
 # The bootstrap of the release: no Blood, no clone (Linux x86-64 and arm64, macOS arm64)
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.1.0/scripts/install-baws.sh | sh -s -- --version v1.1.0
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.2.0/scripts/install-baws.sh | sh -s -- --version v1.2.0
 
 # Homebrew (macOS arm64, Linux x86-64 and arm64)
 brew install guizmaii-opensource/tap/baws
@@ -724,4 +728,5 @@ Made with 🩸 by <a href="https://github.com/guizmaii">Jules Ivanic</a>
 [site-research]: https://guizmaii-opensource.github.io/blood-aws/research
 [site-compatibility]: https://guizmaii-opensource.github.io/blood-aws/project/compatibility
 [site-upgrading]: https://guizmaii-opensource.github.io/blood-aws/guide/upgrading
+[site-upgrading-1-2-0]: https://guizmaii-opensource.github.io/blood-aws/guide/upgrading#to-1-2-0
 [site-baws]: https://guizmaii-opensource.github.io/blood-aws/reference/baws
