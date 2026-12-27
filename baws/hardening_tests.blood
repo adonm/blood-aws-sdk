@@ -1,0 +1,706 @@
+/// What a project, a machine or a signal can do to `baws` that it was not written for:
+/// hostile text in what a project holds, links where directories are expected, files that
+/// never end, a Ctrl-C in the middle.
+namespace baws
+
+/// A text that does something in a shell wherever it is not one word: it ends a quote of
+/// either kind (the curved one is a quote to PowerShell), ends a command, starts three more,
+/// and substitutes two. Every piece of it has `PWNED` beside it.
+priv const HOSTILE: str = "x';PWNED$$(touch PWNED)`touch PWNED`|PWNED&PWNED\u{2019};PWNED"
+
+/// What is left of `line` once every word a POSIX shell reads between single quotes is
+/// taken out: what the shell itself acts on.
+priv fn outside_posix_quotes(line: str) -> str {
+    let out = ""
+    let inside = false
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line.byte(i)
+        if c == '\'' {
+            inside = !inside
+        } else if !inside {
+            if c == '\\' && i + 1 < line.len() && line.byte(i + 1) == '\'' {
+                // `\'` outside quotes is one quote character, and no more.
+                i += 1
+            } else if c < 128 {
+                out.push(line[i..i + 1].clone())
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+/// How many bytes the quote of PowerShell at byte `i` of `line` is: `'`, or one of U+2018
+/// to U+201B; 0 when none starts there.
+priv fn powershell_quote_at(line: str, i: u64) -> u64 {
+    if line.byte(i) == '\'' { return 1 }
+    if line.byte(i) == 226 && i + 2 < line.len() && line.byte(i + 1) == 128 && line.byte(i + 2) >= 152 && line.byte(i + 2) <= 155 { return 3 }
+    0
+}
+
+/// What is left of `line` once every word PowerShell reads between single quotes is taken
+/// out; inside, a quote written twice is one quote of the word.
+priv fn outside_powershell_quotes(line: str) -> str {
+    let out = ""
+    let inside = false
+    let i: u64 = 0
+    while i < line.len() {
+        let q = powershell_quote_at(line, i)
+        if q != 0 {
+            if inside && i + q < line.len() && powershell_quote_at(line, i + q) != 0 {
+                i += q + powershell_quote_at(line, i + q)
+                continue
+            }
+            inside = !inside
+            i += q
+            continue
+        }
+        if !inside && line.byte(i) < 128 { out.push(line[i..i + 1].clone()) }
+        i += 1
+    }
+    out
+}
+
+/// Why `line`, a command `baws` printed on the machine `m`, lets a hostile text act; empty
+/// when the shell of that machine acts on nothing of it.
+priv fn leak_of(m: Machine, line: str) -> str {
+    let bare = if m.system == .Windows { outside_powershell_quotes(line) } else { outside_posix_quotes(line) }
+    if std.text.contains(bare, "PWNED") { return "the hostile text is outside quotes in: ${line}" }
+    if std.text.contains(bare, "`") || std.text.contains(bare, "$$(") { return "a substitution is outside quotes in: ${line}" }
+    let i: u64 = 0
+    while i < line.len() {
+        if line.byte(i) < ' ' || line.byte(i) == 127 { return "a control character is in: ${shown(line)}" }
+        i += 1
+    }
+    ""
+}
+
+/// One way a hostile text comes to `doctor`: what the project is made of.
+priv struct Hostile {
+    priv what: str
+    /// The project's directory.
+    priv dir: str = "/p"
+    priv lock: str = ""
+    priv manifest: str = ""
+    /// A directory below the project that holds a generated client.
+    priv client_dir: str = ""
+    /// The third line of that client: what it says of its generator.
+    priv client_line: str = ""
+    /// The first line of that client names the model `kinesis-<this>.json`.
+    priv client_model: str = "2013-12-02"
+    /// What the manifest of the installed CRT gives `version`.
+    priv crt_version: str = ""
+    /// Whether the hostile text has to be in a mend, between quotes: where the line cannot
+    /// do without the project's text. Elsewhere it is no part of any mend.
+    priv carried: bool = false
+}
+
+priv fn lock_with(url: str, version: str, pin: str, commit: str, binding: bool) -> str {
+    let out = "Lock {\n  deps: [\n"
+    if binding { out.push("    LockedDep {\n      name: \"aws.crt\"\n      url: \"${url}\"\n      version: \"${version}\"\n${pin}      commit: \"0000000000000000000000000000000000000001\"\n    }\n") }
+    out.push("    LockedDep {\n      name: \"aws\"\n      url: \"${url}\"\n      version: \"${version}\"\n${pin}      commit: \"${commit}\"\n    }\n  ]\n}\n")
+    out
+}
+
+priv const OWN_URL: str = "https://github.com/guizmaii-opensource/blood-aws.git"
+
+/// Every place a text of the project's reaches a line `doctor` prints.
+priv fn hostile_cases() -> Vec<Hostile> {
+    let tag = "      ref: \"refs/tags/v${aws.VERSION}\"\n"
+    let pinned = aws.codegen.models_commit()
+    [
+        Hostile { what: "the address of the lock file, no binding", lock: lock_with("https://x/${HOSTILE}", aws.VERSION, tag, COMMIT, false) },
+        Hostile { what: "the address of the lock file, two commits", lock: lock_with("https://x/${HOSTILE}", aws.VERSION, tag, COMMIT, true) },
+        Hostile { what: "an address that starts as this repository's", lock: lock_with("${OWN_URL}${HOSTILE}", aws.VERSION, tag, COMMIT, false) },
+        Hostile { what: "the tag of the lock file", lock: lock_with(OWN_URL, aws.VERSION, "      ref: \"refs/tags/${HOSTILE}\"\n", COMMIT, true), carried: true },
+        Hostile { what: "the branch of the lock file", lock: lock_with(OWN_URL, aws.VERSION, "      ref: \"refs/heads/${HOSTILE}\"\n", COMMIT, true), carried: true },
+        Hostile { what: "a tag with a line end in it", lock: lock_with(OWN_URL, aws.VERSION, "      ref: \"refs/tags/v1\nfinding: PWNED: ${HOSTILE}\"\n", COMMIT, true) },
+        Hostile { what: "a ref that is neither", lock: lock_with(OWN_URL, aws.VERSION, "      ref: \"${HOSTILE}\"\n", COMMIT, true) },
+        Hostile { what: "the commit of the lock file", lock: lock_with(OWN_URL, aws.VERSION, "", HOSTILE, true) },
+        Hostile { what: "the version of the lock file", lock: lock_with(OWN_URL, HOSTILE, tag, COMMIT, true), crt_version: "v0.0.1" },
+        Hostile { what: "the version of the lock file, with a client", lock: lock_with(OWN_URL, HOSTILE, tag, COMMIT, false), client_dir: "aws/kinesis", client_line: recorded("0.9.0", pinned) },
+        Hostile { what: "the Blood the project pins", lock: lock_at_tag(aws.VERSION), manifest: "Package {\n    name: \"app\"\n    toolchain: \"${HOSTILE}\"\n}\n" },
+        Hostile { what: "the project's directory", dir: "/${HOSTILE}", lock: lock_with(OWN_URL, aws.VERSION, tag, COMMIT, true), client_dir: "aws/sqs", client_line: recorded("0.9.0", pinned), carried: true },
+        Hostile { what: "the project's directory, no lock file", dir: "/${HOSTILE}", carried: true },
+        Hostile { what: "the project's directory, an old Blood", dir: "/${HOSTILE}", lock: lock_at_tag(aws.VERSION), manifest: "Package {\n    name: \"app\"\n    toolchain: \"0.0.1\"\n}\n", carried: true },
+        Hostile { what: "the directory of a client", lock: lock_at_tag(aws.VERSION), client_dir: "src/${HOSTILE}", client_line: recorded("0.9.0", pinned), carried: true },
+        Hostile { what: "the directory of a client that is noted", lock: lock_at_tag(aws.VERSION), client_dir: "src/${HOSTILE}", client_line: recorded(aws.VERSION, ""), carried: true },
+        Hostile { what: "the generator a client names", lock: lock_at_tag(aws.VERSION), client_dir: "aws/kinesis", client_line: "// Generator: aws.codegen ${HOSTILE}. Models: aws/api-models-aws at ${pinned}.\n" },
+        Hostile { what: "the models a client names", lock: lock_at_tag(aws.VERSION), client_dir: "aws/kinesis", client_line: "// Generator: aws.codegen ${aws.VERSION}. Models: aws/api-models-aws at ${HOSTILE}.\n" },
+        Hostile { what: "the model a client names", lock: lock_at_tag(aws.VERSION), client_dir: "aws/kinesis", client_line: recorded(aws.VERSION, pinned), client_model: HOSTILE },
+        Hostile { what: "the version of the installed CRT", lock: lock_at_tag(aws.VERSION), crt_version: HOSTILE },
+    ]
+}
+
+/// Lays the project of `case` out with the CRT of this release installed, and gives what
+/// `doctor` says of it.
+priv fn hostile_report(case: Hostile) -> Report needs { Tools, std.sys.Fs, std.sys.Env } fails { Halt, std.sys.IoError } {
+    lay_good()?
+    std.sys.Fs.remove_tree("/p")?
+    std.sys.Fs.make_dir_all(case.dir)?
+    std.sys.Fs.write_atomic(under(case.dir, "package.blood"), if case.manifest.is_empty() { "Package {\n    name: \"app\"\n    toolchain: \"${BLOOD}\"\n}\n" } else { case.manifest.clone() })?
+    if !case.lock.is_empty() { std.sys.Fs.write_atomic(under(case.dir, "package.lock"), case.lock)? }
+    if !case.client_dir.is_empty() {
+        let dir = under(case.dir, case.client_dir)
+        std.sys.Fs.make_dir_all(dir)?
+        let service = if std.text.contains(case.client_dir, "sqs") { "sqs-2012-11-05" } else { "kinesis-${case.client_model}" }
+        std.sys.Fs.write_atomic(under(dir, "service.blood"), "// Generated by aws.codegen from ${service}.json. Do not edit.\nnamespace app.x\n${case.client_line}\n")?
+    }
+    if !case.crt_version.is_empty() { std.sys.Fs.write_atomic("${CRT_LIB}/MANIFEST.txt", crt_manifest(case.crt_version, platform_of(Tools.machine())))? }
+    examine(read_project(case.dir)?)
+}
+
+/// Runs every hostile case on the machine the tools are on, and gives the first leak, or
+/// that a case did not get its text into a mend where it had to: then the case tests nothing.
+priv fn first_leak() -> str needs { Tools, std.sys.Fs, std.sys.Env } fails { Halt, std.sys.IoError } {
+    let m = Tools.machine()
+    let mends: u64 = 0
+    for case in hostile_cases() {
+        let r = hostile_report(case)?
+        let carried = false
+        for mend in r.mends {
+            mends += 1
+            let leak = leak_of(m, mend)
+            if !leak.is_empty() { return "${case.what}: ${leak}" }
+            if std.text.contains(mend, "PWNED") { carried = true }
+        }
+        if case.carried && !carried { return "${case.what}: no mend carries the text, so nothing was tested: ${std.text.join(r.lines, " | ")}" }
+        if !case.carried && carried { return "${case.what}: a mend carries the text, which it can do without: ${std.text.join(r.mends, " | ")}" }
+        // No line of the report is one the text made: each is one line, and starts as `doctor` starts one.
+        for line in r.lines {
+            let known = line.starts_with("ok: ") || line.starts_with("note: ") || line.starts_with("warning: ") || line.starts_with("finding: ")
+            if !known || std.text.lines(line).len() != 1 { return "${case.what}: the text made a line of its own: ${shown(line)}" }
+        }
+    }
+    if mends < 20 { return "only ${mends} mends were looked at" }
+    ""
+}
+
+test "no text of a project acts in the shell that a mend of doctor is pasted into, on any system" {
+    // The checker itself: it sees what the lines of before the fix let through.
+    let linux = Machine { system: .Linux, processor: "x86_64" }
+    assert leak_of(linux, "blood pkg add https://x/$$(touch$${IFS}PWNED); --tag v1.0.0") != ""
+    assert leak_of(linux, "blood pkg add 'https://x/$$(touch PWNED);' --tag v1.0.0") == ""
+    assert leak_of(linux, "baws add kinesis --out 'a'\\''b PWNED'") == "" && leak_of(linux, "baws add kinesis --out 'a'\\''b' PWNED") != ""
+    assert leak_of(windows_machine(), "cd 'it''s PWNED'; blood x") == "" && leak_of(windows_machine(), "cd 'it'\\''s PWNED'; blood x") != ""
+    assert leak_of(windows_machine(), "cd 'a\u{2019} PWNED'; blood x") != "" && leak_of(windows_machine(), "cd 'a\u{2019}\u{2019} PWNED'; blood x") == ""
+    assert leak_of(linux, "export PATH=\"$$HOME/.blood/bin:$$PATH\"") == ""
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(all_tools()) } {
+        assert first_leak()? == ""
+        ()
+    }
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeToolsOn(macos_machine(), all_tools()) } {
+        assert first_leak()? == ""
+        ()
+    }
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeToolsOn(windows_machine(), all_tools()) } {
+        assert first_leak()? == ""
+        ()
+    }
+}
+
+test "the address of a lock file is in a mend only when it is this repository's" {
+    assert is_this_repository(OWN_URL) && is_this_repository("https://github.com/guizmaii-opensource/blood-aws")
+    assert is_this_repository("git@github.com:guizmaii-opensource/blood-aws.git") && is_this_repository("ssh://git@github.com/guizmaii-opensource/blood-aws.git")
+    assert !is_this_repository("https://github.com/guizmaii-opensource/blood-aws.git/x") && !is_this_repository("https://github.com/someone/blood-aws.git")
+    assert !is_this_repository("https://github.com/guizmaii-opensource/blood-aws.git;id") && !is_this_repository("")
+    let linux = Machine { system: .Linux, processor: "x86_64" }
+    let hostile = "https://x/$$(touch$${IFS}PWNED);`id`"
+    assert pin_words(linux, Locked { name: "aws", url: hostile.clone(), version: "1.0.0", git_ref: "refs/tags/v1.0.0", commit: COMMIT }) == "github:guizmaii-opensource/blood-aws --tag v1.0.0"
+    assert pin_words(linux, Locked { url: OWN_URL, git_ref: "refs/tags/v1.0.0", commit: COMMIT }) == "${OWN_URL} --tag v1.0.0"
+    assert pin_words(linux, Locked { url: OWN_URL, git_ref: "refs/heads/it's mine", commit: COMMIT }) == "${OWN_URL} --branch 'it'\\''s mine'"
+    assert pin_words(windows_machine(), Locked { url: OWN_URL, git_ref: "refs/heads/it's mine", commit: COMMIT }) == "${OWN_URL} --branch 'it''s mine'"
+    assert pin_words(linux, Locked { url: OWN_URL, commit: COMMIT }) == "${OWN_URL} --rev ${COMMIT}"
+    // A ref with a line end in it, and a commit that is none: this release, by its tag.
+    assert pin_words(linux, Locked { url: OWN_URL, git_ref: "refs/tags/v1\nfinding: x", commit: "$$(id)" }) == "github:guizmaii-opensource/blood-aws@v${aws.VERSION}"
+    // The finding says that the line names another address than the lock file has.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(all_tools()) } {
+        lay_good()?
+        std.sys.Fs.write_atomic("/p/package.lock", lock_with(hostile, aws.VERSION, "      ref: \"refs/tags/v${aws.VERSION}\"\n", COMMIT, false))?
+        let r = examined()?
+        assert the_finding(r) == "the project depends on the runtime (${aws.VERSION}) and not on the binding, `aws.crt`, which sends its requests (the lock file has `aws` from \"${hostile}\", which is not this repository's address: the line names this repository): cd /p && blood pkg add github:guizmaii-opensource/blood-aws --tag v${aws.VERSION} --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi"
+        ()
+    }
+}
+
+test "an argument is written as the shell of each system takes it for one word" {
+    let linux = Machine { system: .Linux, processor: "x86_64" }
+    let windows = windows_machine()
+    assert quoted_for(linux, "src/kinesis") == "src/kinesis" && quoted_for(windows, "src\\kinesis") == "src\\kinesis"
+    assert quoted_for(linux, "it's") == "'it'\\''s'" && quoted_for(windows, "it's") == "'it''s'"
+    assert quoted_for(macos_machine(), "a b") == "'a b'" && quoted_for(windows, "a b") == "'a b'"
+    // What PowerShell reads and a POSIX shell does not: `@`, `,`, a curved quote.
+    assert quoted_for(linux, "a@b,c") == "a@b,c" && quoted_for(windows, "a@b,c") == "'a@b,c'"
+    assert quoted_for(windows, "a\u{2018}b\u{2019}c") == "'a\u{2018}\u{2018}b\u{2019}\u{2019}c'"
+    assert quoted_for(windows, "$$env:X;`n") == "'$$env:X;`n'" && quoted_for(windows, "") == "''"
+    // A command of the project is run in it: `&&` is no word of the PowerShell Windows brings.
+    assert in_dir_line(linux, ".", "blood x") == "blood x" && in_dir_line(linux, "/my app", "blood x") == "cd '/my app' && blood x"
+    assert in_dir_line(windows, "C:\\my app", "blood x") == "cd 'C:\\my app'; blood x"
+    assert clone_message(windows, "C:\\it's", ["kinesis", "--out", "a b"]).ends_with("\n    cd 'C:\\it''s'; blood run aws.codegen.main -- add kinesis --out 'a b'")
+    assert clone_message(linux, "/it's", ["kinesis", "--out", "a b"]).ends_with("\n    cd '/it'\\''s' && blood run aws.codegen.main -- add kinesis --out 'a b'")
+}
+
+test "doctor holds the pin of the project against this release before it asks which blood runs" {
+    // The `blood` of 0.0.23 says 0.0.23 in a project that pins 0.0.22, which it refuses to
+    // build: installing 0.0.22, which is installed, mends nothing. The pin is what is old.
+    let old = "Package {\n    name: \"app\"\n    toolchain: \"0.0.22\"\n}\n"
+    let list = "  0.0.19 (default)\n  0.0.22\n* 0.0.23\n"
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(tools_with([answers("blood", "toolchain list", list)])) } {
+        lay_good()?
+        std.sys.Fs.write_atomic("/p/package.blood", old)?
+        assert the_finding(examined()?) == "the project pins Blood 0.0.22, and the runtime of ${aws.VERSION} is written for ${BLOOD}: cd /p && blood toolchain use ${BLOOD}"
+        assert ToolLog.calls()[0] == "blood --version (in /p)"
+        ()
+    }
+    // The launcher answers with the pinned one's number where it hands over: the same finding.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(tools_with([answers("blood", "--version", "blood 0.0.22 (#22a8a91f)\n"), answers("blood", "toolchain list", list)])) } {
+        lay_good()?
+        std.sys.Fs.write_atomic("/p/package.blood", old)?
+        assert the_finding(examined()?) == "the project pins Blood 0.0.22, and the runtime of ${aws.VERSION} is written for ${BLOOD}: cd /p && blood toolchain use ${BLOOD}"
+        ()
+    }
+    // The pinned Blood is installed, whatever the `blood` that answered says of itself.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(tools_with([answers("blood", "--version", "blood 0.0.19 (#5e13f0cd)\n"), answers("blood", "toolchain list", "* 0.0.19 (default)\n  ${BLOOD}\n")])) } {
+        lay_good()?
+        let r = examined()?
+        assert r.findings == 0 && r.lines[0] == "ok: blood ${BLOOD}, which the project pins and this baws is written for"
+        ()
+    }
+    // It is not: the list says what is, and the line installs the pinned one.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(tools_with([answers("blood", "--version", "blood: toolchain 0.9.0 is not installed; run `blood toolchain install 0.9.0`\n"), answers("blood", "toolchain list", list)])) } {
+        lay_good()?
+        std.sys.Fs.write_atomic("/p/package.blood", "Package {\n    name: \"app\"\n    toolchain: \"0.9.0\"\n}\n")?
+        assert the_finding(examined()?) == "the project pins Blood 0.9.0, and `blood toolchain list` has 0.0.19, 0.0.22, 0.0.23 here: cd /p && blood toolchain install 0.9.0"
+        ()
+    }
+    assert installed_bloods(list) == ["0.0.19", "0.0.22", "0.0.23"]
+    assert installed_bloods("usage: blood toolchain\n\n* local\n").is_empty()
+}
+
+/// What `ls -ldn` prints of these directories when all are root's alone to write.
+priv fn roots_ls(places: Vec<str>) -> str {
+    let out = ""
+    for place in places {
+        out.push("drwxr-xr-x 5 0 0 4096 Dec 26 09:30 ${place}\n")
+    }
+    out
+}
+
+test "a CRT behind symbolic links is the CRT, and doctor says that the places are links" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(tools_with([answers("ls", "-ldn", roots_ls(["/opt/crt/include", "/opt/crt/lib", "/usr/local/include", "/usr/local/lib", "/opt/crt"]))])) } {
+        lay_good()?
+        // The two places moved elsewhere, with a link where each was.
+        std.sys.Fs.make_dir_all("/opt/crt")?
+        std.sys.Fs.rename(CRT_INCLUDE, "/opt/crt/include")?
+        std.sys.Fs.rename(CRT_LIB, "/opt/crt/lib")?
+        std.sys.Fs.symlink("/opt/crt/include", CRT_INCLUDE)?
+        std.sys.Fs.symlink("/opt/crt/lib", CRT_LIB)?
+        let r = examined()?
+        assert r.findings == 0
+        assert lines_of(r, "ok")[3] == "the CRT of v${aws.VERSION} for linux-x86_64 under /usr/local: 3 files, each as its manifest lists it"
+        assert lines_of(r, "note") == [
+            "`${CRT_INCLUDE}` is a symbolic link to `/opt/crt/include`: the CRT is looked at there. `baws crt install` puts a directory in the link's place",
+            "`${CRT_LIB}` is a symbolic link to `/opt/crt/lib`: the CRT is looked at there. `baws crt install` puts a directory in the link's place",
+        ]
+        // Whose the directories are is asked of where the links lead, and of what those are in.
+        let calls = ToolLog.calls()
+        assert calls[calls.len() - 1] == "ls -ldn -- /opt/crt/include /opt/crt/lib /usr/local/include /usr/local/lib /opt/crt"
+        // A link that leads nowhere is no CRT.
+        std.sys.Fs.remove_tree("/opt/crt/lib")?
+        assert the_finding(examined()?) == "no CRT where a fetched `aws.crt` looks for it: `${CRT_LIB}` is no directory, and leads to none: ${crt_line(aws.VERSION)}"
+        ()
+    }
+    // What `ls` says of a link ends with where it leads: that is not taken for the place,
+    // and a line of a place that was not asked about decides nothing.
+    let rows = ls_rows("lrwxrwxrwx 1 1000 1000 12 Dec 26 09:30 /usr/local/lib/blood-aws-crt -> /opt/crt/lib\ndrwxrwxrwx 2 1000 1000 12 Dec 26 09:30 /my dir/with blanks\n")
+    assert rows.len() == 2 && rows[0].place == "/usr/local/lib/blood-aws-crt" && rows[0].uid == "1000" && rows[1].place == "/my dir/with blanks"
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(tools_with([answers("ls", "-ldn", "drwxrwxrwx 2 1000 1000 12 Dec 26 09:30 /somewhere/else;PWNED\n${ROOTS_LS}")])) } {
+        lay_good()?
+        let r = examined()?
+        assert r.findings == 0 && lines_of(r, "warning").is_empty()
+        ()
+    }
+    // A directory behind a link that is another user's: the warning's command names it as one word.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(tools_with([answers("ls", "-ldn", "drwxr-xr-x 5 501 20 4096 Dec 26 09:30 /opt/my crt/lib\n${ROOTS_LS}")])) } {
+        lay_good()?
+        std.sys.Fs.make_dir_all("/opt/my crt")?
+        std.sys.Fs.rename(CRT_LIB, "/opt/my crt/lib")?
+        std.sys.Fs.symlink("/opt/my crt/lib", CRT_LIB)?
+        let r = examined()?
+        assert lines_of(r, "warning") == ["`/opt/my crt/lib` belongs to uid 501, not to root: that user can replace what every build on this machine compiles and links: sudo chown -R 0:0 '/opt/my crt/lib'"]
+        ()
+    }
+}
+
+test "doctor reads no file of the CRT that is not a plain file of a size a CRT has" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(all_tools()) } {
+        lay_good()?
+        // A library that is a link: to a device that never ends, on a real machine.
+        std.sys.Fs.write_atomic("/endless", "zero")?
+        std.sys.Fs.remove("${CRT_LIB}/libaws-c-auth.a")?
+        std.sys.Fs.symlink("/endless", "${CRT_LIB}/libaws-c-auth.a")?
+        assert the_finding(examined()?) == "1 of the 3 files of the CRT under /usr/local are not what its manifest lists; the first: `${CRT_LIB}/libaws-c-auth.a` is not a plain file: ${crt_line(aws.VERSION)}"
+        // A directory where a file is listed.
+        std.sys.Fs.remove("${CRT_LIB}/libaws-c-auth.a")?
+        std.sys.Fs.make_dir_all("${CRT_LIB}/libaws-c-auth.a")?
+        assert std.text.contains(the_finding(examined()?), "`${CRT_LIB}/libaws-c-auth.a` is not a plain file")
+        // The manifest itself.
+        std.sys.Fs.remove("${CRT_LIB}/MANIFEST.txt")?
+        std.sys.Fs.symlink("/endless", "${CRT_LIB}/MANIFEST.txt")?
+        assert the_finding(examined()?) == "the manifest of the CRT, `${CRT_LIB}/MANIFEST.txt`, is not a plain file: ${crt_line(aws.VERSION)}"
+        assert unreadable("/endless", 3) == "is larger than 3 bytes" && unreadable("/endless", 4) == "" && unreadable("/nothing", 4).starts_with("cannot be read (")
+        ()
+    }
+}
+
+test "a client on a checkout that ends its lines as Windows does is the same client" {
+    let pinned = aws.codegen.models_commit()
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(all_tools()) } {
+        lay_good()?
+        let text = std.text.replace(kinesis_client("app.aws.kinesis", recorded(aws.VERSION, pinned)), "\n", "\r\n")
+        std.sys.Fs.write_atomic("/p/aws/kinesis/service.blood", text)?
+        let r = examined()?
+        assert r.findings == 0 && lines_of(r, "note").is_empty()
+        assert r.lines[r.lines.len() - 1] == "ok: `aws/kinesis`: written by the generator of ${aws.VERSION}, from the model this baws pins"
+        ()
+    }
+}
+
+test "doctor says of a service.blood that is a link, and of a directory it does not print, that it passed them over" {
+    let pinned = aws.codegen.models_commit()
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(all_tools()) } {
+        lay_good()?
+        std.sys.Fs.make_dir_all("/p/src/linked")?
+        std.sys.Fs.symlink("/p/aws/kinesis/service.blood", "/p/src/linked/service.blood")?
+        std.sys.Fs.make_dir_all("/p/src/a\u{1b}[2Jb\nfinding: x")?
+        std.sys.Fs.write_atomic("/p/src/a\u{1b}[2Jb\nfinding: x/service.blood", kinesis_client("app.x", recorded("0.9.0", pinned)))?
+        let r = examined()?
+        assert r.findings == 0
+        assert lines_of(r, "note") == [
+            "`src/linked/service.blood` is a symbolic link: it is not read, and nothing is said of the client it leads to",
+            "1 directory of the project has a control character in the name: not printed, and not looked into",
+        ]
+        ()
+    }
+}
+
+test "a CRT of the same libraries built by another script is another CRT" {
+    assert against_pins("${pinned_lines()}build-script: ${CRT_BUILD_SCRIPT}  scripts/build-crt.sh\n") is .Same
+    // A manifest of before the line was written is held to the libraries and the patches.
+    assert against_pins(pinned_lines()) is .Same
+    let other = against_pins("${pinned_lines()}build-script: ${sha256_hex(std.bytes.of_str("other flags"))}  scripts/build-crt.sh\n")
+    let why = match other {
+        .Other { why } => why,
+        _ => "",
+    }
+    assert why == "it was built by another `scripts/build-crt.sh` than this release has: the same libraries and patches, built another way"
+}
+
+test "the line that installs the CRT is one the release can follow" {
+    let linux = Machine { system: .Linux, processor: "x86_64" }
+    let here = Project { dir: "." }
+    assert crt_install_line(linux, here, "1.0.0") == "baws crt install --version v1.0.0" && crt_install_line(linux, here, "0.7.0") == "baws crt install --version v0.7.0"
+    // Before the first release with archives there is nothing to fetch: its CRT is built.
+    assert crt_install_line(linux, here, "0.6.0") == "git clone --depth 1 --branch v0.6.0 https://github.com/guizmaii-opensource/blood-aws blood-aws-v0.6.0 && cd blood-aws-v0.6.0 && scripts/build-crt.sh && sudo scripts/install-crt.sh"
+    // What is no release is not written into the line: baws reads the tag, and checks it.
+    assert crt_install_line(linux, here, "1.0.0;id") == "baws crt install" && crt_install_line(linux, Project { dir: "/my app" }, "$$(id)") == "cd '/my app' && baws crt install"
+}
+
+/// The text of the file `path` of the repository, whichever of the two directories the
+/// tests are run in.
+priv fn repository_text(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let here: Option<str> = try std.sys.Fs.read_text(path)
+    match here {
+        .Some(text) => text,
+        .None => std.sys.Fs.read_text("../${path}")?,
+    }
+}
+
+test "the first release that records its generator, the page that names it and the version are held together" {
+    // Until the release after 1.0.0 is cut, this tree is 1.0.0 and already records itself.
+    // The version it is bumped to has to be the one the constant and the page name.
+    assert aws.VERSION == "1.0.0" || !earlier(aws.VERSION, FIRST_RECORDED)
+    assert earlier("1.0.0", FIRST_RECORDED) && release_numbers(FIRST_RECORDED).is_some()
+    provide { std.sys.SystemFs } {
+        let page = repository_text("docs/reference/baws.md")?
+        assert std.text.contains(page, "*New in ${FIRST_RECORDED}, and experimental.*")
+        assert std.text.contains(page, "Without the generator's line: written before ${FIRST_RECORDED}")
+        assert std.text.contains(page, "where the project's runtime is before ${FIRST_RECORDED} itself")
+        assert std.text.contains(repository_text("docs/reference/generated-packages.md")?, FIRST_RECORDED)
+        ()
+    }
+}
+
+test "the scratch directory of a build is made for this user alone, and never one that is there" {
+    // On a disk that keeps modes: a directory of this machine's own temporary one.
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Random.Fixed } {
+        let m = Machine { system: if std.os.windows() { .Windows } else { .Linux }, processor: "x86_64" }
+        let base = under(std.sys.temp_dir(), "baws-test-scratch")
+        let _ = try std.sys.Fs.remove_tree(base)
+        std.sys.Fs.make_dir_all(base)?
+        std.sys.Env.TestControl.set("TMPDIR", base)
+        std.sys.Env.TestControl.set("TEMP", base)
+        let first = scratch_dir(m)?
+        assert first.starts_with(base) && std.text.contains(first, "aws-baws.")
+        let stat = std.sys.Fs.stat(first)?
+        // Windows has no such modes.
+        assert stat.kind == .Dir && (std.os.windows() || (stat.mode & 511) == 448)
+        // What somebody put under that very name is not taken for it: the same random
+        // bytes give the same name, and the directory that is there is left as it is.
+        std.sys.Fs.write_atomic(under(first, "planted"), "x")?
+        let second = try scratch_dir(m)
+        match second {
+            .Ok(dir) => {
+                assert dir != first
+                assert std.sys.Fs.list(dir)?.is_empty()
+            },
+            .Err(e) => assert e.code == 1 && e.message.starts_with("cannot make a scratch directory in "),
+        }
+        assert std.sys.Fs.exists(under(first, "planted"))?
+        std.sys.Fs.remove_tree(base)?
+        ()
+    }
+}
+
+test "a build that a signal interrupts removes its scratch directory, starts nothing more, and ends as the signal asks" {
+    let rules: Vec<ToolRule> = [ToolRule { program: "blood", has: "pkg add", ran: ToolRan { code: 255 }, stops: 130 }, answers("blood", "", "ok\n"), ToolRule { program: "*aws-codegen", ran: ToolRan { code: 0 } }]
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(rules) } {
+        lay_out(lock_text(aws.VERSION, "      ref: \"refs/heads/main\"\n", COMMIT))?
+        let got = run_captured(["add", "kinesis", "--project", "/p"])
+        assert got.code == 130
+        assert last_line(got.err) == "baws: interrupted: what this run made in the temporary directory is removed"
+        let calls = ToolLog.calls()
+        assert calls.len() == 3 && calls[2].starts_with("blood pkg add ")
+        let work: str = calls[0][24..calls[0].len() - 1].clone()
+        assert std.text.contains(work, "aws-baws.") && !std.sys.Fs.exists(work)?
+        ()
+    }
+    // A termination while the generator that was built runs: the same, with its status.
+    let late: Vec<ToolRule> = [answers("blood", "", "ok\n"), ToolRule { program: "*aws-codegen", ran: ToolRan { code: 255 }, stops: 143 }]
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(late) } {
+        lay_out(lock_text(aws.VERSION, "      ref: \"refs/heads/main\"\n", COMMIT))?
+        let got = run_captured(["add", "kinesis", "--project", "/p"])
+        assert got.code == 143
+        let first = ToolLog.calls()[0].clone()
+        let work: str = first[24..first.len() - 1].clone()
+        assert !std.sys.Fs.exists(work)?
+        ()
+    }
+}
+
+test "a crt install that a signal interrupts puts nothing in place, removes its directory, and ends as the signal asks" {
+    let rules: Vec<ToolRule> = [ToolRule { program: "gh", has: "auth status", ran: ToolRan {}, stops: 143 }]
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools(rules), no_files()) } {
+        let packed = gz(good_items(V, LINUX))
+        lay_release(LINUX, packed)?
+        let got = run_captured(["crt", "install", "--version", V, "--from", "/rel"])
+        assert got.code == 143
+        assert last_line(got.err) == "baws: interrupted: nothing was installed, and what this run made in the temporary directory is removed"
+        // No command put anything in place, and nothing of the work is left.
+        assert calls_of("/bin/sh").is_empty() && calls_of("sudo").is_empty() && calls_of("prepared in ").is_empty()
+        assert names_in("/tmp").is_empty() && names_in("/usr").is_empty()
+        ()
+    }
+}
+
+test "a command that fails because a signal ended the program it ran is interrupted, whatever it said" {
+    // Ctrl-C at a terminal goes to curl as well as to baws: curl ends, and baws sees a
+    // curl that did not run.
+    let rules: Vec<ToolRule> = [ToolRule { program: "curl", ran: ToolRan { missing: "Interrupted system call" }, stops: 130 }]
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools(rules), no_files()) } {
+        let got = run_captured(["crt", "install", "--version", V, "--attestation", "skip"])
+        assert got.code == 130
+        assert last_line(got.err).starts_with("baws: interrupted: ")
+        assert names_in("/tmp").is_empty() && names_in("/usr").is_empty()
+        ()
+    }
+    // Without a signal the same failure is what it says it is.
+    let plain: Vec<ToolRule> = [ToolRule { program: "curl", ran: ToolRan { missing: "No such file or directory" } }]
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools(plain), no_files()) } {
+        let got = run_captured(["crt", "install", "--version", V, "--attestation", "skip"])
+        assert got.code == 1 && !std.text.contains(got.err, "interrupted")
+        ()
+    }
+}
+
+test "a signal that is watched for is held, and gives the status a shell gives it" {
+    provide { std.sys.Signals.Test, FakeTools([answers("curl", "", "ok\n")]), Watched } {
+        assert std.sys.Signals.TestControl.is_watching(.Int) && std.sys.Signals.TestControl.is_watching(.Term) && std.sys.Signals.TestControl.is_watching(.Hup)
+        assert Tools.stopped() == 0
+        assert passed(Tools.run(ToolCall { program: "curl" }))
+        std.sys.Signals.TestControl.inject(.Term)
+        assert Tools.stopped() == 143
+        // No further program is started, and the first signal is the one that counts.
+        let after = Tools.run(ToolCall { program: "curl" })
+        assert after.missing == "interrupted"
+        std.sys.Signals.TestControl.inject(.Int)
+        assert Tools.stopped() == 143 && Tools.machine().system == .Linux
+        ()
+    }
+    provide { std.sys.Signals.Test, FakeTools([]), Watched } {
+        std.sys.Signals.TestControl.inject(.Int)
+        assert Tools.stopped() == 130
+        ()
+    }
+    // The commands that make a scratch directory are the ones that hold a signal.
+    assert makes_scratch(["add", "kinesis"]) && makes_scratch(["crt", "install"])
+    assert !makes_scratch(["doctor"]) && !makes_scratch(["list"]) && !makes_scratch(["version"]) && !makes_scratch([])
+}
+
+test "on Windows a program is found on the PATH by baws, and never in the directory it runs in" {
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("C:/tools")?
+        std.sys.Fs.make_dir_all("D:/more")?
+        std.sys.Fs.make_dir_all("bin")?
+        std.sys.Fs.write_atomic("C:/tools/blood.exe", "MZ")?
+        std.sys.Fs.write_atomic("D:/more/gh.com", "MZ")?
+        // What a repository can plant: a program beside the project's files.
+        std.sys.Fs.write_atomic("blood.exe", "MZ")?
+        std.sys.Fs.write_atomic("curl.exe", "MZ")?
+        std.sys.Fs.write_atomic("bin/curl.exe", "MZ")?
+        let path = ";.;bin;C:/none;C:/tools;D:/more/"
+        assert windows_program(path, "blood") == .Some("C:/tools/blood.exe") && windows_program(path, "blood.exe") == .Some("C:/tools/blood.exe")
+        assert windows_program(path, "gh") == .Some("D:/more/gh.com")
+        // In no directory of the PATH that is named in full: not found, though it is here.
+        assert windows_program(path, "curl").is_none() && windows_program("", "blood").is_none() && windows_program(".", "blood").is_none()
+        // A program named with its directory is run as it is named: the generator baws built.
+        assert windows_program(path, "C:\\Temp/aws-baws.1/aws-codegen.exe") == .Some("C:\\Temp/aws-baws.1/aws-codegen.exe")
+        ()
+    }
+    assert is_full_windows_dir("C:\\x") && is_full_windows_dir("c:/x") && is_full_windows_dir("\\\\server\\share")
+    assert !is_full_windows_dir("") && !is_full_windows_dir(".") && !is_full_windows_dir("bin") && !is_full_windows_dir("C:") && !is_full_windows_dir("C:x") && !is_full_windows_dir("\\x")
+}
+
+test "the processor is told from every name a system gives it, and what is no name is kept for the message" {
+    for name in ["x86_64", "AMD64", "amd64", "x64", "X64", " AMD64\r\n"] {
+        assert processor_named(name) == "x86_64"
+    }
+    for name in ["arm64", "ARM64", "aarch64", "AArch64"] {
+        assert processor_named(name) == "arm64"
+    }
+    for name in ["", "x86", "IA64", "ARM", "riscv64", "unknown"] {
+        assert processor_named(name) == "unknown"
+    }
+    // Windows: the system's own processor before the one the program was built for.
+    let native = machine_from(.Windows, "", "AMD64")
+    assert native.processor == "x86_64" && native.said == "" && platform_of(native) == "windows-x86_64"
+    assert machine_from(.Windows, "ARM64", "x86").processor == "arm64" && machine_from(.Windows, "AMD64", "x86").processor == "x86_64"
+    let none = machine_from(.Windows, "", "IA64")
+    assert none.processor == "unknown" && none.said == "PROCESSOR_ARCHITECTURE is \"IA64\", PROCESSOR_ARCHITEW6432 is \"\", and Blood names no processor here"
+    // The refusal says what the system gave, so that a log tells what to add.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(none, crt_tools([]), no_files()) } {
+        std.sys.Fs.make_dir_all("/c/scripts")?
+        std.sys.Fs.make_dir_all("/c/aws/crt")?
+        std.sys.Fs.write_atomic("/c/scripts/build-crt.sh", "LIBS='\n'\n")?
+        std.sys.Fs.write_atomic("/c/aws/crt/shim.c", "shim")?
+        std.sys.Fs.make_dir_all("/rel")?
+        let got = run_captured(["crt", "install", "--vendor", "--version", V, "--from", "/rel", "--attestation", "skip", "--project", "/c"])
+        assert got.code == 3
+        assert std.text.lines(got.err)[0] == "baws: no archive is made for Windows on unknown (PROCESSOR_ARCHITECTURE is \"IA64\", PROCESSOR_ARCHITEW6432 is \"\", and Blood names no processor here)."
+        ()
+    }
+}
+
+test "a path baws makes is the same text on every system" {
+    assert under("/p", "package.blood") == "/p/package.blood" && under("/p/", "x") == "/p/x" && under("C:\\p", "aws/crt") == "C:\\p/aws/crt" && under("C:\\p\\", "x") == "C:\\p\\x" && under("", "x") == "x"
+    assert above("/p/x") == "/p" && above("/p") == "/" && above("/") == "" && above("x") == "" && above("C:\\p\\x") == "C:\\p" && above("/p/x/") == "/p"
+    assert name_of("/p/x") == "x" && name_of("x") == "x" && name_of("C:\\p\\a.tar.gz") == "a.tar.gz" && name_of("/p/x/") == "x"
+    // The temporary directory is the one of the machine baws is told it is on.
+    provide { std.sys.Env.Test } {
+        assert temp_on(linux()) == "/tmp" && temp_on(macos_machine()) == "/tmp"
+        std.sys.Env.TestControl.set("TMPDIR", "/var/tmp/me")
+        assert temp_on(linux()) == "/var/tmp/me"
+        std.sys.Env.TestControl.set("TEMP", "D:\\t")
+        assert temp_on(windows_machine()) == "D:\\t"
+        ()
+    }
+}
+
+/// Whether `tag` is one the bootstrap scripts take for `--version`: the pattern both hold
+/// it to, `v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?`, by hand.
+priv fn is_bootstrap_tag(tag: str) -> bool {
+    if !tag.starts_with("v") { return false }
+    let rest: str = tag[1..].clone()
+    let numbers = rest.clone()
+    let suffix = ""
+    if (try std.text.find(rest, "-")) is .Ok(at) {
+        numbers = rest[0..at].clone()
+        suffix = rest[at + 1..].clone()
+        if suffix.is_empty() { return false }
+    }
+    for b in std.bytes.of_str(suffix) {
+        if !((b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '.') { return false }
+    }
+    let parts = std.text.split(numbers, ".")
+    if parts.len() != 3 { return false }
+    for part in parts {
+        if part.is_empty() { return false }
+        for b in std.bytes.of_str(part) {
+            if b < '0' || b > '9' { return false }
+        }
+    }
+    true
+}
+
+test "the line baws version prints is one the bootstrap scripts of the repository take" {
+    assert is_bootstrap_tag("v1.1.0") && is_bootstrap_tag("v1.2.0-rc.1") && is_bootstrap_tag("v10.20.30")
+    assert !is_bootstrap_tag("latest") && !is_bootstrap_tag("1.1.0") && !is_bootstrap_tag("v1.1") && !is_bootstrap_tag("v1.1.0-") && !is_bootstrap_tag("v1.1.0;id") && !is_bootstrap_tag("v1.1.0+b") && !is_bootstrap_tag("v1..0")
+    // Its own version, as a tag, is one they take.
+    let tag = "v${aws.VERSION}"
+    assert is_bootstrap_tag(tag)
+    let raw = "https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/${tag}/scripts"
+    provide { std.sys.SystemFs } {
+        // The scripts the line names are in the repository: nothing is advertised that is not there.
+        let sh = repository_text("scripts/install-baws.sh")?
+        let ps = repository_text("scripts/install-baws.ps1")?
+        // Both hold the version to the pattern `is_bootstrap_tag` is.
+        assert std.text.contains(sh, "grep -E -q -x 'v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?'")
+        assert std.text.contains(ps, "$$Version -cnotmatch '\\Av[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?\\z'")
+        // The argument the line gives each is the one it reads.
+        assert std.text.contains(sh, "      --version)\n") && std.text.contains(ps, "[string]$$Version")
+        assert std.text.lines(sh)[std.text.lines(sh).len() - 1] == "install_baws \"$$@\""
+        // Every machine a release carries a CRT for gets the script of its system, and the
+        // script takes the program named after that platform; any other gets the build.
+        let machines = [
+            Machine { system: .Linux, processor: "x86_64" }, Machine { system: .Linux, processor: "arm64" },
+            Machine { system: .Macos, processor: "arm64" }, Machine { system: .Windows, processor: "x86_64" },
+        ]
+        for m in machines {
+            let line = install_line(m)
+            let platform = platform_of(m)
+            if m.system == .Windows {
+                assert line == "irm ${raw}/install-baws.ps1 -OutFile install-baws.ps1; ./install-baws.ps1 -Version ${tag}"
+                assert std.text.contains(ps, "$$asset = \"baws-$$Version-${platform}.exe\"")
+            } else {
+                assert line == "curl --proto '=https' --tlsv1.2 -fsSL ${raw}/install-baws.sh | sh -s -- --version ${tag}"
+                assert std.text.contains(sh, ") platform=${platform} ;;") && std.text.contains(sh, "asset=baws-$$version-$$platform")
+            }
+            assert leak_of(m, line) == ""
+        }
+        for m in [Machine { system: .Macos, processor: "x86_64" }, Machine { system: .Windows, processor: "arm64" }, Machine { system: .Linux, processor: "unknown" }] {
+            assert install_line(m).starts_with("blood build baws.main --release -o baws ") && !std.text.contains(install_line(m), "install-baws")
+        }
+        // The line that builds it is the one both scripts print where no release has one.
+        assert std.text.contains(sh, "build_line='blood build baws.main --release -o baws'") && std.text.contains(ps, "'blood build baws.main --release -o baws.exe'")
+        ()
+    }
+}
+
+test "a project named through a symbolic link to its directory is that project" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(all_tools()) } {
+        lay_good()?
+        std.sys.Fs.symlink("/p", "/link")?
+        let through = read_project("/link")?
+        assert through.manifest == read_project("/p")?.manifest && !through.manifest.is_empty()
+        assert examine(through).findings == 0
+        // A link to a file, and one that leads nowhere, are no project.
+        std.sys.Fs.symlink("/p/package.blood", "/file-link")?
+        std.sys.Fs.symlink("/nowhere", "/dangling")?
+        let file = try read_project("/file-link")
+        assert file is .Err(e) && e.code == 2 && e.message.starts_with("no project at `/file-link`")
+        let dangling = try read_project("/dangling")
+        assert dangling is .Err(e) && e.code == 2 && e.message.starts_with("no project at `/dangling`")
+        ()
+    }
+}

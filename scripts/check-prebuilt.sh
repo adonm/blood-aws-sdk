@@ -145,11 +145,32 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/crt-check.XXXXXX")
 # What --install has to put back when this ends, however it ends: see the end of this file.
 replaced=no
 restore() { :; }
+
+# Until --install says otherwise (17), nothing here installs under /usr/local: every install
+# goes into a directory of this check. crt_state says what is under /usr/local of a CRT,
+# name by name with sizes and times, and unchanged ends this check at once when that is no
+# longer what it was at the start: an attempt that forgot its CRT_INSTALL_ROOT, run as
+# root, would otherwise have replaced the CRT of this machine without a word.
+crt_state() {
+  # shellcheck disable=SC2012
+  { ls -lnR /usr/local/include/blood-aws-crt /usr/local/lib/blood-aws-crt 2>&1 || :; } | cksum
+}
+crt_before=$(crt_state)
+guarded=yes
+unchanged() {
+  if [ "$guarded" = yes ] && [ "$(crt_state)" != "$crt_before" ]; then
+    echo "check-prebuilt.sh: /usr/local/include/blood-aws-crt or /usr/local/lib/blood-aws-crt CHANGED during a part of this check that installs nothing there: the CRT of this machine may have been replaced${1:+ (seen after: $1)}. Install yours again: scripts/install-crt.sh" >&2
+    return 1
+  fi
+}
 finish() {
+  status=$?
   restore
   # (One check takes the right to write from directories it made.)
   chmod -R u+w "$work" 2>/dev/null || :
   rm -rf "$work"
+  unchanged "the end of the check" || status=1
+  exit "$status"
 }
 trap finish EXIT
 trap 'exit 1' HUP INT QUIT PIPE TERM
@@ -161,6 +182,7 @@ run() {
   "$@" >"$work/out" 2>&1
   got=$?
   set -e
+  unchanged "$*" || exit 1
 }
 
 # expect STATUS TEXT WHAT: the last run ended with STATUS and said TEXT.
@@ -667,15 +689,16 @@ fi
 if [ "$on_windows" = yes ]; then
   # Nothing but --vendor: no install from the archive, none from a build, nothing to remove.
   # shellcheck disable=SC2086
-  run "$tool" $prebuilt --version "$version" --from "$dir" --attestation skip
+  run env CRT_INSTALL_ROOT="$work/root-none" "$tool" $prebuilt --version "$version" --from "$dir" --attestation skip
   expect 1 "$only_vendor" "--prebuilt without --vendor"
   if [ -z "$baws" ]; then
-    run "$install"
+    run env CRT_INSTALL_ROOT="$work/root-none" "$install"
     expect 1 "$only_vendor" "an install from a build"
   fi
   # shellcheck disable=SC2086
-  run "$tool" $remove
+  run env CRT_INSTALL_ROOT="$work/root-none" "$tool" $remove
   expect 1 "$only_vendor" "--remove"
+  [ ! -e "$work/root-none" ] || fail "on Windows something was installed under $work/root-none"
   say "ok: the installer refuses what it must and unpacks what the archive holds into aws/crt/vendor of a checkout."
   say "No program was built on the archive: unpack it into this clone and build one"
   exit 0
@@ -889,7 +912,8 @@ if [ "$real" = no ]; then
   exit 0
 fi
 
-# 17. For real, in the place Blood reads.
+# 17. For real, in the place Blood reads. From here on that place changes, and is put back.
+guarded=no
 place=/usr/local
 say "--install: $place/include/blood-aws-crt and $place/lib/blood-aws-crt are replaced by the archive for the time of this check"
 # What is there now, in the shape of a build, to install again afterwards.

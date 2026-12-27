@@ -30,8 +30,43 @@ unchanged, and they are covered: `add-client.sh` and `install-crt.sh` stay throu
 
 ## Getting it {#install}
 
-A release from 1.1.0 on carries a prebuilt `baws` for each supported system. Until then, and at any
-commit, it is built from a clone, with the Blood the clone pins and nothing else: it links no CRT.
+A release from 1.1.0 on carries a prebuilt `baws` for each system it carries an archive of the CRT
+for: `baws-<version>-linux-x86_64`, `-linux-arm64`, `-macos-arm64` and `-windows-x86_64.exe`, each
+with a line in the release's `SHA256SUMS`. There are three ways to get it.
+
+**The bootstrap of the release.** It needs no Blood and no clone. The version is required, and is
+the tag of a release: there is no "latest", so the line installs the same program today and in a
+year.
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.1.0/scripts/install-baws.sh | sh -s -- --version v1.1.0
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.1.0/scripts/install-baws.ps1 -OutFile install-baws.ps1; ./install-baws.ps1 -Version v1.1.0
+```
+
+[`install-baws.sh`](/reference/scripts#install-baws) fetches the program and `SHA256SUMS` over
+HTTPS alone, refuses a program whose SHA-256 is not the one the release lists, and puts it into
+`$HOME/.local/bin` (`BAWS_INSTALL_DIR` names another directory) in one step. It then prints the
+`gh attestation verify` command that asks GitHub who built the file: the SHA-256 says which file it
+is, not who made it. `install-baws.ps1` does the same into `%LOCALAPPDATA%\blood-aws\bin`.
+`baws version` prints the line of its own version, for the system it runs on.
+
+On Windows `baws.exe` needs the Visual C++ runtime (`VCRUNTIME140.dll`). The Visual Studio Build
+Tools, which Blood itself needs there, bring it, and so does Microsoft's Visual C++
+Redistributable.
+
+**Homebrew**, from 1.1.0, on macOS and Linux:
+
+```sh
+brew install guizmaii-opensource/tap/baws
+```
+
+**From source**, at any commit, in a clone, with the Blood the clone pins and nothing else: it
+links no CRT. This is the way on a system no release carries a `baws` for.
 
 ```sh
 blood build baws.main --release -o baws
@@ -50,6 +85,12 @@ the two have to be the same bytes. `baws` needs no Blood and no `~/.blood` to st
 and `blood` to check what it wrote, and both are looked for on the `PATH`. What `crt` runs is
 [listed below](#crt-programs).
 
+On Windows `baws` finds each of those programs itself, in the directories of the `PATH` that are
+named in full (`C:\...`, `\\server\...`), as `NAME.exe` or `NAME.com`, and starts it by its whole
+path. Windows would otherwise look in the directory `baws` runs in before the `PATH`, and a
+project's directory is not a place to take `curl.exe` from. A `PATH` entry that is relative, or
+`.`, is passed over.
+
 ## Which generator writes the client {#version-rule}
 
 A client is written for one release of the runtime, and a `baws` carries the generator of one
@@ -64,9 +105,15 @@ in the entry of `aws` in its `package.lock`.
 | From a branch, at a commit named with `--rev`, or at a tag that is not that of its version | The same: that commit's generator may be any |
 | Not at all | Is refused by the generator, with the two `blood pkg add` lines, status 2 |
 
+Which row applies is read from the tag and the version of the entry, and not from its address:
+a fork of this repository that keeps the tag of a release gets the generator this `baws` carries,
+which is the generator of that release here, not the fork's. `--build-generator` builds the fork's.
+
 Building from source is what `add-client.sh` does: a scratch project that depends on `aws` and
 `aws.codegen` at the address and the commit of the lock file, built with the Blood the project pins,
-and removed afterwards. It needs `blood` on the `PATH` and takes as long as a build. What the lock
+and removed afterwards. The scratch project is a directory only you can read, made under a name
+nobody could tell in the temporary directory, and never one that was there. A run that is
+[interrupted](#interrupted) removes it too. It needs `blood` on the `PATH` and takes as long as a build. What the lock
 file says is checked before any of it goes to a command: the address has to be one of the forms
 Blood writes, and the commit a full commit id. `--build-generator` asks for this path whatever the
 project has.
@@ -119,14 +166,24 @@ on the services this library has as packages.
 baws doctor [--project DIR]
 ```
 
-Looks at the project in `DIR`, or in the current directory, and at this machine. It changes nothing.
-Every line it prints starts with what it is:
+Looks at the project in `DIR`, or in the current directory, and at this machine. `doctor` itself
+writes nothing and changes nothing. The programs it asks do what they do when they are asked:
+`blood --version` and `blood toolchain list` keep Blood's own cache (`~/.cache/blood`) as any run
+of `blood` does. Every line it prints starts with what it is:
 
 - `ok`: something that is in place;
 - `note`: something worth knowing that asks for nothing;
 - `warning`: one of the warnings [`install-crt.sh`](/reference/scripts#install-crt) gives of
   places that are not root's alone to write. It does not change the exit status;
 - `finding`: something to mend. The line ends with the command that mends it.
+
+A command a line ends with is written to be pasted into the shell of this system: `sh` on Linux and
+macOS, PowerShell on Windows. With `--project DIR` a command of the project starts with
+`cd DIR &&` (`cd DIR;` on Windows). Whatever comes from the project is in it as one quoted word, or
+not at all: a directory, the name of a tag or of a branch. The address of the lock file is in a
+command only when it is this repository's; for any other, the command names this repository and the
+line says that the lock file has another address. What is no release number, no commit id or has a
+control character in it is never part of a command.
 
 | Status | Meaning |
 |---|---|
@@ -136,29 +193,40 @@ Every line it prints starts with what it is:
 
 What it looks at, in this order:
 
-1. **Blood.** That `blood` is on the `PATH`; that it is the version the project pins, in the
-   `toolchain` of the workspace above it or of its `package.blood`; that the project pins one; and
-   that the pin is not older than the Blood this `baws` is written for. A later pin is a note.
+1. **Blood.** That `blood` is on the `PATH`; that the project pins one, in the `toolchain` of the
+   workspace above it or of its `package.blood`; that the pin is not older than the Blood this
+   `baws` is written for, which is asked first, because a `blood` refuses to build a project that
+   pins an older one whichever is installed: the line is then `blood toolchain use`; and that the
+   pinned Blood is installed, which `blood toolchain list` says. What `blood --version` prints is
+   not what decides it: run in a project, it can be the number of another Blood than the one that
+   builds the project. A later pin is a note.
 2. **What fetches.** That `curl` runs, which `add` downloads a model with: a finding when it does
    not. That `gh` runs and that `gh auth status` passes: where it does not, a note says that build
    provenance cannot be checked on this machine. A project builds and runs without `gh`, and the
    SHA-256 of a release's archive is checked without it, so it is nothing to mend and does not
    change the exit status.
 3. **The CRT.** That `/usr/local/include/blood-aws-crt` and `/usr/local/lib/blood-aws-crt` are
-   there. Where a release's archive was installed, its `MANIFEST.txt` is read: it has to be for
-   this system, and every file it lists has to be there with the SHA-256 it lists. A CRT built on
-   the machine has no manifest, which is a note. The owners and the modes of the two places and
-   of the directories they are in are read with `ls -ldn`, for the warnings. In a clone it looks
+   there. A place that is a symbolic link to a directory is followed, as the compiler follows it,
+   and a note says where it leads and that `crt install` puts a directory in its place. Where a
+   release's archive was installed, its `MANIFEST.txt` is read: it has to be for this system, and
+   every file it lists has to be there with the SHA-256 it lists. Only plain files are read, the
+   manifest up to 1 MiB and a file up to 200 MiB: a link, a device or a larger file where a file of
+   the CRT is listed is a finding, not something to read. A CRT built on the machine has no
+   manifest, which is a note. The owners and the modes of the two places, of where a link leads,
+   and of the directories they are in are read with `ls -ldn`, for the warnings. In a clone it looks
    for `aws/crt/vendor` instead. [On Windows](#windows) outside a clone it looks for nothing.
 4. **The project.** That it has a `package.blood`; that its `package.lock` has `aws` and
    `aws.crt`; that the two are at one commit; and that the installed CRT is the one the binding is
    built on. A manifest that names the binding's release settles it. One that names another
-   release is held against what identifies a CRT: the libraries with their tags and commits, and
-   the patches with their SHA-256, as the manifest lists them and as this release builds them
+   release is held against what identifies a CRT: the libraries with their tags and commits, the
+   patches with their SHA-256, and the SHA-256 of the `scripts/build-crt.sh` that built it (the
+   flags it was built with), as the manifest lists them and as this release builds them
    (<SourceLink path="baws/crt_pins.blood" />, the table of `build-crt.sh`). The same CRT under
    another release's number is a note; another CRT is a finding that names the first thing that
    differs. `baws` knows the table of its own release: for a binding of another release, and for
-   a manifest that names no library, the other number stays a finding, and the line says why. A
+   a manifest that names no library, the other number stays a finding, and the line says why. The
+   line that installs the CRT is `baws crt install --version` for a release from 0.7.0 on, the
+   first with archives, and for an earlier one the lines that build it in a clone of that tag. A
    runtime of another release than this `baws` is a note, which says what `add` will do.
 5. **Generated clients.** Every directory of the project, five levels down and hidden ones left
    out, that holds a `service.blood` the generator wrote. Each is read for its model and for
@@ -167,12 +235,17 @@ What it looks at, in this order:
    | The client | It is |
    |---|---|
    | Of a service the release has as a package | A finding, with the `blood pkg add` line |
-   | Written by an earlier generator than the runtime the project has | A finding, with the `baws add` line |
+   | Written by an earlier generator than the runtime the project has | A finding, with the `baws add` line. Where `baws add` would write it with the same generator again, because this `baws` is older than the project's runtime and [writes with the generator it carries](#version-rule), a note that says which `baws` writes it anew |
    | Written by a later generator than that runtime | A finding, with the same line: `add` writes with [the generator of the project's runtime](#version-rule) |
    | Written from another model file than the catalog has for the service | A finding, with the `baws add` line |
    | Held against the models of another commit than this `baws` pins, or against none | A note, with the `baws add` line |
    | Without the generator's line: written before 1.1.0 | A note, with the `baws add` line, or without it where the project's runtime is before 1.1.0 itself |
    | Of a model the catalog does not have | A note, which also says when its generator is not that of the project's runtime |
+   | Saying it was written by a generator whose version is no release number | A note: nothing is held against it |
+
+   A `service.blood` is read whether its lines end as Unix or as Windows ends them. One that is a
+   symbolic link is not read, and a note says so; a directory with a control character in its name
+   is not looked into and not printed, and a note counts those.
 
 What it does not find: a file under `/usr/local` that the manifest does not list, and a client
 written by another build of the same release's generator.
@@ -299,9 +372,23 @@ no `gzip`, no `sha256sum`.
   `/usr/local` (`sudo scripts/install-crt.sh`, `CRT_PREFIX`), stays the script's.
 - A message starts with `baws:` where the script's starts with `install-crt.sh:`, and a usage
   error prints the usage of `baws`.
-- Interrupted with Ctrl-C, `baws` leaves its temporary directory, which holds copies of the
-  archive and nothing of yours; the script removes its own. The step as root undoes itself in
-  both.
+- `baws` finds `curl`, `gh` and the rest on the `PATH` itself [on Windows](#install).
+
+### Interrupted {#interrupted}
+
+`baws add` and every `baws crt` command hold the signals that end a program from outside: Ctrl-C
+(SIGINT), SIGTERM and SIGHUP. `baws` uses the signals of Blood's standard library
+(`std.sys.Signals`) for it. A signal does not end `baws` on the spot. The program it is running
+ends, by the same signal when it came from a terminal, or when it is done; `baws` starts no other,
+puts nothing in place, removes the temporary directory it made (the copies of an archive, or the
+scratch project of a generator), says `baws: interrupted`, and ends with the status a shell gives
+the signal: 130, 143 or 129. The step as root undoes itself, as in the script. An install that was
+past its last step when the signal came is done, and ends with 0.
+
+What no program can do is clean up after `kill -9` or a machine that stops: a directory
+`crt-install.*` or `aws-baws.*` then stays in the temporary directory. It holds copies of an
+archive or of a generator's sources, nothing of yours, and only you can read it; remove it.
+`doctor`, `list` and `version` make no such directory and end on a signal as any program does.
 
 ### On Windows {#crt-windows}
 
@@ -314,7 +401,9 @@ It has not been run on Windows by hand.
 
 `baws version` prints four things: the release this `baws` is of, the Blood it is written for, the
 commit of AWS's models repository its catalog describes, and the line that installs this very
-version. `baws help`, `-h` and `--help` print the usage, after a command as well. All end with
+version on the system it runs on: [the bootstrap](#install) of its release with its own tag, for
+`sh` or for PowerShell, or, on a system no release carries a `baws` for, the line that builds it.
+`baws help`, `-h` and `--help` print the usage, after a command as well. All end with
 status 0. Without a command, or with one `baws` does not have, the usage goes to standard error
 and the status is 2.
 
@@ -334,6 +423,13 @@ and the status is 2.
   `sudo` that is played, and with `--install` the install under `/usr/local` for real. In CI on
   Linux x86-64 and arm64 and on macOS; on Windows it runs and does not decide the job yet. The
   same workflow holds `aws/crt/vendor` as `baws` fills it against the one the script fills.
+- [`scripts/check-install-baws.sh --baws PROGRAM`](/reference/scripts#check-install-baws) checks
+  the bootstrap against releases made up in a temporary directory, and runs the line
+  `baws version` prints. In CI on Linux and macOS. `install-baws.ps1` is run by no job yet.
+- Both of those suites end at once when what is under `/usr/local` of a CRT changes during a part
+  of them that installs nothing there.
+- A test feeds hostile text through every place a project's text reaches a command `doctor`
+  prints, on the three systems: no such text is outside quotes.
 - A test holds the two texts root runs against those of `install-crt.sh`, byte for byte.
 - CI builds it on the four systems and runs `version` and `list sqs` in an empty directory with an
   empty environment (<SourceLink path=".github/actions/baws/action.yml" />).

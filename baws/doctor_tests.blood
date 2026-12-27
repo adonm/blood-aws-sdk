@@ -89,10 +89,15 @@ priv fn lay_good() needs { std.sys.Fs, Tools } fails { std.sys.IoError } {
     std.sys.Fs.write_atomic("/p/aws/kinesis/service.blood", kinesis_client("app.aws.kinesis", recorded(aws.VERSION, aws.codegen.models_commit())))?
     for file in CRT_FILES {
         let path = installed_path(file.0)
-        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+        std.sys.Fs.make_dir_all(above(path))?
         std.sys.Fs.write_atomic(path, file.1)?
     }
     std.sys.Fs.write_atomic("${CRT_LIB}/MANIFEST.txt", crt_manifest("v${aws.VERSION}", platform_of(Tools.machine())))?
+}
+
+/// The line that installs the CRT of `release`, as `doctor` gives it on Linux and macOS.
+priv fn crt_line(release: str) -> str {
+    crt_install_line(Machine { system: .Linux, processor: "x86_64" }, Project { dir: "/p" }, release)
 }
 
 /// What `doctor` says of the project at `/p`.
@@ -144,7 +149,7 @@ test "a project with everything in place has nothing to mend, and doctor ends wi
         assert r.lines[3] == "ok: the CRT of v${aws.VERSION} for macos-arm64 under /usr/local: 3 files, each as its manifest lists it"
         // The archive of Linux there is another system's.
         std.sys.Fs.write_atomic("${CRT_LIB}/MANIFEST.txt", crt_manifest("v${aws.VERSION}", LINUX))?
-        assert the_finding(examined()?) == "the CRT under /usr/local is built for linux-x86_64, and this system is macos-arm64: ${crt_install_line(aws.VERSION)}"
+        assert the_finding(examined()?) == "the CRT under /usr/local is built for linux-x86_64, and this system is macos-arm64: ${crt_line(aws.VERSION)}"
         ()
     }
 }
@@ -179,7 +184,7 @@ test "on Windows outside a clone doctor looks for no CRT, and notes that a progr
         }
         // What is to mend in the project is found there as anywhere.
         std.sys.Fs.remove("/p/package.lock")?
-        assert the_finding(examined()?).starts_with("the project does not depend on the runtime: it has no `package.lock`: blood pkg add ")
+        assert the_finding(examined()?).starts_with("the project does not depend on the runtime: it has no `package.lock`: cd /p; blood pkg add ")
         ()
     }
 }
@@ -205,10 +210,10 @@ test "doctor finds a blood that is missing, another than the project pins, or ol
     }
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(tools_with([answers("blood", "--version", "blood 0.0.22 (#abc)\n")])) } {
         lay_good()?
-        assert the_finding(examined()?) == "`blood` is 0.0.22 here, and the project pins ${BLOOD}: blood toolchain install ${BLOOD}"
+        assert the_finding(examined()?) == "`blood` is 0.0.22 here, and the project pins ${BLOOD}: cd /p && blood toolchain install ${BLOOD}"
         // The project pins what is installed, and the runtime of this release needs a later one.
         std.sys.Fs.write_atomic("/p/package.blood", "Package {\n    name: \"app\"\n    toolchain: \"0.0.22\"\n}\n")?
-        assert the_finding(examined()?) == "the project pins Blood 0.0.22, and the runtime of ${aws.VERSION} is written for ${BLOOD}: blood toolchain use ${BLOOD}"
+        assert the_finding(examined()?) == "the project pins Blood 0.0.22, and the runtime of ${aws.VERSION} is written for ${BLOOD}: cd /p && blood toolchain use ${BLOOD}"
         ()
     }
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(tools_with([fails_with("blood", "--version", 1, "error: no toolchain 0.0.23\n")])) } {
@@ -247,7 +252,7 @@ test "doctor finds a project that pins no Blood, and only notes one that pins a 
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(all_tools()) } {
         lay_good()?
         std.sys.Fs.write_atomic("/p/package.blood", "Package {\n    name: \"app\"\n}\n")?
-        assert the_finding(examined()?) == "`blood` is ${BLOOD}, and the project pins no Blood: each machine builds it with its own default: blood toolchain use ${BLOOD}"
+        assert the_finding(examined()?) == "`blood` is ${BLOOD}, and the project pins no Blood: each machine builds it with its own default: cd /p && blood toolchain use ${BLOOD}"
         ()
     }
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(tools_with([answers("blood", "--version", "blood 0.1.0 (#abc)\n")])) } {
@@ -322,7 +327,7 @@ test "a gh that is missing or not logged in is a note: provenance cannot be chec
 test "doctor finds a CRT that is not installed, is of another system, or is not what its manifest lists" {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(all_tools()) } {
         lay_good()?
-        let install = crt_install_line(aws.VERSION)
+        let install = crt_line(aws.VERSION)
         assert install == "baws crt install --version v${aws.VERSION}"
         // One file changed, then one gone as well.
         std.sys.Fs.write_atomic("${CRT_LIB}/libaws-c-auth.a", "!<arch>\nanother\n")?
@@ -385,11 +390,11 @@ test "doctor finds a directory that is no project, and a project without the run
         // The binding's entry comes first in the file: without it, and without either.
         let cut = (try std.text.find(both, "    LockedDep {\n      name: \"aws\"\n")).ok() ?? 0
         std.sys.Fs.write_atomic("/p/package.lock", "Lock {\n  deps: [\n${both[cut..].clone()}")?
-        assert the_finding(examined()?) == "the project depends on the runtime (${aws.VERSION}) and not on the binding, `aws.crt`, which sends its requests: blood pkg add https://github.com/guizmaii-opensource/blood-aws.git --tag v${aws.VERSION} --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi"
+        assert the_finding(examined()?) == "the project depends on the runtime (${aws.VERSION}) and not on the binding, `aws.crt`, which sends its requests: cd /p && blood pkg add https://github.com/guizmaii-opensource/blood-aws.git --tag v${aws.VERSION} --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi"
         std.sys.Fs.write_atomic("/p/package.lock", "Lock {\n  deps: [\n  ]\n}\n")?
-        assert the_finding(examined()?) == "the project does not depend on the runtime: its `package.lock` has no package `aws`: blood pkg add github:guizmaii-opensource/blood-aws@v${aws.VERSION} --path aws --caps Clock,Env,Random"
+        assert the_finding(examined()?) == "the project does not depend on the runtime: its `package.lock` has no package `aws`: cd /p && blood pkg add github:guizmaii-opensource/blood-aws@v${aws.VERSION} --path aws --caps Clock,Env,Random"
         std.sys.Fs.remove("/p/package.lock")?
-        assert the_finding(examined()?).starts_with("the project does not depend on the runtime: it has no `package.lock`: blood pkg add ")
+        assert the_finding(examined()?).starts_with("the project does not depend on the runtime: it has no `package.lock`: cd /p && blood pkg add ")
         std.sys.Fs.remove_tree("/p/aws")?
         std.sys.Fs.remove("/p/package.blood")?
         // No package, and so no pin either.
@@ -409,7 +414,7 @@ test "doctor finds the runtime and the binding at two commits" {
         // The first commit of the file is the binding's.
         std.sys.Fs.write_atomic("/p/package.lock", "${lock[0..at].clone()}${other}${lock[at + 40..].clone()}")?
         let r = examined()?
-        assert the_finding(r) == "`aws` is at ${COMMIT} (${aws.VERSION}) and `aws.crt` at ${other} (${aws.VERSION}): the two are one release, and are pinned to one commit: blood pkg add https://github.com/guizmaii-opensource/blood-aws.git --rev ${COMMIT} --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi"
+        assert the_finding(r) == "`aws` is at ${COMMIT} (${aws.VERSION}) and `aws.crt` at ${other} (${aws.VERSION}): the two are one release, and are pinned to one commit: cd /p && blood pkg add https://github.com/guizmaii-opensource/blood-aws.git --rev ${COMMIT} --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi"
         // A commit that no tag names: `baws add` will build its generator, which is no finding.
         assert lines_of(r, "note") == ["this is the baws of ${aws.VERSION}, and the project has the runtime of ${aws.VERSION} at a commit that no tag names in its `package.lock`: `baws add` builds the generator of the project's runtime from source"]
         ()
@@ -487,8 +492,11 @@ test "a project with the runtime of a later release is noted, with the CRT of th
         std.sys.Fs.write_atomic("/p/package.lock", lock_at_tag(next_minor()))?
         let r = examined()?
         // Which CRT the later release builds, the baws of this one cannot know: the finding stays.
-        assert lines_of(r, "finding")[0] == "the CRT under /usr/local is that of v${aws.VERSION}, and the project has the binding of ${next_minor()}; this is the baws of ${aws.VERSION}, which knows the CRT of its own release and cannot tell whether those two are one: ${crt_install_line(next_minor())}"
-        assert lines_of(r, "note") == ["this is the baws of ${aws.VERSION}: `baws add` writes with its generator, which the runtime of ${next_minor()} compiles. The baws of v${next_minor()} reads later models"]
+        assert lines_of(r, "finding")[0] == "the CRT under /usr/local is that of v${aws.VERSION}, and the project has the binding of ${next_minor()}; this is the baws of ${aws.VERSION}, which knows the CRT of its own release and cannot tell whether those two are one: ${crt_line(next_minor())}"
+        assert lines_of(r, "note") == [
+            "this is the baws of ${aws.VERSION}: `baws add` writes with its generator, which the runtime of ${next_minor()} compiles. The baws of v${next_minor()} reads later models",
+            "`aws/kinesis` was written by the generator of ${aws.VERSION}, and the project has the runtime of ${next_minor()}, which compiles it. `baws add` here writes with the generator of ${aws.VERSION}, the one this baws carries: the baws of v${next_minor()} writes it with the generator of ${next_minor()}",
+        ]
         // With the CRT of the release the project has, that finding is gone.
         std.sys.Fs.write_atomic("${CRT_LIB}/MANIFEST.txt", crt_manifest("v${next_minor()}", LINUX))?
         for line in lines_of(examined()?, "finding") {
@@ -503,7 +511,7 @@ test "doctor finds a generated client the release has as a package, and one writ
         lay_good()?
         std.sys.Fs.make_dir_all("/p/aws/sqs")?
         std.sys.Fs.write_atomic("/p/aws/sqs/service.blood", "// Generated by aws.codegen from sqs-2012-11-05.json. Do not edit.\nnamespace app.aws.sqs\n${recorded(aws.VERSION, aws.codegen.models_commit())}")?
-        assert the_finding(examined()?) == "`aws/sqs` holds a generated client of `sqs`, which release ${aws.VERSION} has as the package `aws.sqs`: depend on it, and remove `aws/sqs`: blood pkg add github:guizmaii-opensource/blood-aws@v${aws.VERSION} --path aws/sqs --name aws.sqs --caps Clock,Env,Random"
+        assert the_finding(examined()?) == "`aws/sqs` holds a generated client of `sqs`, which release ${aws.VERSION} has as the package `aws.sqs`: depend on it, and remove `aws/sqs`: cd /p && blood pkg add github:guizmaii-opensource/blood-aws@v${aws.VERSION} --path aws/sqs --name aws.sqs --caps Clock,Env,Random"
         std.sys.Fs.remove_tree("/p/aws/sqs")?
         // An earlier model of the same service, in a directory of the project's choosing.
         std.sys.Fs.make_dir_all("/p/src/streams")?
@@ -535,37 +543,47 @@ test "doctor finds a generated client the release has as a package, and one writ
 /// What `doctor` says of the clients of the project at `/p`, whose lock file is `lock`, when
 /// the client of Amazon Kinesis in `aws/kinesis` has `line` for what its generator says of
 /// itself: the lines, and how many are findings.
-priv fn clients_said(lock: str, line: str) -> Report needs { std.sys.Fs } fails { Halt, std.sys.IoError } {
+priv fn clients_said(lock: str, line: str) -> Report needs { std.sys.Fs, Tools } fails { Halt, std.sys.IoError } {
     std.sys.Fs.write_atomic("/p/package.lock", lock)?
     std.sys.Fs.write_atomic("/p/aws/kinesis/service.blood", kinesis_client("app.aws.kinesis", line))?
     let r = Report {}
-    check_clients(mut r, read_project("/p")?)
+    check_clients(mut r, Tools.machine(), read_project("/p")?)
     r
+}
+
+/// The release two minor versions after this one.
+priv fn second_minor() -> str {
+    let n = release_numbers(aws.VERSION) ?? (1, 0, 0)
+    "${n.0}.${n.1 + 2}.0"
 }
 
 test "doctor finds a client written by an earlier generator than the project's runtime, and by a later one" {
     let pinned = aws.codegen.models_commit()
+    let own = aws.VERSION
+    let next = next_minor()
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(all_tools()) } {
         lay_good()?
-        // The project moved to 1.4.0, and the client is still that of 1.2.0's generator.
-        let earlier_one = clients_said(lock_at_tag("1.4.0"), recorded("1.2.0", pinned))?
+        // An earlier generator than this baws carries, which `baws add` writes over.
+        let earlier_one = clients_said(lock_at_tag(own), recorded("0.9.0", pinned))?
         assert earlier_one.findings == 1
-        assert earlier_one.lines == ["finding: `aws/kinesis` was written by the generator of 1.2.0, and the project has the runtime of 1.4.0 since: generate it again: baws add kinesis --project /p"]
+        assert earlier_one.lines == ["finding: `aws/kinesis` was written by the generator of 0.9.0, and the project has the runtime of ${own} since: generate it again: baws add kinesis --project /p"]
+        // The same in a project that has moved on to a later release: `add` still writes with a later generator than that.
+        assert clients_said(lock_at_tag(next), recorded("0.9.0", pinned))?.lines == ["finding: `aws/kinesis` was written by the generator of 0.9.0, and the project has the runtime of ${next} since: generate it again: baws add kinesis --project /p"]
         // A client of a later generator than the runtime: copied in, or the project moved back.
-        let later_one = clients_said(lock_at_tag("1.4.0"), recorded("1.5.1", pinned))?
+        let later_one = clients_said(lock_at_tag(own), recorded(next, pinned))?
         assert later_one.findings == 1
-        assert later_one.lines == ["finding: `aws/kinesis` was written by the generator of 1.5.1, a later one than the runtime the project has, 1.4.0: it may name what that runtime does not have. Generate it again, with the generator of the project's runtime: baws add kinesis --project /p"]
+        assert later_one.lines == ["finding: `aws/kinesis` was written by the generator of ${next}, a later one than the runtime the project has, ${own}: it may name what that runtime does not have. Generate it again, with the generator of the project's runtime: baws add kinesis --project /p"]
         // The generator of the runtime the project has: nothing to say, whatever this baws is of.
-        let same = clients_said(lock_at_tag("1.4.0"), recorded("1.4.0", pinned))?
+        let same = clients_said(lock_at_tag(next), recorded(next, pinned))?
         assert same.findings == 0
-        assert same.lines == ["ok: `aws/kinesis`: written by the generator of 1.4.0, from the model this baws pins"]
+        assert same.lines == ["ok: `aws/kinesis`: written by the generator of ${next}, from the model this baws pins"]
         // In a directory of the project's choosing, the command names it.
         std.sys.Fs.make_dir_all("/p/src/streams")?
-        std.sys.Fs.write_atomic("/p/src/streams/service.blood", kinesis_client("app.streams", recorded("1.2.0", pinned)))?
-        let two = clients_said(lock_at_tag("1.4.0"), recorded("1.4.0", pinned))?
+        std.sys.Fs.write_atomic("/p/src/streams/service.blood", kinesis_client("app.streams", recorded("0.9.0", pinned)))?
+        let two = clients_said(lock_at_tag(next), recorded(next, pinned))?
         assert two.lines == [
-            "finding: `src/streams` was written by the generator of 1.2.0, and the project has the runtime of 1.4.0 since: generate it again: baws add kinesis --project /p --out src/streams",
-            "ok: `aws/kinesis`: written by the generator of 1.4.0, from the model this baws pins",
+            "finding: `src/streams` was written by the generator of 0.9.0, and the project has the runtime of ${next} since: generate it again: baws add kinesis --project /p --out src/streams",
+            "ok: `aws/kinesis`: written by the generator of ${next}, from the model this baws pins",
         ]
         ()
     }
@@ -575,6 +593,65 @@ test "doctor finds a client written by an earlier generator than the project's r
         std.sys.Fs.write_atomic("/p/aws/kinesis/service.blood", kinesis_client("app.aws.kinesis", recorded("0.9.0", pinned)))?
         assert the_finding(examined()?) == "`aws/kinesis` was written by the generator of 0.9.0, and the project has the runtime of ${aws.VERSION} since: generate it again: baws add kinesis --project /p"
         assert run_captured(["doctor", "--project", "/p"]).code == 1
+        ()
+    }
+}
+
+test "a client that baws add would write no later is a note, not a finding whose command changes nothing" {
+    let pinned = aws.codegen.models_commit()
+    let own = aws.VERSION
+    let next = next_minor()
+    let second = second_minor()
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(all_tools()) } {
+        lay_good()?
+        // The project is at the tag of a later release, and this baws wrote the client with
+        // the generator it carries, as `add` does there. Running `baws add` again writes
+        // the same line: there is nothing this baws mends, so it is a note and the status 0.
+        let written_here = clients_said(lock_at_tag(next), recorded(own, pinned))?
+        assert written_here.findings == 0 && written_here.mends.is_empty()
+        assert written_here.lines == ["note: `aws/kinesis` was written by the generator of ${own}, and the project has the runtime of ${next}, which compiles it. `baws add` here writes with the generator of ${own}, the one this baws carries: the baws of v${next} writes it with the generator of ${next}"]
+        // A generator between this baws and the project's runtime: `add` here would write an
+        // earlier one over it. A note as well.
+        let between = clients_said(lock_at_tag(second), recorded(next, pinned))?
+        assert between.findings == 0
+        assert between.lines[0].starts_with("note: `aws/kinesis` was written by the generator of ${next}, and the project has the runtime of ${second}, which compiles it.")
+        // Such a client from another model than the catalog has is still found: `add` changes that.
+        std.sys.Fs.write_atomic("/p/package.lock", lock_at_tag(next))?
+        std.sys.Fs.write_atomic("/p/aws/kinesis/service.blood", "// Generated by aws.codegen from kinesis-2001-01-01.json. Do not edit.\nnamespace app.aws.kinesis\n${recorded(own, pinned)}")?
+        let r = Report {}
+        check_clients(mut r, Tools.machine(), read_project("/p")?)
+        assert r.findings == 1 && r.lines[0].starts_with("finding: `aws/kinesis` was generated from kinesis-2001-01-01.json")
+        // Where `add` builds the generator of the project's commit (a branch), an earlier
+        // generator is one it writes over: a finding, with the command.
+        let on_branch = clients_said(lock_text(next, "      ref: \"refs/heads/main\"\n", COMMIT), recorded(own, pinned))?
+        assert on_branch.lines == ["finding: `aws/kinesis` was written by the generator of ${own}, and the project has the runtime of ${next} since: generate it again: baws add kinesis --project /p"]
+        ()
+    }
+    // Through the whole of doctor: the project at a later tag with a client this baws wrote ends with 0.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(all_tools()) } {
+        lay_good()?
+        std.sys.Fs.write_atomic("/p/package.lock", lock_at_tag(next))?
+        std.sys.Fs.write_atomic("${CRT_LIB}/MANIFEST.txt", crt_manifest("v${next}", LINUX))?
+        let got = run_captured(["doctor", "--project", "/p"])
+        assert got.code == 0 && got.out.ends_with("ok: nothing to mend\n")
+        ()
+    }
+}
+
+test "what a client says of its generator counts only when it is a release" {
+    let pinned = aws.codegen.models_commit()
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(all_tools()) } {
+        lay_good()?
+        // Two numbers, four numbers, a number no release has: none is said to be the
+        // generator of the project's runtime, as none was held against it.
+        for odd in ["1.0", "1.0.0.0", "99999999999999999999.0.0", "1..0"] {
+            let r = clients_said(lock_at_tag(aws.VERSION), recorded(odd, pinned))?
+            assert r.findings == 0 && lines_of(r, "ok").is_empty()
+            assert r.lines == ["note: `aws/kinesis` says it was written by the generator of \"${odd}\", which is no release: nothing is held against that. This writes it again: baws add kinesis --project /p"]
+        }
+        // The same release written another way is that release.
+        let padded = clients_said(lock_at_tag("1.4.0"), recorded("1.04.0", pinned))?
+        assert padded.lines == ["ok: `aws/kinesis`: written by the generator of 1.4.0, from the model this baws pins"]
         ()
     }
 }
@@ -609,7 +686,7 @@ test "a client from other models than this baws pins, from a model nothing check
         std.sys.Fs.write_atomic("/p/package.lock", lock_at_tag("1.4.0"))?
         std.sys.Fs.write_atomic("/p/aws/kinesis/service.blood", "// Generated by aws.codegen from kinesis-2012-01-01.json. Do not edit.\nnamespace app.aws.kinesis\n")?
         let r = Report {}
-        check_clients(mut r, read_project("/p")?)
+        check_clients(mut r, Tools.machine(), read_project("/p")?)
         assert r.lines == ["finding: `aws/kinesis` was generated from kinesis-2012-01-01.json, and the models this baws pins have kinesis-2013-12-02.json for the service: baws add kinesis --project /p"]
         ()
     }
@@ -623,11 +700,11 @@ priv fn lay_clone() needs { std.sys.Fs } fails { std.sys.IoError } {
 }
 
 test "in a clone doctor looks for the CRT of the clone, and not at a lock file" {
-    let vendor = std.path.join("/c", "aws/crt/vendor")
+    let vendor = "/c/aws/crt/vendor"
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(all_tools()) } {
         lay_clone()?
         let bare = examine(read_project("/c")?)
-        assert the_finding(bare) == "`${vendor}` holds no CRT, and the clone builds against it: scripts/build-crt.sh"
+        assert the_finding(bare) == "`${vendor}` holds no CRT, and the clone builds against it: cd /c && scripts/build-crt.sh"
         std.sys.Fs.make_dir_all("/c/aws/crt/vendor/lib")?
         std.sys.Fs.make_dir_all("/c/aws/crt/vendor/include")?
         let built = examine(read_project("/c")?)
@@ -641,7 +718,7 @@ test "in a clone doctor looks for the CRT of the clone, and not at a lock file" 
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeToolsOn(windows_machine(), all_tools()) } {
         lay_clone()?
         let bare = examine(read_project("/c")?)
-        assert the_finding(bare) == "`${vendor}` holds no CRT, and the clone builds against it: sh scripts/build-crt.sh"
+        assert the_finding(bare) == "`${vendor}` holds no CRT, and the clone builds against it: cd /c; sh scripts/build-crt.sh"
         assert lines_of(bare, "note").is_empty()
         std.sys.Fs.make_dir_all("/c/aws/crt/vendor/lib")?
         std.sys.Fs.make_dir_all("/c/aws/crt/vendor/include")?

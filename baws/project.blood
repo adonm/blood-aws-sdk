@@ -49,37 +49,38 @@ priv fn text_or_empty(path: str) -> str needs { std.sys.Fs } fails { Halt } {
 
 /// Reads the project at `dir`, which has to be a directory.
 priv fn read_project(dir: str) -> Project needs { std.sys.Fs } fails { Halt } {
-    let kind = try { std.sys.Fs.stat(dir)?.kind } catch {
-        std.sys.IoError { kind, .. } => fail halt(2, "no project at `${dir}`: ${kind.message()}"),
-    }
-    if kind != .Dir { fail halt(2, "no project at `${dir}`: it is not a directory") }
+    // By its full name first, with every link followed: a link to a directory is one.
     let start = try { std.sys.Fs.resolve(dir)? } catch {
         std.sys.IoError { kind, .. } => fail halt(2, "no project at `${dir}`: ${kind.message()}"),
     }
-    let project = Project { dir: dir.clone(), manifest: text_or_empty(std.path.join(dir, "package.blood"))? }
-    let workspace = text_or_empty(std.path.join(dir, "workspace.blood"))?
+    let kind = try { std.sys.Fs.stat(start)?.kind } catch {
+        std.sys.IoError { kind, .. } => fail halt(2, "no project at `${dir}`: ${kind.message()}"),
+    }
+    if kind != .Dir { fail halt(2, "no project at `${dir}`: it is not a directory") }
+    let project = Project { dir: dir.clone(), manifest: text_or_empty(under(dir, "package.blood"))? }
+    let workspace = text_or_empty(under(dir, "workspace.blood"))?
     if !workspace.is_empty() {
-        let runtime = text_or_empty(std.path.join(std.path.join(dir, "aws"), "package.blood"))?
+        let runtime = text_or_empty(under(under(dir, "aws"), "package.blood"))?
         project.clone = manifest_field(runtime, "Package", "name") == .Some("aws")
     }
     let pinned = false
     let at = start
     loop {
         if project.lock_dir.is_empty() {
-            let lock = text_or_empty(std.path.join(at, "package.lock"))?
+            let lock = text_or_empty(under(at, "package.lock"))?
             if !lock.is_empty() {
                 project.lock = lock
                 project.lock_dir = at.clone()
             }
         }
         if !pinned {
-            let above = text_or_empty(std.path.join(at, "workspace.blood"))?
+            let above = text_or_empty(under(at, "workspace.blood"))?
             if !above.is_empty() {
                 project.pin = manifest_field(above, "Workspace", "toolchain") ?? ""
                 pinned = true
             }
         }
-        let .Some(parent) = (try std.path.parent(at)).ok() else { break }
+        let parent = above(at)
         if parent == at || parent.is_empty() { break }
         at = parent
     }

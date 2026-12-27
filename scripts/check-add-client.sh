@@ -109,8 +109,6 @@ if [ -n "$baws" ]; then
 fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/aws-add-client-check.XXXXXX")
-trap 'rm -rf "$work"' EXIT
-trap 'exit 1' HUP INT QUIT PIPE TERM
 
 say() { printf '== %s\n' "$*"; }
 
@@ -118,6 +116,31 @@ fail() {
   echo "check-add-client.sh: $*" >&2
   exit 1
 }
+
+# Nothing here installs a CRT: the one of this machine is read, by the programs that link
+# against it. crt_state says what is under /usr/local of it, name by name with sizes and
+# times, and unchanged ends this check at once when that is no longer what it was at the
+# start: a line of this file, or a `baws` under test, that put a CRT there as root would
+# otherwise have replaced the machine's own without a word.
+crt_state() {
+  # shellcheck disable=SC2012
+  { ls -lnR /usr/local/include/blood-aws-crt /usr/local/lib/blood-aws-crt 2>&1 || :; } | cksum
+}
+crt_before=$(crt_state)
+unchanged() {
+  if [ "$(crt_state)" != "$crt_before" ]; then
+    echo "check-add-client.sh: /usr/local/include/blood-aws-crt or /usr/local/lib/blood-aws-crt CHANGED during this check, which installs nothing: the CRT of this machine may have been replaced${1:+ (seen after: $1)}. Install yours again: scripts/install-crt.sh" >&2
+    return 1
+  fi
+}
+finish() {
+  status=$?
+  rm -rf "$work"
+  unchanged "the end of the check" || status=1
+  exit "$status"
+}
+trap finish EXIT
+trap 'exit 1' HUP INT QUIT PIPE TERM
 
 # expect STATUS TEXT COMMAND...: the command ends with STATUS and says TEXT, on either stream.
 expect() {
@@ -128,6 +151,7 @@ expect() {
   "$@" >"$work/out" 2>&1
   got=$?
   set -e
+  unchanged "$*" || exit 1
   # Blood 0.0.23 says on every command that it ignores an older cache directory.
   grep -v 'ignoring' "$work/out" >"$work/said" || true
   if [ "$got" -ne "$want" ] || ! grep -q -F -e "$text" "$work/said"; then
@@ -374,7 +398,9 @@ if [ -n "$baws" ]; then
   # `crt` installs the CRT of a release since 1.1.0 (scripts/check-prebuilt.sh --baws is its
   # check). Here only that it is a command, with a version that is none: that is said before
   # anything is fetched, and nothing of this machine's CRT is touched.
-  expect 2 "'later' is not a version" generator crt install --version later
+  # (CRT_INSTALL_ROOT all the same: no line of this file runs `crt install` without it.)
+  expect 2 "'later' is not a version" env CRT_INSTALL_ROOT="$work/no-crt" "$baws" crt install --version later
+  [ ! -e "$work/no-crt" ] || fail "crt install with a version that is none made $work/no-crt"
 else
   expect 0 "usage: add-client.sh SERVICE [OPTIONS]" no_clone --help
   # And its own, before anything is built: no lock file, and a lock file whose address would

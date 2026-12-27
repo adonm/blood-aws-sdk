@@ -12,6 +12,8 @@ priv struct ToolCall {
     /// Whether what it prints goes straight to the output of `baws` (the run of a generator)
     /// or is kept for `baws` to read.
     priv shown: bool = false
+    /// Variables it is started with beside those of `baws`, each as `NAME=value`.
+    priv env: Vec<str> = []
 }
 
 /// What a run came to.
@@ -46,6 +48,70 @@ priv struct Machine {
     priv system: System
     /// The processor as an archive of the CRT names it: `x86_64`, `arm64`, or `unknown`.
     priv processor: str
+    /// What the system gave for the processor where that is `unknown`, for the message that
+    /// says so; empty otherwise.
+    priv said: str = ""
+}
+
+/// How the machine `m` writes a path: with `\\` on Windows, with `/` elsewhere. What
+/// `baws` reads of the system follows the machine it is told it is on, not the one it was
+/// built on.
+priv fn flavor_of(m: Machine) -> std.path.PathFlavor {
+    if m.system == .Windows { .Windows } else { .Posix }
+}
+
+/// `child` in the directory `base`, with a `/` between them. Every system `baws` runs on
+/// reads that, Windows too, and what is made this way is the same text whatever system
+/// `baws` was built on, so that a test says the same on every system. Every path `baws`
+/// makes is made with it; a program that is started by such a path on Windows gets it with
+/// the separators of Windows (`LiveTools`).
+priv fn under(base: str, child: str) -> str {
+    if base.is_empty() { return child.clone() }
+    if base.ends_with("/") || base.ends_with("\\") { "${base}${child}" } else { "${base}/${child}" }
+}
+
+/// Where the last `/` or `\\` of `path` is that is not its last byte; none when it has none.
+priv fn last_separator(path: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    let i: u64 = 0
+    while i + 1 < path.len() {
+        if path.byte(i) == '/' || path.byte(i) == '\\' { found = .Some(i) }
+        i += 1
+    }
+    found
+}
+
+/// The directory `path` is in: what stands before its last separator, `/` for what is
+/// directly under the root. Empty for the root itself and for a name without a directory.
+priv fn above(path: str) -> str {
+    let .Some(at) = last_separator(path) else { return "" }
+    if at == 0 { return "/" }
+    path[0..at].clone()
+}
+
+/// The last name of `path`: what stands behind its last separator.
+priv fn name_of(path: str) -> str {
+    let end = if path.len() > 1 && (path.ends_with("/") || path.ends_with("\\")) { path.len() - 1 } else { path.len() }
+    match last_separator(path) {
+        .Some(at) => path[at + 1..end].clone(),
+        .None => path[0..end].clone(),
+    }
+}
+
+/// The directory for temporary files on the machine `m`, read from the environment as that
+/// system names it (`TMPDIR`; `TEMP` and `TMP` on Windows).
+priv fn temp_on(m: Machine) -> str needs { std.sys.Env } {
+    std.sys.temp_dir_for(flavor_of(m))
+}
+
+/// The processor an archive is named after, for what a system calls it: `x86_64` is also
+/// `AMD64` (Windows) and `x64`; `arm64` is also `aarch64` and `ARM64`. Anything else is
+/// `unknown`.
+priv fn processor_named(raw: str) -> str {
+    let name = std.text.lower(std.text.trim(raw))
+    if name == "x86_64" || name == "amd64" || name == "x64" || name == "x86-64" { return "x86_64" }
+    if name == "arm64" || name == "aarch64" { return "arm64" }
+    "unknown"
 }
 
 /// This machine as an archive of the CRT names it: `linux-x86_64`, `macos-arm64`.
@@ -62,20 +128,66 @@ priv service Tools {
     fn run(call: ToolCall) -> ToolRan
     /// The machine these programs are on.
     fn machine() -> Machine
+    /// Whether a signal asked `baws` to end, and with which exit status then: 130 for an
+    /// interrupt (Ctrl-C), 143 for a termination, 129 for a hangup; 0 when none did, and
+    /// where nobody watches for one (`Watched`).
+    fn stopped() -> u8
 }
 
 /// The most a tool's output is read: what `blood` says of a build that fails is far below.
 priv const TOOL_OUTPUT_LIMIT: u64 = 4_194_304
 
-/// The environment a tool is started with: this one, without `BLOOD_TOOLCHAIN_ACTIVE`.
-/// `blood run` sets it for the program it starts, and a `blood` that finds it set does not
-/// look at a project's pin.
-priv fn tool_environment(vars: Vec<(str, str)>) -> Vec<str> {
+/// The environment a tool is started with: this one, without `BLOOD_TOOLCHAIN_ACTIVE`, and
+/// with the variables of `more` (`NAME=value`) in place of those of the same names.
+/// `blood run` sets `BLOOD_TOOLCHAIN_ACTIVE` for the program it starts, and a `blood` that
+/// finds it set does not look at a project's pin.
+priv fn tool_environment(vars: Vec<(str, str)>, more: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []
     for pair in vars {
-        if pair.0 != "BLOOD_TOOLCHAIN_ACTIVE" { out.push("${pair.0}=${pair.1}") }
+        let replaced = pair.0 == "BLOOD_TOOLCHAIN_ACTIVE"
+        for m in more {
+            if m.starts_with("${pair.0}=") { replaced = true }
+        }
+        if !replaced { out.push("${pair.0}=${pair.1}") }
+    }
+    for m in more {
+        out.push(m.clone())
     }
     out
+}
+
+/// Whether `dir`, an entry of the `PATH` of Windows, names a directory by its full name:
+/// `C:\...` or `\\server\...`. An empty entry and a relative one are the directory
+/// `baws` is run in, which is a project's, and nothing is started out of that.
+priv fn is_full_windows_dir(dir: str) -> bool {
+    if dir.len() >= 3 && dir.byte(1) == ':' && (dir.byte(2) == '\\' || dir.byte(2) == '/') {
+        let c = dir.byte(0)
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+    }
+    dir.starts_with("\\\\")
+}
+
+/// The file a program named without a directory is on Windows: the first `<name>.exe` or
+/// `<name>.com` in a directory of `path_var`, the `PATH`, that is named by its full name.
+/// Windows itself looks first in the directory a program was started from, which for
+/// `baws` is the project: a `blood.exe` put into a repository would be run in place of
+/// Blood. So `baws` finds the file itself and starts it by its whole path. A name with a
+/// directory in it is given as it is; none when no directory of the `PATH` has the program.
+priv fn windows_program(path_var: str, program: str) -> Option<str> needs { std.sys.Fs } {
+    if std.text.contains(program, "\\") || std.text.contains(program, "/") || std.text.contains(program, ":") { return .Some(program.clone()) }
+    let lower = std.text.lower(program)
+    let names: Vec<str> = if lower.ends_with(".exe") || lower.ends_with(".com") { [program.clone()] } else { ["${program}.exe", "${program}.com"] }
+    for dir in std.text.split(path_var, ";") {
+        if !is_full_windows_dir(dir) { continue }
+        for name in names {
+            let file = under(dir, name)
+            let stat = try std.sys.Fs.stat(file)
+            if stat is .Ok(s) {
+                if s.kind == .File || s.kind == .Symlink { return .Some(file) }
+            }
+        }
+    }
+    .None
 }
 
 priv fn exit_code(status: std.sys.Exit) -> u8 {
@@ -88,24 +200,44 @@ priv fn exit_code(status: std.sys.Exit) -> u8 {
 /// The machine this program runs on.
 priv fn this_machine() -> Machine needs { std.sys.Env } {
     let system: System = if std.os.windows() { .Windows } else if std.os.macos() { .Macos } else { .Linux }
-    let processor = match std.os.host_arch() {
+    let known = match std.os.host_arch() {
         .Some(.X86_64) => "x86_64",
         .Some(.Aarch64) => "arm64",
-        .None => "unknown",
+        .None => "",
     }
-    Machine { system, processor }
+    if !known.is_empty() { return Machine { system, processor: known } }
+    // Blood does not say it on every system: Windows does, in its environment. A program
+    // of 32 bits on a system of 64 finds the system's own in PROCESSOR_ARCHITEW6432.
+    machine_from(system, std.sys.Env.var("PROCESSOR_ARCHITEW6432") ?? "", std.sys.Env.var("PROCESSOR_ARCHITECTURE") ?? "")
+}
+
+/// The machine of `system` whose processor Blood did not name, from the two variables of
+/// Windows: `wow` (PROCESSOR_ARCHITEW6432) before `arch` (PROCESSOR_ARCHITECTURE). Where
+/// neither names one that is known, what they hold is kept for the message.
+priv fn machine_from(system: System, wow: str, arch: str) -> Machine {
+    for raw in [wow.clone(), arch.clone()] {
+        let processor = processor_named(raw)
+        if processor != "unknown" { return Machine { system, processor } }
+    }
+    Machine { system, processor: "unknown", said: "PROCESSOR_ARCHITECTURE is \"${shown(arch)}\", PROCESSOR_ARCHITEW6432 is \"${shown(wow)}\", and Blood names no processor here" }
 }
 
 /// The programs of this machine, found on its `PATH`. `on` is the machine, which `main`
 /// reads once (`this_machine`): what tells the processor is not for a layer to call.
-priv layer LiveTools(on: Machine): Tools needs { std.sys.Process, std.sys.Env } {
+priv layer LiveTools(on: Machine): Tools needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     fn run(call: ToolCall) -> ToolRan {
-        let cmd = std.sys.command(call.program)
+        let program = call.program.clone()
+        if on.system == .Windows {
+            let .Some(found) = windows_program(std.sys.Env.var("PATH") ?? "", call.program) else { return ToolRan { missing: "No such file or directory" } }
+            // By its whole name, as Windows writes one.
+            program = std.text.replace(found, "/", "\\")
+        }
+        let cmd = std.sys.command(program)
         for a in call.args {
             std.sys.arg(mut cmd, a)
         }
         if !call.cwd.is_empty() { std.sys.in_dir(mut cmd, call.cwd) }
-        cmd.env = .Some(tool_environment(std.sys.Env.vars()))
+        cmd.env = .Some(tool_environment(std.sys.Env.vars(), call.env))
         if call.shown {
             cmd.stdout = .Inherit
             cmd.stderr = .Inherit
@@ -130,6 +262,74 @@ priv layer LiveTools(on: Machine): Tools needs { std.sys.Process, std.sys.Env } 
     }
 
     fn machine() -> Machine {
-        Machine { system: on.system, processor: on.processor.clone() }
+        Machine { system: on.system, processor: on.processor.clone(), said: on.said.clone() }
     }
+
+    fn stopped() -> u8 {
+        0
+    }
+}
+
+/// The watcher of the signals that end a program: an interrupt (Ctrl-C), a termination and
+/// a hangup; where the system has only the first, that one. None where it gives no watcher.
+priv fn open_watch() -> Option<std.sys.SignalWatcher> needs { std.sys.Signals } {
+    let all = try std.sys.Signals.open([.Int, .Term, .Hup])
+    match all {
+        .Ok(w) => .Some(w),
+        .Err(_) => (try std.sys.Signals.open([.Int])).ok(),
+    }
+}
+
+priv fn close_watch(move watch: Option<std.sys.SignalWatcher>) needs { std.sys.Signals } {
+    match watch {
+        .Some(w) => {
+            std.sys.Signals.close(move w) ?? ()
+        },
+        .None => {},
+    }
+}
+
+priv fn new_stop() -> std.sync.Mutex<u8> {
+    std.sync.Mutex.new(0u8)
+}
+
+/// The exit status a signal that was watched for asks for, as a shell gives it: 128 and
+/// the signal's number. `seen` keeps the first one; 0 while there was none.
+priv fn stop_of(watch: Option<std.sys.SignalWatcher>, seen: std.sync.Mutex<u8>) -> u8 needs { std.sys.Signals } {
+    let before = seen.with { mut s => s }
+    if before != 0 { return before }
+    let .Some(w) = watch else { return 0 }
+    let got = try std.sys.Signals.try_recv(w)
+    let .Ok(.Some(signal)) = got else { return 0 }
+    let code: u8 = match signal {
+        .Int => 130,
+        .Term => 143,
+        .Hup => 129,
+        _ => 130,
+    }
+    seen.with { mut s => s = code }
+    code
+}
+
+/// The tools of the layer below, for a command that makes a scratch directory (`add`,
+/// `crt`): while it runs, a signal that would end `baws` on the spot, and leave that
+/// directory behind, is held instead. The program `baws` waits for gets the same Ctrl-C
+/// from the terminal and ends, so the command fails where it stands and comes back the
+/// usual way, which removes what it made; `stopped` then gives the status to end with.
+/// Once a signal was seen no further program is started.
+priv layer Watched: Tools needs { Tools, std.sys.Signals } {
+    let watch: Option<std.sys.SignalWatcher> = open_watch()
+    defer close_watch(move watch)
+    let seen: std.sync.Mutex<u8> = new_stop()
+
+    fn run(call: ToolCall) -> ToolRan {
+        if stop_of(watch, seen) != 0 { return ToolRan { missing: "interrupted" } }
+        Tools.run(call)
+    }
+
+    fn stopped() -> u8 {
+        stop_of(watch, seen)
+    }
+
+    ..
 }

@@ -468,10 +468,13 @@ pub struct ClientNote {
 pub fn client_note(text: str) -> Option<ClientNote> {
     if !text.starts_with(GENERATED_MARK) { return .None }
     let rest: str = text[GENERATED_MARK.len()..].clone()
-    let line: str = match (try std.text.find(rest, "\n")).ok() {
+    let whole: str = match (try std.text.find(rest, "\n")).ok() {
         .Some(end) => rest[0..end].clone(),
         .None => rest.clone(),
     }
+    // A checkout that writes lines the way Windows ends them (Git's `core.autocrlf`) is the
+    // same client: `generator_note` reads its lines the same way.
+    let line: str = if whole.ends_with("\r") { whole[0..whole.len() - 1].clone() } else { whole }
     let tail = ". Do not edit."
     if !line.ends_with(tail) { return .None }
     let model: str = line[0..line.len() - tail.len()].clone()

@@ -114,7 +114,7 @@ test "version says which baws this is, its Blood, its models, and how this very 
     assert is_commit(aws.codegen.models_commit())
     assert lines[3] == "install this version:"
     // The tag twice: the bootstrap of that release, told to install that release.
-    assert lines[4] == "    curl -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v${aws.VERSION}/scripts/install-baws.sh | sh -s -- --version v${aws.VERSION}"
+    assert lines[4] == "    curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v${aws.VERSION}/scripts/install-baws.sh | sh -s -- --version v${aws.VERSION}"
     assert ran(["--version"]).out == got.out
     // On macOS the same line; on Windows the bootstrap for PowerShell.
     assert version_text(macos_machine()) == got.out
@@ -211,8 +211,8 @@ test "a project on a branch gets the generator of its commit: built with blood i
         let work: str = calls[0][24..calls[0].len() - 1].clone()
         // The scratch directory is the system's, and its paths are joined as the system
         // the tests run on joins them: what is held here is what is in them.
-        let home = std.path.join(work, "generator")
-        let program = std.path.join(work, "aws-codegen")
+        let home = under(work, "generator")
+        let program = under(work, "aws-codegen")
         // The Blood the project pins builds it, from the address and the commit of its lock file.
         assert calls[1] == "blood toolchain use 0.0.23 (in ${home})"
         assert calls[2] == "blood pkg add https://github.com/guizmaii-opensource/blood-aws.git --rev ${COMMIT} --path aws --caps Clock,Env,Random (in ${home})"
@@ -236,8 +236,8 @@ test "on Windows the generator that is built and run is aws-codegen.exe" {
         let calls = ToolLog.calls()
         assert calls.len() == 6
         let work: str = calls[0][24..calls[0].len() - 1].clone()
-        let program = std.path.join(work, "aws-codegen.exe")
-        assert calls[4] == "blood build generator.main -o ${program} (in ${std.path.join(work, "generator")})"
+        let program = under(work, "aws-codegen.exe")
+        assert calls[4] == "blood build generator.main -o ${program} (in ${under(work, "generator")})"
         assert calls[5] == "${program} add kinesis --project /p (shown)"
         assert !std.sys.Fs.exists(work)?
         ()
@@ -262,7 +262,7 @@ test "--build-generator builds the generator of a project that the carried one w
         let calls = ToolLog.calls()
         assert calls.len() == 6
         let work: str = calls[0][24..calls[0].len() - 1].clone()
-        assert calls[5] == "${std.path.join(work, "aws-codegen")} add kinesis --project=/p (shown)"
+        assert calls[5] == "${under(work, "aws-codegen")} add kinesis --project=/p (shown)"
         ()
     }
 }

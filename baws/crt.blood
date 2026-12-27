@@ -169,7 +169,7 @@ priv fn pinned_tag(dir: str) -> (str, str) needs { std.sys.Fs } {
     for name in ["aws.crt", "aws"] {
         let .Some(dep) = locked(project.lock, name) else { continue }
         if dep.git_ref.starts_with("refs/tags/") && dep.git_ref.len() > 10 {
-            return (dep.git_ref[10..].clone(), "the tag `${std.path.join(project.lock_dir, "package.lock")}` gives the package `${name}`")
+            return (dep.git_ref[10..].clone(), "the tag `${under(project.lock_dir, "package.lock")}` gives the package `${name}`")
         }
     }
     ("", "")
@@ -235,15 +235,17 @@ priv fn all_said(ran: ToolRan) -> str {
 
 // ---- Where the work is done.
 
-/// A directory only this user reads, made now under a name nobody could tell: what
-/// `mktemp -d` gives. Everything that is fetched and prepared is in it.
-priv fn make_work() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Random } fails { Halt } {
-    let base = std.sys.temp_dir()
+/// A directory only this user reads, made now under a name nobody could tell, in the
+/// temporary directory of the machine `m`: what `mktemp -d` gives. Everything that is fetched and prepared is in it.
+priv fn make_work(m: Machine) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Random } fails { Halt } {
+    let base = temp_on(m)
+    // The system's own is there; where it is not, it is made as any directory is.
+    std.sys.Fs.make_dir_all(base) ?? ()
     let tries: u64 = 0
     loop {
         let random = try std.sys.Random.bytes(8)
         let .Ok(bytes) = random else { fail refuse(["no random name for a temporary directory could be made"]) }
-        let path = std.path.join(base, "crt-install.${std.text.to_hex(bytes)}")
+        let path = under(base, "crt-install.${std.text.to_hex(bytes)}")
         let made = try std.sys.Fs.create_dir_mode(path, 448)
         match made {
             .Ok(_) => {
@@ -291,7 +293,7 @@ priv fn clear(path: str) -> bool needs { std.sys.Fs } {
 /// Writes a file that is not there yet, with the directories it is in.
 priv fn write_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Halt } {
     try {
-        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+        std.sys.Fs.make_dir_all(if above(path).is_empty() { "/" } else { above(path) })?
         std.sys.Fs.write_atomic(path, bytes)?
     } catch {
         std.sys.IoError { kind, .. } => fail refuse(["cannot write `${path}`: ${kind.message()}"]),
@@ -712,7 +714,7 @@ priv fn fit_of(site: CrtSite, plan: CrtPlan, version: str, source_digest: str) -
         source.source_dir = full
     }
     let m = site.machine
-    let .Some(platform) = archive_platform(m) else { fail unfit(plan.vendor, "no archive is made for ${uname_of(m)} on ${m.processor}.") }
+    let .Some(platform) = archive_platform(m) else { fail unfit(plan.vendor, "no archive is made for ${uname_of(m)} on ${m.processor}${if m.said.is_empty() { "" } else { " (${m.said})" }}.") }
     let host_glibc = ""
     if m.system == .Linux {
         // "glibc 2.39". musl has no such answer, and the archives call functions only glibc has.
@@ -801,7 +803,7 @@ priv fn can_write(path: str) -> bool needs { Tools } {
 
 /// The directory `path` is in, as `dirname` gives it.
 priv fn dir_of(path: str) -> str {
-    let parent = (try std.path.parent(path)).ok() ?? ""
+    let parent = above(path)
     if parent.is_empty() { "/" } else { parent }
 }
 
@@ -902,6 +904,8 @@ priv fn stage(work: str, taken: Taken) needs { std.sys.Fs } fails { Halt } {
 priv fn install(site: CrtSite, fit: Fit, work: str) -> u8 needs { Tools, std.sys.Fs, std.sys.Stdio } fails { Halt } {
     let taken = take(site, fit, work)?
     stage(work, taken)?
+    // Asked to end while the archive was fetched and checked: nothing is put in place.
+    if Tools.stopped() != 0 { fail refuse(["interrupted before anything was put in place"]) }
     if !as_owner(site, ROOT_COMMIT, ["${work}/stage", site.include.clone(), site.lib.clone()])? {
         fail refuse(["the copy into ${site.include} and ${site.lib} failed"])
     }
@@ -956,7 +960,7 @@ priv fn vendor_pins(root: str, taken: Taken, version: str) needs { std.sys.Fs, s
         if line.starts_with("patch: ") { their_patches.push(line[7..].clone()) }
     }
     if theirs.is_empty() { fail refuse(["${archive} does not say which libraries it holds"]) }
-    let script = (try text_or_empty(std.path.join(root, "scripts/build-crt.sh"))).ok() ?? ""
+    let script = (try text_or_empty(under(root, "scripts/build-crt.sh"))).ok() ?? ""
     let pins = pins_in(script)
     if pins.is_empty() { fail refuse(["scripts/build-crt.sh of this checkout has no table of pins (LIBS) that this baws reads"]) }
     let other: Vec<str> = []
@@ -986,12 +990,12 @@ priv fn vendor_pins(root: str, taken: Taken, version: str) needs { std.sys.Fs, s
     let mine: Vec<str> = []
     for line in theirs {
         let name = first_word(line)
-        let dir = std.path.join(root, "aws/crt/patches/${name}")
+        let dir = under(root, "aws/crt/patches/${name}")
         let listing = try std.sys.Fs.list(dir)
         let .Ok(entries) = listing else { continue }
         for entry in entries {
             if !entry.name.ends_with(".patch") { continue }
-            let read = try std.sys.Fs.read(std.path.join(dir, entry.name))
+            let read = try std.sys.Fs.read(under(dir, entry.name))
             let .Ok(bytes) = read else { continue }
             mine.push("${sha256_hex(bytes.view_of())}  aws/crt/patches/${name}/${entry.name}")
         }
@@ -1006,7 +1010,7 @@ priv fn vendor_pins(root: str, taken: Taken, version: str) needs { std.sys.Fs, s
         ])
     }
     say("== of the libraries this checkout pins (${theirs.len()}), with its patches (${held.len()})")
-    let shim = (try std.sys.Fs.read(std.path.join(root, "aws/crt/shim.c"))).ok() ?? []
+    let shim = (try std.sys.Fs.read(under(root, "aws/crt/shim.c"))).ok() ?? []
     if first_word(manifest_value(taken.checked.manifest, "shim")) != sha256_hex(shim.view_of()) {
         say("== aws/crt/shim.c of this checkout is not the one of ${version}, as between two releases: it is compiled against these headers")
     }
@@ -1027,12 +1031,12 @@ priv fn shown_line(text: str) -> str {
 /// Takes away what an interrupted run left beside `place`: `<place>.new.*` and `<place>.old.*`.
 priv fn clear_beside(place: str) needs { std.sys.Fs } {
     let dir = dir_of(place)
-    let name = (try std.path.file_name(place)).ok() ?? ""
+    let name = name_of(place)
     let listing = try std.sys.Fs.list(dir)
     let .Ok(entries) = listing else { return }
     for entry in entries {
         if entry.name.starts_with("${name}.new.") || entry.name.starts_with("${name}.old.") {
-            let _ = clear(std.path.join(dir, entry.name))
+            let _ = clear(under(dir, entry.name))
         }
     }
 }
@@ -1073,10 +1077,10 @@ priv fn swap_in(vendor: str, new: str, old: str) needs { std.sys.Fs } fails { Ha
 priv fn vendor_root(plan: CrtPlan) -> str needs { std.sys.Fs } fails { Halt } {
     let resolved = try std.sys.Fs.resolve(plan.project)
     let root = resolved.ok() ?? ""
-    if root.is_empty() || !is_file(std.path.join(root, "scripts/build-crt.sh")) || !is_file(std.path.join(root, "aws/crt/shim.c")) {
+    if root.is_empty() || !is_file(under(root, "scripts/build-crt.sh")) || !is_file(under(root, "aws/crt/shim.c")) {
         fail halt(EXIT_USAGE, "`${plan.project}` is not a checkout of the repository: --vendor fills aws/crt/vendor of a clone. Run it in the clone, or name the clone with --project DIR")
     }
-    let vendor = std.path.join(root, "aws/crt/vendor")
+    let vendor = under(root, "aws/crt/vendor")
     if is_link(vendor) {
         fail refuse([
             "${vendor} is a symbolic link: this baws cannot tell what is behind it, and would replace the link, not fill what it points to.",
@@ -1095,9 +1099,10 @@ priv fn vendor_root(plan: CrtPlan) -> str needs { std.sys.Fs } fails { Halt } {
 }
 
 priv fn install_vendor(site: CrtSite, fit: Fit, root: str, work: str) -> u8 needs { Tools, std.sys.Fs, std.sys.Stdio, std.sys.Random } fails { Halt } {
-    let vendor = std.path.join(root, "aws/crt/vendor")
+    let vendor = under(root, "aws/crt/vendor")
     let taken = take(site, fit, work)?
     vendor_pins(root, taken, fit.version)?
+    if Tools.stopped() != 0 { fail refuse(["interrupted before anything was put in place"]) }
     // Beside its place, then in: the directory is replaced whole, and holds what the archive
     // holds and nothing else. Yours to read and write, as a build would be.
     let random = try std.sys.Random.bytes(4)
@@ -1208,7 +1213,7 @@ priv fn crt_install(plan: CrtPlan) -> u8 needs { Tools, std.sys.Fs, std.sys.Stdi
     let version = version_of(plan)
     let source_digest = check_version(version, plan.source_digest)?
     let fit = fit_of(site, plan, version, source_digest)?
-    let work = make_work()?
+    let work = make_work(machine)?
     let done = try {
         if plan.vendor { install_vendor(site, fit, root, work)? } else { install(site, fit, work)? }
     }
@@ -1216,7 +1221,12 @@ priv fn crt_install(plan: CrtPlan) -> u8 needs { Tools, std.sys.Fs, std.sys.Stdi
     if !clear(work) { std.sys.Stdio.eprintln("baws: the temporary directory `${work}` could not be removed") }
     match done {
         .Ok(code) => code,
-        .Err(e) => fail e,
+        .Err(e) => {
+            // Ctrl-C ended the program that was running, and with it this run: said as that.
+            let stop = Tools.stopped()
+            if stop != 0 { fail halt(stop, "interrupted: nothing was installed, and what this run made in the temporary directory is removed") }
+            fail e
+        },
     }
 }
 
@@ -1230,7 +1240,7 @@ priv fn crt_verify(plan: CrtPlan) -> u8 needs { Tools, std.sys.Fs, std.sys.Stdio
     let drive = subject.len() >= 2 && subject.byte(1) == ':'
     if !subject.starts_with("/") && !drive { subject = "./${subject}" }
     if !is_file(subject) { fail halt(EXIT_USAGE, "crt verify: no such file") }
-    let name = (try std.path.file_name(subject)).ok() ?? subject.clone()
+    let name = name_of(subject)
     check_provenance(subject, name, "require", Release { repository: site.repository.clone(), version: version.clone(), source_digest })?
     EXIT_OK
 }

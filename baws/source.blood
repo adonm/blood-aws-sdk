@@ -19,7 +19,7 @@ priv fn runtime_pin(project: Project) -> Locked fails { Halt } {
     if project.lock_dir.is_empty() {
         fail halt(2, "no package.lock in `${project.dir}` or above it: the project has to depend on the runtime first, see ${GUIDE}")
     }
-    let lock = std.path.join(project.lock_dir, "package.lock")
+    let lock = under(project.lock_dir, "package.lock")
     let found = locked(project.lock, "aws")
     let .Some(dep) = found else {
         fail halt(2, "`${lock}` records no package `aws`: the project has to depend on the runtime first, see ${GUIDE}")
@@ -58,16 +58,17 @@ priv fn blood_step(cwd: str, args: Vec<str>) needs { Tools } fails { Halt } {
 /// Builds the generator of the commit `dep` names in the scratch directory `work`, with the
 /// Blood the project pins, and gives the path of the program.
 priv fn build_generator(dep: Locked, pin: str, work: str) -> str needs { Tools, std.sys.Fs } fails { Halt } {
-    let home = std.path.join(work, "generator")
+    let m = Tools.machine()
+    let home = under(work, "generator")
     // What Blood builds on Windows is started by its whole name.
-    let program = std.path.join(work, if Tools.machine().system == .Windows { "aws-codegen.exe" } else { "aws-codegen" })
+    let program = under(work, if m.system == .Windows { "aws-codegen.exe" } else { "aws-codegen" })
     blood_step(work, ["new", "generator"])?
     if is_toolchain(pin) { blood_step(home, ["toolchain", "use", pin.clone()])? }
     blood_step(home, ["pkg", "add", dep.url.clone(), "--rev", dep.commit.clone(), "--path", "aws", "--caps", CAPS])?
     blood_step(home, ["pkg", "add", dep.url.clone(), "--rev", dep.commit.clone(), "--path", "codegen", "--name", "aws.codegen", "--caps", "${CAPS},Fs,Stdio,Process"])?
     try {
         std.sys.Fs.make_dir_all(home)?
-        std.sys.Fs.write_atomic(std.path.join(home, "main.blood"), GENERATOR_MAIN)?
+        std.sys.Fs.write_atomic(under(home, "main.blood"), GENERATOR_MAIN)?
     } catch {
         std.sys.IoError { kind, path } => fail halt(1, "cannot write `${path}`: ${kind.message()}"),
     }
@@ -75,16 +76,23 @@ priv fn build_generator(dep: Locked, pin: str, work: str) -> str needs { Tools, 
     program
 }
 
-/// A scratch directory of this run, under the system's own, with a name nobody can tell
-/// beforehand.
-priv fn scratch_dir() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Random } fails { Halt } {
-    let random = try std.sys.Random.bytes(12)
-    let .Ok(bytes) = random else { fail halt(1, "cannot make a scratch directory: the system gave no random bytes") }
-    let dir = std.path.join(std.sys.temp_dir(), "aws-baws.${std.text.to_hex(bytes)}")
-    try { std.sys.Fs.make_dir_all(dir)? } catch {
-        std.sys.IoError { kind, .. } => fail halt(1, "cannot make the scratch directory `${dir}`: ${kind.message()}"),
+/// A scratch directory of this run, under the temporary directory of the machine `m`: made now, for this user alone
+/// (0700), under a name nobody can tell beforehand, as `mktemp -d` makes one. A name that
+/// is there already, whatever is under it, is not taken: another one is tried.
+priv fn scratch_dir(m: Machine) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Random } fails { Halt } {
+    let base = temp_on(m)
+    // The system's own is there; where it is not, it is made as any directory is.
+    std.sys.Fs.make_dir_all(base) ?? ()
+    let tries: u64 = 0
+    loop {
+        let random = try std.sys.Random.bytes(12)
+        let .Ok(bytes) = random else { fail halt(1, "cannot make a scratch directory: the system gave no random bytes") }
+        let dir = under(base, "aws-baws.${std.text.to_hex(bytes)}")
+        let made = try std.sys.Fs.create_dir_mode(dir, 448)
+        let .Err(e) = made else { return dir }
+        tries += 1
+        if e.kind != .Exists || tries >= 16 { fail halt(1, "cannot make a scratch directory in `${base}`: ${e.kind.message()}") }
     }
-    dir
 }
 
 /// Builds the generator of the project's runtime in `work` and runs it on `args`, which
@@ -112,16 +120,24 @@ priv fn build_and_run(project: Project, why: str, args: Vec<str>, work: str) -> 
     ran.code
 }
 
+/// What a command that was interrupted ends with: the status of the signal, and one line.
+priv fn interrupted(stop: u8) -> Halt {
+    halt(stop, "interrupted: what this run made in the temporary directory is removed")
+}
+
 /// `build_and_run` in a scratch directory that is removed afterwards. Blood keeps what it
 /// fetched in its package cache.
 priv fn from_source(project: Project, why: str, args: Vec<str>) -> u8 needs { Tools, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Stdio } fails { Halt } {
     // Before a directory is made: a project that names no runtime builds nothing.
     let _ = runtime_pin(project)?
-    let work = scratch_dir()?
+    let work = scratch_dir(Tools.machine())?
     let ran = try build_and_run(project, why, args, work)
     // A scratch directory that stays is said, and changes nothing of what the run came to.
     let removed = try std.sys.Fs.remove_tree(work)
     if removed is .Err(e) { std.sys.Stdio.eprintln("baws: the scratch directory `${work}` could not be removed: ${e.kind.message()}") }
+    // Ctrl-C ended the program that was running, and with it this run: said as that.
+    let stop = Tools.stopped()
+    if stop != 0 { fail interrupted(stop) }
     match ran {
         .Ok(code) => code,
         .Err(e) => fail e,

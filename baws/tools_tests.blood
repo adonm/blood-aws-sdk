@@ -6,11 +6,14 @@ priv struct ToolRule {
     priv program: str
     priv has: str = ""
     priv ran: ToolRan = ToolRan {}
+    /// A signal comes while this program runs: what `Tools.stopped` gives from then on.
+    priv stops: u8 = 0
 }
 
 priv struct ToolTape {
     priv rules: Vec<ToolRule>
     priv calls: Vec<str>
+    priv stopped: u8 = 0
 }
 
 priv fn new_tool_tape(rules: Vec<ToolRule>) -> std.sync.Mutex<ToolTape> {
@@ -30,11 +33,16 @@ priv fn call_line(call: ToolCall) -> str {
 }
 
 priv fn tape_answer(mut t: ToolTape, call: ToolCall) -> ToolRan {
+    // As `Watched` has it: once a signal was seen, no further program is started.
+    if t.stopped != 0 { return ToolRan { missing: "interrupted" } }
     t.calls.push(call_line(call))
     let args = std.text.join(call.args, " ")
     for rule in t.rules {
         let named = if rule.program.starts_with("*") { call.program.ends_with(rule.program[1..].clone()) } else { rule.program == call.program }
-        if named && std.text.contains(args, rule.has) { return rule.ran.clone() }
+        if named && std.text.contains(args, rule.has) {
+            if rule.stops != 0 { t.stopped = rule.stops }
+            return rule.ran.clone()
+        }
     }
     ToolRan { missing: "No such file or directory" }
 }
@@ -57,6 +65,10 @@ priv layer FakeTools(rules: Vec<ToolRule>): Tools, ToolLog {
         tape.with { mut t => t.calls.clone() }
     }
 
+    fn stopped() -> u8 {
+        tape.with { mut t => t.stopped }
+    }
+
     // Whatever the tests run on: what `baws` does on Linux is tested on every system.
     fn machine() -> Machine {
         Machine { system: .Linux, processor: "x86_64" }
@@ -76,8 +88,12 @@ priv layer FakeToolsOn(machine: Machine, rules: Vec<ToolRule>): Tools, ToolLog {
         tape.with { mut t => t.calls.clone() }
     }
 
+    fn stopped() -> u8 {
+        tape.with { mut t => t.stopped }
+    }
+
     fn machine() -> Machine {
-        Machine { system: machine.system, processor: machine.processor.clone() }
+        Machine { system: machine.system, processor: machine.processor.clone(), said: machine.said.clone() }
     }
 }
 
@@ -143,7 +159,10 @@ test "the machine is what the tools say it is, whatever the tests run on" {
 
 test "a tool is started without the mark of the blood that ran baws" {
     let vars: Vec<(str, str)> = [("PATH", "/usr/bin"), ("BLOOD_TOOLCHAIN_ACTIVE", "1"), ("BLOOD_PKG_ALLOW_LOCAL", "1")]
-    assert tool_environment(vars) == ["PATH=/usr/bin", "BLOOD_PKG_ALLOW_LOCAL=1"]
+    let none: Vec<str> = []
+    assert tool_environment(vars, none) == ["PATH=/usr/bin", "BLOOD_PKG_ALLOW_LOCAL=1"]
+    // A variable a call sets takes the place of the one of that name.
+    assert tool_environment(vars, ["BLOOD_PKG_ALLOW_LOCAL=0", "BLOOD_TOOLCHAIN_AUTO=0"]) == ["PATH=/usr/bin", "BLOOD_PKG_ALLOW_LOCAL=0", "BLOOD_TOOLCHAIN_AUTO=0"]
     assert exit_code(.Code { code: 6 }) == 6
     assert exit_code(.Signal { number: 9 }) == 255
 }

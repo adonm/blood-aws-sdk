@@ -5,16 +5,19 @@
 #     scripts/crt-pins.sh --check   # fail when the file is not what this would write
 #
 # The file holds the table of scripts/build-crt.sh (`--pins`: each library with its tag and its
-# commit) and the SHA-256 of every patch under aws/crt/patches, which are what the manifest of
-# an archive of the CRT says the archive was built from (scripts/package-crt.sh, the lines
-# `library:` and `patch:`). `baws doctor` holds the manifest of an installed CRT against it,
+# commit), the SHA-256 of every patch under aws/crt/patches and that of scripts/build-crt.sh
+# itself, which are what the manifest of an archive of the CRT says the archive was built
+# from (scripts/package-crt.sh, the lines `library:`, `patch:` and `build-script:`). `baws doctor` holds the manifest of an installed CRT against it,
 # to tell a CRT of another release that is the same CRT from one that is not. A program does
 # not run a script, so `baws` carries the table as a constant, and this script is what keeps
-# the constant and the table one: run it after a pin or a patch changes.
+# the constant and the table one: run it after a pin, a patch or scripts/build-crt.sh changes.
 # scripts/check-add-client.sh runs it with --check.
 #
 # Needs sha256sum or shasum.
 set -eu
+# The patches are listed in the order of their names as bytes, whatever the locale.
+LC_ALL=C
+export LC_ALL
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 FILE=$ROOT/baws/crt_pins.blood
@@ -77,6 +80,10 @@ fi
     echo "    (\"$sum\", \"$path\"),"
   done <"$work/patches"
   echo "]"
+  echo
+  echo "/// The SHA-256 of scripts/build-crt.sh, which builds them: what the manifest says in its"
+  echo "/// \`build-script:\` line. The same libraries built by another script are another CRT."
+  echo "priv const CRT_BUILD_SCRIPT: str = \"$(sha256 "$ROOT/scripts/build-crt.sh")\""
 } >"$work/crt_pins.blood"
 
 if [ "$check" = yes ]; then

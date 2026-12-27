@@ -217,7 +217,7 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   against the runtime. A timestamp is Blood's own `std.time.Timestamp`. The names that 0.7.0
   got wrong are put right, `etag` for `e_tag` among them. Code written for 0.7.0 needs changes:
   [Upgrading from 0.7 to 1.0][site-upgrading] lists them.
-- **Tested.** 1,265 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
+- **Tested.** 1,338 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,917 endpoint
   tests of AWS's models, 28 fuzz targets for everything that reads what a service sends, the C
   code under sanitizers, and seventeen example programs against AWS Emulator on every push, one of
   them a run under load.

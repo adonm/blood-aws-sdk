@@ -97,6 +97,13 @@ jobs:
         env:
           BAWS: ${{ steps.baws.outputs.program }}
         run: scripts/check-add-client.sh --baws "$BAWS" "$RUNNER_TEMP/api-models-aws/models"
+      # The bootstrap that installs baws from a release (scripts/install-baws.sh), against
+      # releases made up in a temporary directory: nothing is fetched. With the baws built
+      # above, the line `baws version` prints is run too.
+      - name: The bootstrap installs baws from a release, refuses what it must, and is the line baws prints
+        env:
+          BAWS: ${{ steps.baws.outputs.program }}
+        run: scripts/check-install-baws.sh --baws "$BAWS"
 
   # The other platforms this is built for. The jobs above run on Linux x86-64.
   platforms:
@@ -166,6 +173,13 @@ jobs:
         env:
           BAWS: ${{ steps.baws.outputs.program }}
         run: scripts/check-add-client.sh --baws "$BAWS"
+      # The bootstrap of baws (scripts/install-baws.sh), as in the job above. It is a
+      # script for sh: Windows has scripts/install-baws.ps1, which no job runs yet.
+      - name: The bootstrap installs baws from a release, refuses what it must, and is the line baws prints
+        if: runner.os != 'Windows'
+        env:
+          BAWS: ${{ steps.baws.outputs.program }}
+        run: scripts/check-install-baws.sh --baws "$BAWS"
       # The archive of the CRT a release carries, for macOS: built and packed as a release
       # does it, then installed in place of the copy above (--install; the copy is put back
       # afterwards), and the same program links against it. The other systems have a job for

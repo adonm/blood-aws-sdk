@@ -33,6 +33,9 @@ its top. Run them from the root of the repository.
 | [`check-models-update.sh`](#check-models-update) | Says whether a models update only adds to the generated clients, or changes or removes |
 | [`check-generator-compat.sh`](#check-generator-compat) | Builds clients written by the generators of earlier releases, and by the one of the commit under test, against this runtime |
 | [`blood_decls.py`](#blood-decls) | The reader of Blood declarations that `check-surface.sh`, `check-models-update.sh` and `check-generator-compat.sh` share |
+| [`crt-pins.sh`](#crt-pins) | Writes the table of the CRT that `baws doctor` carries. New in 1.1.0 |
+| [`install-baws.sh`, `install-baws.ps1`](#install-baws) | Install `baws` from the program a release carries, without Blood and without a clone. New in 1.1.0 |
+| [`check-install-baws.sh`](#check-install-baws) | Checks `install-baws.sh` against releases made up in a temporary directory. New in 1.1.0 |
 
 [Compatibility](/project/compatibility#covered) says which of these scripts keep their names,
 options and exit statuses from one release to the next. What a script prints is not kept.
@@ -376,6 +379,12 @@ format. What only the script has is left out and said in a line each: copying a 
 clone under `/usr/local`, `CRT_PREFIX`, and the script on the standard input of `sh`. In their
 place `--vendor` outside a clone and without a version are tried. Without the option the check is
 what it was. CI runs both.
+
+*New in 1.1.0.* Until `--install` gets to its install, the check looks after every attempt at what
+`/usr/local/include/blood-aws-crt` and `/usr/local/lib/blood-aws-crt` hold, name by name with sizes
+and times, and ends at once with status 1 when that is not what it was at the start: an attempt
+that installed there, where every one has a directory of the check to install into, would
+otherwise replace the CRT of the machine without a word when the check is run as root.
 
 ## `check-consumer.sh` {#check-consumer}
 
@@ -731,6 +740,10 @@ services of the catalog with the list of `generate.sh`.
 third line of `service.blood`, [the generator's line](/reference/generated-packages#generator-line),
 and in no other file; and [`crt-pins.sh --check`](#crt-pins) has to pass.
 
+*New in 1.1.0.* The check installs no CRT, and holds itself to it: after every step it looks at
+what `/usr/local/include/blood-aws-crt` and `/usr/local/lib/blood-aws-crt` hold, and ends at once
+with status 1 when that changed.
+
 *New in 1.1.0.* With `--baws PROGRAM`, a [`baws`](/reference/baws) built from the checkout, every
 step that runs `add-client.sh` or the generator of the clone on the project runs `PROGRAM` in their
 place and has to come to the same. The scratch repository is then tagged as the release the checkout
@@ -1027,9 +1040,111 @@ Writes <SourceLink path="baws/crt_pins.blood" />: the libraries of the table of
 `aws/crt/patches`. Those are what the manifest of an archive says the archive was built from, in
 its `library:` and `patch:` lines, and [`baws doctor`](/reference/baws#doctor) holds the manifest
 of an installed CRT against them to tell the same CRT under another release's number from another
-CRT. A program runs no script, so `baws` carries the table as a constant; this script keeps the
-two one. Run it after a pin or a patch changes. `check-add-client.sh` runs it with `--check`, and
+CRT. With them it writes the SHA-256 of `scripts/build-crt.sh` itself, which a manifest has in its
+`build-script:` line: the same libraries built with other flags are another CRT. The script sorts
+and compares in the C locale (`LC_ALL=C`), so that it writes the same file on every machine. A
+program runs no script, so `baws` carries the table as a constant; this script keeps the two one. Run it after a pin or a patch changes. `check-add-client.sh` runs it with `--check`, and
 ends with status 1 and the difference when the file is stale.
+
+## `install-baws.sh` and `install-baws.ps1` {#install-baws}
+
+*New in 1.1.0.*
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.1.0/scripts/install-baws.sh | sh -s -- --version v1.1.0
+scripts/install-baws.sh --version v1.1.0     # the same, from a clone
+```
+
+```powershell
+irm https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.1.0/scripts/install-baws.ps1 -OutFile install-baws.ps1; ./install-baws.ps1 -Version v1.1.0
+```
+
+Install [`baws`](/reference/baws#install) from the program a release carries for this system. No
+Blood, no clone and no build are needed. `--version vX.Y.Z` (`-Version` in PowerShell) is required
+and is the tag of a release: there is no "latest". `baws version` prints the line with its own tag.
+
+| System | Script | The program of the release | Where it goes by default |
+|---|---|---|---|
+| Linux x86-64 | `install-baws.sh` | `baws-<version>-linux-x86_64` | `$HOME/.local/bin/baws` |
+| Linux arm64 | `install-baws.sh` | `baws-<version>-linux-arm64` | `$HOME/.local/bin/baws` |
+| macOS arm64 | `install-baws.sh` | `baws-<version>-macos-arm64` | `$HOME/.local/bin/baws` |
+| Windows x86-64 | `install-baws.ps1` | `baws-<version>-windows-x86_64.exe` | `%LOCALAPPDATA%\blood-aws\bin\baws.exe` |
+
+What both do, in this order:
+
+1. Hold the version to the form of a tag, `vX.Y.Z` or `vX.Y.Z-rc.1`, before it becomes part of an
+   address or of a file name. Anything else is a usage error, status 2.
+2. Say which program this system takes. On any other system they end with status 3 and the line
+   that builds `baws` from source, `blood build baws.main --release -o baws`.
+3. Fetch `SHA256SUMS` and the program from
+   `https://github.com/OWNER/NAME/releases/download/<version>/`, over HTTPS alone with TLS 1.2 or
+   newer, through the redirect as well (`curl --proto '=https' --proto-redir '=https' --tlsv1.2`,
+   with `-q` so that no `~/.curlrc` adds an option).
+4. Refuse the program when `SHA256SUMS` has no line for it, more than one, or another SHA-256 than
+   the file that was fetched has (`sha256sum` or `shasum`; `Get-FileHash` on Windows).
+5. Put it in place in one step: the file is written beside its place under a name nobody could
+   tell, made `0755`, and renamed. A `baws` that was there is replaced whole or stays as it was,
+   and a run that is refused or interrupted leaves nothing behind.
+6. Print where it is, its SHA-256, the `gh attestation verify` command that asks GitHub who built
+   it, and, when the directory is not on the `PATH`, the line that puts it there.
+
+The SHA-256 says that the file is the one the release holds. Who built it is what the command of
+the last step answers: it names the repository, the release workflow, the tag and
+`--deny-self-hosted-runners`. The scripts do not run it, because it needs `gh`, logged in.
+
+| Variable | Meaning |
+|---|---|
+| `BAWS_INSTALL_DIR` | The directory `baws` goes into, by its full path. It is made when it is not there |
+| `BAWS_REPOSITORY` | `OWNER/NAME` of the repository whose release is taken. Default: `guizmaii-opensource/blood-aws` |
+| `BAWS_RELEASE_BASE` | For the tests of the scripts only: an address that stands in for GitHub's, as `https://...` or `file:///DIR` (a directory, in PowerShell). Only with it is anything but GitHub read, and the run says so in its first line |
+
+| Status | Meaning |
+|---|---|
+| 0 | Installed |
+| 1 | Refused, or a step failed. Nothing was installed |
+| 2 | The arguments were wrong |
+| 3 | No release carries a `baws` for this system |
+
+`install-baws.sh` is one function that its last line calls, so a download that breaks off runs
+nothing. `baws.exe` needs the Visual C++ runtime (`VCRUNTIME140.dll`), which the Visual Studio
+Build Tools bring. `install-baws.ps1` has been run on no Windows by a job of CI.
+
+## `check-install-baws.sh` {#check-install-baws}
+
+*New in 1.1.0.*
+
+```sh
+scripts/check-install-baws.sh                  # the script, against releases made up here
+scripts/check-install-baws.sh --baws PROGRAM   # and the line `PROGRAM version` prints
+```
+
+Checks `install-baws.sh`. Nothing outside a temporary directory is touched and nothing is fetched:
+the releases are directories the check makes, read through `BAWS_RELEASE_BASE`.
+
+- **A good install.** The bytes of the release, `0755`, and the lines that follow it: the SHA-256
+  and the `gh attestation verify` command with the repository, the workflow and the tag.
+- **What it has to refuse**, and that it then leaves nothing: a program that is another than
+  `SHA256SUMS` lists; `SHA256SUMS` without a line for it, with two, with one that is no SHA-256,
+  with lines for names that only contain the program's; a release without the program or without
+  `SHA256SUMS`.
+- **Versions that are none**: `latest`, no version, a path, a blank, a line end, a command. Status
+  2, before anything is read. The same for a `BAWS_REPOSITORY` that is no `OWNER/NAME`.
+- **Another system.** `uname` is played by a script: each system a release has a `baws` for takes
+  its own, and any other ends with status 3 and the line that builds from source.
+- **A `baws` that is there** is replaced by a rename and left as it was by a refused run; a
+  symbolic link in its place is not written through; an interrupted run ends with 143 and leaves
+  nothing.
+- **A directory with blanks and a quote** in its name: the two commands the script prints are run
+  as a shell reads them. **The hint about `PATH`** is there when the directory is not on it.
+- **The address.** Without the test variable `curl` is asked for GitHub's address and no other,
+  with the options above; an address that is neither `https://` nor `file:///` is refused.
+- **On the standard input of `sh`**, beside a program called `sh` that nothing may run; and the
+  script cut short at any tenth, or without its last line, installs nothing.
+- **With `--baws PROGRAM`**: `PROGRAM version` prints the line with its own tag; what follows the
+  `|` installs `PROGRAM` from a release of that tag, and what precedes it asks `curl` over HTTPS
+  with TLS 1.2.
+
+CI runs it with `--baws` on Linux and macOS.
 
 ## `blood_decls.py` {#blood-decls}
 

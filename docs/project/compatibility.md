@@ -162,11 +162,8 @@ model by rules that do not change within a major version. A test holds the rules
 name of today's models that holds a word the rules keep whole (`vCPU`, `IoT`, `FSx`, `DDoS`,
 `OTel` and their like), each of those words at the start, in the middle and at the end of a
 name, and every service. A form of an operation that the generator adds, `get_object_stream` or
-`put_object_upload`, has its name before any operation of the model is named. So when a later
-model gains an operation of that very name, the form keeps its name and the new operation takes
-`_2`. The other way round is not kept: when an operation that exists gains a stream of bytes in a
-later model, its new form takes the name, and an operation of the model that had that name until
-then is the one that moves to `_2`.
+`put_object_upload`, keeps its name as well: an operation that a later model gives that very name
+takes `_2`.
 
 A name that collides with a keyword of Blood is written raw, and that follows Blood:
 [below](#blood).

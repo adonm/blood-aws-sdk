@@ -215,6 +215,15 @@ jobs:
           BAWS: ${{ steps.baws.outputs.program }}
           REVISION: ${{ inputs.revision }}
         run: |
+          # A failure that does not decide the job is one nobody sees: it is said where the
+          # run is summed up, on every way out of this step.
+          said() {
+            status=$?
+            if [ "$status" -ne 0 ] && [ "$RUNNER_OS" = Windows ]; then
+              echo "::warning title=baws on Windows::scripts/check-prebuilt.sh --baws failed with status $status. The step does not decide the job on Windows (continue-on-error): read its log."
+            fi
+          }
+          trap said EXIT
           if [ "$RUNNER_OS" = Windows ]; then
             scripts/check-prebuilt.sh --baws "$BAWS" "$RUNNER_TEMP/crt" "$VERSION"
           elif [ -n "$REVISION" ]; then
@@ -232,8 +241,16 @@ jobs:
           BAWS: ${{ steps.baws.outputs.program }}
         run: |
           test ! -e aws/crt/vendor
-          # Whatever comes of it, the step below finds a clone without one.
-          trap 'rm -rf aws/crt/vendor' EXIT
+          # Whatever comes of it, the step below finds a clone without one; and a failure
+          # that does not decide the job is said where the run is summed up.
+          said() {
+            status=$?
+            rm -rf aws/crt/vendor
+            if [ "$status" -ne 0 ] && [ "$RUNNER_OS" = Windows ]; then
+              echo "::warning title=baws on Windows::baws crt install --vendor failed with status $status. The step does not decide the job on Windows (continue-on-error), and the directory it fills is not held against the script's: read its log."
+            fi
+          }
+          trap said EXIT
           rm -rf "$RUNNER_TEMP/vendor-of-baws"
           "$BAWS" crt install --vendor --version "$VERSION" --from "$RUNNER_TEMP/crt" --attestation skip
           test -f aws/crt/vendor/MANIFEST.txt

@@ -110,7 +110,43 @@ priv fn plan_add(args: Vec<str>) -> AddPlan fails { Halt } {
     plan
 }
 
-/// `arg` as a shell takes it for one word.
+/// `arg` as PowerShell takes it for one word: between single quotes, with each quote in it
+/// written twice, unless it holds nothing PowerShell reads. PowerShell takes the curved
+/// quotes U+2018 to U+201B for single quotes too, so those are written twice as well. `@`
+/// and `,` are operators there, and never left bare.
+priv fn quoted_powershell(arg: str) -> str {
+    let plain = !arg.is_empty()
+    let i: u64 = 0
+    while i < arg.len() {
+        let c = arg.byte(i)
+        let safe = is_word_byte(c) || c == '.' || c == '/' || c == '\\' || c == ':' || c == '=' || c == '-' || c == '+'
+        if !safe { plain = false }
+        i += 1
+    }
+    if plain { return arg.clone() }
+    let out = std.text.replace(arg, "'", "''")
+    for curved in ["\u{2018}", "\u{2019}", "\u{201A}", "\u{201B}"] {
+        out = std.text.replace(out, curved, "${curved}${curved}")
+    }
+    "'${out}'"
+}
+
+/// `arg` as the shell of the machine `m` takes it for one word: what a line that `baws`
+/// prints for you to run holds of a project's own text, a directory or a name. PowerShell
+/// on Windows, a POSIX shell elsewhere.
+priv fn quoted_for(m: Machine, arg: str) -> str {
+    if m.system == .Windows { quoted_powershell(arg) } else { quoted(arg) }
+}
+
+/// `line`, a command of the project in `dir`, as it is run from where `baws` was: behind a
+/// `cd` into the project, unless that is the directory here.
+priv fn in_dir_line(m: Machine, dir: str, line: str) -> str {
+    if dir == "." || dir.is_empty() { return line.clone() }
+    // `&&` is not PowerShell's before version 7.
+    if m.system == .Windows { "cd ${quoted_powershell(dir)}; ${line}" } else { "cd ${quoted(dir)} && ${line}" }
+}
+
+/// `arg` as a POSIX shell takes it for one word.
 priv fn quoted(arg: str) -> str {
     let plain = !arg.is_empty()
     let i: u64 = 0
@@ -134,13 +170,12 @@ priv fn add_args(rest: Vec<str>) -> Vec<str> {
 }
 
 /// What a clone of this repository is told: its generator is run from its sources.
-priv fn clone_message(dir: str, rest: Vec<str>) -> str {
+priv fn clone_message(m: Machine, dir: str, rest: Vec<str>) -> str {
     let words: Vec<str> = []
     for a in rest {
-        words.push(quoted(a))
+        words.push(quoted_for(m, a))
     }
-    let from = if dir == "." { "" } else { "cd ${quoted(dir)} && " }
-    "`${dir}` is a clone of blood-aws, a workspace that holds the runtime itself: the generator that writes its clients is the one of its sources. Run it there:\n    ${from}blood run aws.codegen.main -- add ${std.text.join(words, " ")}"
+    "`${dir}` is a clone of blood-aws, a workspace that holds the runtime itself: the generator that writes its clients is the one of its sources. Run it there:\n    ${in_dir_line(m, dir, "blood run aws.codegen.main -- add ${std.text.join(words, " ")}")}"
 }
 
 priv fn add(plan: AddPlan) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, Tools } fails { Halt } {
@@ -162,7 +197,7 @@ priv fn add(plan: AddPlan) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Proc
             aws.codegen.run_as(front(.SameOrLater), add_args(plan.rest))
         },
         .Source { why } => from_source(found, why, add_args(plan.rest))?,
-        .Clone => fail halt(EXIT_USAGE, clone_message(plan.project, plan.rest)),
+        .Clone => fail halt(EXIT_USAGE, clone_message(Tools.machine(), plan.project, plan.rest)),
     }
 }
 
@@ -215,12 +250,19 @@ priv fn list_note(project: Project) -> str {
     "these are the services of release ${aws.VERSION}, whose catalog this baws carries; the project here has the runtime of ${shown(dep.version)}"
 }
 
-/// The line that installs this very version: the bootstrap of its release, told its tag.
+/// How `baws` is built from a clone, where a release carries none for the machine.
+priv const BUILD_BAWS: str = "blood build baws.main --release -o baws"
+
+/// The line that installs this very version on the machine `m`: the bootstrap of its
+/// release (scripts/install-baws.sh, scripts/install-baws.ps1), told its tag. A release
+/// carries a `baws` for the systems it carries an archive of the CRT for; on another the
+/// line is the one that builds it. scripts/check-install-baws.sh runs the line.
 priv fn install_line(m: Machine) -> str {
+    if archive_platform(m).is_none() { return "${BUILD_BAWS}    (in a clone of v${aws.VERSION}: no release carries a baws for ${uname_of(m)} on ${m.processor})" }
     if m.system == .Windows {
         return "irm ${RAW}/v${aws.VERSION}/scripts/install-baws.ps1 -OutFile install-baws.ps1; ./install-baws.ps1 -Version v${aws.VERSION}"
     }
-    "curl -fsSL ${RAW}/v${aws.VERSION}/scripts/install-baws.sh | sh -s -- --version v${aws.VERSION}"
+    "curl --proto '=https' --tlsv1.2 -fsSL ${RAW}/v${aws.VERSION}/scripts/install-baws.sh | sh -s -- --version v${aws.VERSION}"
 }
 
 priv fn version_text(m: Machine) -> str {
@@ -251,6 +293,18 @@ priv fn run_version(args: Vec<str>) -> u8 needs { std.sys.Stdio, Tools } {
 ///     version  0
 ///     help     0; without a command, or with one that is none, the usage and 2
 priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, Tools } {
+    let code = run_command(args)
+    // A signal that was held ends the programs baws runs as well as baws (a terminal sends
+    // it to all of them), and a command that then fails says what it saw: that curl "is
+    // not installed", that Blood "could not build". Whatever it said, the run was
+    // interrupted, and ends as the signal asks. One that got through all the same is done.
+    let stop = Tools.stopped()
+    if stop == 0 || code == EXIT_OK || code == stop { return code }
+    std.sys.Stdio.eprintln("baws: interrupted: what is said above is of a run that a signal ended. Nothing more was started, and what this run made in the temporary directory is removed")
+    stop
+}
+
+priv fn run_command(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, Tools } {
     if args.is_empty() {
         std.sys.Stdio.eprintln(USAGE)
         return EXIT_USAGE
@@ -275,9 +329,23 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Pro
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random } {
+/// Whether the command `args` start with makes a scratch directory: `add` for a generator
+/// it builds, `crt` for an archive. Those hold a signal that would end them on the spot
+/// (`Watched`); the others end as any program does.
+priv fn makes_scratch(args: Vec<str>) -> bool {
+    !args.is_empty() && (args[0] == "add" || args[0] == "crt")
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Signals } {
     let machine = this_machine()
+    let args = std.os.args()
     provide { LiveTools(machine) } {
-        run(std.os.args())
+        if makes_scratch(args) {
+            provide { Watched } {
+                run(args)
+            }
+        } else {
+            run(args)
+        }
     }
 }
