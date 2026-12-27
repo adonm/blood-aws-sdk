@@ -147,7 +147,7 @@ runs the same comparison on every push, in the job of
 [`scripts/check-generator-compat.sh`](/reference/scripts#check-generator-compat): for each release
 listed in <SourceLink path="api/generator-compat.txt" /> it compares the clients checked in at
 that release with those of the commit under test, and fails on a difference that changes or
-removes when the two have the same minor version. The list holds `v1.0.0` and `v1.1.0`, so the clients of every
+removes when the two have the same minor version. The list holds `v1.0.0`, `v1.1.0` and `v1.2.0`, so the clients of every
 later commit are compared with those of each of the two releases. The script's own test of the comparison
 runs in CI as well.
 

@@ -1,4 +1,5 @@
 import { defineConfig } from 'vitepress'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
@@ -17,7 +18,11 @@ const origin = (process.env.DOCS_ORIGIN || 'https://guizmaii-opensource.github.i
 const socialTitle = 'blood-aws: AWS, native in Blood'
 const socialDescription =
   "An unofficial AWS SDK for the Blood language: a client for every AWS service, generated from AWS's Smithy models, on top of the AWS Common Runtime."
-const socialImage = `${origin}${base}social.png`
+// X and the other sites that show a link keep the picture they fetched for an address, for
+// weeks. So the address says which picture it is: when the picture is drawn again, its
+// address changes, and a new post shows the new one.
+const socialPicture = readFileSync(fileURLToPath(new URL('../public/social.png', import.meta.url)))
+const socialImage = `${origin}${base}social.png?v=${createHash('sha256').update(socialPicture).digest('hex').slice(0, 12)}`
 
 function normalizeBase(value: string): string {
   const trimmed = value.trim().replace(/^\/+|\/+$/g, '')
