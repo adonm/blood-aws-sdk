@@ -312,15 +312,14 @@ function clientPage(client) {
 
   out.push('## Use it {#use}', '')
   out.push(
-    `- Depend on the package: \`Dep { name: "${pkg}" }\` in your \`package.blood\`.`,
+    `- Depend on the package: \`Dep { name: "${pkg}", caps: [.Clock, .Env, .Random] }\` in the \`deps\` of your \`package.blood\`, with the \`source\` that [a project of your own](../guide/your-project) names outside a clone.`,
     `- Provide its layer, \`${pkg}.${service.name}.Live\`, on top of \`aws.Call\`: see [Wiring a program](../guide/wiring).`,
     `- A function that calls it says \`needs { ${pkg}.${service.name} } fails { aws.Error }\`, and an operation is a function of the service: \`${pkg}.${service.name}.${first ? first.fn : 'operation'}(...)\`. [Calling services](../guide/calling-services) shows how requests are built and answers read.`,
     '',
   )
   if (client.unions > 0) {
     out.push(
-      `The ${plural(client.unions, 'union')} of this package ${client.unions === 1 ? 'is an `enum`' : 'are `enum`s'}, with a variant for each member and \`Unknown\`: ` +
-        'in 0.4.0 a union was a structure of optional members. ' +
+      `The ${plural(client.unions, 'union')} of this package ${client.unions === 1 ? 'is an `enum`' : 'are `enum`s'}, with a variant for each member and \`Unknown\`. ` +
         'See [Unions](../project/limits#unions).',
       '',
     )
@@ -336,7 +335,7 @@ function clientPage(client) {
       parts.push(`\`${pkg}.waiters\` has ${plural(waiterCount, 'waiter')}, on ${plural(waiters.size, 'operation')}`)
     }
     out.push(
-      `${parts.join(', and ')}. New in 0.5.0. ` +
+      `${parts.join(', and ')}. ` +
         'Each is named under its operation below. See ' +
         [pages.size > 0 ? '[Pagination](../guide/pagination-concurrency#pagination)' : '', waiterCount > 0 ? '[Waiting for a resource](../guide/pagination-concurrency#waiting-for-a-resource)' : '']
           .filter((link) => link !== '')
@@ -348,7 +347,7 @@ function clientPage(client) {
   if (client.presign > 0) {
     out.push(
       `\`${pkg}.presign\` has ${plural(client.presign, 'function')}, one for each operation but those that answer with events: ` +
-        'each gives the request with its signature in its URL, and sends nothing. New in 0.5.0. See [Presigned URLs](../guide/s3#presigned).',
+        'each gives the request with its signature in its URL, and sends nothing. See [Presigned URLs](../guide/s3#presigned).',
       '',
     )
   }

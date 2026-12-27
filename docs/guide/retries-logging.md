@@ -7,7 +7,7 @@ description: Layers that wrap every AWS call at once - aws.Call.Retry, which is 
 
 Every client of every service sends its calls through one service, `aws.Call`. A layer that provides
 `aws.Call` and also needs it wraps whatever was provided before it, and so sees every call of every
-client. zio-aws calls this an aspect. Retries and logging come with the runtime, and writing one of your own
+client. Retries and logging come with the runtime, and writing one of your own
 takes a dozen lines.
 
 <<< @/.vitepress/excerpts/call.blood
@@ -312,7 +312,7 @@ What a program that keeps the text `aws.Call.Retry(aws.RetryPolicy {})` gets:
 - **One more need**, `std.sys.Random`. A `main` that needs `std.sys.Host` has it. A test adds
   `std.sys.Random.Fixed`.
 
-Since 0.5.0, whatever the layer:
+Whatever the layer:
 
 - **A call that S3 answers with 200 and a retryable error is sent again**, up to `max_attempts`
   times.
@@ -359,7 +359,7 @@ A wrapping layer implements `send` and leaves the other operations of `aws.Call`
 underneath with `..`: `token`, the two that read and close a response that is still open,
 `streams`, which says whether one may be asked for, the four of an upload, `uploads`, `begin`,
 `write` and `finish`, and the four more of a call that goes both ways, `begin_events`, `frame`,
-`end` and `answer`. Since 0.5.0 there is `presign` as well, and
+`end` and `answer`. There is `presign` as well, and
 a layer without the `..` [presigns nothing](/guide/s3#presigned): it fails as `NoPresigning`.
 A layer without the `..` compiles all the same, since all but `send` and
 `token` have bodies in `aws.Call`; every call through it is then
@@ -373,7 +373,7 @@ What it is handed is an `aws.Request`: the call before it has a URL or a signatu
 
 <!--@include: @/.vitepress/excerpts/request.md-->
 
-In 0.4.0 the structure ended at `http2`: the fields after it are new in 0.5.0, each with a
+Each field after `http2` has a
 default. A layer that looks for [an error after a 200](#late-errors) in an answer reads
 `late_errors`. A layer that makes a new request from the one it was given should carry the new
 fields over: without `checksum_answers`, for one, `aws.Call.Live` does not check a whole answer

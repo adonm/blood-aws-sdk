@@ -104,8 +104,8 @@ fn ask(request: aws.bedrockruntime.ConverseStreamRequest) needs { aws.bedrockrun
 }
 ```
 
-A union of a model, such as the events here and the text inside one, is an `enum` since 0.5.0.
-In 0.4.0 it was a structure of optional members: see [Limits](#limits).
+A union of a model, such as the events here and the text inside one, is an `enum`:
+see [Limits](#limits).
 
 A listing comes a page at a time, from a function generated for each paginated operation:
 
@@ -191,25 +191,25 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   an interpreter of Smithy's rules language resolves every call: global services, FIPS, dual
   stack, the ways S3 addresses a bucket, the endpoints of an account for DynamoDB and three
   other services.
-- **New in 0.6.0: the rest of S3 and of signing.** Signature Version 4A through the CRT, for S3
+- **The rest of S3 and of signing.** Signature Version 4A through the CRT, for S3
   Multi-Region Access Points and the few other endpoints that take nothing else. S3 directory
   buckets, with a layer that asks for their sessions. A checksum in a trailer behind a body
   that is written piece by piece to S3. A transfer manager for S3, `aws.s3transfer`. A layer
   that follows an S3 bucket to the region it is in, `aws.Call.S3Redirect`. The presigned URL
   that EC2 `CopySnapshot` and nine operations of RDS, Neptune and DocumentDB take for a copy
   from another region.
-- **New in 0.6.0: the rest of credentials and of endpoints.** Profiles that sign in through IAM
+- **The rest of credentials and of endpoints.** Profiles that sign in through IAM
   Identity Center (SSO) or `aws login`, and a bearer token from an IAM Identity Center
   session. The S3 and STS endpoint settings of the AWS SDKs: acceleration, addressing style,
   `use_arn_region`, regional endpoints. Endpoint discovery for the operations of DynamoDB that
   allow it, when `endpoint_discovery` asks for it. A twelfth checked-in client,
   `aws.s3control`, with the Outposts ARNs of S3 Control.
-- **New in 0.7.0: distribution.** The client of any of the 459 services in one command:
+- **Distribution.** The client of any of the 459 services in one command:
   `blood run aws.codegen.main -- add <service>` in a clone, `scripts/add-client.sh` in a project
   of your own. The model is fetched at a pinned commit and checked by size and SHA-256 against
   a catalog. The AWS Common Runtime built with each release, for Linux x86-64 and arm64, macOS
   arm64 and Windows x86-64: `scripts/install-crt.sh --prebuilt --version v1.1.0` checks an
-  archive and installs it. One rule for versions. No change of 0.7.0 breaks source code.
+  archive and installs it. One rule for versions.
 - **New in 1.0.0: a promise, and what stands behind it.** [Compatibility][site-compatibility] says
   what a patch, a minor and a major version may change, and three checks hold the library to
   it: the public declarations are written down in `api/surface.txt`, a script says whether an
@@ -271,7 +271,7 @@ default chain looks: the `AWS_*` environment variables, a profile in `~/.aws` (s
 AWS_REGION=eu-west-1 blood run examples.list.main
 ```
 
-Since 0.6.0 the chain reads a profile that signs in through IAM Identity Center (SSO) or
+The chain reads a profile that signs in through IAM Identity Center (SSO) or
 `aws login`, and renews the token of an `sso-session`. No such profile has been answered with
 credentials in a test. A role assumed over such a profile (`role_arn` with a `source_profile`
 that signs in through IAM Identity Center) is not resolved. For that one, hand the credentials
@@ -330,7 +330,7 @@ blood pkg add $REPO --path aws/crt --name aws.crt --caps Clock,Env,Random --allo
 blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
 ```
 
-Since 0.7.0 each release carries the CRT built, as an
+Each release carries the CRT built, as an
 archive for Linux x86-64 and arm64 (glibc), macOS arm64 (macOS 15 or newer) and Windows x86-64,
 with a `SHA256SUMS` file and a GitHub attestation of where it was built. The same script fetches
 the archive of your system, checks it and installs it, with no CMake and no C build:
@@ -361,7 +361,7 @@ has the details.
 
 `scripts/check-consumer.sh` does this on every push with a program of its own, which it then
 checks, builds and runs. Only the twelve checked-in clients can be named this way.
-Since 0.7.0 one command generates the client of any other of the 459 services into
+One command generates the client of any other of the 459 services into
 your project, as the namespace `<package>.aws.<name>` of your own package. From a clone it is
 `blood run aws.codegen.main -- add kinesis --project DIR`, and without one
 `sh add-client.sh kinesis` with [scripts/add-client.sh](scripts/add-client.sh). The clients are
@@ -380,12 +380,13 @@ curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii
 # Homebrew (macOS arm64, Linux x86-64 and arm64)
 brew install guizmaii-opensource/tap/baws
 
-# From source, in a clone: the way on a Mac with an Intel processor
+# From source, in a clone, with the Blood the clone pins
 blood build baws.main --release -o baws
 ```
 
 On Windows the bootstrap is `install-baws.ps1`, and [`baws`][site-baws] has the line that
 fetches and runs it in PowerShell, every command and what each way checks.
+There is no `baws` for a Mac with an Intel processor: Blood has no toolchain for that system.
 
 ## Every service
 
@@ -422,7 +423,7 @@ scripts/generate.sh --all api-models-aws/models /tmp/all-aws
 ```
 
 `scripts/generate.sh` lists the services to check in: add a line for a new one, and depend on
-its package. Since 0.7.0 `blood run aws.codegen.main -- add kms` fetches the
+its package. `blood run aws.codegen.main -- add kms` fetches the
 model of one service at the pinned commit, checks its size and its SHA-256, writes `aws/kms`
 and type-checks it, and `blood run aws.codegen.main -- list` prints the 459 services. The
 line in `scripts/generate.sh` is then for a client that is to be checked in.
@@ -476,8 +477,8 @@ writes every one. A fake in a test writes those it needs.
 |---|---|---|
 | `aws/` | `aws` | The runtime, in pure Blood: the protocols, the endpoint rules engine, retries, pagination and waiters, checksums, idempotency tokens, a SigV4 signer that also presigns, bearer tokens, answers read as they arrive, request bodies written piece by piece, the event-stream codec, errors, configuration, and the derivers |
 | `aws/crt/` | `aws.crt` | The binding to the CRT: `shim.c`, and the layers that provide transport, signing and credentials |
-| `aws/s3transfer/` | `aws.s3transfer` | A transfer manager for Amazon S3, written by hand over the generated client. New in 0.6.0 |
-| `aws/s3/`, `aws/sqs/`, ... | `aws.s3`, `aws.sqs`, ... | The twelve checked-in clients. Generated: do not edit. `aws/s3control/` is new in 0.6.0 |
+| `aws/s3transfer/` | `aws.s3transfer` | A transfer manager for Amazon S3, written by hand over the generated client. |
+| `aws/s3/`, `aws/sqs/`, ... | `aws.s3`, `aws.sqs`, ... | The twelve checked-in clients. Generated: do not edit |
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out |
 | `conformance/` | `aws.conformance` | Runs the endpoint tests AWS's models carry |
 | `baws/` | `baws` | The command-line tool: `baws add kinesis` in a project, `list`, `doctor`, `crt install`. New in 1.1.0 and experimental |
@@ -511,7 +512,7 @@ The regional pattern `https://{service}.{region}.amazonaws.com` is wrong for 102
 services in some partition, and for 95 of them in the commercial one, so this is what makes
 IAM, Route 53, CloudFront, WAF and the newer `api.aws` services reachable without an override.
 `aws.Config.from_env` reads `AWS_USE_FIPS_ENDPOINT` and `AWS_USE_DUALSTACK_ENDPOINT` next to
-the region and `AWS_ENDPOINT_URL`, and since 0.5.0 `AWS_ACCOUNT_ID_ENDPOINT_MODE`,
+the region and `AWS_ENDPOINT_URL`, and `AWS_ACCOUNT_ID_ENDPOINT_MODE`,
 `AWS_REQUEST_CHECKSUM_CALCULATION` and `AWS_RESPONSE_CHECKSUM_VALIDATION`.
 
 A call to DynamoDB, DynamoDB Streams, EventBridgeV2 or Kinesis goes to the endpoint of the
@@ -520,7 +521,7 @@ credentials name one: `account_id_endpoint_mode: .Disabled` keeps it on the regi
 endpoint. The 32 operations of Amazon Timestream that go to a discovered endpoint need the
 layer `aws.Call.Discovery`.
 
-Since 0.6.0 `endpoint_discovery: .Enabled`, or
+`endpoint_discovery: .Enabled`, or
 `AWS_ENDPOINT_DISCOVERY_ENABLED=true`, has that layer discover an endpoint for the 46
 operations of DynamoDB that allow it too, and a discovered address then stands in for the
 endpoint of the account. It is off by default, as in the AWS SDKs. The layer
@@ -545,8 +546,8 @@ of an access point or a bucket on an outpost to `s3-outposts.{region}.amazonaws.
 | The public surface | `scripts/check-surface.sh`, `scripts/check-generator-compat.sh` | New in 1.0.0. The declarations the compatibility promise covers are those written down in `api/surface.txt`, and none of them names a type that is not covered. Clients written by the generator of the commit under test, and by those of the releases listed in `api/generator-compat.txt`, type-check against the runtime: the list holds `v1.0.0`, and each later minor's tag is added after its release |
 | AWS itself, without an account | `scripts/check-real-aws.sh` | One request to the real Amazon SQS, signed with credentials AWS does not know. AWS answers over TLS, verified against the system's trust store, and refuses them |
 | From another project | `scripts/check-consumer.sh` | A program outside the workspace fetches the packages with `blood pkg add`, is refused until it grants their capabilities, then builds and sends a signed request |
-| The client of any service | `scripts/check-add-client.sh` | New in 0.7.0. The client of Amazon Kinesis is generated into a program outside the workspace, which then builds and runs as far as the connection, to a port nothing listens on. The refusals come with their exit statuses |
-| The CRT archives | `scripts/package-crt.sh --build`, `scripts/check-prebuilt.sh --install` | New in 0.7.0. The CRT is built and packed as a release does it, for Linux x86-64 and arm64, macOS arm64 and Windows x86-64. The installer refuses what it must, installs the archive, and a program outside the workspace links against it. With `--vendor` the archive is unpacked into the clone, and an example built on it sends one request to the real Amazon SQS. On Windows only the refusals and the `--vendor` steps run |
+| The client of any service | `scripts/check-add-client.sh` | The client of Amazon Kinesis is generated into a program outside the workspace, which then builds and runs as far as the connection, to a port nothing listens on. The refusals come with their exit statuses |
+| The CRT archives | `scripts/package-crt.sh --build`, `scripts/check-prebuilt.sh --install` | The CRT is built and packed as a release does it, for Linux x86-64 and arm64, macOS arm64 and Windows x86-64. The installer refuses what it must, installs the archive, and a program outside the workspace links against it. With `--vendor` the archive is unpacked into the clone, and an example built on it sends one request to the real Amazon SQS. On Windows only the refusals and the `--vendor` steps run |
 | The website | `blood test examples` | Every snippet of the guide compiles and does what its page says |
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs all of it on every push, on Linux
@@ -584,30 +585,30 @@ only reads, with real credentials would close that gap.
   Runtime and AWS Lambda; for the others they have met scripted servers. A message of an event
   stream is at most 25,296,912 bytes.
 - **A body written piece by piece gets a checksum from the client in one case**: in a
-  trailer, for S3 over HTTPS, since 0.6.0. It is never retried. Amazon S3 wants its length first; a service that signs the
+  trailer, for S3 over HTTPS. It is never retried. Amazon S3 wants its length first; a service that signs the
   body, as Glacier and Lambda do, wants its SHA-256 first.
-- **SigV4A needs the CRT.** Since 0.6.0 the layers of `aws.crt` sign SigV4A, for S3
+- **SigV4A needs the CRT.** The layers of `aws.crt` sign SigV4A, for S3
   Multi-Region Access Points and the few other endpoints that take nothing else. The signer
   written in Blood refuses such a call. A bearer token is one you bring, or one read from an
   IAM Identity Center session.
-- **Presigned URLs for Amazon S3 only**, new in 0.5.0. `aws.s3.presign` has a function for
+- **Presigned URLs for Amazon S3 only.** `aws.s3.presign` has a function for
   each of 114 operations, and `aws.Call.presign` takes a request written by hand. The
   signatures are those of the example in the Amazon S3 API reference, of eleven vectors of
   aws-c-auth and of URLs signed by botocore. A presigned `PUT` and `GET` have met AWS Emulator,
   sent by the client and by curl; none has met AWS. Ten operations of EC2, RDS, Neptune and DocumentDB that take a presigned URL of
-  themselves, EC2 `CopySnapshot` among them, are given one since 0.6.0.
+  themselves, EC2 `CopySnapshot` among them, are given one.
 - **S3 has layers you add.** Directory buckets need the layer `aws.Call.S3Express`. A
   redirect to the region of a bucket is followed with the layer `aws.Call.S3Redirect` and
   not without it, to a region of the same partition alone, and never for a body written
   piece by piece. The transfer manager, `aws.s3transfer`, resumes nothing, copies no
-  directory and reports no progress. All of these are new in 0.6.0.
-  Since 0.5.0 a request
+  directory and reports no progress.
+  A request
   whose body is at hand carries a CRC32, or the checksum of the algorithm it names, and an
   answer that states a checksum is checked against its body. That puts new headers on
   `PutObject`, `UploadPart` and `GetObject` by default: a store that speaks S3's protocol and
   refuses them needs `request_checksums: .WhenRequired` and
   `response_checksums: .WhenRequired` in `aws.Config`. An operation that requires a checksum
-  is sent a CRC32 either way, where 0.4.0 sent `Content-MD5`.
+  is sent a CRC32 either way.
 - **Pagination and waiters are generated, and mostly only type-checked.** 4,088 page
   functions and 443 waiters on today's models. Ten waiters and the pages of seven operations
   are called by tests, against a fake. Fourteen waiters and the pages of ten operations are
@@ -618,16 +619,15 @@ only reads, with real credentials would close that gap.
   default that follows the AWS SDKs may change in a minor version.
 - **The endpoints of an account and endpoint discovery have met no service**, AWS or
   emulator. Timestream needs the layer `aws.Call.Discovery`, and without it its 32 discovered
-  operations are refused. Since 0.6.0 there is discovery for the 46 operations of DynamoDB that
+  operations are refused. There is discovery for the 46 operations of DynamoDB that
   allow it, off unless `endpoint_discovery` is `.Enabled`. It needs the permission
   `dynamodb:DescribeEndpoints`.
-- **Nothing of what 0.6.0 added has met AWS.** The trailer and the transfer manager have met AWS Emulator,
+- **Much has met nothing but scripted peers.** The checksum in a trailer and the transfer manager have met AWS Emulator,
   through the S3 example in CI. SigV4A, directory buckets, the SSO and login profiles where
   they are answered with credentials, the presigned URL of a copy, the redirect to the
   region of a bucket, optional endpoint discovery and `aws.s3control` have met nothing but
   scripted peers.
-- **Unions are `enum`s since 0.5.0**, which breaks code written for 0.4.0, where a union was
-  a structure of optional members. A member this client does not know is read as `Unknown`,
+- **Unions are `enum`s.** A member this client does not know is read as `Unknown`,
   without its content. End a `match` on a union or an enum of the library with `_`: a patch
   release may add a variant.
 - **Dates from 1677 to 2262.** A timestamp is a `std.time.Timestamp`. A date beyond it, the
@@ -643,7 +643,7 @@ only reads, with real credentials would close that gap.
 - **rpcv2Cbor has met AWS Emulator, and not AWS**: EventBridgeV2 answers two examples there. No request of this protocol has been sent to AWS itself.
 - **Windows only inside a clone**: the workspace builds there and its tests pass, but a program
   of your own cannot depend on the packages yet: Blood 0.0.23 refuses the directory the CRT is
-  installed in. The CRT is built from source by a script, or since 0.7.0 taken from the archive
+  installed in. The CRT is built from source by a script, or taken from the archive
   of a release. No install from an archive has been run on macOS or Windows outside CI.
 
 [Limits][site-limits] has every one of them in detail, and the [roadmap][site-roadmap] says

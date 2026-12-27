@@ -74,13 +74,6 @@ The `impl` under the constants says that the enum travels as its `value`.
 
 ### Unions
 
-::: warning Changed in 0.5.0
-In 0.4.0 and the releases before it a union was a
-structure in which every member is optional: `aws.dynamodb.AttributeValue { s: .Some(text) }` to
-build one, `if value.s is .Some(s)` to read one, and nothing checked that exactly one member is set.
-[Upgrading from 0.4.0](/project/limits#unions-upgrading) has the two forms side by side.
-:::
-
 A union is an `enum` with one variant for each member, which carries the member's value. A variant is
 called as the member is in the model, with a capital first letter. Write the one you mean, and read
 the one it is with a `match`:
@@ -207,8 +200,6 @@ is provided, is sent once.
 
 ## Copies from another region {#presigned-copies}
 
-*New in 0.6.0.* In 0.5.0 such a call was sent as the input says it, and the caller made the URL.
-
 Ten operations copy something from another region and take, in a member of their input, a
 presigned URL of the same operation in the region of the source. The service of the region the
 copy is for shows that URL to the source region, which is how the source region learns that the
@@ -233,7 +224,7 @@ caller may read the source. No model says so. The AWS SDKs fill the member by ha
   botocore presigns that one too.
 - **A URL the input states is left alone**, and so is a call under settings that name no region.
 - **A signer that presigns nothing** answers `NoPresigning`, as a signer of your own does that
-  only signs requests. The call then goes out without the URL, as it did in 0.5.0. Any other
+  only signs requests. The call then goes out without the URL. Any other
   failure of the presigning fails the call, and nothing is sent: a source region that is not a
   region name fails as `InvalidRegion`.
 - **With `endpoint_url`** the URL is for that address and its signature for the source region.

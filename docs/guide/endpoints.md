@@ -45,13 +45,13 @@ These fields of [`aws.Config`](/guide/configuration) are the parameters the rule
 `aws.Config.from_env()` reads each of them. A switch is on when its variable says `true`, in upper or
 lower case, and off otherwise.
 
-There is a fifth, new in 0.5.0:
+There is a fifth:
 
 | Field | From the environment | What the rules make of it |
 |---|---|---|
 | `account_id_endpoint_mode` | `AWS_ACCOUNT_ID_ENDPOINT_MODE`: `preferred`, `disabled` or `required`, in upper or lower case | Whether a service with an endpoint for each account is called there: [The endpoint of an account](#account). `.Preferred` when nothing says otherwise. Any other word in the variable fails `from_env()` with `InvalidAccountIdEndpointMode` |
 
-There are more, new in 0.6.0, each the name of a setting of the AWS SDKs:
+There are more, each the name of a setting of the AWS SDKs:
 
 | Field | From the environment | What the rules make of it |
 |---|---|---|
@@ -90,7 +90,7 @@ S3's rule set is the largest, because a bucket is part of the address:
 - **An access point** is named by its ARN where a bucket goes. It has a host name of its own, and the
   request is signed for the region of the ARN, not for the client's.
 - **With `endpoint_url`** the bucket goes in the path, the way emulators and most proxies want
-  it. The official SDKs would put it in the host name unless told otherwise. Since 0.6.0
+  it. The official SDKs would put it in the host name unless told otherwise.
   `s3_addressing_style: .Virtual` puts it in the host name there too.
 
 FIPS and dual stack change the host name the same way they do for any service. What S3 has and this
@@ -98,7 +98,7 @@ client does not is listed under [Limits: Amazon S3](/project/limits#s3).
 
 ### The settings of S3 {#s3-settings}
 
-*New in 0.6.0.* Five fields of `aws.Config` are built-ins of S3's rule set, and each is the
+Five fields of `aws.Config` are built-ins of S3's rule set, and each is the
 setting of the same name in the AWS SDKs:
 
 <<< @/.vitepress/excerpts/s3-settings.blood
@@ -126,16 +126,15 @@ No call has been sent to an acceleration endpoint or to `s3.amazonaws.com`.
 
 ### STS {#sts-settings}
 
-*New in 0.6.0.* `sts_regional_endpoints: .Legacy` sends the calls of the AWS Security Token
+`sts_regional_endpoints: .Legacy` sends the calls of the AWS Security Token
 Service to `sts.amazonaws.com`, signed for `us-east-1`, from the regions that were served
-there before STS had regional endpoints: fifteen commercial regions of before 2019, and `aws-global`.
+there before STS had regional endpoints: the fifteen commercial regions that existed before 2019, and `aws-global`.
 From any other region, with `endpoint_url` and with `use_fips` it changes nothing. The default is
 `.Regional`, here and in the AWS SDKs.
 
 ### S3 Control {#s3-control}
 
-*`aws.s3control` is checked in since 0.6.0.* With 0.5.0 the client was one you
-[generated](/guide/generating), without the tests below.
+*`aws.s3control` is checked in.*
 
 Amazon S3 Control manages what belongs to an account: access points, jobs, the buckets on an
 outpost. Its rule set addresses a call by the account and by an ARN in the input:
@@ -188,10 +187,8 @@ knows three of them:
 | Scheme | What it is | Who signs it |
 |---|---|---|
 | `sigv4` | Signature Version 4, for one region. Almost every endpoint | Every signer |
-| `sigv4a` | Signature Version 4A, the signature that holds in more than one region: a Multi-Region Access Point of S3, a global endpoint of EventBridge, CloudFront KeyValueStore | `aws.crt.Live` and `aws.crt.Live.WithProvider`. `aws.Signer.SigV4` fails the call as `NoSigV4A`. New in 0.6.0 |
-| `sigv4-s3express` | Signature Version 4 with the credentials of a session of a directory bucket | Every signer, with the session `aws.Call.S3Express` asked for: [Directory buckets](/guide/s3#directory-buckets). New in 0.6.0 |
-
-0.5.0 knew `sigv4` alone and refused an endpoint that offers nothing else as `UnsupportedAuth`.
+| `sigv4a` | Signature Version 4A, the signature that holds in more than one region: a Multi-Region Access Point of S3, a global endpoint of EventBridge, CloudFront KeyValueStore | `aws.crt.Live` and `aws.crt.Live.WithProvider`. `aws.Signer.SigV4` fails the call as `NoSigV4A`. |
+| `sigv4-s3express` | Signature Version 4 with the credentials of a session of a directory bucket | Every signer, with the session `aws.Call.S3Express` asked for: [Directory buckets](/guide/s3#directory-buckets). |
 
 The rules:
 
@@ -247,11 +244,11 @@ A model can also name a part of the input by a path instead of marking one membe
 paths are JMESPath, such as `keys(RequestItems)` and `TransactItems[*].Get.TableName`, and they find
 the tables a call names. The generated function of each evaluates its path with
 [`aws.jmespath`](/reference/api/jmespath) and hands the rules the list. The rules look at the first
-table of the list. That is new in 0.5.0: before it these five operations gave the rules no table.
+table of the list.
 
 ## The endpoint of an account {#account}
 
-*New in 0.5.0, and on by default.*
+*On by default.*
 
 Four services have an endpoint for each account, and their rule sets ask for the account of the
 caller (`AWS::Auth::AccountId`) and for a mode (`AWS::Auth::AccountIdEndpointMode`): DynamoDB,
@@ -275,7 +272,7 @@ The account comes from two places:
   when the mode is `.Disabled`, and not when `endpoint_url` is set. See
   [Credentials](/guide/credentials#account) for where each layer gets it.
 - **An ARN in the call.** A DynamoDB table named by its ARN is reached in the account of the ARN,
-  whatever the credentials say. So is a Kinesis stream, as in 0.4.0, and in every mode:
+  whatever the credentials say. So is a Kinesis stream, and in every mode:
   `.Disabled` tells the rules that the endpoints of an account are off, and what a rule set does
   with that is its own.
 
@@ -313,7 +310,7 @@ The rows above are this test of the generated DynamoDB client, over a signer tha
 
 <<< @/.vitepress/excerpts/test-account-endpoint.blood
 
-Two things to know before you rely on it:
+Four things to know before you rely on it:
 
 - **It costs one more look at the credentials.** With `aws.crt.Live`, `aws.Signer.account_id()`
   resolves the credentials of the default chain, and signing the call resolves them again: two
@@ -331,9 +328,6 @@ Two things to know before you rely on it:
   endpoint tests of the four models: [How it is checked](#checked).
 
 ## Endpoint discovery {#discovery}
-
-*New in 0.5.0. 0.4.0 sent these operations to the regional endpoint like any other; 0.5.0 refuses
-them without the layer below: see [Upgrading from 0.4.0](#upgrade).*
 
 {{ $n($t.discovered_operations) }} operations of {{ $list($t.services_with_discovered) }} are not
 handled at the regional endpoint, 14 of Timestream Query and 18 of Timestream Write. Their model says
@@ -388,12 +382,11 @@ Neither Timestream client is checked in: [generate](/guide/generating) the one y
   the service are sent as before.
 - **With `endpoint_url`** nothing is discovered and nothing is refused, with the layer or without:
   every call goes to that URL.
-- **Only the layer makes a `Request.address`.** Since 0.6.0 that field of an `aws.Request` is
+- **Only the layer makes a `Request.address`.** That field of an `aws.Request` is
   an `aws.DiscoveredAddress`, whose fields are private to the package `aws`. The layer builds one
   from what `DescribeEndpoints` answered, bound to the service that was asked. A program can hand
   one on with its request, and can neither write one nor change what it holds, so a request names
-  no host of its own. In 0.5.0 the field was a `str` that anybody could set: see
-  [Upgrading from 0.5.0](#upgrade-0-5-0).
+  no host of its own.
 - **`aws.Call.Live` takes an address of the call it was made for alone.** It refuses, as
   `InvalidEndpoint`, a `Config` error, before anything is signed: an address that was discovered
   for another service; an address on a call whose operation has no discovered endpoint, or can
@@ -414,9 +407,6 @@ against this script and others like it, and never against Timestream: what the r
 answers was read from the model, not seen.
 
 ### Where a model allows it {#discovery-settings}
-
-*New in 0.6.0.* In 0.5.0 these operations went to the endpoint of their rules, with the layer or
-without.
 
 DynamoDB marks 46 operations as ones that can go to a discovered address and need not
 (`aws.api#clientDiscoveredEndpoint`, not required): the regional endpoint handles them too. No
@@ -498,13 +488,13 @@ A call the rules have no endpoint for fails before anything is sent, with an `aw
 |---|---|
 | `NoEndpoint` | The rules end in an error. The message is the rule set's own: `Invalid Configuration: Missing Region`, or that a service has no FIPS endpoint in a partition. Or a service [declared without rules](#by-hand) is asked for a FIPS or a dual-stack endpoint. Also a call that [must go to the endpoint of an account](#account) and has none. |
 | `NoEndpointDiscovery` | The operation goes to a [discovered endpoint](#discovery), and no `aws.Call.Discovery` stands in the stack. |
-| `EndpointDiscoveryRequired` | The operation goes to a [discovered endpoint](#discovery) and nowhere else, and `endpoint_discovery` is `.Disabled`. With the layer or without, and with an address on the request or without. New in 0.6.0 |
-| `InvalidEndpoint` | The `address` of the request is not `https://` and a host name: see [Endpoint discovery](#discovery). Since 0.6.0 also a request whose `address` was discovered for another service, or whose operation has no discovered endpoint, or can have one while `endpoint_discovery` is not `.Enabled`. A [bearer token](/guide/credentials#bearer) for an address that is not HTTPS fails with this code too |
-| `UnsupportedAuth` | The endpoint exists, and can only be signed in a way this client does not know. In 0.5.0 that was SigV4A and the session of S3 Express. Since 0.6.0 both are known, and what is left is a scheme of another name, and a stream of events or a presigned URL for an endpoint that is not signed with `sigv4` |
-| `NoSigV4A` | The endpoint takes SigV4A alone, and the signer in the stack does not sign it: [How an endpoint is signed](#sigv4a). New in 0.6.0 |
-| `NoS3ExpressSession` | The call goes to a directory bucket, and no `aws.Call.S3Express` stands in the stack. Or the `Api` of the call gives the endpoint rules a `Bucket` of its own beside the bucket of the request, and the call would be signed with a session: [Directory buckets](/guide/s3#directory-buckets). New in 0.6.0 |
-| `InvalidBucketRegion` | The request carries a region for its bucket and is not a call of S3 to that bucket by its name, or the region is not one of the partition of the settings, or the `Api` of the call gives the endpoint rules a `Bucket` of its own, or `endpoint_url` is set: [A bucket in another region](/guide/s3#region-redirect). New in 0.6.0 |
-| `InvalidRegion` | `region_name` is not made of lower-case letters, digits and dashes, and no `endpoint_url` is set. Since 0.6.0 also when `sigv4a_signing_region_set` is not `*` or region names with commas, or the source region of a [copy from another region](/guide/calling-services#presigned-copies) is not a region name |
+| `EndpointDiscoveryRequired` | The operation goes to a [discovered endpoint](#discovery) and nowhere else, and `endpoint_discovery` is `.Disabled`. With the layer or without, and with an address on the request or without. |
+| `InvalidEndpoint` | The `address` of the request is not `https://` and a host name: see [Endpoint discovery](#discovery). Also a request whose `address` was discovered for another service, or whose operation has no discovered endpoint, or can have one while `endpoint_discovery` is not `.Enabled`. A [bearer token](/guide/credentials#bearer) for an address that is not HTTPS fails with this code too |
+| `UnsupportedAuth` | The endpoint exists, and can only be signed in a way this client does not know. SigV4A and the session of S3 Express are known, and what is left is a scheme of another name, and a stream of events or a presigned URL for an endpoint that is not signed with `sigv4` |
+| `NoSigV4A` | The endpoint takes SigV4A alone, and the signer in the stack does not sign it: [How an endpoint is signed](#sigv4a). |
+| `NoS3ExpressSession` | The call goes to a directory bucket, and no `aws.Call.S3Express` stands in the stack. Or the `Api` of the call gives the endpoint rules a `Bucket` of its own beside the bucket of the request, and the call would be signed with a session: [Directory buckets](/guide/s3#directory-buckets). |
+| `InvalidBucketRegion` | The request carries a region for its bucket and is not a call of S3 to that bucket by its name, or the region is not one of the partition of the settings, or the `Api` of the call gives the endpoint rules a `Bucket` of its own, or `endpoint_url` is set: [A bucket in another region](/guide/s3#region-redirect). |
+| `InvalidRegion` | `region_name` is not made of lower-case letters, digits and dashes, and no `endpoint_url` is set. Also when `sigv4a_signing_region_set` is not `*` or region names with commas, or the source region of a [copy from another region](/guide/calling-services#presigned-copies) is not a region name |
 | `InvalidEndpointRules` | The rule set cannot be evaluated: it is not the rules language this interpreter knows. |
 
 Each code has a constant of its name in `aws.error`: `aws.error.NO_ENDPOINT`,
@@ -514,9 +504,6 @@ other names: [Upgrading](/guide/upgrading#errors). Of these codes none is one of
 minor version may rename one.
 
 <<< @/../examples/guide_tests.blood#test-no-endpoint{blood}
-
-The second half of that test is new in 0.6.0. In 0.5.0 a call to a directory bucket failed as
-`UnsupportedAuth`.
 
 ## A service declared by hand {#by-hand}
 
@@ -543,7 +530,7 @@ one call goes took, in 0.4.0:
 
 That is little next to a request that crosses a network.
 
-Since 0.5.0 `aws.Call.Live` parses the rule set of a service once and keeps
+`aws.Call.Live` parses the rule set of a service once and keeps
 it for as long as the layer is provided, in an `aws.rules.Cache`. A rule set is found there by the
 name of its service and by its whole text, so two services of one name do not get each other's rules.
 The cache holds 64 rule sets (`aws.rules.CACHE_MOST`). One more takes the place of one that is
@@ -593,69 +580,12 @@ The models carry tests of their own rule sets: inputs, and the endpoint each mus
   {{ $n($facts.conformance.services_reaching_every_operation) }} of the
   {{ $n($facts.conformance.services_asked) }} services reach an endpoint for every operation.
 
-Since 0.5.0 the program also runs the operation inputs of those tests
+The program also runs the operation inputs of those tests
 (`operationInputs`): calls as a client makes them, each of which must reach the endpoint of its test.
 The models have 656, and the engineer who wrote this reports that 656 of 656 do.
 
 [What is tested](/project/testing#endpoints) has the details, and
 [Limits](/project/limits#endpoints) what the rules cannot do here yet.
-
-## Upgrading from 0.5.0 {#upgrade-0-5-0}
-
-One change of 0.6.0 breaks source code:
-
-- **`aws.Request.address` is an `aws.DiscoveredAddress`, where it was a `str`.** A program that
-  set `address` to a URL no longer compiles. Only `aws.Call.Discovery` builds the value, and it is
-  good for the service it was discovered for alone. A program that sent a call to an address of
-  its own that way sets `endpoint_url` in the `aws.Config` of a client for that address instead,
-  as [Limits](/project/limits#discovery) shows it. A request that names no address needs no
-  change.
-
-And this changes for a program that changes no line:
-
-- **`aws.Config.from_env()` reads `AWS_ENDPOINT_DISCOVERY_ENABLED`**, and the other variables of
-  [the table above](#settings). A word in it that is not `true`, `false` or `auto` fails
-  `from_env()` as `InvalidEndpointDiscovery`. With `true` and `aws.Call.Discovery` in the stack,
-  the 46 operations of DynamoDB that can be discovered ask `DescribeEndpoints` first. With `false`,
-  the Timestream operations that must be discovered are refused as `EndpointDiscoveryRequired`.
-- **A discovered call that the service answers with the status 421** is sent once more to an
-  address asked for anew, as one answered `InvalidEndpointException` is.
-- **A Multi-Region Access Point and a directory bucket no longer fail as `UnsupportedAuth`**:
-  the first fails as `NoSigV4A` with a signer that does not sign SigV4A, and the second as
-  `NoS3ExpressSession` without `aws.Call.S3Express`.
-- **An S3 Control call that names an ARN of another region is refused**, as `NoEndpoint`, unless
-  `s3_use_arn_region` is set: see [S3 Control](#s3-control). A client of S3 Control generated
-  with 0.5.0 sent such a call to the region of the ARN.
-
-`aws.Api`, `aws.Config` and `aws.Request` have more fields, all with defaults.
-
-## Upgrading from 0.4.0 {#upgrade}
-
-Three things change in 0.5.0 for a program that changes no line:
-
-- **DynamoDB, DynamoDB Streams, EventBridgeV2 and Kinesis go to another host** when the account is
-  known: from the credentials, or for DynamoDB from the ARN of a table. A DynamoDB call that went to
-  `dynamodb.eu-west-1.amazonaws.com` goes to `{account}.ddb.eu-west-1.amazonaws.com`. Whatever names
-  the regional host, a firewall or the allow-list of a proxy, has to allow the new one. Or the program
-  sets `account_id_endpoint_mode: .Disabled`, or `AWS_ACCOUNT_ID_ENDPOINT_MODE=disabled` with
-  `aws.Config.from_env()`, and its calls go where 0.4.0 sent them. A program with `endpoint_url` is
-  not affected. Credentials name an account only where their source does: see
-  [Credentials](/guide/credentials#account).
-- **The same four services cost one more credentials lookup for each call** with `aws.crt.Live`.
-  `.Disabled` removes it. And a call to one of them whose credentials cannot be had fails with the
-  error of the credentials before its endpoint is resolved.
-- **The Timestream operations with a discovered endpoint are refused** as `NoEndpointDiscovery`
-  where they were sent to the regional endpoint. Add `aws.Call.Discovery(config)` after
-  `aws.Call.Live(config)`. A program that asked `DescribeEndpoints` itself and built its client with
-  `endpoint_url`, as [Limits](/project/limits#discovery) shows it, goes on working unchanged.
-
-And for code that implements or calls the runtime's own interfaces: `aws.Credentials` has a
-fourth field, `account_id`, empty by default. `aws.Signer` has two more operations about the
-caller, `account_id()` and `key_id()`, which answer nothing unless a signer says otherwise.
-`aws.Request` has the field `address`, a `str` in 0.5.0, and `aws.Api` the fields `discovery` and `discovered`, all
-with defaults. `aws.crt.Native.credentials_get` takes two more arguments and there is a new entry,
-`blood_aws_credentials_identity`, so `shim.c` and `crt.blood` go together: build and install the CRT
-again from the new tag.
 
 ## Reference
 

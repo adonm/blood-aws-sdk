@@ -43,7 +43,7 @@ installs them into `aws/crt/vendor`, which is not checked in. That takes
 {{ $facts.measured.timings.build_crt }}. [Scripts](/reference/scripts#build-crt) lists the versions
 and the options.
 
-Since v0.7.0 a clone at the tag of
+A clone at the tag of
 a release can take the same libraries from the release's archive in place of this build, with no
 CMake and no C build. On Windows it is run in Git Bash:
 
@@ -150,9 +150,9 @@ brew install guizmaii-opensource/tap/baws
 blood build baws.main --release -o baws
 ```
 
-A release carries a `baws` for Linux x86-64 and arm64, macOS arm64 and Windows x86-64. On a Mac
-with an Intel processor, build it from source. [Getting it](/reference/baws#install) has what each
-way checks.
+A release carries a `baws` for Linux x86-64 and arm64, macOS arm64 and Windows x86-64. There is
+no `baws` for a Mac with an Intel processor: Blood has no toolchain for that system.
+[Getting it](/reference/baws#install) has what each way checks.
 
 ## 7. Against a real account
 
@@ -166,7 +166,7 @@ AWS_REGION=eu-west-1 blood run examples.list.main
 `examples.list.main` only reads: it lists SQS queues and DynamoDB tables. The other examples create
 and delete resources; [The example programs](/guide/examples) says what each one writes.
 
-[Credentials](/guide/credentials) has the details. Since 0.6.0 the chain reads
+[Credentials](/guide/credentials) has the details. The chain reads
 [IAM Identity Center (SSO) and `aws login` profiles](/guide/credentials#sso).
 
 ::: tip If this works for you

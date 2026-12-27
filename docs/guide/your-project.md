@@ -84,7 +84,7 @@ sources: each library is fetched at a tag and refused when the tag is not the pi
 
 #### From the archive of a release {#crt-archive}
 
-*New in 0.7.0.* v0.6.0 carries no archive. Since v0.7.0 each release carries the CRT already built,
+Each release from v0.7.0 on carries the CRT already built,
 as one archive for each system and a file of their SHA-256 sums, `SHA256SUMS`. The same script
 fetches the archive of your system, checks it and installs it. It needs no clone, no CMake and no C
 build:
@@ -116,8 +116,9 @@ tag is compiled against these headers. The script needs `curl`, `tar`, `gzip`, a
 | macOS arm64 | `macos-arm64` | macOS 15 or newer |
 | Windows x86-64 | `windows-x86_64` | A clone, and `--vendor`: see [On Windows](#crt-windows) |
 
-There is no archive for a Linux whose libc is musl, for another processor or for macOS on x86-64.
-When no archive fits, the script says which case it is, installs nothing and ends with status 3. The
+There is no archive for a Linux whose libc is musl or for another processor. There is none for
+macOS on x86-64 either, where the library cannot be used at all: Blood has no toolchain for that
+system. When no archive fits, the script says which case it is, installs nothing and ends with status 3. The
 build from source above remains.
 
 **What is checked.** Each check that fails stops the install, and nothing is installed:
@@ -264,8 +265,8 @@ with the tag.
 
 ## The client of any service {#any-service}
 
-*New in 0.7.0.* In 0.6.0 only the checked-in clients could
-be named from a project of your own. Now one command generates the client of any of
+Only the checked-in clients can
+be named from a project of your own. For the others, one command generates the client of any of
 the {{ $n($t.services) }} services into your project. The generated clients are not published: the
 command is the way to get one. [Generating a service](/guide/generating#add) has every option and the
 exit statuses.
@@ -279,7 +280,7 @@ exit statuses.
 - `curl`, which fetches the model from `raw.githubusercontent.com`. It is not needed with `--model`
   or `--models`, which read a model of this machine.
 
-### Three ways to run it {#any-service-ways}
+### Four ways to run it {#any-service-ways}
 
 **From a clone of this repository**, at the release the project depends on. `--project` names the
 directory of your `package.blood`:
@@ -471,7 +472,7 @@ CI runs it on Windows for one service, KMS, in a clone.
 
 - **The script builds the generator on each run.** Measured on a Linux machine with 4 CPUs, with the
   packages already in Blood's cache: about 7 seconds before `list` answers, and about 13 seconds for
-  `add kms` with its check. A generator built by hand, the third way, is built once.
+  `add kms` with its check. A generator built by hand, the fourth way, is built once.
 - **Fetching the generator from GitHub is not proven.** `scripts/check-add-client.sh`
   runs the script against a copy of the checkout, committed and tagged in a scratch directory and
   named by a `file://` address. No run has fetched `codegen` from GitHub yet.
@@ -509,7 +510,7 @@ error: package.lock: `aws` exceeds its package.blood edge: the ref pin
 A release is written against one Blood, and pins the libraries of the CRT. Before the two steps,
 install the Blood the release names and give the project that pin, with `blood toolchain use`, then
 run `scripts/build-crt.sh` and `scripts/install-crt.sh` again from a clone of the release. The first
-builds only what is no longer up to date. Since v0.7.0
+builds only what is no longer up to date.
 `scripts/install-crt.sh --prebuilt --version` with the new tag does the same
 [from the release's archive](#crt-upgrade).
 
@@ -545,7 +546,7 @@ project is not read any more and can be deleted.
 ## What is missing {#missing}
 
 - **Only the checked-in clients can be named.** The clients of the other services are not
-  published. Since 0.7.0 [one command](#any-service) generates any of them into your project, and
+  published. [One command](#any-service) generates any of them into your project, and
   no fork is needed.
 - **A release is written against one Blood.** `v1.1.0` is written against Blood 0.0.23, and
   pins it, as `v1.0.0`, `v0.7.0`, `v0.6.0`, `v0.5.0` and `v0.4.0` did. `v0.3.0` and `v0.2.0` were written against Blood
@@ -557,8 +558,8 @@ project is not read any more and can be deleted.
 - **Not on Windows.** A program that depends on `aws.crt` from Git does not link there: Blood 0.0.23
   refuses a directory outside the package on Windows. So this way of depending on the library is for
   Linux and macOS: see [step 1](#crt-windows) and [Limits](/project/limits#platform).
-- **The CRT is a second step.** It is built from source by the two scripts above, or since
-  v0.7.0 taken from a release, which carries it [as an archive](#crt-archive) for Linux on glibc
+- **The CRT is a second step.** It is built from source by the two scripts above, or
+  taken from a release, which carries it [as an archive](#crt-archive) for Linux on glibc
   and for macOS 15 on arm64. Every other system builds it. An install from an archive was run on
   Linux x86-64, with the pre-release `v0.7.0-rc.1`. None was run on macOS outside CI.
 

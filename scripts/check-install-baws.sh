@@ -24,7 +24,8 @@
 #     with status 2 and before anything is read; a BAWS_REPOSITORY that is none, `a/..`
 #     among them;
 #   - a system no release carries a baws for (uname is played by a script): status 3 and the
-#     line that builds baws from source; and each system one is carried for takes its own;
+#     line that builds baws from source, or on a Mac with an Intel processor the line that
+#     says there is no baws for it; and each system one is carried for takes its own;
 #   - a baws that is there is replaced in one step: the old file stays whole until the new
 #     one is in its place (a hard link to the old one keeps its bytes), and a refused run
 #     leaves the old one as it was;
@@ -400,12 +401,19 @@ while read -r system processor; do
   [ ! -e "$work/sys-bin" ] || fail "$system on $processor: the directory was made"
   clean "$system on $processor"
 done <<EOF
-Darwin x86_64
 Linux riscv64
 Linux i686
 FreeBSD amd64
 MINGW64_NT-10.0-20348 x86_64
 EOF
+# A Mac with an Intel processor: Blood has no toolchain for it, so nothing can be built there
+# either, and the script names no build.
+rm -rf "$work/sys-bin"
+run env PATH="$work/uname:$PATH" FAKE_SYSTEM=Darwin FAKE_PROCESSOR=x86_64 BAWS_RELEASE_BASE="file://$work/all" BAWS_INSTALL_DIR="$work/sys-bin" sh "$script" --version "$V"
+expect 3 "there is no baws for a Mac with an Intel processor: Blood has no toolchain for that system." "Darwin on x86_64"
+if grep -q -F -e "blood build" "$work/out"; then fail "Darwin on x86_64: a build from source is named, which that system cannot do:" "$(cat "$work/out")"; fi
+[ ! -e "$work/sys-bin" ] || fail "Darwin on x86_64: the directory was made"
+clean "Darwin on x86_64"
 
 # --- a baws that is there -------------------------------------------------------------------
 

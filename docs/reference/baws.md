@@ -6,11 +6,11 @@ description: The command-line tool of blood-aws - generating the client of a ser
 # `baws`
 
 *New in 1.1.0, and experimental.* `baws` is one program that does what
-[`scripts/add-client.sh`](/reference/scripts#add-client) does for a project outside this
-repository, without building a generator first, that looks at what such a project needs on its
-machine, and that installs the CRT archive of a release as
-[`scripts/install-crt.sh --prebuilt`](/reference/scripts#install-crt) does. It is written in Blood (<SourceLink path="baws" />, the package `baws`) and carries the
-generator of its own release.
+[`scripts/add-client.sh`](/reference/scripts#add-client) does for a project outside this repository,
+without building a generator first, that looks at what such a project needs on its machine, and that
+installs the CRT archive of a release as [`scripts/install-crt.sh
+--prebuilt`](/reference/scripts#install-crt) does. It is written in Blood (<SourceLink path="baws"
+/>, the package `baws`) and carries the generator of its own release.
 
 ```sh
 baws add kinesis          # the client of a service, into the project here
@@ -35,8 +35,8 @@ A release from 1.1.0 on carries a prebuilt `baws` for each system it carries an 
 for: `baws-<version>-linux-x86_64`, `-linux-arm64`, `-macos-arm64` and `-windows-x86_64.exe`, each
 with a line in the release's `SHA256SUMS`. There are three ways to get it: the bootstrap of the
 release, Homebrew, and from source. Whichever way it comes, `baws` is experimental in 1.1.0 and
-outside [the compatibility promise](/project/compatibility#not-covered). No release carries a
-`baws` for a Mac with an Intel processor: there, build it from source.
+outside [the compatibility promise](/project/compatibility#not-covered). There is no
+`baws` for a Mac with an Intel processor: Blood has no toolchain for that system.
 
 **The bootstrap of the release.** It needs no Blood and no clone. The version is required, and is
 the tag of a release: there is no "latest", so the line installs the same program today and in a
@@ -109,11 +109,10 @@ brew install guizmaii-opensource/tap/baws
 The formula installs the same program of the release, held against the SHA-256 the release lists
 for it; Homebrew builds nothing. It is written by
 [`scripts/brew-formula.sh`](/reference/scripts#brew-formula) after each release. On a Mac with an
-Intel processor, which no release carries a `baws` for, the install ends with the line that builds
-it from source.
+Intel processor the install ends with a line that says there is no `baws` for it.
 
 **From source**, at any commit, in a clone, with the Blood the clone pins and nothing else: it
-links no CRT. This is the way on a system no release carries a `baws` for.
+links no CRT. It needs Blood, so it is a way only where Blood has a toolchain.
 
 ```sh
 blood build baws.main --release -o baws

@@ -26,9 +26,10 @@ each can be replaced without the others noticing.
 |---|---|---|---:|
 | `aws/` | `aws` | The runtime, in pure Blood: errors, configuration, the protocols, an XML and a CBOR reader and writer, an interpreter of the endpoint rules, retries, idempotency tokens, a SigV4 signer, and the derivers | {{ $n($facts.lines.runtime) }} |
 | `aws/crt/` | `aws.crt` | The binding to the CRT: `crt.blood` and `shim.c` | {{ $n($facts.lines.crt_binding) }} of Blood, {{ $n($facts.lines.shim) }} of C |
-| `aws/s3transfer/` | `aws.s3transfer` | A [transfer manager](/guide/s3#transfer-manager) for Amazon S3, written by hand over the generated client. New in 0.6.0 | |
+| `aws/s3transfer/` | `aws.s3transfer` | A [transfer manager](/guide/s3#transfer-manager) for Amazon S3, written by hand over the generated client. | |
 | `aws/s3/`, `aws/ec2/`, ... | `aws.s3`, ... | {{ $facts.clients.length }} generated clients. Do not edit | {{ $n($facts.lines.clients) }} |
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out | {{ $n($facts.lines.generator) }} |
+| `baws/` | `baws` | [The command-line tool](/reference/baws): `baws add kinesis` in a project of your own, `list`, `doctor`, `crt install`. It carries the generator. New in 1.1.0 and experimental | {{ $n($facts.lines.baws) }} |
 | `conformance/` | `aws.conformance` | A program that runs the endpoint tests the models carry, on the models and on the generated packages | {{ $n($facts.lines.conformance) }} |
 | `examples/` | `examples` | {{ $facts.examples.length }} runnable programs, and the snippets of this site | {{ $n($facts.lines.examples) }} |
 | `scripts/` | | Building the CRT, generating, fuzzing, and the checks | |
@@ -107,7 +108,7 @@ protocol logic is hand-written Blood in the `aws` package, in one place, tested 
 changes what the generator writes by a few attributes, and by the lines under an enum's constants that
 hand its text to the runtime.
 
-Since 0.5.0 a package also holds functions the generator writes out, each a few lines that call
+A package also holds functions the generator writes out, each a few lines that call
 the runtime: `error.of`, the [pages](/reference/generated-packages#pages-blood) and the
 [waiters](/reference/generated-packages#waiters-blood) of the model, and for Amazon S3 the
 [presign functions](/reference/generated-packages#presign-blood). The protocol logic is still in
@@ -140,8 +141,8 @@ provides all three from the CRT, and nothing above it knows that.
 <<< @/.vitepress/excerpts/transport.blood
 
 There is a second signer, `aws.Signer.SigV4`, in pure Blood. The tests sign the same requests with both
-and require identical output. Since 0.6.0 the CRT's signer also signs
-[Signature Version 4A](/guide/endpoints#sigv4a), which the one in Blood does not. It also makes a stack with no C in it, which is how the runtime's own
+and require identical output. The CRT's signer also signs
+[Signature Version 4A](/guide/endpoints#sigv4a), which the one in Blood does not. The signer in Blood also makes a stack with no C in it, which is how the runtime's own
 tests and the tests of this site's snippets run.
 
 ### C for the runtime, models for the clients
@@ -161,7 +162,7 @@ A deriver is pure: it cannot read a file, so it cannot read a model. The generat
 that reads one model and writes one package, and its output is checked in. A program that uses a
 client needs neither the models nor the generator to build.
 
-The generator depends on the runtime, since 0.5.0: it reads the paths of a model's waiters with the runtime's own
+The generator depends on the runtime: it reads the paths of a model's waiters with the runtime's own
 `aws.jmespath`, so that it writes no waiter the runtime cannot follow.
 
 ## What each part is tested by

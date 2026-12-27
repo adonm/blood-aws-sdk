@@ -11,7 +11,7 @@ The generator turns the Smithy model of one service into one Blood package of
 service; the code that encodes, sends and decodes is written by [derivers](/reference/attributes) when
 the package is compiled.
 
-Since 0.5.0 a package has up to two more files:
+A package has up to two more files:
 [`pages.blood`](#pages-blood) where its model has paginated operations, and
 [`waiters.blood`](#waiters-blood) where it has waiters. On today's models
 {{ $t.services_with_pages }} of {{ $n($t.generated_services) }} packages have the first and
@@ -221,7 +221,7 @@ event stream in the output of a REST or rpcv2Cbor service that sends it over HTT
 Every structure and union the operations reach, with the model's documentation. What a structure
 derives follows from the protocol. The structure of each
 error of the operations is written too, with what only it reaches: see
-[`errors.blood`](#errors-blood). In 0.4.0 an error was no type.
+[`errors.blood`](#errors-blood).
 
 JSON (awsJson, and the bodies of restJson1):
 
@@ -250,7 +250,7 @@ In all of them:
   `.None`;
 - a required member whose model gives it a default other than
   the zero value has that default as its initializer, `pub port: i32 = 3128`. A literal may leave it
-  out. New in 0.5.0: see [Limits](/project/limits#defaults);
+  out: see [Limits](/project/limits#defaults);
 - a list is a `Vec`, a map a `Map<str, V>`;
 - a timestamp is a `std.time.Timestamp`, whatever form it travels in. Where that form is not the
   one its place gives, the attribute of the member says it, `time: "date-time"`. A structure of a
@@ -292,10 +292,6 @@ generator writes out `impl std.Default`, and the `impl` of each format the union
 On today's models that is {{ $n($t.unions) }} unions in {{ $t.services_with_unions }} services. The
 generator's summary line, and `structures` in the coverage data, count the unions among the
 structures.
-
-In 0.4.0 and the releases before it a union was a structure whose members are all optional, with the
-derives and attributes of any other structure, and nothing checked that exactly one member is set.
-[Limits](/project/limits#unions-upgrading) says what changes for a caller.
 
 ### The events of a stream {#events}
 
@@ -373,8 +369,7 @@ seconds on four processors. Written out, they take half a second, and that check
 
 ## `errors.blood` {#errors-blood}
 
-A constant for each error code of the model, in the namespace `error` of the package. In 0.4.0 that
-was the whole file. Since 0.5.0 the enum `Modeled` and the function `of`
+A constant for each error code of the model, in the namespace `error` of the package. The enum `Modeled` and the function `of`
 come under the constants. This is the file of EventBridge Scheduler, without four of
 its six errors:
 
@@ -423,7 +418,7 @@ at its operation:
 
 ## `pages.blood` {#pages-blood}
 
-*New in 0.5.0.* One function for each operation the model marks as
+One function for each operation the model marks as
 paginated (`smithy.api#paginated`), in the namespace `pages` of the package. The file is written
 only where the model has such an operation. These are two of the seven functions of DynamoDB:
 
@@ -445,7 +440,7 @@ summary line. On today's models it writes all {{ $n($t.generated_pages) }}.
 
 ## `waiters.blood` {#waiters-blood}
 
-*New in 0.5.0.* One function for each waiter of the model
+One function for each waiter of the model
 (`smithy.waiters#waitable`), in the namespace `waiters` of the package. The file is written only
 where the model has a waiter. This is one of the seven waiters of DynamoDB, with the function that
 serves it:
@@ -475,7 +470,7 @@ what it does with each answer.
 
 ## `presign.blood` {#presign-blood}
 
-*New in 0.5.0.* Written for Amazon S3 alone: one function for each
+Written for Amazon S3 alone: one function for each
 operation, in the namespace `presign` of the package. An operation that answers with events has
 none, which leaves `SelectObjectContent` out, and the `_stream` and `_upload` forms have none of
 their own. That makes {{ $n($facts.clients.find((c) => c.dir === 's3').presign) }} functions. This
@@ -521,7 +516,7 @@ wider structure it writes `impl std.Json` out, one line for a member each way, w
 Structures written out for their width on today's models: {{ $n($t.wide_json_structures) }}, in
 {{ $list($facts.coverage.written_out.json.map((s) => s.title)) }}.
 
-Since 0.5.0 width is not the only reason, and since 1.0.0 it is the rarest of three. `std.Json` writes a float that
+Width is not the only reason, and since 1.0.0 it is the rarest of three. `std.Json` writes a float that
 is NaN or infinite as `null`, and its impl for `f32` and `f64` cannot be replaced from a package. So
 a structure of a JSON body with a float among its members, or a list or a map of floats, has its
 `impl std.Json` written out the same way, under the comment

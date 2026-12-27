@@ -32,7 +32,7 @@ Written innermost first. Each layer may use what the layers before it provide.
 needs. A test provides `std.sys.Clock.Test` and `std.sys.Random.Fixed`. `aws.Call.Live` needs the
 clock since 1.0.0: a test that provides it without one no longer compiles.
 
-There is one more layer, new in 0.5.0, for the two Amazon Timestream
+There is one more layer, for the two Amazon Timestream
 services and no other:
 
 | Layer | Provides | Needs | What it does |
@@ -45,12 +45,12 @@ Without it `aws.Call.Live` refuses such an operation before anything is sent:
 endpoint rule sets it has parsed for as long as it is provided:
 [What it costs](/guide/endpoints#cost).
 
-Since 0.6.0 the same layer also serves the 46 operations of Amazon DynamoDB that can
+The same layer also serves the 46 operations of Amazon DynamoDB that can
 go to a discovered address, where `aws.Config.endpoint_discovery` is `.Enabled`. It is `.Auto`
 unless a program or `AWS_ENDPOINT_DISCOVERY_ENABLED` says otherwise, and those calls then pass
 untouched: [Where a model allows it](/guide/endpoints#discovery-settings).
 
-Four more are new in 0.6.0:
+Four more:
 
 | Layer | Provides | Needs | What it does |
 |---|---|---|---|
@@ -120,7 +120,7 @@ call goes and what it is signed for: [Where a call goes](/guide/endpoints).
 `aws.Call.Retry` and `aws.Call.Logged` provide `aws.Call` and need `aws.Call`: each wraps whatever was
 provided before it. They are optional, and [you can write your own](/guide/retries-logging).
 
-`aws.Call` has one more operation, `presign`, new in 0.5.0, which gives
+`aws.Call` has one more operation, `presign`, which gives
 a request as a [presigned URL](/guide/s3#presigned) and sends nothing. `aws.Call.Live` gives it:
 it resolves the endpoint and asks `aws.Signer.presign`. The two wrapping layers pass it on
 untouched, so a presigned request is neither retried nor logged. In the declaration of `aws.Call`
@@ -182,11 +182,11 @@ run. [Testing your code](/guide/testing) shows the layers to swap.
 
 <<< @/.vitepress/excerpts/transport.blood
 
-Since 0.6.0 there is Signature Version 4A, which `aws.Signer.SigV4` does not sign: a call to one of the few
+There is Signature Version 4A, which `aws.Signer.SigV4` does not sign: a call to one of the few
 [endpoints that take nothing else](/guide/endpoints#sigv4a) fails as `NoSigV4A` in a stack without
 `aws.crt`. `aws.Signer.SigV4` does sign for a directory bucket.
 
-`presign`, `account_id` and `key_id` of `aws.Signer` are new in 0.5.0. Each has a body, so a signer
+`presign`, `account_id` and `key_id` of `aws.Signer` each have a body, so a signer
 of your own that only signs requests compiles unchanged: `presign` fails as `NoPresigning`, and
 `account_id` and `key_id` answer the empty text, which keeps its calls on the regional endpoints. `aws.Signer.SigV4`, `aws.crt.Live` and `aws.crt.Live.WithProvider` give it, and all three
 sign a [presigned URL](/guide/s3#presigned) in Blood, with `aws.sigv4.presign`.

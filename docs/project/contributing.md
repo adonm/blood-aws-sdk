@@ -69,9 +69,10 @@ needs a case there. A change to the CRT's own sources is a patch in `aws/crt/pat
 in its head and a case in `aws/crt/crt_check.c` that fails without it. See
 [The C shim](/reference/shim).
 
-**The guide's snippets.** Every Blood snippet on this site is a region of
+**The guide's snippets.** Almost every Blood snippet on this site is a region of
 <SourceLink path="examples/guide.blood" /> or <SourceLink path="examples/guide_tests.blood" />, or an
-excerpt of the sources. To change a snippet, change the code. See
+excerpt of the sources. To change a snippet, change the code. A few short fragments are typed into
+a page, and those are not compiled: prefer a region. See
 [This website](/project/website#snippets).
 
 ## Conventions
@@ -91,18 +92,18 @@ excerpt of the sources. To change a snippet, change the code. See
 ## CI {#ci}
 
 <SourceLink path=".github/workflows/ci.yml" /> runs on every push, and on pull requests from forks. It
-is modelled on zio-aws's workflow: the core first, the examples against a local AWS emulator, then
+runs the core first, the examples against a local AWS emulator, then
 every generated client in parallel shards, and one final job to require.
 
 | Job | What it does |
 |---|---|
-| Check, test, lint | `blood check`, `blood test`, which runs the fuzz targets from a fixed seed, `scripts/check-surface.sh` and its `--self-test`, and the `--self-test` of `scripts/check-models-update.sh` (all new in 1.0.0), `blood lint`, the {{ $facts.examples.length }} examples built against the CRT, `scripts/check-real-aws.sh`, which sends one request to the real Amazon SQS, and `scripts/check-consumer.sh`, twice: a program outside the workspace that depends on the packages from a repository made out of the checkout, then from the pushed commit as GitHub serves it. For a pushed tag, a third time, by the tag's name. Since 0.7.0 also `scripts/check-add-client.sh`, with the models fetched by `scripts/fetch-models.sh`: the client of a service that is not checked in, generated into such a program. Since 1.1.0 also `baws`: built and run where there is nothing, `scripts/check-add-client.sh --baws`, `scripts/check-install-baws.sh`, `scripts/check-baws-runs.sh --tag` with the tag this commit would get, and `scripts/check-brew-formula.sh` |
-| macOS (arm64), Linux (arm64), Windows (x86-64) | The same, without the lint, on the other platforms Blood publishes a toolchain for. On Windows also without `scripts/check-consumer.sh`: a fetched package [finds no CRT there](/project/limits#platform). The jobs of the other rows run on Linux x86-64. Since 0.7.0 macOS and Linux also run `scripts/check-add-client.sh`, with the model fetched from GitHub, and Windows runs `blood run aws.codegen.main -- add kms` in the checkout. Since 1.1.0 each builds `baws` and runs it where there is nothing; Windows runs `scripts/check-install-baws-ps1.sh`, the check of the bootstrap for PowerShell, and macOS names `baws` as a release does and runs the named file |
-| CRT archives / Build and pack (new in 0.7.0) | For Linux x86-64, Linux arm64 and Windows x86-64: `scripts/package-crt.sh --build`, the CRT built the way a release builds it and packed. The job runs nothing else, hands the archive over as an artifact and gives its SHA-256. The Linux archives are built on Ubuntu 22.04, the oldest system GitHub runs. The archive for macOS is built and checked by steps of the macOS job above |
-| CRT archives / Install and link (new in 0.7.0) | On another machine, the artifact is compared with that SHA-256. Then `scripts/check-prebuilt.sh --install`: the installer refuses what it must, installs the archive under `/usr/local`, and `scripts/check-consumer.sh` links a program outside the workspace against it. Then `scripts/install-crt.sh --prebuilt --vendor` unpacks the archive into the clone, an example is built on it and `scripts/check-real-aws.sh` runs it. On Windows `check-prebuilt.sh` runs without `--install`, and the `--vendor` steps are the whole use of the archive. |
+| Check, test, lint | `blood check`, `blood test`, which runs the fuzz targets from a fixed seed, `scripts/check-surface.sh` and its `--self-test`, and the `--self-test` of `scripts/check-models-update.sh` (all new in 1.0.0), `blood lint`, the {{ $facts.examples.length }} examples built against the CRT, `scripts/check-real-aws.sh`, which sends one request to the real Amazon SQS, and `scripts/check-consumer.sh`, twice: a program outside the workspace that depends on the packages from a repository made out of the checkout, then from the pushed commit as GitHub serves it. For a pushed tag, a third time, by the tag's name. Also `scripts/check-add-client.sh`, with the models fetched by `scripts/fetch-models.sh`: the client of a service that is not checked in, generated into such a program. Since 1.1.0 also `baws`: built and run where there is nothing, `scripts/check-add-client.sh --baws`, `scripts/check-install-baws.sh`, `scripts/check-baws-runs.sh --tag` with the tag this commit would get, and `scripts/check-brew-formula.sh` |
+| macOS (arm64), Linux (arm64), Windows (x86-64) | The same, without the lint, on the other platforms Blood publishes a toolchain for. On Windows also without `scripts/check-consumer.sh`: a fetched package [finds no CRT there](/project/limits#platform). The jobs of the other rows run on Linux x86-64. macOS and Linux also run `scripts/check-add-client.sh`, with the model fetched from GitHub, and Windows runs `blood run aws.codegen.main -- add kms` in the checkout. Since 1.1.0 each builds `baws` and runs it where there is nothing; Windows runs `scripts/check-install-baws-ps1.sh`, the check of the bootstrap for PowerShell, and macOS names `baws` as a release does and runs the named file |
+| CRT archives / Build and pack | For Linux x86-64, Linux arm64 and Windows x86-64: `scripts/package-crt.sh --build`, the CRT built the way a release builds it and packed. The job runs nothing else, hands the archive over as an artifact and gives its SHA-256. The Linux archives are built on Ubuntu 22.04, the oldest system GitHub runs. The archive for macOS is built and checked by steps of the macOS job above |
+| CRT archives / Install and link | On another machine, the artifact is compared with that SHA-256. Then `scripts/check-prebuilt.sh --install`: the installer refuses what it must, installs the archive under `/usr/local`, and `scripts/check-consumer.sh` links a program outside the workspace against it. Then `scripts/install-crt.sh --prebuilt --vendor` unpacks the archive into the clone, an example is built on it and `scripts/check-real-aws.sh` runs it. On Windows `check-prebuilt.sh` runs without `--install`, and the `--vendor` steps are the whole use of the archive. |
 | CRT archives / Build baws (new in 1.1.0) | For Linux x86-64, Linux arm64 and Windows x86-64: `baws` built as a release carries it, on Linux against musl and twice, the two builds being the same bytes; named by `scripts/package-baws.sh`, handed over as an artifact, and its SHA-256 given. The macOS job above does the same in its own steps |
 | CRT archives / baws runs where nothing was built (new in 1.1.0) | On another machine, without Blood: the artifact is compared with that SHA-256 and `scripts/check-baws-runs.sh` runs it in an empty directory with a bare environment |
-| Clients written by an earlier generator still build (new in 1.0.0) | `scripts/check-generator-compat.sh`, twice. For each release that `api/generator-compat.txt` lists, it builds that release's generator, generates 26 clients with it, type-checks them against the runtime of the checkout, and compares the clients checked in at that release with today's. The list holds `v1.0.0`, so that run checks the generator of 1.0.0. The second run does the same for the commit under test, so that a generator is checked before its release is listed |
+| Clients written by an earlier generator still build (new in 1.0.0) | `scripts/check-generator-compat.sh`, twice. For each release that `api/generator-compat.txt` lists, it builds that release's generator, generates 26 clients with it, type-checks them against the runtime of the checkout, and compares the clients checked in at that release with today's. The list holds `v1.0.0` and `v1.1.0`, so that run checks the generators of 1.0.0 and 1.1.0. The second run does the same for the commit under test, so that a generator is checked before its release is listed |
 | C shim under sanitizers | `scripts/check-shim.sh` |
 | Examples against AWS Emulator | `scripts/install-aws-emulator.sh`, then `scripts/integration.sh` |
 | Generate every client | The checked-in packages are what the generator writes from the pinned models; then all {{ $n($t.generated_services) }} services are generated, and [the models' endpoint tests](/project/testing#endpoints) are run on the models and on the generated packages. `scripts/check-generator-compat.sh --coverage` then checks that the 26 clients of the job above reach every name generated code uses of the runtime |
@@ -113,10 +114,10 @@ A run takes {{ $facts.measured.timings.ci }}.
 
 ### The release workflow {#release-crt}
 
-*New in 0.7.0.* v0.7.0 is the first release it runs for. It was rehearsed on the pre-release
+v0.7.0 is the first release it runs for. It was rehearsed on the pre-release
 `v0.7.0-rc.1`: it built and attested the four archives and attached them to the release with
-`SHA256SUMS`. From 1.1.0 it also builds, attests and attaches `baws` for each system; that part
-has run for no tag yet, and [the rehearsal](#rehearsal) below is how it is tried first.
+`SHA256SUMS`. From 1.1.0 it also builds, attests and attaches `baws` for each system. v1.1.0 is the
+first release it did so for, after [the rehearsal](#rehearsal) below.
 
 <SourceLink path=".github/workflows/release-crt.yml" /> runs when a release is published, a
 pre-release too, and for its tag. It can be started again by hand for a tag that has a release:
@@ -223,8 +224,8 @@ Blood has no registry, so a release is a tag of this repository: `v` and the ver
    except the line of [In a project of your own](/guide/your-project#missing) that says which Blood
    each release was written against: add the new release to it.
 
-   Since 0.7.0 `render_package` of the generator writes `aws.VERSION` and holds the version no
-   more.
+   `render_package` of the generator writes `aws.VERSION` and does not hold the version
+   itself.
 2. Decide the kind of the release by [Compatibility](/project/compatibility#releases). When the
    pinned models moved since the last release, `scripts/check-models-update.sh` says whether the
    update only adds: CI compares the checked-in clients with those of the listed releases, and

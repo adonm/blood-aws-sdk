@@ -48,12 +48,12 @@ Blood binds the shim's symbols in one `extern service`, <SourceLink path="aws/cr
 | `exchange_left_ns` | How long the exchange still waits, in nanoseconds: for a connection, since the last piece went out, or for the answer |
 | `exchange_answer` | The answer of an exchange: the whole response, or the head of one that is read as it arrives, under the number the exchange had. Asked before there is an answer, it ends the exchange. Over HTTP/2 the answer can be there, and be taken, while the body is still being written |
 | `clock_ns` | The clock the shim's deadlines are read from, with which the binding bounds each wait for more of a body |
-| `sign` | Sign one request with Signature Version 4, with the default chain's credentials or with the ones it is given. Since 0.6.0 it is bound to `blood_aws_sign_how`, which takes one argument more than the `blood_aws_sign_as` of 0.5.0, how to sign: Signature Version 4 for one region, Signature Version 4A for the regions it is given in place of one, or Signature Version 4 with the credentials of an S3 Express session, which it has to be given and whose token it writes in `X-Amz-S3session-Token`. Any other number is refused. It also takes `STREAMING-UNSIGNED-PAYLOAD-TRAILER` for a body that ends with a checksum of itself. It takes what the signature says of the body where the body is not at hand: its SHA-256 in 64 lowercase hex digits, or `UNSIGNED-PAYLOAD`, or `STREAMING-AWS4-HMAC-SHA256-EVENTS` for a body that is a stream of events. With none of them, it hashes the body it is given. It signs requests only: [the events of such a body](#events) are signed in Blood |
-| `sigv4a_verify` | New in 0.6.0. Whether a Signature Version 4A signature is one of a string to sign, under a public key. The tests of the package check what `sign` made with it. No call path uses it |
-| `sso_token_get` | New in 0.6.0. The bearer token of the IAM Identity Center session the selected profile names, renewed first when it has expired or is about to, and the second it expires at. It is what `aws.crt.Live` answers as an [`aws.TokenProvider`](/guide/credentials#token-provider) |
-| `sso_look_in` | New in 0.6.0. For the tests: another configuration file, profile, cache directory and SSO OIDC address than the environment's. The address is taken only when it is one of this machine, since a client secret and a refresh token are sent there |
-| `credentials_get` | Resolve credentials from the default chain. Since 0.5.0 it also gives the account the chain names for them, from `aws_credentials_get_account_id`, which is empty when the chain names none: `blood_aws_credentials_get` takes a buffer, its size and a length for it, before those of the error. An account that does not fit the buffer reads as empty: a cut one would name another account |
-| `credentials_identity` | Whose the credentials of the default chain are: the access key id and the account, and nothing else. Neither is a secret, and the secret key and the session token are not copied out. It is what `aws.Signer.account_id()` and `aws.Signer.key_id()` of `aws.crt.Live` ask, bound to `blood_aws_credentials_identity`. New in 0.5.0 |
+| `sign` | Sign one request with Signature Version 4, with the default chain's credentials or with the ones it is given. It is bound to `blood_aws_sign_how`, which takes one argument more than `blood_aws_sign_as`, how to sign: Signature Version 4 for one region, Signature Version 4A for the regions it is given in place of one, or Signature Version 4 with the credentials of an S3 Express session, which it has to be given and whose token it writes in `X-Amz-S3session-Token`. Any other number is refused. It also takes `STREAMING-UNSIGNED-PAYLOAD-TRAILER` for a body that ends with a checksum of itself. It takes what the signature says of the body where the body is not at hand: its SHA-256 in 64 lowercase hex digits, or `UNSIGNED-PAYLOAD`, or `STREAMING-AWS4-HMAC-SHA256-EVENTS` for a body that is a stream of events. With none of them, it hashes the body it is given. It signs requests only: [the events of such a body](#events) are signed in Blood |
+| `sigv4a_verify` | Whether a Signature Version 4A signature is one of a string to sign, under a public key. The tests of the package check what `sign` made with it. No call path uses it |
+| `sso_token_get` | The bearer token of the IAM Identity Center session the selected profile names, renewed first when it has expired or is about to, and the second it expires at. It is what `aws.crt.Live` answers as an [`aws.TokenProvider`](/guide/credentials#token-provider) |
+| `sso_look_in` | For the tests: another configuration file, profile, cache directory and SSO OIDC address than the environment's. The address is taken only when it is one of this machine, since a client secret and a refresh token are sent there |
+| `credentials_get` | Resolve credentials from the default chain. It also gives the account the chain names for them, from `aws_credentials_get_account_id`, which is empty when the chain names none: `blood_aws_credentials_get` takes a buffer, its size and a length for it, before those of the error. An account that does not fit the buffer reads as empty: a cut one would name another account |
+| `credentials_identity` | Whose the credentials of the default chain are: the access key id and the account, and nothing else. Neither is a secret, and the secret key and the session token are not copied out. It is what `aws.Signer.account_id()` and `aws.Signer.key_id()` of `aws.crt.Live` ask, bound to `blood_aws_credentials_identity`. |
 | `result_status`, `result_headers_len`, `result_body_len`, `result_copy_headers`, `result_copy_body`, `result_free` | Read a result out, and release it |
 | `error_text` | The text of an error code |
 
@@ -62,10 +62,6 @@ Six more functions are there for the shim's own checks, and Blood does not bind 
 `blood_aws_sign`, which signs a body that is at hand, `blood_aws_sign_as`, which is
 `blood_aws_sign_how` for Signature Version 4, and `blood_aws_sso_asked_again`, which counts how
 often a runtime asked the chain of its profile once more after the token of its session changed.
-
-0.5.0 had 32 functions for Blood to call. The three that are new in 0.6.0 are `sigv4a_verify`,
-`sso_token_get` and `sso_look_in`, and `sign` is bound to another function of the shim: build
-and install the CRT again from the new tag.
 
 The package's manifest says which symbols may be bound, which C file is compiled, what is linked, and
 where the libraries are looked for:
@@ -199,13 +195,11 @@ The end of a body is said the same way, with a write that carries no piece. A bo
 over with the piece that fills it, and the shim says so with that piece, so the peer can answer
 without waiting for a word more. A body in chunks ends in a chunk of its own.
 
-Since 0.6.0 a body whose `Content-Length` is 0 is made as a request without a body: it is whole
+A body whose `Content-Length` is 0 is made as a request without a body: it is whole
 as its head goes out, and the CRT is not asked to wait for pieces of it. Whether its answer came
 [before the request was through](#uploads) is judged by the CRT's own times, as for any call
 without a body. A peer that answers within the turn in which the head goes out is found to have
-answered early, and its connection is not used again. In 0.5.0 every peer that answered such a
-request at once, as one on the same machine can, was taken for one that answered early: the
-connection was closed, and the next call opened another.
+answered early, and its connection is not used again.
 
 **One piece is in flight at a time.** The shim holds one piece, of
 {{ $size($facts.shim.stream_window_bytes) }} at most, and takes the next when that one is on the
@@ -243,7 +237,7 @@ still open on it. Closing is safe twice.
 is told what the signature says of the body instead: the SHA-256 the caller gave, or
 `UNSIGNED-PAYLOAD`, which is then also sent as `X-Amz-Content-Sha256`, whichever service it is for.
 Anything else is refused. The shim adds no framing of its own to the body: no `aws-chunked`, and no
-trailer. Since 0.6.0 `sign` also takes `STREAMING-UNSIGNED-PAYLOAD-TRAILER`. The
+trailer. `sign` also takes `STREAMING-UNSIGNED-PAYLOAD-TRAILER`. The
 chunks and the trailer of [such a body](/guide/s3#trailer-checksums) are written in Blood, by
 `aws.Call.Live`, and the shim sends them as the bytes they are.
 
@@ -322,16 +316,18 @@ outlives the code that knows it.
 
 ## Errors
 
-The shim has {{ $word($facts.shim.error_codes) }} codes. The binding turns each failure into an [`aws.Error`](/guide/errors) with a
-kind, a code of its own and the CRT's message. The table lists every code made on this side of the
-boundary, the runtime's included; the binding's are the rows made in `aws/crt/crt.blood`:
+The shim has {{ $word($facts.shim.error_codes) }} codes. The binding turns each failure into an
+[`aws.Error`](/guide/errors) with a kind, a code of its own and the CRT's message. The table lists
+every code made on this side of the boundary, the runtime's included; the binding's are the rows
+made in `aws/crt/crt.blood`:
 
 <!--@include: @/.vitepress/excerpts/error-codes.md-->
 
 `Timeout` and `ConnectionError` are retryable, and nothing else is. A request the caller got wrong
 (`InvalidRequest`, `InvalidHeader`), a response past a limit (`ResponseTooLarge`), a call on a
 runtime that is closed (`RuntimeClosed`), a read from a response that is (`ResponseClosed`) and a
-write to a request that is (`UploadClosed`) would fail the same way again, and nobody waits for a call that was `Cancelled`. Credentials that are not resolved in time fail as `NoCredentials`, not as
+write to a request that is (`UploadClosed`) would fail the same way again, and nobody waits for a
+call that was `Cancelled`. Credentials that are not resolved in time fail as `NoCredentials`, not as
 `Timeout`.
 
 ## What a request must look like {#requests}
@@ -381,9 +377,9 @@ with user information or a fragment fails the first call.
 | Stopping a runtime | waits up to {{ $n($facts.shim.stop_wait_seconds) }} seconds for the CRT's event loops, and as long again for its other threads; then leaves them to finish alone |
 | TLS | version 1.2 or later with an endpoint; the connection to an `https://` proxy takes the CRT's defaults, which go down to 1.0 |
 
-The first six are constants at the top of the file, or follow from one. `scripts/check-shim.sh` builds the shim with
-much smaller ones, so that its checks go past each of them with kilobytes, a handful of servers and
-a second.
+Each of them but the fourth and the last is a constant at the top of the file, or follows from one.
+`scripts/check-shim.sh` builds the shim with much smaller ones, so that its checks go past each of
+them with kilobytes, a handful of servers and a second.
 
 ### Deadlines
 
@@ -591,7 +587,7 @@ does to that connection in between shows on a slow machine only. With the end of
 for 30 ms, it shows every time: that is how a connection that was going down, and was handed out
 again, was found.
 
-Since 0.6.0 the same hold comes at a second place: between the moment an
+The same hold comes at a second place: between the moment an
 exchange is over and the moment its connection is back in the pool. A caller that first asks for
 its outcome in that moment is kept waiting until the connection is back. Let through, it would ask
 for its next connection while the pool is without this one, and the pool would open another.

@@ -23,7 +23,7 @@
 #     stand-in for Homebrew's `Formula` that plays each system in turn, it gives each
 #     system the address and the SHA-256 of its own program, installs the file of the
 #     download as `bin/baws`, and on a Mac with an Intel processor ends with the line that
-#     builds baws from source. Without `ruby` that part is left out, and the check says so.
+#     says there is no baws for it. Without `ruby` that part is left out, and the check says so.
 #
 # Homebrew itself is not run: `brew audit`, `brew install` and `brew test` on the formula
 # are for a machine that has it (docs/project/contributing.md, "Releasing").
@@ -83,7 +83,8 @@ has '  version "1.1.0"'
 has '  license "Apache-2.0"'
 has '    bin.install program => "baws"'
 has '    assert_match version.to_s, shell_output("#{bin}/baws version")'
-has '            blood build baws.main --release -o baws'
+has '        There is no baws for a Mac with an Intel processor:'
+if grep -q -F -e 'blood build' "$formula"; then fail "the formula names a build from source, which no Mac with an Intel processor can do"; fi
 grep -q '^  desc "[A-Z][^"]*[^".]"$' "$formula" || fail "the formula has no description as Homebrew takes one"
 base=https://github.com/guizmaii-opensource/blood-aws/releases/download/v1.1.0
 for platform in macos-arm64 linux-x86_64 linux-arm64; do
@@ -271,10 +272,10 @@ for system in "macos arm macos-arm64" "linux intel linux-x86_64" "linux arm linu
 done
 played macos intel "$formula" 1.1.0
 case $(sed -n 3p "$work/played") in
-  "died No release of blood-aws carries a baws for a Mac with an Intel processor. | "*"blood build baws.main --release -o baws") ;;
-  *) fail "on a Mac with an Intel processor the formula does not end with the line that builds from source:" "$(cat "$work/played")" ;;
+  "died There is no baws for a Mac with an Intel processor: | Blood has no toolchain for that system.") ;;
+  *) fail "on a Mac with an Intel processor the formula does not end with the line that says there is no baws for it:" "$(cat "$work/played")" ;;
 esac
-say "on macos with intel: it loads, and install ends with the line that builds baws from source"
+say "on macos with intel: it loads, and install ends with the line that says there is no baws for it"
 # The test of the formula is a test: a program of another version does not pass it.
 if FAKE_OS=linux FAKE_CPU=arm ruby "$work/stand-in.rb" "$formula" 1.0.9 >"$work/played" 2>"$work/err"; then
   fail "the test of the formula passes with a baws of another version"

@@ -13,9 +13,9 @@ its top. Run them from the root of the repository.
 | Script | What it does |
 |---|---|
 | [`build-crt.sh`](#build-crt) | Builds the AWS Common Runtime into `aws/crt/vendor` |
-| [`install-crt.sh`](#install-crt) | Copies that build to where a program outside the workspace finds it. Since 0.7.0 it also installs the archive of a release |
-| [`package-crt.sh`](#package-crt) | Packs a built CRT into the archive a release carries. New in 0.7.0 |
-| [`check-prebuilt.sh`](#check-prebuilt) | Checks such an archive and the installer that takes it. New in 0.7.0 |
+| [`install-crt.sh`](#install-crt) | Copies that build to where a program outside the workspace finds it. It also installs the archive of a release |
+| [`package-crt.sh`](#package-crt) | Packs a built CRT into the archive a release carries. |
+| [`check-prebuilt.sh`](#check-prebuilt) | Checks such an archive and the installer that takes it. |
 | [`check-consumer.sh`](#check-consumer) | Makes such a program, and fetches, checks, builds and runs it |
 | [`check-real-aws.sh`](#check-real-aws) | Sends one request to the real Amazon SQS, without an account |
 | [`fetch-models.sh`](#fetch-models) | Fetches AWS's Smithy models at the pinned commit |
@@ -24,9 +24,9 @@ its top. Run them from the root of the repository.
 | [`check-shim.sh`](#check-shim) | Runs the C shim's own checks, plain and under sanitizers |
 | [`install-aws-emulator.sh`](#install-aws-emulator) | Installs AWS Emulator from AWS's Debian package |
 | [`integration.sh`](#integration) | Runs the examples end to end against AWS Emulator |
-| [`add-client.sh`](#add-client) | Generates the client of one service into a project of your own, without a clone. New in 0.7.0 |
-| [`check-add-client.sh`](#check-add-client) | Makes such a project, generates a client into it, and checks, builds and runs it. New in 0.7.0 |
-| [`index-models.sh`](#index-models) | Writes the catalog of the services the generator's `add` reads. New in 0.7.0 |
+| [`add-client.sh`](#add-client) | Generates the client of one service into a project of your own, without a clone. |
+| [`check-add-client.sh`](#check-add-client) | Makes such a project, generates a client into it, and checks, builds and runs it. |
+| [`index-models.sh`](#index-models) | Writes the catalog of the services the generator's `add` reads. |
 | [`fuzz.sh`](#fuzz) | Runs one fuzz target, or all of them, for as long as asked, and says how to get a failure again |
 | [`fuzz-diff.py`](#fuzz-diff) | Holds the CBOR, JSON and event-stream readers against decoders written apart from the library |
 | [`check-surface.sh`](#check-surface) | Compares the public declarations the compatibility promise covers with `api/surface.txt`, and says which kind of release a difference needs |
@@ -105,7 +105,7 @@ CRT_PREFIX=/tmp/crt-tsan CRT_CFLAGS=-fsanitize=thread CC=clang scripts/build-crt
 Sources and build trees go to `CRT_WORK_DIR`, `~/.cache/blood-aws/crt` by default. One build at a
 time uses that directory: a second one that is started meanwhile says so and stops.
 
-*New in 0.7.0:*
+It can also say what it would build:
 
 ```sh
 scripts/build-crt.sh --pins     # print the table of what is built, and build nothing
@@ -152,7 +152,7 @@ sudo CRT_PREFIX=/tmp/crt-debug scripts/install-crt.sh
 
 ### From the archive of a release {#install-crt-prebuilt}
 
-*New in 0.7.0.* Everything from
+Everything from
 here to the end of this section is new there. Copying a build of this machine, above, stays the
 default and works as before.
 
@@ -235,9 +235,10 @@ Directories are `0755` and files `0644`, whatever the `umask` and whatever modes
 The line that ends an install says whose the two directories are. A warning follows when
 `/usr/local/include` or `/usr/local/lib` does not belong to root or can be written by its group or
 by everybody, as with Homebrew on an Intel Mac or Debian's `root:staff` `/usr/local`: whoever can
-write there can replace what every build on the machine links, whoever owns the files. Beside the libraries, `/usr/local/lib/blood-aws-crt` now also
-holds `licenses/`, the licence and notice files of each library, and, after an install from an
-archive, `MANIFEST.txt`. A copy of a build of this machine carries `licenses/` too, and no manifest.
+write there can replace what every build on the machine links, whoever owns the files. Beside the
+libraries, `/usr/local/lib/blood-aws-crt` now also holds `licenses/`, the licence and notice files
+of each library, and, after an install from an archive, `MANIFEST.txt`. A copy of a build of this
+machine carries `licenses/` too, and no manifest.
 
 `--provenance FILE` does check 2 alone, on any archive of that release whatever system it is for,
 and installs nothing. It needs `gh`. The release workflow asks it about each archive before it
@@ -303,8 +304,6 @@ longer counts it among the system directories a package may name, and stops with
 
 ## `package-crt.sh` {#package-crt}
 
-*New in 0.7.0.*
-
 ```sh
 scripts/package-crt.sh v1.1.0 OUT            # pack aws/crt/vendor (or $CRT_PREFIX) as it is
 scripts/package-crt.sh --build v1.1.0 OUT    # build the way a release does, then pack
@@ -346,8 +345,6 @@ It needs `git`, `tar`, `gzip`, and `sha256sum` or `shasum`. On Linux it needs `n
 too. `--build` needs what `build-crt.sh` needs.
 
 ## `check-prebuilt.sh` {#check-prebuilt}
-
-*New in 0.7.0.*
 
 ```sh
 scripts/package-crt.sh v1.1.0 OUT
@@ -484,7 +481,7 @@ scripts/generate.sh --all [--no-check] MODELS_DIR OUT_DIR
 
 The first form regenerates the service packages checked into the workspace, then type-checks it. To add
 a service, add a `generate` line to the list near the end of the script: see
-[Generating a service](/guide/generating). Since 0.7.0
+[Generating a service](/guide/generating).
 `blood run aws.codegen.main -- add SERVICE` [does it in one command](/guide/generating#add), and the
 line is for a client that is to be checked in.
 
@@ -681,8 +678,6 @@ What it sets for each example is what a program of your own needs to reach an em
 
 ## `add-client.sh` {#add-client}
 
-*New in 0.7.0.*
-
 ```sh
 sh add-client.sh SERVICE [OPTIONS]
 sh add-client.sh list [TEXT]
@@ -717,8 +712,6 @@ The whole script is one function, called on its last line: a copy that was cut s
 what it fetched in its package cache.
 
 ## `check-add-client.sh` {#check-add-client}
-
-*New in 0.7.0.*
 
 ```sh
 scripts/check-add-client.sh MODELS_DIR    # the models from a checkout
@@ -775,23 +768,21 @@ print the catalog of the checkout, and `baws doctor` has to find the project in 
 script both ways.
 
 With `MODELS_DIR`, a whole checkout from `fetch-models.sh`, nothing is fetched from GitHub: the
-models are served from the checkout through a `file://` address, which goes through the same download
-and the same SHA-256 check. `codegen/index.blood` is compared with what the checkout gives. Three
-more refusals are checked, each with status 1: a download with one byte changed, the model of another
-service, and a file that is not JSON. A hostile model is refused with status 3: a copy of the
-Kinesis model in which the name of a shape holds a carriage return and a function. A model read with
-`--models` or `--model` has to be said to be unchecked, and the one fetched at the pinned commit
-must not be; the client written from it has to say the same in the generator's line, which is the
-one line a run over the fetched client changes. A directory outside the project has to be written and said not to be checked. Without
-`MODELS_DIR` the model comes from `raw.githubusercontent.com` at the pinned commit, and all of these
-are left out.
+models are served from the checkout through a `file://` address, which goes through the same
+download and the same SHA-256 check. `codegen/index.blood` is compared with what the checkout gives.
+Three more refusals are checked, each with status 1: a download with one byte changed, the model of
+another service, and a file that is not JSON. A hostile model is refused with status 3: a copy of
+the Kinesis model in which the name of a shape holds a carriage return and a function. A model read
+with `--models` or `--model` has to be said to be unchecked, and the one fetched at the pinned
+commit must not be; the client written from it has to say the same in the generator's line, which is
+the one line a run over the fetched client changes. A directory outside the project has to be
+written and said not to be checked. Without `MODELS_DIR` the model comes from
+`raw.githubusercontent.com` at the pinned commit, and all of these are left out.
 
 It needs the CRT that `install-crt.sh` installs. With `MODELS_DIR` it took 48 seconds on a Linux
 machine with 4 CPUs.
 
 ## `index-models.sh` {#index-models}
-
-*New in 0.7.0.*
 
 ```sh
 scripts/fetch-models.sh DIR
@@ -1033,8 +1024,8 @@ every client.
 
 <SourceLink path="api/generator-compat.txt" /> lists the tags, one a line, under the rule itself:
 what generated code uses of the runtime only grows within a major version. It holds `v1.0.0`,
-the first release of the major, and the tag of each later minor is added in the change that
-follows its release. A list without a tag would pass, and the script would say that nothing was
+the first release of the major, and `v1.1.0`: the tag of each later minor is added in the change
+that follows its release. A list without a tag would pass, and the script would say that nothing was
 checked. CI runs it twice on every push: for the list, and for the commit under test, which makes
 steps 1 to 5 run for a generator before its release is listed. CI's checkout is shallow and has no
 tags: the script fetches each listed tag it does not find, alone, from `origin`.
@@ -1054,14 +1045,15 @@ scripts/crt-pins.sh --check   # fail when it is not what this would write
 
 Writes <SourceLink path="baws/crt_pins.blood" />: the libraries of the table of
 [`build-crt.sh`](#build-crt), each with its tag and its commit, and the SHA-256 of every patch under
-`aws/crt/patches`. Those are what the manifest of an archive says the archive was built from, in
-its `library:` and `patch:` lines, and [`baws doctor`](/reference/baws#doctor) holds the manifest
-of an installed CRT against them to tell the same CRT under another release's number from another
-CRT. With them it writes the SHA-256 of `scripts/build-crt.sh` itself, which a manifest has in its
+`aws/crt/patches`. Those are what the manifest of an archive says the archive was built from, in its
+`library:` and `patch:` lines, and [`baws doctor`](/reference/baws#doctor) holds the manifest of an
+installed CRT against them to tell the same CRT under another release's number from another CRT.
+With them it writes the SHA-256 of `scripts/build-crt.sh` itself, which a manifest has in its
 `build-script:` line: the same libraries built with other flags are another CRT. The script sorts
 and compares in the C locale (`LC_ALL=C`), so that it writes the same file on every machine. A
-program runs no script, so `baws` carries the table as a constant; this script keeps the two one. Run it after a pin or a patch changes. `check-add-client.sh` runs it with `--check`, and
-ends with status 1 and the difference when the file is stale.
+program runs no script, so `baws` carries the table as a constant; this script keeps the two one.
+Run it after a pin or a patch changes. `check-add-client.sh` runs it with `--check`, and ends with
+status 1 and the difference when the file is stale.
 
 ## `install-baws.sh` and `install-baws.ps1` {#install-baws}
 
@@ -1098,7 +1090,9 @@ What both do, in this order:
    address or of a file name. Anything else is a usage error, status 2: no version at all, and
    an argument the script does not have, as well.
 2. Say which program this system takes. On any other system they end with status 3 and the line
-   that builds `baws` from source, `blood build baws.main --release -o baws`.
+   that builds `baws` from source, `blood build baws.main --release -o baws`. On a Mac with an
+   Intel processor `install-baws.sh` names no build: there is no `baws` for it, because Blood has
+   no toolchain for that system.
 3. Fetch `SHA256SUMS` and the program from
    `https://github.com/OWNER/NAME/releases/download/<version>/`, over HTTPS alone with TLS 1.2 or
    newer, through the redirect as well (`curl --proto '=https' --proto-redir '=https' --tlsv1.2`,
@@ -1139,10 +1133,11 @@ the last step answers: it names the repository, the release workflow, the tag an
 nothing. `baws.exe` needs the Visual C++ runtime (`VCRUNTIME140.dll`), which the Visual Studio
 Build Tools bring.
 
-A release whose workflow could not build a `baws` for Windows carries none, and its `SHA256SUMS`
-has no line for it: `install-baws.ps1` then ends with status 1 and says so. The notes of such a
-release say it too. A release before 1.1.0 carries no `baws` at all: both scripts say so where
-`SHA256SUMS` has no line for the program, or there is no such file. See [the release workflow](/project/contributing#release-crt).
+A release whose workflow could not build a `baws` for Windows carries none, and its `SHA256SUMS` has
+no line for it: `install-baws.ps1` then ends with status 1 and says so. The notes of such a release
+say it too. A release before 1.1.0 carries no `baws` at all: both scripts say so where `SHA256SUMS`
+has no line for the program, or there is no such file. See [the release
+workflow](/project/contributing#release-crt).
 
 To check by hand who built a program that was downloaded, with the commit of the tag as well:
 
@@ -1175,7 +1170,9 @@ the releases are directories the check makes, read through `BAWS_RELEASE_BASE`.
   2, before anything is read. The same for a `BAWS_REPOSITORY` that is no `OWNER/NAME`, or
   whose name is `.` or `..`.
 - **Another system.** `uname` is played by a script: each system a release has a `baws` for takes
-  its own, and any other ends with status 3 and the line that builds from source.
+  its own, and any other ends with status 3 and the line that builds from source. A Mac with an
+  Intel processor ends with status 3 and the line that says there is no `baws` for it, and no
+  build is named.
 - **A `baws` that is there** is replaced by a rename and left as it was by a refused run; a
   symbolic link in its place is not written through; an interrupted run ends with 143 and leaves
   nothing.
@@ -1282,8 +1279,8 @@ over HTTPS alone. With `BAWS_REPOSITORY` another repository is asked.
   attached its files.
 - The file of a release is the bare program, so `install` puts the file of the download into
   `bin` as `baws` and makes it executable.
-- A Mac with an Intel processor has no program in a release. The formula loads there, and its
-  `install` ends with a line that says so and names `blood build baws.main --release -o baws`.
+- There is no `baws` for a Mac with an Intel processor: Blood has no toolchain for that system.
+  The formula loads there, and its `install` ends with a line that says so.
 - For a pre-release the formula's test asks for the version the program names: 1.1.0 for
   `v1.1.0-rc.1`. A formula of a pre-release is for a rehearsal, not for the tap.
 
@@ -1312,12 +1309,12 @@ is fetched.
   one there.
 - It is refused, and nothing is printed, when the line of one of the three programs is missing,
   is there twice, or holds no SHA-256; a version that is none is status 2.
-- When `ruby` is installed, the formula is valid Ruby (`ruby -c`), and it is run against a
-  stand-in for Homebrew's `Formula` that plays each system: each gets the address and the sum of
-  its own program, `install` puts the download into `bin/baws`, the formula's test passes with a
-  `baws` of that version and fails with another, and on a Mac with an Intel processor `install`
-  ends with the line that builds from source. Without `ruby` this part is left out, and the check
-  says so.
+- When `ruby` is installed, the formula is valid Ruby (`ruby -c`), and it is run against a stand-in
+  for Homebrew's `Formula` that plays each system: each gets the address and the sum of its own
+  program, `install` puts the download into `bin/baws`, the formula's test passes with a `baws` of
+  that version and fails with another, and on a Mac with an Intel processor `install` ends with the
+  line that says there is no `baws` for it, and names no build. Without `ruby` this part is left
+  out, and the check says so.
 
 Homebrew itself is not run. CI runs the check in the Linux x86-64 job.
 

@@ -421,6 +421,13 @@ priv fn queue_urls() -> Vec<str> needs { aws.sqs.Sqs } fails { aws.Error } {
 }
 // #endregion paginate
 
+// #region waiter
+/// Waits until the table `jobs` is there, for five minutes at most.
+priv fn jobs_table() needs { aws.dynamodb.DynamoDb, std.sys.Clock } fails { aws.Error } {
+    aws.dynamodb.waiters.table_exists(aws.dynamodb.DescribeTableInput { table_name: "jobs" }, aws.WaitOptions { max_wait_s: 300 })?
+}
+// #endregion waiter
+
 // #region parallel
 /// One call for each body, sixteen under way at once at most. The outcomes come back in the
 /// order of the bodies, each a `Result`.

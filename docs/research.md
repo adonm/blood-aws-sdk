@@ -9,8 +9,8 @@ Short answers:
 - **Yes.** The library in this repository calls S3, EC2, IAM, STS, SQS, SNS,
   DynamoDB, Lambda, Bedrock Runtime, EventBridge Scheduler and EventBridgeV2 from Blood
   through clients generated from AWS's Smithy models, and KMS through a client declared by
-  hand. The same generator writes a client for every one of AWS's 459 services, with 99.9%
-  of all operations, and all 459 type-check.
+  hand. The same generator writes a client for every one of AWS's 459 services, with every
+  operation, and all 459 type-check.
 - **Wrap C, but not an "AWS SDK for C": there is none.** The right target is the **AWS Common
   Runtime (CRT)**, the C libraries most official AWS SDKs sit on. It supplies the transport,
   TLS, request signing and credential resolution.
@@ -434,8 +434,8 @@ reads a Smithy model and writes the package above. Its choices, briefly:
   a structure of optional members up to 0.4.0. Since 0.5.0 it is an `enum` with one variant for
   each member and `Unknown`, which is what a member the client does not know is read as. It
   holds an `aws.UnknownMember`, a structure with the name, since 1.0.0, and held a `str` before.
-- A string enum is an open newtype with named constants, not a closed `enum`, for the same
-  reason.
+- A string enum is a structure with one `value` and named constants, open to values the model
+  does not list, not a closed `enum`, for the same reason.
 - A generated structure never derives `Copy`, even when every member copies today: a model
   update that adds a string would otherwise break its callers. `blood-lint.json` turns the
   matching lint advice off.
@@ -447,7 +447,7 @@ reads a Smithy model and writes the package above. Its choices, briefly:
   is sent that way wherever it is. In a JSON body every form reads a number of seconds or an
   RFC 3339 string. Up to 0.7.0 the form was the type, one of four of the library. `std.Json`
   has no form for the type, so the generator writes out the JSON of a structure with a
-  timestamp: [Limits](project/limits.md#timestamps).
+  timestamp: [Limits](/project/limits#timestamps).
 - An answer that the model marks as a stream can be read as it arrives. An operation whose
   answer carries a stream of bytes has a second function, `get_object_stream` next to
   `get_object`, that returns an `aws.Streamed`: the output without its payload, and the
@@ -524,7 +524,7 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
 
 ## What was verified
 
-[What is tested](project/testing.md) lists the commands. In summary:
+[What is tested](/project/testing) lists the commands. In summary:
 
 - 1,344 unit tests in 1.1.0, where 1.0.0 had 1,220, 0.7.0 had 1,133, 0.6.0 had 1,062 and 0.5.0 had 856: the runtime against a scripted transport, the binding against an in-test
   server, the transfer manager against a fake of the S3 client, the generator, the snippets of the website, and the twelve generated clients against a
@@ -558,10 +558,10 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
   emulator, below. Each protocol is spoken there by at least one of them, and since 1.0.0
   generated pages and waiters are called in each.
 - 28 fuzz targets for what reads the bytes of a service, new in 1.0.0:
-  [What is tested](project/testing.md#fuzzing).
+  [What is tested](/project/testing#fuzzing).
 - Requests to the real SQS and KMS endpoints through an HTTPS proxy with a custom CA bundle.
-- GitHub Actions runs all but the last on every push, in about ten minutes once its caches
-  are warm, and sends one request to the real Amazon SQS itself
+- GitHub Actions runs all but the last on every push, in about five minutes on Linux x86-64 once
+  its caches are warm and about ten for every system, and sends one request to the real Amazon SQS itself
   (`scripts/check-real-aws.sh`).
 
 ### AWS Emulator
@@ -641,7 +641,8 @@ above:
   the query, 48 in a header, 2 in the path) and 619 operations of the other protocols (451
   awsJson, 120 awsQuery and ec2Query, 48 rpcv2Cbor).
 - 37 members in 23 services close a cycle of structures and are boxed.
-- 111 services have timestamps written as RFC 3339 text; they get `aws.DateTime`.
+- 111 services have timestamps written as RFC 3339 text; they are read into `std.time.Timestamp` since 1.0.0, and got
+  `aws.DateTime` before.
 - 13 members, of IoT Data Plane and Lex Runtime Service, are JSON documents in a header.
   Smithy sends such a string in base64, and `@aws.Http(header: ..., base64: true)` says so.
 - AWS member names often collide with Blood keywords: `type` 1,777 times, `region` 260,
@@ -833,7 +834,7 @@ arrive. What remains, in rough order of value:
    protocol has met AWS's own emulator, rpcv2Cbor last and for one service, EventBridgeV2:
    an emulator is not AWS. A read-only call for each protocol would settle it. For 1.0.0 the
    emulator stands in for AWS, and CI calls it in every protocol:
-   [What is tested](project/testing.md#matrix).
+   [What is tested](/project/testing#matrix).
 2. **The rest of streaming.** An answer is read as it arrives, bytes or events, a request
    body that is a stream of bytes is written piece by piece, and the operations that send a
    stream of events while they are answered are generated, over HTTP/2 (Amazon Transcribe's
@@ -911,7 +912,7 @@ arrive. What remains, in rough order of value:
     arm64 and Windows x86-64, which `scripts/install-crt.sh --prebuilt` checks and installs.
     It stays a second step until Blood can ship native libraries with a package.
 
-Smaller things known to be missing are on the [Limits](project/limits.md) page.
+Smaller things known to be missing are on the [Limits](/project/limits) page.
 
 The main risk is Blood itself: pre-alpha, with an FFI and capability model that may change.
 The split used here limits the exposure. The FFI surface is 35 C functions, the generated

@@ -25,7 +25,7 @@ Worth knowing before reading the table:
   {{ $word($facts.clients.filter((c) => c.in_examples).length) }} of them by the example programs
   against AWS Emulator as well.
 - **Checked in** clients are in the repository, ready to depend on. Any other generated service
-  [takes a moment to generate](/guide/generating). Since 0.7.0 that is
+  [takes a moment to generate](/guide/generating). That is
   [one command](/guide/your-project#any-service), which takes the directory of the table below, the
   sdkId or the title.
 - The numbers are those of AWS's models of {{ $facts.measured.models.date }}, the snapshot
@@ -43,7 +43,7 @@ name in [aws/api-models-aws](https://github.com/aws/api-models-aws), which is wh
 
 <ClientList />
 
-`aws.s3control`, the client of Amazon S3 Control, is new in 0.6.0. [S3 Control](/guide/endpoints#s3-control) says where
+For `aws.s3control`, the client of Amazon S3 Control, [S3 Control](/guide/endpoints#s3-control) says where
 its calls go.
 
 ## By protocol

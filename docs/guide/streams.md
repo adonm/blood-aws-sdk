@@ -28,7 +28,7 @@ Both read what a service **sends**. The same holds the other way, for what a pro
   them. Other SDKs call this a bidirectional stream: see [a call that goes both ways](#duplex).
 
 ::: warning Not yet met by a service
-The calls that go both ways, and HTTP/2 under them, came with 0.4.0. They have been run against peers the tests play, on the loopback address and without
+The calls that go both ways, and HTTP/2 under them, have been run against peers the tests play, on the loopback address and without
 TLS, and against no AWS service and no emulator: AWS Emulator has no HTTP/2. See [what has run](#duplex-tested).
 :::
 
@@ -73,7 +73,7 @@ and is the `aws.Error` of the call, as ever.
 The body of an answer that states a checksum of it is checked as it is read. Of the generated
 clients that is Amazon S3 `get_object_stream`, `get_object_annotation_stream` and `get_part_stream`,
 which [ask for the checksum](/guide/s3#checksums) unless the request has a `range`. An answer that
-is a range of an object is [not checked](/guide/s3#checksums). New in 0.5.0: 0.4.0 checked nothing.
+is a range of an object is [not checked](/guide/s3#checksums).
 
 The bytes are summed as they are handed over. At the end of the body the sum is compared with what
 the answer stated, and the read that would say that the body is over fails instead, as
@@ -128,14 +128,6 @@ An event is the union of the model as the generator writes
 over a stream is a `match`, or `if event is .PayloadChunk(chunk)` for one event alone. The `enum` has
 the variant `Unknown` as every union has, and a `match` needs an arm for it, or `_`. A stream does
 not hand it over: an event this client does not know is [passed over](#what-can-come-down-a-stream).
-
-::: warning Changed in 0.5.0
-In 0.4.0 and the releases before it an event was a structure of optional members, of which the
-service set one, and a loop over a stream was a chain of `if event.payload_chunk is .Some(chunk)`.
-An event that is sent was built the same way: `AudioStream { audio_event: .Some(event) }`, where
-0.5.0 has `AudioStream.AudioEvent(event)`. See
-[Upgrading from 0.4.0](/project/limits#unions-upgrading).
-:::
 
 The same with a model on Amazon Bedrock, which answers `ConverseStream` a few words at a time:
 
@@ -239,7 +231,7 @@ the client sends no `Content-MD5` with an upload, since that takes the whole bod
 wants a checksum is given one in a header of the input. A body that is at hand whole is given
 [a checksum](/guide/s3#checksums).
 
-Since 0.6.0 an upload to an operation that takes a checksum ends with one, in a
+An upload to an operation that takes a checksum ends with one, in a
 trailer behind the body (`aws-chunked`), when its payload is not signed and the call goes over
 HTTPS. That is Amazon S3 with its length given. With a `sha256` in the options, and over plain
 HTTP, no checksum is sent, and an upload that names an algorithm or whose operation requires a
@@ -308,7 +300,7 @@ in its path and its headers, and the events follow.
 | `call.sent()` | How many events were sent |
 | `call.close()` | Ends the exchange, whatever was sent or read |
 
-The three do not wait for each other: `answer` can be asked for before the first event is sent or
+`send`, `end` and `answer` do not wait for each other: `answer` can be asked for before the first event is sent or
 after the last. This test of the runtime goes through a client declared for it, against a transport
 the test plays, and sends its three events before it asks for the answer:
 
@@ -589,7 +581,7 @@ A call that goes both ways is the exception: a fake of the client answers it wit
 - **Events in a request that gets a plain answer**, or in a request of a protocol other than
   restJson1. No operation of AWS's models at the pinned commit has either.
 - **Many calls on one HTTP/2 connection.** A connection carries [one exchange at a time](#http2).
-- **A checksum behind every body that is written piece by piece.** Since 0.6.0 the client sends
+- **A checksum behind every body that is written piece by piece.** The client sends
   [a trailer](/guide/s3#trailer-checksums) (`aws-chunked`) where the payload is not signed and the
   call goes over HTTPS. What is left is a trailer behind a signed payload, and behind a body
   without a length where the service is not Amazon S3. There the client computes none: no

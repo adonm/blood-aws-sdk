@@ -14,21 +14,21 @@ description: Every environment variable the library, the AWS Common Runtime, the
 | `AWS_ENDPOINT_URL` | `aws.Config.from_env()` | An address that replaces AWS's for every service: see [Where a call goes](/guide/endpoints#settings) |
 | `AWS_USE_FIPS_ENDPOINT` | `aws.Config.from_env()` | `true`, in upper or lower case, to call the FIPS 140 endpoints |
 | `AWS_USE_DUALSTACK_ENDPOINT` | `aws.Config.from_env()` | `true`, in upper or lower case, to call the endpoints that answer over IPv6 as well as IPv4 |
-| `AWS_ACCOUNT_ID_ENDPOINT_MODE` | `aws.Config.from_env()` | `preferred`, `disabled` or `required`, in upper or lower case; `preferred` when it is not set. Whether a service with [an endpoint for each account](/guide/endpoints#account) is called there. Any other word fails `from_env()` as `InvalidAccountIdEndpointMode`. New in 0.5.0 |
-| `AWS_REQUEST_CHECKSUM_CALCULATION` | `aws.Config.from_env()` | `when_supported` or `when_required`, in upper or lower case; `when_supported` when it is not set. `when_required` sends no [checksum that nobody asked for](/guide/s3#checksum-settings). Any other word fails `from_env()` as `InvalidChecksumSetting`. New in 0.5.0 |
-| `AWS_RESPONSE_CHECKSUM_VALIDATION` | `aws.Config.from_env()` | `when_supported` or `when_required`, in upper or lower case; `when_supported` when it is not set. `when_required` asks for no checksum of an answer. Any other word fails `from_env()` as `InvalidChecksumSetting`. New in 0.5.0 |
-| `AWS_ENDPOINT_DISCOVERY_ENABLED` | `aws.Config.from_env()` | `true`, `false` or `auto`, in upper or lower case, with or without blanks around the word; `auto` when it is not set. `true` has `aws.Call.Discovery` look up an address for the operations of Amazon DynamoDB that can go to one, and `false` refuses an operation that has nowhere else to go: [Endpoint discovery](/guide/endpoints#discovery-settings). Any other word fails `from_env()` as `InvalidEndpointDiscovery`. New in 0.6.0 |
-| `AWS_SIGV4A_SIGNING_REGION_SET` | `aws.Config.from_env()` | The regions a [Signature Version 4A](/guide/endpoints#sigv4a) holds in: `*`, or region names with commas between them and no spaces. Anything else fails `from_env()` as `InvalidRegion`. New in 0.6.0 |
-| `AWS_S3_DISABLE_EXPRESS_SESSION_AUTH` | `aws.Config.from_env()` | `true`, in upper or lower case, to sign the calls to a [directory bucket](/guide/s3#directory-buckets) with the caller's own credentials. New in 0.6.0 |
-| `AWS_S3_USE_ARN_REGION` | `aws.Config.from_env()` | `true`, in upper or lower case, to follow an S3 ARN of another region there, for S3 and S3 Control both; any other word to refuse such a call. Not set, S3 follows and S3 Control refuses: [The settings of S3](/guide/endpoints#s3-settings). New in 0.6.0 |
-| `AWS_S3_DISABLE_MULTIREGION_ACCESS_POINTS` | `aws.Config.from_env()` | `true`, in upper or lower case, to refuse a call that names a Multi-Region Access Point. New in 0.6.0 |
-| `AWS_S3_US_EAST_1_REGIONAL_ENDPOINT` | `aws.Config.from_env()` | `regional` or `legacy`, in lower case; `regional` when it is not set. `legacy` calls `s3.amazonaws.com` under `us-east-1`. Any other word fails `from_env()` as `InvalidRegionalEndpoints`. New in 0.6.0 |
-| `AWS_STS_REGIONAL_ENDPOINTS` | `aws.Config.from_env()` | `regional` or `legacy`, in lower case; `regional` when it is not set. `legacy` calls `sts.amazonaws.com` from the regions that were served there: [STS](/guide/endpoints#sts-settings). Any other word fails `from_env()` as `InvalidRegionalEndpoints`. New in 0.6.0 |
+| `AWS_ACCOUNT_ID_ENDPOINT_MODE` | `aws.Config.from_env()` | `preferred`, `disabled` or `required`, in upper or lower case; `preferred` when it is not set. Whether a service with [an endpoint for each account](/guide/endpoints#account) is called there. Any other word fails `from_env()` as `InvalidAccountIdEndpointMode`. |
+| `AWS_REQUEST_CHECKSUM_CALCULATION` | `aws.Config.from_env()` | `when_supported` or `when_required`, in upper or lower case; `when_supported` when it is not set. `when_required` sends no [checksum that nobody asked for](/guide/s3#checksum-settings). Any other word fails `from_env()` as `InvalidChecksumSetting`. |
+| `AWS_RESPONSE_CHECKSUM_VALIDATION` | `aws.Config.from_env()` | `when_supported` or `when_required`, in upper or lower case; `when_supported` when it is not set. `when_required` asks for no checksum of an answer. Any other word fails `from_env()` as `InvalidChecksumSetting`. |
+| `AWS_ENDPOINT_DISCOVERY_ENABLED` | `aws.Config.from_env()` | `true`, `false` or `auto`, in upper or lower case, with or without blanks around the word; `auto` when it is not set. `true` has `aws.Call.Discovery` look up an address for the operations of Amazon DynamoDB that can go to one, and `false` refuses an operation that has nowhere else to go: [Endpoint discovery](/guide/endpoints#discovery-settings). Any other word fails `from_env()` as `InvalidEndpointDiscovery`. |
+| `AWS_SIGV4A_SIGNING_REGION_SET` | `aws.Config.from_env()` | The regions a [Signature Version 4A](/guide/endpoints#sigv4a) holds in: `*`, or region names with commas between them and no spaces. Anything else fails `from_env()` as `InvalidRegion`. |
+| `AWS_S3_DISABLE_EXPRESS_SESSION_AUTH` | `aws.Config.from_env()` | `true`, in upper or lower case, to sign the calls to a [directory bucket](/guide/s3#directory-buckets) with the caller's own credentials. |
+| `AWS_S3_USE_ARN_REGION` | `aws.Config.from_env()` | `true`, in upper or lower case, to follow an S3 ARN of another region there, for S3 and S3 Control both; any other word to refuse such a call. Not set, S3 follows and S3 Control refuses: [The settings of S3](/guide/endpoints#s3-settings). |
+| `AWS_S3_DISABLE_MULTIREGION_ACCESS_POINTS` | `aws.Config.from_env()` | `true`, in upper or lower case, to refuse a call that names a Multi-Region Access Point. |
+| `AWS_S3_US_EAST_1_REGIONAL_ENDPOINT` | `aws.Config.from_env()` | `regional` or `legacy`, in lower case; `regional` when it is not set. `legacy` calls `s3.amazonaws.com` under `us-east-1`. Any other word fails `from_env()` as `InvalidRegionalEndpoints`. |
+| `AWS_STS_REGIONAL_ENDPOINTS` | `aws.Config.from_env()` | `regional` or `legacy`, in lower case; `regional` when it is not set. `legacy` calls `sts.amazonaws.com` from the regions that were served there: [STS](/guide/endpoints#sts-settings). Any other word fails `from_env()` as `InvalidRegionalEndpoints`. |
 | `AWS_CA_BUNDLE` | `aws.crt.Options.from_env()` | A PEM bundle that replaces the system's trust store |
 | `AWS_ACCESS_KEY_ID` | `aws.Credentials.from_env()` | The access key |
 | `AWS_SECRET_ACCESS_KEY` | `aws.Credentials.from_env()` | The secret key |
 | `AWS_SESSION_TOKEN` | `aws.Credentials.from_env()` | The session token of temporary credentials |
-| `AWS_ACCOUNT_ID` | `aws.Credentials.from_env()` | [The account of the credentials](/guide/credentials#account), twelve digits. New in 0.5.0 |
+| `AWS_ACCOUNT_ID` | `aws.Credentials.from_env()` | [The account of the credentials](/guide/credentials#account), twelve digits. |
 | `AWS_BEARER_TOKEN_` and the name a service signs as, such as `AWS_BEARER_TOKEN_BEDROCK` | `aws.bearer_token_from_env(name)` | The [bearer token](/guide/credentials#bearer) of that service. The name is in capitals, with `_` for every `-` and space |
 
 Nothing is read behind your back: each variable is read by the function named next to it, and a
@@ -64,11 +64,11 @@ SDKs that are built on the CRT. The ones this project's own runs rely on:
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | Credentials in the environment |
 | `AWS_SHARED_CREDENTIALS_FILE` | The credentials file, instead of `~/.aws/credentials` |
 | `AWS_CONFIG_FILE` | The configuration file, instead of `~/.aws/config` |
-| `AWS_PROFILE` | The profile to read, instead of `default`. Since 0.6.0 the shim reads it too, to learn whether the profile signs in through [IAM Identity Center or `aws login`](/guide/credentials#sso) |
-| `AWS_WEB_IDENTITY_TOKEN_FILE`, `AWS_ROLE_ARN` | A web identity token and the role to assume with it. Since 0.6.0, with both set, an SSO or login profile is not asked: the default chain is |
-| `AWS_ENDPOINT_URL_SSO_OIDC` | Read by the shim: another address for SSO OIDC, where the token of an IAM Identity Center session is renewed. It has to be an `https` URL or an address of this machine. New in 0.6.0 |
+| `AWS_PROFILE` | The profile to read, instead of `default`. The shim reads it too, to learn whether the profile signs in through [IAM Identity Center or `aws login`](/guide/credentials#sso) |
+| `AWS_WEB_IDENTITY_TOKEN_FILE`, `AWS_ROLE_ARN` | A web identity token and the role to assume with it. With both set, an SSO or login profile is not asked: the default chain is |
+| `AWS_ENDPOINT_URL_SSO_OIDC` | Read by the shim: another address for SSO OIDC, where the token of an IAM Identity Center session is renewed. It has to be an `https` URL or an address of this machine. |
 
-`scripts/integration.sh` points the last two at the files AWS Emulator writes for a run. For the other
+`scripts/integration.sh` points `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE` at the files AWS Emulator writes for a run. For the other
 sources of the chain (a named profile, a web identity token, a container or instance role), see
 [Credentials](/guide/credentials) and the documentation of
 [aws-c-auth](https://github.com/awslabs/aws-c-auth).
@@ -87,7 +87,12 @@ library.
 
 | Variable | Read by | Meaning |
 |---|---|---|
-| `BLOOD_AWS_EXAMPLE_BUCKET` | `examples.s3.main` | The bucket to create and delete. Bucket names are shared by all of AWS, so against the real service, name one of your own |
+| `BLOOD_AWS_EXAMPLE_BUCKET` | `examples.s3.main`, and `s3checks`, `signatures`, `waits` and `load` | The bucket to create and delete. Bucket names are shared by all of AWS, so against the real service, name one of your own |
+| `BLOOD_AWS_LOAD_SECONDS`, `BLOOD_AWS_LOAD_TASKS` | `examples.load.main`, `scripts/integration.sh` | How long the steady part of the load run lasts, 120 seconds when it is not set, and how many tasks make calls, 64, between 2 and 200 |
+| `BLOOD_AWS_LOAD_REFUSAL_SECONDS`, `BLOOD_AWS_LOAD_CANCEL_ROUNDS` | `examples.load.main` | How long the part with refused calls lasts, 20 seconds, and how many rounds of cancelled calls follow, 6 |
+| `BLOOD_AWS_LOAD_SETTLE_SECONDS`, `BLOOD_AWS_LOAD_MEMORY_MARGIN_MIB` | `examples.load.main`; the first by `scripts/integration.sh` too | How far into the steady part the memory at rest is first read, 20 seconds, and how many MiB the later readings at rest may be above it, 32 |
+| `BLOOD_AWS_LOAD_OUTSIDE_MARGIN_MIB` | `scripts/integration.sh` | How many MiB the memory of the load run, read from outside the process, may grow, 128 |
+| `BLOOD_AWS_LOAD_PID_FILE` | `examples.load.main` | A file the load run writes its process id to. `scripts/integration.sh` sets it, to read the memory and the descriptors of the process |
 | `BLOOD_AWS_EXAMPLE_MODEL` | `examples.bedrock.main` | The model to ask, `amazon.nova-lite-v1:0` when it is not set. Against the real service, name one the account has access to in the region |
 
 ## Read by the scripts
@@ -99,14 +104,19 @@ library.
 | `CRT_PREFIX` | `build-crt.sh`, `install-crt.sh` | Where the libraries are installed, and where `install-crt.sh` copies them from | `aws/crt/vendor` |
 | `CRT_CFLAGS` | `build-crt.sh` | Extra flags for the C compiler, such as `-fsanitize=thread` | none |
 | `CRT_BUILD_TYPE` | `build-crt.sh` | The CMake build type | `Release` |
-| `CRT_ARCHIVE_DIR` | `package-crt.sh` | Where `--build` builds the CRT it packs. New in 0.7.0 | `~/.cache/blood-aws/crt-archive` |
-| `CRT_REPOSITORY` | `install-crt.sh`, [`baws crt`](/reference/baws#crt) | The repository whose release `--prebuilt` reads, and whose workflow has to have built the archive. New in 0.7.0 | `guizmaii-opensource/blood-aws` |
-| `CRT_INSTALL_ROOT` | `install-crt.sh`, [`baws crt`](/reference/baws#crt) | A directory to install under, as `DESTDIR` is. Blood finds nothing there. New in 0.7.0 | none |
+| `CRT_ARCHIVE_DIR` | `package-crt.sh` | Where `--build` builds the CRT it packs. | `~/.cache/blood-aws/crt-archive` |
+| `CRT_REPOSITORY` | `install-crt.sh`, [`baws crt`](/reference/baws#crt) | The repository whose release `--prebuilt` reads, and whose workflow has to have built the archive. | `guizmaii-opensource/blood-aws` |
+| `CRT_INSTALL_ROOT` | `install-crt.sh`, [`baws crt`](/reference/baws#crt) | A directory to install under, as `DESTDIR` is. Blood finds nothing there. | none |
 | `CC` | `build-crt.sh`, `check-shim.sh` | The C compiler | the system's; `clang` in `check-shim.sh` |
 | `SHIM_CHECK_CACHE` | `check-shim.sh` | Where the sanitized copies of the CRT are kept | `~/.cache/blood-aws/sanitized` |
 | `XDG_CACHE_HOME` | `build-crt.sh`, `check-shim.sh` | The directory that stands in for `~/.cache` in the two defaults above | `~/.cache` |
-| `TMPDIR` | `check-consumer.sh`, `check-real-aws.sh`, `generate.sh`, `install-aws-emulator.sh`, `integration.sh` | Where each makes its scratch directory | `/tmp` |
-| `MODELS_COMMIT` | `fetch-models.sh` | Another commit of AWS's models than the pinned one | the pinned commit |
+| `TMPDIR` | Every script that makes a scratch directory, `add-client.sh`, `install-crt.sh`, `install-baws.sh` and the `check-*.sh` among them, and [`baws`](/reference/baws) | Where each makes its scratch directory | `/tmp` |
+| `MACOSX_DEPLOYMENT_TARGET` | `package-crt.sh` | The oldest macOS the archive for macOS arm64 is built for | `15.0` |
+| `BAWS_INSTALL_DIR` | `install-baws.sh`, `install-baws.ps1` | Where `baws` goes. The directory is made if it is not there | `$HOME/.local/bin`; on Windows `%LOCALAPPDATA%\blood-aws\bin` |
+| `BAWS_REPOSITORY` | `install-baws.sh`, `install-baws.ps1`, `brew-formula.sh` | `OWNER/NAME` of the repository whose release is taken | `guizmaii-opensource/blood-aws` |
+| `BAWS_RELEASE_BASE` | `install-baws.sh`, `install-baws.ps1` | For the tests of the two scripts only: a directory of this machine that stands in for the releases on GitHub. It takes no other address, and the run says in its first line that it is set | none |
+| `MODELS_DIR` | `check-generator-compat.sh` | A directory of models to generate from, in place of fetching them | the models are fetched |
+| `MODELS_COMMIT` | `fetch-models.sh`, `index-models.sh` | Another commit of AWS's models than the pinned one | the pinned commit |
 | `AWS_EMULATOR_BIN` | `integration.sh` | The `aws-emulator` command to run | the one on `PATH` |
 | `AWS_EMULATOR_PORT` | `integration.sh` | The port the emulator listens on | `9297` |
 | `AWS_EMULATOR_CREDENTIALS_PORT` | `integration.sh` | The local port on which it serves credentials the way a container agent does, for the step that follows `session`. New in 1.0.0 | `9298` |
@@ -114,6 +124,7 @@ library.
 | `AWS_FUZZ_INPUT` | `fuzz.sh` | One input, in hexadecimal, given to the target in place of generated cases | none |
 | `AWS_FUZZ_SLOW_MS` | `fuzz.sh` | How long one case may take, in milliseconds | 2 seconds |
 | `AWS_FUZZ_DUMP`, `AWS_FUZZ_TRACE` | `fuzz.sh` | Print every input and what the reader made of it, for `fuzz-diff.py`; print every input before it is read, to find the case of a trap | off |
+| `FUZZ_TIMEOUT` | `fuzz.sh` | How long a run of a number of cases may take, in seconds, before it is stopped | 3600 |
 | `FUZZ_DB` | `fuzz.sh` | A database directory of Blood for this run alone, so that two runs do not wait for each other | the workspace's |
 | `FUZZ_MEMORY_KB` | `fuzz.sh` | The address space of the test, in KiB, 0 for no bound | 4 GiB |
 

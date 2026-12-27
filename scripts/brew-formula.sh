@@ -18,11 +18,11 @@
 # missing nothing is printed, and the status is 1. So run it after the release workflow has
 # attached its files (docs/project/contributing.md, "Releasing").
 #
-# A Mac with an Intel processor has no program in a release. The formula gives every Mac
-# the address of the one for arm64, so that it loads there as well, and its `install` ends
-# on an Intel Mac with a line that says so and names the command that builds baws from
-# source. (A formula without an address for a system does not load there at all, and what
-# Homebrew then says names no way out.)
+# There is no baws for a Mac with an Intel processor: Blood has no toolchain for that
+# system, so no release carries one and none can be built there. The formula gives every
+# Mac the address of the one for arm64, so that it loads there as well, and its `install`
+# ends on an Intel Mac with a line that says so. (A formula without an address for a system
+# does not load there at all, and what Homebrew then says does not name the reason.)
 #
 # The file of a release is the bare program, not an archive: Homebrew leaves it in the
 # build directory under the name it has in the address, and `install` puts it into `bin`
@@ -153,7 +153,7 @@ class Baws < Formula
       sha256 "$macos_arm64"
     end
     # The same file for a Mac with an Intel processor, so that the formula loads there:
-    # \`install\` says on that Mac that no release carries a baws for it.
+    # \`install\` says on that Mac that there is no baws for it.
     on_intel do
       url "$base/baws-$tag-macos-arm64"
       sha256 "$macos_arm64"
@@ -174,9 +174,8 @@ class Baws < Formula
   def install
     if OS.mac? && Hardware::CPU.intel?
       odie <<~EOS
-        No release of blood-aws carries a baws for a Mac with an Intel processor.
-        Build it from source instead, in a clone of $tag (it needs Blood):
-            blood build baws.main --release -o baws
+        There is no baws for a Mac with an Intel processor:
+        Blood has no toolchain for that system.
       EOS
     end
     # The download is the bare program, under the name it has in the release.

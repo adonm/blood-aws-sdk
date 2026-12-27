@@ -14,11 +14,7 @@ sets up the transport. Both are plain values given to a layer in `main`.
 
 <!--@include: @/.vitepress/excerpts/config.md-->
 
-`account_id_endpoint_mode`, `request_checksums` and `response_checksums` are new in 0.5.0.
-
-`endpoint_discovery` and the eight fields from `sigv4a_signing_region_set` to
-`sts_regional_endpoints` are new in 0.6.0. Since 0.6.0 `request_checksums` is also about a body that
-is written piece by piece: 0.5.0 sent no checksum behind such a body.
+`request_checksums` is also about a body that is written piece by piece.
 
 ### From the environment
 
@@ -35,7 +31,7 @@ And it reads `AWS_REQUEST_CHECKSUM_CALCULATION` into
 `when_supported` or `when_required`, in upper or lower case, and `when_supported` when the variable
 is not set. Any other word fails with a `Config` error, code `InvalidChecksumSetting`, whose message
 names the variable.
-Since 0.6.0 it reads seven more: `AWS_ENDPOINT_DISCOVERY_ENABLED` into
+It reads seven more: `AWS_ENDPOINT_DISCOVERY_ENABLED` into
 `endpoint_discovery`, `true`, `false` or `auto` in upper or lower case and with or without blanks
 around the word, `auto` when the variable is not set, where any other word fails as
 `InvalidEndpointDiscovery`; `AWS_SIGV4A_SIGNING_REGION_SET` into

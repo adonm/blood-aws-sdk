@@ -147,8 +147,8 @@ runs the same comparison on every push, in the job of
 [`scripts/check-generator-compat.sh`](/reference/scripts#check-generator-compat): for each release
 listed in <SourceLink path="api/generator-compat.txt" /> it compares the clients checked in at
 that release with those of the commit under test, and fails on a difference that changes or
-removes when the two have the same minor version. The list holds `v1.0.0`, so the clients of every
-later commit are compared with those of that release. The script's own test of the comparison
+removes when the two have the same minor version. The list holds `v1.0.0` and `v1.1.0`, so the clients of every
+later commit are compared with those of each of the two releases. The script's own test of the comparison
 runs in CI as well.
 
 A member follows its model: a required member is a plain field, an optional one an `Option`, an
@@ -177,8 +177,8 @@ then on, and it is not generated again when you move to a newer release.
   of any earlier release of that major wrote. You can move the runtime without generating again.
   [`scripts/check-generator-compat.sh`](/reference/scripts#check-generator-compat) checks it in
   CI, for the releases listed in <SourceLink path="api/generator-compat.txt" />. The list holds
-  `v1.0.0`, its first release: code written by the generator of 0.7.0 or earlier is not kept
-  compiling.
+  `v1.0.0`, the first release of the major, and `v1.1.0`: code written by the generator of 0.7.0
+  or earlier is not kept compiling.
 - **Generating again can change it.** A later generator reads later models. What it writes can
   differ in the ways a minor allows for a checked-in client, whatever the kind of the release.
   `--models-commit` generates from the models you had.
@@ -413,7 +413,7 @@ That is what one maintainer can keep.
 | Check | Runs | What it holds |
 |---|---|---|
 | [`scripts/check-surface.sh`](/reference/scripts#check-surface) | In CI, on every push | The covered declarations of `aws`, `aws.crt` and `aws.s3transfer` are those in `api/surface.txt`, with their modifiers, derived traits, implementations, defaults and the values of constants. A change to one fails the build until the file is changed with it, and the script says which kind of release the change needs. It also fails when a covered signature names a type that is not covered |
-| [`scripts/check-generator-compat.sh`](/reference/scripts#check-generator-compat) | In CI, on every push | Clients written by the generator of the commit under test, and by those of the releases in `api/generator-compat.txt`, type-check against the runtime: 26 clients that reach every name generated code uses. And the clients checked in at each listed release differ from today's only as a release of that kind may. The list holds `v1.0.0`; the tag of each later minor is added in the change that follows its release |
+| [`scripts/check-generator-compat.sh`](/reference/scripts#check-generator-compat) | In CI, on every push | Clients written by the generator of the commit under test, and by those of the releases in `api/generator-compat.txt`, type-check against the runtime: 26 clients that reach every name generated code uses. And the clients checked in at each listed release differ from today's only as a release of that kind may. The list holds `v1.0.0` and `v1.1.0`; the tag of each later minor is added in the change that follows its release |
 | [`scripts/check-models-update.sh`](/reference/scripts#check-models-update) | By hand, when the pinned models move. In CI through the check above, and its own test on every push | Whether the update only adds, and so whether it may go in a patch |
 | The test of the names | In `blood test` | The rules that name generated code give the names they gave |
 | [`scripts/check-consumer.sh`](/reference/scripts#check-consumer) | In CI, on Linux and macOS | A program outside the workspace that depends on the packages from Git is built and run |

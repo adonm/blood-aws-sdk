@@ -35,13 +35,8 @@ each has the emulator refuse or answer something a unit test can only script, an
 | [`examples.load.main`](#load) | A run under load: 64 tasks at once for minutes through one client stack, every answer held against what was sent | Creates and deletes 65 queues, a table and a bucket named after `blood-aws-example-load` |
 | [`kinesis`](#kinesis), outside the package | A client that is not checked in: Amazon Kinesis, awsJson1.1 | Creates and deletes two streams named `blood-aws-example-kinesis-1` and `-2` |
 
-::: warning A union is an `enum` since 0.5.0
 In the sources quoted on this page a union is an `enum`: `.S(value)` in the DynamoDB program, and
-`match event { .ContentBlockDelta(block) => ... }` in the Bedrock one. In 0.4.0 a union was a
-structure of optional members: `AttributeValue { s: .Some(value) }` and
-`if event.content_block_delta is .Some(block)`. See
-[Upgrading from 0.4.0](/project/limits#unions-upgrading).
-:::
+`match event { .ContentBlockDelta(block) => ... }` in the Bedrock one.
 
 ## Running them
 
@@ -124,8 +119,7 @@ the one to try first against a real account. <SourceLink path="examples/list.blo
 
 It asks for each page with
 [`aws.sqs.pages.list_queues` and `aws.dynamodb.pages.list_tables`](/guide/pagination-concurrency#pages),
-which are new in 0.5.0. In 0.4.0 the same two functions handed the token on
-[by hand](/guide/pagination-concurrency#pagination).
+where a loop would hand the token on [by hand](/guide/pagination-concurrency#pagination).
 
 ::: details Source
 <<< @/../examples/list.blood{blood}
@@ -154,9 +148,7 @@ deletes, and matches the error of a queue that does not exist. <SourceLink path=
 
 Creates a table, puts and reads an item, and has a conditional put refused. The put asks DynamoDB
 to send the item that is there with the refusal, and the example reads it from the error with
-`aws.dynamodb.error.of(e)`: see [the members of an error](/guide/errors#members). In 0.4.0 it
-matched the refusal by its generated constant,
-`e.is(aws.dynamodb.error.CONDITIONAL_CHECK_FAILED_EXCEPTION)`, and read nothing more. <SourceLink path="examples/dynamodb.blood" />
+`aws.dynamodb.error.of(e)`: see [the members of an error](/guide/errors#members). <SourceLink path="examples/dynamodb.blood" />
 
 ::: details Source
 <<< @/../examples/dynamodb.blood{blood}
@@ -182,7 +174,7 @@ Puts, heads and reads an object and a range of it, reads it once more through a
 reads that one back [as it arrives](/guide/streams) and compares its SHA-256 with what was sent,
 writes a third of 3 MiB [as it comes](/guide/streams#uploads), a piece of 64 KiB at a time, and
 reads it back the same way, lists with pagination and deletes in a batch.
-Since 0.6.0 it also moves an object of 5 MiB and eleven bytes up and down with the
+It also moves an object of 5 MiB and eleven bytes up and down with the
 [transfer manager](/guide/s3#transfer-manager), and so needs `std.tasks.Tasks`.
 
 The bucket is deleted at the end with everything in it, so the program refuses a bucket that already

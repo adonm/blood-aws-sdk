@@ -16,7 +16,8 @@
 #
 #   1. says which program this system takes: baws-<version>-linux-x86_64, -linux-arm64 or
 #      -macos-arm64 (uname). On any other system it ends with status 3 and the line that
-#      builds baws from source;
+#      builds baws from source, but for a Mac with an Intel processor, where it says that
+#      there is no baws: Blood has no toolchain for that system;
 #   2. fetches SHA256SUMS and that program from
 #      https://github.com/$BAWS_REPOSITORY/releases/download/<version>/, over HTTPS alone
 #      (curl --proto '=https' --tlsv1.2, through the redirects too);
@@ -136,6 +137,11 @@ install_baws() {
     Linux/x86_64 | Linux/amd64) platform=linux-x86_64 ;;
     Linux/aarch64 | Linux/arm64) platform=linux-arm64 ;;
     Darwin/arm64 | Darwin/aarch64) platform=macos-arm64 ;;
+    Darwin/x86_64 | Darwin/i386)
+      echo "$me: there is no baws for a Mac with an Intel processor: Blood has no toolchain for that system." >&2
+      echo "$me: nothing was installed." >&2
+      exit 3
+      ;;
     *)
       echo "$me: no release carries a baws for $system on $processor." >&2
       echo "$me: nothing was installed. Build it from source instead, in a clone of $version (it needs Blood):" >&2

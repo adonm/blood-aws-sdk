@@ -385,6 +385,11 @@ const mapping = [
           Install Blood, build the runtime once, and run {{ facts.examples.length }} example programs against AWS's own local
           emulator.
         </p>
+        <p class="lead">
+          In a project of your own, <a :href="withBase('/reference/baws')"><code>baws</code></a>, the
+          project's command-line tool, writes the client of any service into it and installs the AWS Common Runtime from a
+          release. New in 1.1.0, and experimental.
+        </p>
         <div class="actions center">
           <a class="btn primary" :href="withBase('/guide/getting-started')">Getting started</a>
           <a class="btn" :href="withBase('/guide/examples')">The example programs</a>
@@ -792,6 +797,16 @@ h2 {
   color: var(--vp-c-brand-1);
   font-family: var(--vp-font-family-mono);
   font-size: 0.88em;
+}
+
+.lead a {
+  color: var(--vp-c-brand-1);
+  text-decoration: none;
+}
+
+.lead a:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
 }
 
 .text-link {

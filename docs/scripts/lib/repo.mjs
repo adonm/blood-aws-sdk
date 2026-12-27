@@ -222,6 +222,7 @@ export function repoFacts() {
       generator: linesOf(codegen),
       conformance: linesOf(conformanceAll.filter((p) => !isTest(p) && !p.endsWith('/package.blood'))),
       generator_tests: linesOf(codegenAll.filter(isTest)),
+      baws: linesOf(bawsAll.filter((p) => !isTest(p) && !p.endsWith('/package.blood'))),
       clients: generated.reduce((sum, c) => sum + c.lines, 0),
       examples: linesOf(examples().map((e) => e.path)),
     },

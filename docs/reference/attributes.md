@@ -61,10 +61,10 @@ This is the client the runtime's tests declare for it:
 
 <!--@include: @/.vitepress/excerpts/keys-api.md-->
 
-`retryable` and `throttling` are new in 0.5.0, as are `discovery` and `discovered`. All may be left out:
+`retryable`, `throttling`, `discovery` and `discovered` may all be left out:
 [What a model marks retryable](/guide/retries-logging#model-marks).
 
-`discoverable` is new in 0.6.0. It lists the operations that
+`discoverable` lists the operations that
 can go to an address the operation `discovery` returns and that the regional endpoint handles
 too, with a space between them. The generator writes it for the 46 such operations of Amazon
 DynamoDB, and `aws.Call.Discovery` reads it where `aws.Config.endpoint_discovery` is `.Enabled`:
@@ -85,12 +85,11 @@ hash of the body it has, with the key or without. A service whose signing name i
 
 `checksum: true` says that the service refuses the request without a checksum of its body. A
 request that has none is sent a CRC32 in `x-amz-checksum-crc32`, whatever
-`aws.Config.request_checksums` says. 0.4.0 sent `Content-MD5` there. In 0.5.0 it did nothing for
-an upload. Since 0.6.0 an upload is given the
+`aws.Config.request_checksums` says. An upload is given the
 checksum [behind its last byte](/guide/s3#trailer-checksums), and refused where no trailer can
 carry one.
 
-`checksum_algorithm`, `checksum_mode` and `checksum_answers` are new in 0.5.0. They are what the
+`checksum_algorithm`, `checksum_mode` and `checksum_answers` are what the
 model says in `aws.protocols#httpChecksum`, and each names headers:
 
 - `checksum_algorithm` is the header of the member of the input that names an algorithm,
@@ -107,12 +106,12 @@ model says in `aws.protocols#httpChecksum`, and each names headers:
   of an answer is checked against the first of them that the answer has a header for and the client
   computes.
 
-Since 0.6.0 the generator writes `checksum` and `checksum_algorithm` on an `_upload` function too,
-and the checksum travels in a trailer. In 0.5.0 it wrote none of the three there.
+The generator writes `checksum` and `checksum_algorithm` on an `_upload` function too,
+and the checksum travels in a trailer.
 [Checksums](/guide/s3#checksums) shows what travels.
 
-`presigned_url` and `sends_regions` are new in 0.6.0. Ten operations
-of the generated clients have the first, and EC2's `CopySnapshot` has both.
+Ten operations of the generated clients have `presigned_url`, and EC2's `CopySnapshot` has
+`sends_regions` as well.
 
 `http2: true` is the one key that says how a call travels. It is for an operation of an awsJson
 service that answers with events and whose model says that the service sends its event streams over
@@ -154,7 +153,7 @@ Both read one attribute, `@aws.Http(...)`, on each member and, for a few keys, o
 
 <!--@include: @/.vitepress/excerpts/keys-http.md-->
 
-`float` is new in 0.5.0. The generator writes it on a member of the JSON
+The generator writes `float` on a member of the JSON
 body the members share (`body`), when the member is an `f32` or an `f64`, or a list or a map of them:
 `@aws.Http(body: "costScaleFactor", float: true)`. The derivers then write and read the member with
 `aws.internal.put_json_float` and `aws.internal.get_json_float`, so that NaN and the infinities
@@ -188,9 +187,6 @@ under it, with the names of the members in it: see
 [Generated packages](/reference/generated-packages#unions).
 
 <<< @/.vitepress/excerpts/generated-union.blood
-
-In 0.4.0 and the releases before it a union was a structure whose members are all optional, with the
-same attributes as the structure above.
 
 ## `aws.Query` {#query}
 

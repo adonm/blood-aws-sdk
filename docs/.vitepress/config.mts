@@ -99,7 +99,7 @@ const guide = [
       { text: 'Getting started', link: '/guide/getting-started' },
       { text: 'In a project of your own', link: '/guide/your-project' },
       { text: 'Blood in ten minutes', link: '/guide/blood-concepts' },
-      { text: 'Upgrading from 0.7 to 1.0', link: '/guide/upgrading' },
+      { text: 'Upgrading', link: '/guide/upgrading' },
     ],
   },
   {

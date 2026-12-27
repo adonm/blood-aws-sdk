@@ -47,9 +47,9 @@ of 1.0.0, and the checked-in clients declare what they declared.
 - **A generated client records its generator**: one comment line in `service.blood`, with the
   release of the generator and the commit of AWS's models its model was held against.
   `baws doctor` reads it.
-- **The generator of 1.0.0 is held against every later runtime.** `api/generator-compat.txt`
-  lists `v1.0.0`, and CI builds clients with that release's generator against the runtime of each
-  push.
+- **The generators of 1.0.0 and 1.1.0 are held against every later runtime.**
+  `api/generator-compat.txt` lists `v1.0.0` and `v1.1.0`, and CI builds clients with the generator
+  of each against the runtime of each push.
 
 What 1.1.0 leaves, for `baws`: the program for Windows is best effort in a release, no release
 carries one for a Mac with an Intel processor, and it is experimental: a later minor release
@@ -73,7 +73,8 @@ to come before one.
 - **Three checks that hold the library to it.** The covered declarations are written down in
   `api/surface.txt`, and CI fails when the sources and the file differ. CI type-checks clients
   written by the generators of earlier releases of the major against the runtime: the list of
-  those releases holds `v1.0.0` since the change that followed the release. And a script says whether an
+  those releases holds `v1.0.0` since the change that followed the release, and `v1.1.0` since
+  the one that followed 1.1.0. And a script says whether an
   update of the models only adds. [What is tested](/project/testing) has each.
 - **A reviewed public API.** What is covered and what is support is marked in the source. The
   names that were wrong are put right: `new` and `from_` for `of`, one retry layer under the short
@@ -148,7 +149,7 @@ call that goes both ways of SageMaker Runtime HTTP/2, came after 0.7.0, with
   {{ $n($t.unions) }} unions in {{ $t.services_with_unions }} services. A member this client does not
   know is read as `Unknown`, with its name, in an `aws.UnknownMember` since 1.0.0. Left: its content is not kept, so it cannot be written
   back, and an event this client does not know is still passed over. Code that builds or reads a
-  union changes: see [Upgrading from 0.4.0](/project/limits#unions-upgrading).
+  union changes: see [Upgrading from 0.4.0](/guide/upgrading#unions-0-5).
 - **[The errors of a model](/project/limits#errors), with their members**, in another form than
   planned. Each generated package has an enum of the errors its model names, each variant
   with the structure of its error, and `error.of(e)`, which reads the members from the response

@@ -33,7 +33,9 @@ DOCS_BASE=/ npm run build
 
 ### Snippets are code the compiler checks {#snippets}
 
-No Blood snippet on this site was typed into a page. Each is one of:
+Almost no Blood snippet on this site was typed into a page. A few short fragments are, where a
+line stands for a whole program (`provide { ..., aws.Call.Live(config) } { ... }`) or shows code
+of an earlier version, and those are not compiled. Every other snippet is one of:
 
 - **A region of the examples package.** <SourceLink path="examples/guide.blood" /> and
   <SourceLink path="examples/guide_tests.blood" /> mark regions with `// #region name` and

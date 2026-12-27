@@ -11,11 +11,6 @@ Every operation of every service fails with one type, `aws.Error`. It is an ordi
 
 <!--@include: @/.vitepress/excerpts/error.md-->
 
-`headers` and `body` are new in 0.5.0. In 0.4.0 the structure ended at `retryable`, and nothing of
-the error response was kept beside what the other fields say. The kind `Wait` is new in 0.5.0 too:
-in 0.4.0 the kinds ended at `Config`, so a `match` on the kind that names every one of them needs
-an arm more.
-
 ## Matching an error of the service
 
 An error that AWS answered with has the kind `Service` and the service's own code. The generator
@@ -34,8 +29,7 @@ This is the file the generator writes for EventBridge Scheduler, without four of
 
 <<< @/.vitepress/excerpts/generated-errors.blood
 
-In 0.4.0 the file held the constants and nothing else. The enum `Modeled` and the function `of`
-are new in 0.5.0: see [the members of an error](#members).
+For the enum `Modeled` and the function `of`, see [the members of an error](#members).
 
 The doc comment of each operation lists the errors its model names, and the page of each
 [checked-in client](/services/) shows them. A code that is not in the model, such as `AccessDenied`,
@@ -43,7 +37,7 @@ is matched by its text: `e.code == "AccessDenied"`.
 
 ## The members of an error {#members}
 
-*New in 0.5.0.* The model gives an error a structure: what the service
+The model gives an error a structure: what the service
 sends with it beside its code. `error.of(e)`, in the `error` namespace of each generated package,
 tells which error of the model an `aws.Error` is, and gives that structure:
 
@@ -92,11 +86,11 @@ The kind says which stage failed, and so who has to act:
 |---|---|
 | `Service` | AWS answered, with a status that is not 2xx. `code`, `message`, `status` and `request_id` are the service's |
 | `Transport` | No answer: the connection could not be opened, broke, or ran out of time. Also an answer whose body does not have [the checksum it states](/guide/s3#checksums): `ChecksumMismatch` |
-| `Credentials` | No credentials were found, or they could not be resolved in time; or a service that takes a bearer token was given none. Since 0.6.0 also credentials that cannot be written into a header: `InvalidCredentials` |
+| `Credentials` | No credentials were found, or they could not be resolved in time; or a service that takes a bearer token was given none. Also credentials that cannot be written into a header: `InvalidCredentials` |
 | `Signing` | The request could not be signed |
 | `Serialization` | A request could not be written, or an answer was not what the model describes |
 | `Config` | The client is not set up, or cannot make this call: no region, an endpoint that is not a URL, [no endpoint for the call](/guide/endpoints#errors), a task that calls after [its layer has ended](/guide/pagination-concurrency#tasks-and-layers) |
-| `Wait` | A [waiter](/guide/pagination-concurrency#waiters) ended without what was waited for. An answer said it will not come (`WaiterFailed`), or the time ran out (`WaiterTimeout`). New in 0.5.0 |
+| `Wait` | A [waiter](/guide/pagination-concurrency#waiters) ended without what was waited for. An answer said it will not come (`WaiterFailed`), or the time ran out (`WaiterTimeout`). |
 
 ### Codes made on this side
 
@@ -151,12 +145,6 @@ Up to 0.7.0 the codes were texts written where they were made, and a few had con
 and in `aws.rules`. Two codes have another value in 1.0.0: `CrtFailure` is `TransportFailed`, and
 `CrtStartFailed` is `RuntimeStartFailed`. `NoUploads` was split in three, with `UploadClosed` and
 `NoEventStreams`. And `NotProvided` is new. [Upgrading](/guide/upgrading#errors) has the list.
-
-These codes are new in 0.6.0: `ConcurrentWrite`,
-`EndpointDiscoveryRequired`, `InvalidBucketRegion`, `InvalidCredentials`,
-`InvalidEndpointDiscovery`, `InvalidRegionalEndpoints`, `NoS3ExpressSession`, `NoSessionSigning`,
-`NoSigV4A` and `S3ExpressSessionFailed`. And these are made in more places than in 0.5.0:
-`InvalidEndpoint`, `InvalidRegion`, `InvalidRequest`, `NoToken` and `UnsupportedAuth`.
 
 Some of them, in more words:
 
@@ -282,7 +270,7 @@ error document. Quote it when you ask AWS about a failed call.
   a `with_timeout` around it or by the cancellation of its task, fails as `Cancelled`, which is not
   retryable. Neither is one that was made when its scope was cancelled already, and was not sent.
 
-Since 0.5.0 it is also `true` for an error the model of the service marks as one another try can
+It is also `true` for an error the model of the service marks as one another try can
 get past (`smithy.api#retryable`), whatever its status: see
 [What a model marks retryable](/guide/retries-logging#model-marks).
 

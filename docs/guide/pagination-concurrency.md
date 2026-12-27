@@ -9,7 +9,7 @@ description: Following pages by hand or with the functions generated from the mo
 
 An operation that answers in pages is called once for each page, and the token of one answer goes
 into the next request. The loop can be written by hand, as below, or left to the
-[functions generated from the model](#pages), which are new in 0.5.0.
+[functions generated from the model](#pages).
 
 <<< @/../examples/guide.blood#paginate{blood}
 
@@ -29,7 +29,7 @@ with a flag as well as a token:
 
 ### Pages from the model {#pages}
 
-*New in 0.5.0.* AWS's models mark
+AWS's models mark
 {{ $n($t.paginated_operations) }} operations as paginated, and say which members hold the token.
 The generator writes one function for each of them, in the namespace `pages` of the service's
 package: {{ $n($t.generated_pages) }} functions in {{ $t.services_with_pages }} packages. A
@@ -87,19 +87,17 @@ fake `aws.Call`. The others are type-checked and nothing more.
 
 Waiting for a table to become active or a bucket to exist is a loop that asks, looks at the answer,
 and sleeps on `std.sys.Clock` before it asks again. Written by hand, give the loop an end: a number
-of tries or a deadline. Since 0.5.0 the models' waiters are generated.
+of tries or a deadline. Or use the waiters of the models, which are generated.
 
 ### Waiters from the model {#waiters}
 
-*New in 0.5.0.* The models name {{ $n($t.waiters) }} waiters on
+The models name {{ $n($t.waiters) }} waiters on
 {{ $n($t.waitable_operations) }} operations: which operation to call, and what in its answer says
 that the wait is over. The generator writes one function for each, in the namespace `waiters` of
 the service's package: {{ $n($t.generated_waiters) }} functions in
 {{ $t.services_with_waiters }} packages.
 
-```blood
-aws.dynamodb.waiters.table_exists(aws.dynamodb.DescribeTableInput { table_name: "jobs" }, max_wait_s: 300)?
-```
+<<< @/../examples/guide.blood#waiter
 
 A waiter takes the request of its operation and an `aws.WaitOptions`, and returns nothing. It
 `needs` the service and `std.sys.Clock`, and `fails { aws.Error }`.

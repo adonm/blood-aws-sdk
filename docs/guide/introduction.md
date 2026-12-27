@@ -5,8 +5,7 @@ description: What blood-aws is, what is in it, and how far it goes.
 
 # Introduction
 
-blood-aws is a native AWS SDK for [Blood](https://github.com/anomalyco/blood),
-in the spirit of [zio-aws](https://github.com/zio/zio-aws): one client for each AWS service, generated
+blood-aws is a native AWS SDK for [Blood](https://github.com/anomalyco/blood): one client for each AWS service, generated
 from AWS's own service models, provided as a layer, on top of AWS's C runtime.
 
 A function says which services it calls and how it can fail, and nothing else:
@@ -27,8 +26,8 @@ once, where the program starts:
 
 <ClientList />
 
-  `aws.s3control` is new in 0.6.0. Any other client is [generated](/guide/generating). Since
-  0.7.0 [one command](/guide/your-project#any-service) generates it, in a clone or in a project
+  Any other client is [generated](/guide/generating):
+  [one command](/guide/your-project#any-service) generates it, in a clone or in a project
   of your own.
 
 - **A runtime**, in Blood: errors, configuration, the protocols, an XML and a CBOR reader and writer, retries,
@@ -39,6 +38,10 @@ once, where the program starts:
   {{ $facts.native_functions }} functions. See [The C shim](/reference/shim).
 - **A generator**, written in Blood, that turns the Smithy model of a service into a package of
   declarations. See [Generating a service](/guide/generating).
+- **`baws`, a command-line tool**, new in 1.1.0 and experimental: `baws add kinesis` writes the
+  client of a service into a project of your own, `baws doctor` says what the project needs on
+  its machine, and `baws crt install` installs the CRT from a release. It needs no Blood and no
+  clone. See [`baws`](/reference/baws).
 - **{{ $facts.examples.length }} example programs** that run end to end against AWS's own local
   emulator in CI. See [The example programs](/guide/examples).
 - **A promise, from 1.0.0 on**: a program written against one release keeps compiling with the
@@ -62,9 +65,6 @@ The full write-up is on the [Research](/research) page. In brief:
   `service` whose operations carry an `@aws.op` attribute. The `aws.Client` deriver writes the client
   layer from that at compile time. A service declared by hand gets a client the same way, with no
   generator.
-- **Blood's services and layers map onto ZIO's almost one to one**: `needs` is `R`, `fails` is `E`, a
-  layer is a `ZLayer`, a layer wrapping the service it provides is an aspect. See
-  [Coming from zio-aws](/project/zio-aws).
 
 ## What it is not
 
@@ -86,7 +86,8 @@ It is young, and the language under it is early pre-alpha:
 - Only the latest release gets fixes.
 - It runs on Linux and macOS. On Windows it builds and passes its tests inside a clone of this
   repository, and a program of your own cannot depend on it yet. The CRT is built from source by a
-  script, or since 0.7.0 taken from [the archive of a release](/guide/your-project#crt-archive).
+  script, or taken from [the archive of a release](/guide/your-project#crt-archive).
+- [`baws`](/reference/baws) is experimental in 1.1.0 and outside the compatibility promise.
 
 [Limits](/project/limits) has the whole list, and [Roadmap](/project/roadmap) what separates it from
 an SDK you would run in production.

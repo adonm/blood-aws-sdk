@@ -25,8 +25,6 @@ Both are part of the function's type, and the compiler checks them. A caller of 
 provide `aws.sqs.Sqs` or need it too, and must handle `aws.Error` or fail with it too. Nothing is
 passed by hand: there is no client object to carry around.
 
-For someone coming from ZIO, `needs` is the environment `R` and `fails` is the error channel `E`.
-
 ## Services and layers
 
 A `service` declares operations. A `layer` implements them. Code that uses a service names the

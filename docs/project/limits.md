@@ -32,9 +32,9 @@ Lambda, whose `InvokeWithResponseStream` the Lambda example reads. For every
 other service the codec reads the test vectors the AWS SDKs share, and the clients read events from
 a scripted server over a real connection. A body read as it arrives has met the emulator as well.
 
-## What 0.6.0 added has met almost no service {#met}
+## What has met almost no service {#met}
 
-Nothing of what 0.6.0 added has met AWS, like everything else here. Two parts of it have met AWS
+Nothing here has met AWS. Of the parts below, two have met AWS
 Emulator in CI. The rest has met only peers the tests script. Most of it
 [the emulator cannot serve](/project/testing#emulator-cannot):
 
@@ -51,7 +51,7 @@ Emulator in CI. The rest has met only peers the tests script. Most of it
 | The presigned URL of a copy | Nothing. The forms are compared with those botocore sends |
 | The settings of S3 and STS | Nothing. The addresses are those of the endpoint tests of the models, and of botocore where a test says so |
 
-The limits of what 0.6.0 added:
+The limits of these parts:
 
 - **SigV4A needs the CRT.** Only `aws.crt.Live` and `aws.crt.Live.WithProvider` sign it.
   `aws.Signer.SigV4` fails such a call as `NoSigV4A`. A stream of events and a presigned URL are
@@ -117,20 +117,20 @@ its service says which, and [Credentials](/guide/credentials#unsigned) shows eac
 are signed with Signature Version 4A or with a session instead: their rule set says so. What is
 missing:
 
-- **SigV4A without the CRT.** Since 0.6.0 the layers of `aws.crt` sign
+- **SigV4A without the CRT.** The layers of `aws.crt` sign
   [Signature Version 4A](/guide/endpoints#sigv4a), the signature for more than one region:
   every operation of CloudFront KeyValueStore, the global endpoints of EventBridge (`PutEvents`
   with an `EndpointId`), the multi-region endpoints of SES and the Multi-Region Access Points of
   S3. `aws.Signer.SigV4`, the signer written in Blood, fails such a call as `NoSigV4A` before
   anything is sent. No such call has met a service.
-- **A session without its layer.** Since 0.6.0 the directory buckets of S3 Express are signed
+- **A session without its layer.** The directory buckets of S3 Express are signed
   with a session that the layer [`aws.Call.S3Express`](/guide/s3#directory-buckets) asks for.
   Without the layer such a call is refused as `NoS3ExpressSession`.
 - **A signature of another name** than `sigv4`, `sigv4a` and `sigv4-s3express` is refused before
   anything is sent, with a `Config` error whose code is `UnsupportedAuth`. So are a stream of
   events and a presigned URL for an endpoint that is not signed with `sigv4`.
 - **Finding a bearer token.** `aws.Call.Bearer` sends the token the program gives it and never
-  refreshes it. Since 0.6.0 `aws.Call.Bearer.WithProvider` asks an
+  refreshes it. `aws.Call.Bearer.WithProvider` asks an
   [`aws.TokenProvider`](/guide/credentials#token-provider) at each call, and `aws.crt.Live` is
   one, for the IAM Identity Center session of a profile with `sso_session`. Nothing finds a token
   for a profile without one, and nothing renews the token of an API key.
@@ -146,7 +146,7 @@ one, over HTTP/2: [a call that goes both ways](/guide/streams#duplex), for the
 {{ $n($t.duplex_operations) }} operations in {{ $t.services_with_duplex }} services whose model has
 both. [Streams](/guide/streams) shows each.
 
-The calls that go both ways and HTTP/2 came with 0.4.0. What they do not do, or have not done:
+What the calls that go both ways, and HTTP/2, do not do or have not done:
 
 - **They have met no service.** No call that goes both ways has been sent to AWS or to AWS
   Emulator, and no request over HTTP/2 has been answered by either. The emulator
@@ -211,7 +211,7 @@ The calls that go both ways and HTTP/2 came with 0.4.0. What they do not do, or 
 
 What writing a body piece by piece does not do:
 
-- **A checksum is computed for it in one case.** Since 0.6.0 one follows the body in a trailer
+- **A checksum is computed for it in one case.** One follows the body in a trailer
   (`aws-chunked`), for Amazon S3 over HTTPS, where the payload is not signed:
   [A checksum behind a streamed upload](/guide/s3#trailer-checksums). Anywhere else the client
   sends no trailer behind such a body, and no `x-amz-checksum-*` or `Content-MD5` of its own
@@ -287,7 +287,7 @@ of AWS frame their answers; a gateway or a proxy of your own may not.
 
 Requests to a bucket or an access point, addressed the way S3's endpoint rules say (virtual-hosted,
 path-style, FIPS, dual stack), signed the way S3 wants. [Where a call goes](/guide/endpoints#s3)
-shows the addresses. Since 0.5.0 a request whose body is at hand carries a
+shows the addresses. A request whose body is at hand carries a
 [flexible checksum](/guide/s3#checksums), an answer that states one is checked, and
 [presigned URLs](/guide/s3#presigned) are made: what is left of both is said below.
 
@@ -302,15 +302,15 @@ Not there:
 - a transfer that is resumed, a sync of a directory or a prefix, and a progress callback in the
   [transfer manager](/guide/s3#transfer-limits).
 
-Directory buckets, Multi-Region Access Points, transfer acceleration, the redirect and the
-transfer manager are new in 0.6.0, and [none of them has met AWS](#met).
+Of directory buckets, Multi-Region Access Points, transfer acceleration, the redirect and the
+transfer manager, [none has met AWS](#met).
 
 ### Checksums {#checksums}
 
 [Checksums](/guide/s3#checksums) says what a request carries and what is checked of an answer. What
 is left of it:
 
-- **A body written piece by piece carries one over HTTPS alone.** Since 0.6.0 an `_upload`
+- **A body written piece by piece carries one over HTTPS alone.** An `_upload`
   function ends the body with its checksum in a trailer. Over plain HTTP, and with a SHA-256 in
   the options of the upload, it carries none, and an upload that names an algorithm or whose
   operation requires a checksum is refused as `InvalidRequest`.
@@ -351,7 +351,7 @@ is left of it:
 
 - **Generated functions for S3 alone.** `aws.Call.presign` takes a request written by hand for any
   service signed with Signature Version 4.
-- **A `PresignedUrl` is filled in for ten operations.** Since 0.6.0 the client presigns
+- **A `PresignedUrl` is filled in for ten operations.** The client presigns
   [a copy from another region](/guide/calling-services#presigned-copies) of EC2, RDS, Neptune and
   DocumentDB. No such copy has met a service.
 - **No SigV4A.** A URL for a Multi-Region Access Point is refused as `UnsupportedAuth`: a URL is
@@ -368,7 +368,7 @@ is left of it:
   URL of another operation or service has met anything. The signatures rest on the example of the Amazon S3 API reference, eleven
   `query-*` vectors of aws-c-auth, and URLs whose signatures are botocore's.
 
-Since 0.6.0 the tests send S3 calls to [access points on Outposts](/guide/s3#outposts)
+The tests send S3 calls to [access points on Outposts](/guide/s3#outposts)
 through a scripted transport, and [`aws.s3control`](/guide/endpoints#s3-control) sends the ARN of
 an access point or a bucket on an outpost where the SDKs do. It does not fill the account of a
 call from the ARN. No such call has met an outpost.
@@ -385,15 +385,15 @@ want it, where the SDKs would put it in the host name unless told otherwise.
 
 An error S3 sends after answering 200 fails the call. A retry layer counts such an answer as a
 failed try and sends the call again when the code of the error is a retryable one:
-[An error after a 200](/guide/retries-logging#late-errors). That is new in 0.5.0, and no test has
+[An error after a 200](/guide/retries-logging#late-errors). No test has
 seen S3 itself answer so.
 
 ## Endpoints follow the rule sets {#endpoints}
 
 Where a call goes is decided by the endpoint rule set of its service:
-[Where a call goes](/guide/endpoints). 0.5.0 closed three gaps of 0.4.0, in which the rules never
-learned the account of the credentials, DynamoDB's batch and transaction operations handed the
-rules no table, and the rule set was parsed again for every call. Each leaves something:
+[Where a call goes](/guide/endpoints). The rules learn the account of the credentials, DynamoDB's
+batch and transaction operations hand the rules their tables, and the rule set is parsed once.
+Each leaves something:
 
 - **Endpoints per account.** The rules get the account of the credentials and
   `aws.Config.account_id_endpoint_mode`, for the four services whose rule sets ask for them: DynamoDB,
@@ -413,8 +413,7 @@ rules no table, and the rule set was parsed again for every call. Each leaves so
   [What it costs](/guide/endpoints#cost). Left: no resolved endpoint is kept, so the rules are still
   evaluated for every call. The cache holds 64 rule sets, and one more takes the place of one of
   them, so a program that calls more than 64 services parses one now and then.
-  `aws.Config.target` and `aws.rules.resolve` do not use it, and parse for every call more slowly
-  than 0.4.0 did.
+  `aws.Config.target` and `aws.rules.resolve` do not use it, and parse for every call.
 
 A service [declared by hand](/guide/endpoints#by-hand) without rules gets the regional pattern, which
 knows no global service, no FIPS and no dual stack: a call that asks for a FIPS or a dual-stack
@@ -425,13 +424,13 @@ endpoint there is refused with `NoEndpoint` before anything is sent.
 {{ $n($t.discovered_operations) }} operations of {{ $list($t.services_with_discovered) }} are not
 handled at the regional endpoint: their model says they must go to an address that the service's
 `DescribeEndpoints` returns (`aws.api#clientDiscoveredEndpoint`, required). The SDKs look that address
-up and keep it for as long as the answer allows. Since 0.5.0 the layer `aws.Call.Discovery(config)`
+up and keep it for as long as the answer allows. The layer `aws.Call.Discovery(config)`
 does it: it asks `DescribeEndpoints`, keeps the address for as long as the answer says, a week at
 most, and sends the call there. [Endpoint discovery](/guide/endpoints#discovery) has the layer and
 its test. What is left of it:
 
 - **It is a layer you add.** Without it `aws.Call.Live` refuses such an operation before anything is
-  sent, as `NoEndpointDiscovery`, where 0.4.0 sent it to the regional endpoint. The snippet below
+  sent, as `NoEndpointDiscovery`. The snippet below
   works without the layer: with `endpoint_url` nothing is refused and nothing is discovered.
 - **It has never met Timestream.** The tests play `DescribeEndpoints` from a script. What the real
   one answers, and that the service takes the call at the address it names, is not verified.
@@ -444,8 +443,8 @@ its test. What is left of it:
   of its credentials. A signer of your own that tells neither shares one address among its callers.
   The layer is written for the awsJson protocols, which is what the two Timestream services speak.
 - **Optional discovery is off unless asked for.** DynamoDB marks 46 operations as ones that may
-  use a discovered endpoint and need not. They go to the endpoint the rules give. Since 0.6.0
-  the layer discovers for them where `aws.Config.endpoint_discovery` is
+  use a discovered endpoint and need not. They go to the endpoint the rules give.
+  The layer discovers for them where `aws.Config.endpoint_discovery` is
   `.Enabled`, and not otherwise. A discovery that gets no answer, a connection that failed or a
   timeout, then sends the call to the last
   address, else to the endpoint of the rules, and the service is not asked again for 60 seconds.
@@ -454,7 +453,7 @@ its test. What is left of it:
   operations of Timestream as `EndpointDiscoveryRequired`. None of it has met DynamoDB:
   [Where a model allows it](/guide/endpoints#discovery-settings).
 
-Without the layer, ask for the address and build the client with it, as a program for 0.4.0 did:
+Without the layer, ask for the address and build the client with it:
 
 ```blood
 let found = aws.timestreamwrite.TimestreamWrite.describe_endpoints(aws.timestreamwrite.DescribeEndpointsRequest {})?
@@ -485,9 +484,9 @@ Neither has been sent to AWS. The rest of what the SDK for Python adds by hand i
   caller as well, in `aws.BodyOptions.sha256`, for the signature.
 - **EC2 `RunInstances`.** `user_data` is the Base64 of the script, which the caller encodes.
 - **EC2 `CopySnapshot`, and the copies of RDS across regions.** They take a presigned URL of the
-  copy itself. Since 0.6.0 the client [fills the URL in](/guide/calling-services#presigned-copies)
+  copy itself. The client [fills the URL in](/guide/calling-services#presigned-copies)
   for ten operations of EC2, RDS, Neptune and DocumentDB, when the input names the source region
-  and no URL. In 0.5.0 the caller made the URL and set it.
+  and no URL.
 - **Amazon S3 with a key of your own (SSE-C).** The key travels as Base64 next to the Base64 of its
   MD5, both of which the caller computes. The source of `CopyObject` is `bucket/key` with the key
   percent-encoded by the caller.
@@ -497,13 +496,12 @@ Neither has been sent to AWS. The rest of what the SDK for Python adds by hand i
 ## Pagination and waiters {#pagination}
 
 The models mark {{ $n($t.paginated_operations) }} operations as paginated and
-{{ $n($t.waitable_operations) }} as something to wait for, with {{ $n($t.waiters) }} waiters. Since
-0.5.0 both are generated from those marks:
+{{ $n($t.waitable_operations) }} as something to wait for, with {{ $n($t.waiters) }} waiters.
+Both are generated from those marks:
 [a function that gives the next page](/guide/pagination-concurrency#pages) for each of the
 {{ $n($t.generated_pages) }} paginated operations, in {{ $t.services_with_pages }} packages, and
 [a function for each waiter](/guide/pagination-concurrency#waiters),
-{{ $n($t.generated_waiters) }} in {{ $t.services_with_waiters }} packages. In 0.4.0 both were
-loops written by hand. What is left:
+{{ $n($t.generated_waiters) }} in {{ $t.services_with_waiters }} packages. What is left:
 
 - **Nothing of it has met AWS.** Against AWS Emulator, in CI, the examples call pages and waiters
   in each of the seven protocols: [What is tested](/project/testing#matrix) names them, ten
@@ -625,16 +623,11 @@ that is a member of the JSON body of a REST input or output is marked
 {{ $n($t.float_body_members) }} members in {{ $t.services_with_float_body_members }} services. A
 string in the place of a float that names none of the three fails with `MalformedResponse`.
 
-That is new in 0.5.0. In 0.4.0 and the releases before it such a float did not travel in a JSON
-body: a restJson1 input left the member out, an awsJson input sent it as `null`, and an answer that
-held one failed with `MalformedResponse`.
-
-In a header, a query parameter, a form, an XML body and a CBOR body they travel as Smithy says, and
-did before 0.5.0.
+In a header, a query parameter, a form, an XML body and a CBOR body they travel as Smithy says.
 
 ## Unions {#unions}
 
-Since 0.5.0 a union is an `enum`: one variant for each member, which
+A union is an `enum`: one variant for each member, which
 carries the member's value, and `Unknown(aws.UnknownMember)`. That holds in the seven protocols and in the streams
 of events, read and sent: {{ $n($t.unions) }} unions in {{ $t.services_with_unions }} services. A
 value is one member and no more, and the compiler checks it.
@@ -669,32 +662,6 @@ What is left:
   without the union. That is the protocol's own limit. No awsQuery or ec2Query model has such a
   variant today.
 
-In 0.4.0 and the releases before it a union was a structure of optional members. Nothing checked
-that exactly one was set, and a member the client did not know was skipped: the value was then read
-with no member set.
-
-### Upgrading from 0.4.0 {#unions-upgrading}
-
-This is the breaking change of 0.5.0: code that builds or reads a union no longer compiles until it
-is rewritten.
-
-| | 0.4.0 | 0.5.0 |
-|---|---|---|
-| Build | `AttributeValue { s: .Some(v) }` | `AttributeValue.S(v)`, or `.S(v)` where the type is known |
-| Read one member | `if value.s is .Some(s) { ... }` | `if value is .S(s) { ... }` |
-| Read several | a chain of `if value.member is .Some(x)` | a `match`, with an arm for `.Unknown(name)` or `_` |
-| Read an event | `if event.content_block_delta is .Some(b) { ... }` | `match event { .ContentBlockDelta(b) => ..., _ => () }` |
-| Send an event | `AudioStream { audio_event: .Some(e) }` | `AudioStream.AudioEvent(e)` |
-| A member without data | a member of the type `Unit`, set to `.Some(Unit {})` | `.Member(Unit {})` |
-| No member set | `AttributeValue {}` | `AttributeValue.Unknown("")`, which cannot be sent |
-
-A variant is called as the member is in the model, with a capital first letter: `s` is `S`,
-`contentBlockDelta` is `ContentBlockDelta`, and `NULL` stays `NULL`.
-
-The table is the one of 0.5.0. In 1.0.0 `Unknown` carries an `aws.UnknownMember` in place of a
-`str`, so its last line reads `AttributeValue.Unknown(aws.UnknownMember {})`:
-[Upgrading from 0.7 to 1.0](/guide/upgrading#unknown).
-
 ## Defaults of the models {#defaults}
 
 A model may give a member a default value (`smithy.api#default`). For a member that is not required,
@@ -702,7 +669,7 @@ the generator does nothing with it and nothing is lost: the member is an `Option
 is not sent, so the service applies its default.
 
 A required member starts at Blood's zero value, `0`, `false` or `""`, unless the model's default is
-something else. Since 0.5.0 the generator reads that default and writes
+something else. The generator reads that default and writes
 it as the initializer of the field, `pub port: i32 = 3128` for Device Farm's `DeviceProxy`:
 {{ $n($t.required_members_with_default) }} members in {{ $t.services_with_such_defaults }} services,
 of which 23 are string enums, 2 floats, 2 integers, 2 booleans and 1 a long. Such a member has the
@@ -719,29 +686,19 @@ model says, and so does a number written with an exponent or one its type cannot
 models give none of them such a default on a required member, and the generator names in its
 summary line each one it did not write, should a model bring one.
 
-### Upgrading from 0.4.0 {#defaults-upgrading}
-
-A required member with a model default is sent with that default where 0.4.0 sent the zero value.
-Code that built a structure without naming such a member sends something else than it did:
-`assignment_required` of the `PutApplicationAssignmentConfigurationRequest` of AWS Single Sign-On
-Admin (`aws.ssoadmin`) is `true` when the literal does not name it, and was `false`. Name the
-member to send the zero value.
-
 ## One error type {#errors}
 
 Every operation fails with one `aws.Error`. A function's `fails` says `aws.Error` whatever it calls,
 and no signature says which errors one operation has. [Errors](/guide/errors) is the guide.
 
-Since 0.5.0 the errors of a model have their members: the item behind DynamoDB's
-`ConditionalCheckFailedException`, the storage class behind S3's `InvalidObjectState`. In 0.4.0 and
-the releases before it an error of a model was a code to match, with `e.is(code)`, and nothing
-more. The `error`
+The errors of a model have their members: the item behind DynamoDB's
+`ConditionalCheckFailedException`, the storage class behind S3's `InvalidObjectState`. The `error`
 namespace of each generated package has an enum, `Modeled`, with one variant for each error the
 model names and `Unknown`, and a function, `of(e: aws.Error) -> Modeled`. A variant holds the
 structure of its error, which is generated as a type of the package:
 {{ $n($t.modeled_errors) }} errors in {{ $t.services_with_modeled_errors }} of
-{{ $n($t.services) }} services. The models of the three others name no error: Amazon EC2, Amazon
-SageMaker Metrics and Amazon SageMaker Runtime HTTP2. `aws.Error` has two fields, `headers` and
+{{ $n($t.services) }} services. The models of the two others name no error: Amazon EC2 and Amazon
+SageMaker Metrics. `aws.Error` has two fields, `headers` and
 `body`, which hold the error response, and `of` reads the members from them. It never fails: a body
 that cannot be read gives the variant of the code with no member set.
 [The members of an error](/guide/errors#members) shows it, and
@@ -787,21 +744,6 @@ So the errors are told after the fact, from the one `aws.Error`, and no calling 
   So has the second of two errors that a service calls by the same code. Today's models have
   neither: each of the {{ $n($t.errors) }} constants has its variant.
 
-### Upgrading from 0.4.0 {#errors-upgrading}
-
-Nothing has to change: every operation fails with `aws.Error` as before, and `e.is(code)` matches
-as before. Three things are worth knowing:
-
-- `aws.ErrorKind` has one variant more, `Wait`, for a [waiter](/guide/pagination-concurrency#waiters)
-  that ends without what was waited for. A `match` on the kind that names every variant and has no
-  arm for `_` needs one.
-
-- A layer of your own that builds an `aws.Error` again field by field, to add a request id or to
-  change a message, drops `headers` and `body`, and `error.of` then finds no member. Start from
-  `e.clone()` and set the field that changes.
-- An `aws.Error` of a service is larger: it holds the headers and the body of the error response,
-  at most 1 MiB of body, and `clone()` copies them.
-
 ## What still blocks {#blocking}
 
 A call returns when AWS has answered: there is no future to hold. Calls made at once are spelled out
@@ -820,7 +762,7 @@ it gets a `Config` error, code `RuntimeClosed`, for what it asks then: see
 
 ## Credentials {#credentials}
 
-Credentials come from the CRT's default chain or from static keys. Since 0.6.0 a profile that
+Credentials come from the CRT's default chain or from static keys. A profile that
 signs in through [IAM Identity Center or `aws login`](/guide/credentials#sso) is read. A role
 assumed over such a profile, `role_arn` with a `source_profile` that signs in through IAM Identity
 Center, [is not](/guide/credentials#sso-not-supported): the call fails as `NoCredentials`. Whether
@@ -888,7 +830,7 @@ SQS](/project/testing#not-verified). Three things are different there:
   package root`. CI tried it with the CRT installed under the drive's root, and the link was turned
   down. So no place the CRT is put makes a program outside a clone link there. A package inside a
   clone of this repository links: the clone has `aws/crt/vendor`.
-  Since 0.7.0 `scripts/install-crt.sh --prebuilt --version v1.1.0 --vendor` fills
+  `scripts/install-crt.sh --prebuilt --version v1.1.0 --vendor` fills
   that directory from the release's archive, in Git Bash, without CMake or a C build. That is the
   one use of the archive on Windows.
 - **The CRT rests on Windows's own TLS and cryptography**, Schannel and BCrypt, in place of s2n-tls
@@ -903,11 +845,11 @@ Emulator, and the program outside the workspace.
 The CRT is built from source by a script, into the repository's own directory. That is the
 default.
 
-Since 0.7.0 each release also carries the CRT built, as
+Each release also carries the CRT built, as
 [archives](/guide/your-project#crt-archive) for four systems. Where there is none, the CRT is
 built from source:
 
-| System | Archive since v0.7.0 |
+| System | Archive |
 |---|---|
 | Linux x86-64 and arm64, glibc | Yes. The archive's manifest names the oldest glibc it takes, and the installer refuses an older one. The archives are built on Ubuntu 22.04, which has glibc 2.35. The x86-64 archive of the rehearsal, `v0.7.0-rc.1`, names 2.33 |
 | Linux with musl or another libc | No |
@@ -972,25 +914,27 @@ does not start while `AWS_PROXY_NO_VERIFY_PEER` is set: see [Proxies](/guide/con
 
 Blood has no registry: a library is a Git repository, fetched as source, and a release is a tag of
 it. Blood {{ $facts.blood_version }} fetches this one from GitHub, and on every push a program
-outside the workspace does so, and is checked, built and run. Two things remained in 0.6.0: of the
+outside the workspace does so, and is checked, built and run. Two things were missing for long: of the
 generated clients only the checked-in ones could be named, and the CRT had to be built and installed on
 the machine first. [In a project of your own](/guide/your-project#missing) has the details.
 
-Since 0.7.0 the first of the two is answered:
+The first of the two is answered:
 [one command](/guide/your-project#any-service) generates the client of any service into a project of
 your own, as a namespace of its package. The clients are not published generated, and that is
 decided: see the [roadmap](/project/roadmap#distribution). What the command leaves open is
 [listed with it](/guide/your-project#any-service-limits): the script builds the generator on each
-run, fetching the generator from GitHub is not proven, and the command has not
+run (from 1.1.0 [`baws add`](/reference/baws#add) carries one), fetching the generator from GitHub is not proven, and the command has not
 been run on Windows.
 
-The second is answered in part. Since 0.7.0 each release carries the CRT
+The second is answered in part. Each release carries the CRT
 as archives for Linux x86-64 and arm64, macOS arm64 and Windows x86-64, with their `SHA256SUMS` and a
 GitHub attestation of where each was built. `scripts/install-crt.sh --prebuilt`
-[checks one and installs it](/guide/your-project#crt-archive). What stays open:
+[checks one and installs it](/guide/your-project#crt-archive), and so does
+[`baws crt install`](/reference/baws#crt). What stays open:
 
-- **No archive** for a Linux with musl, for a glibc older than the archive's manifest names, for
-  another processor, or for macOS on x86-64. There the CRT is built from source.
+- **No archive** for a Linux with musl, for a glibc older than the archive's manifest names,
+  or for another processor. There the CRT is built from source. macOS on x86-64 has no archive
+  and no use for one: Blood has no toolchain for that system.
 - **Windows outside a clone.** The archive of Windows goes into a clone with `--vendor` and nowhere
   else. A program that depends on `aws.crt` from Git does not link there: see [Platform](#platform).
 - **The archive is not part of the package.** `blood pkg add` does not fetch it. It is a second step,
@@ -1006,6 +950,29 @@ GitHub attestation of where each was built. `scripts/install-crt.sh --prebuilt`
   of a release has been run on macOS or on Windows outside CI.
 - **Only the Linux archives were checked to be reproducible.** Two builds gave the same bytes. For
   macOS the same is meant and was not checked. The archive of Windows is not reproducible.
+
+## `baws` {#baws}
+
+[`baws`](/reference/baws), the command-line tool, is new in 1.1.0:
+
+- **It is experimental, and outside the promise.** Its commands, its options, its exit statuses
+  and what it prints can change in a minor release:
+  [what is not covered](/project/compatibility#not-covered). The scripts it stands in for,
+  `add-client.sh` and `install-crt.sh`, stay through 1.x.
+- **The program for Windows is best effort in a release.** Blood calls its toolchain for Windows
+  experimental. A release whose run could not build `baws.exe`, or could not run it, is
+  published without it, and its notes say so. `baws.exe` needs the Visual C++ runtime
+  (`VCRUNTIME140.dll`).
+- **There is no `baws` for a Mac with an Intel processor**: Blood has no toolchain for that
+  system.
+- **A project on another release builds that generator from source.** `baws` carries the
+  generator of its own release. For a project that depends on an earlier release, or on another
+  major version, it builds the generator of that one, as `add-client.sh` does, which needs Blood:
+  [Which generator writes the client](/reference/baws#version-rule).
+- **The toolchain that builds it is pinned, not attested.** A release attests where each `baws`
+  was built. The Blood that built it is held against the SHA-256 of its archives, which the
+  commit of the tag names, and Blood's releases carry no attestation to ask:
+  [Getting it](/reference/baws#install).
 
 ## Very large services {#large}
 

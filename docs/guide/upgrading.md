@@ -1,9 +1,12 @@
 ---
-title: Upgrading from 0.7 to 1.0
+title: Upgrading
 description: Every change a program written for blood-aws 0.7.0 has to make for 1.0.0 - timestamps, renamed functions and fields, the retry layers, error codes, tests - and what behaves differently without a line changing.
 ---
 
-# Upgrading from 0.7 to 1.0
+# Upgrading
+
+From 0.7.0 to 1.0.0, which is most of this page, and [from 1.0.0 to 1.1.0](#to-1-1-0), which asks
+for nothing. A program on [a release before 0.7.0](#before-0-7) has more to read, at the end.
 
 1.0.0 is the first version that [promises to keep programs compiling](/project/compatibility).
 Before it could, the names and types that 0.7.0 got wrong had to be put right, so this is the
@@ -407,3 +410,141 @@ What is new:
 - **A generated client records its generator**, in the line named above.
 - **`add --project DIR` takes a link to a directory.** The generator of 1.0.0 answered that such
   a `DIR` is not a directory.
+
+## From a release before 0.7.0 {#before-0-7}
+
+Only the latest release is maintained, so a program on an earlier release moves all the way. What
+0.5.0 and 0.6.0 changed comes first on that way, then everything above.
+
+### Unions, from 0.4.0 {#unions-0-5}
+
+This is the breaking change of 0.5.0: code that builds or reads a union no longer compiles until it
+is rewritten.
+
+| | 0.4.0 | 0.5.0 |
+|---|---|---|
+| Build | `AttributeValue { s: .Some(v) }` | `AttributeValue.S(v)`, or `.S(v)` where the type is known |
+| Read one member | `if value.s is .Some(s) { ... }` | `if value is .S(s) { ... }` |
+| Read several | a chain of `if value.member is .Some(x)` | a `match`, with an arm for `.Unknown(name)` or `_` |
+| Read an event | `if event.content_block_delta is .Some(b) { ... }` | `match event { .ContentBlockDelta(b) => ..., _ => () }` |
+| Send an event | `AudioStream { audio_event: .Some(e) }` | `AudioStream.AudioEvent(e)` |
+| A member without data | a member of the type `Unit`, set to `.Some(Unit {})` | `.Member(Unit {})` |
+| No member set | `AttributeValue {}` | `AttributeValue.Unknown("")`, which cannot be sent |
+
+A variant is called as the member is in the model, with a capital first letter: `s` is `S`,
+`contentBlockDelta` is `ContentBlockDelta`, and `NULL` stays `NULL`.
+
+The table is the one of 0.5.0. In 1.0.0 `Unknown` carries an `aws.UnknownMember` in place of a
+`str`, so its last line reads `AttributeValue.Unknown(aws.UnknownMember {})`:
+[`Unknown` holds a structure](#unknown).
+
+### Defaults of the models, from 0.4.0 {#defaults-0-5}
+
+A required member with a model default is sent with that default where 0.4.0 sent the zero value.
+Code that built a structure without naming such a member sends something else than it did:
+`assignment_required` of the `PutApplicationAssignmentConfigurationRequest` of AWS Single Sign-On
+Admin (`aws.ssoadmin`) is `true` when the literal does not name it, and was `false`. Name the
+member to send the zero value.
+
+### Errors, from 0.4.0 {#errors-0-5}
+
+Nothing has to change: every operation fails with `aws.Error` as before, and `e.is(code)` matches
+as before. Three things are worth knowing:
+
+- `aws.ErrorKind` has one variant more, `Wait`, for a [waiter](/guide/pagination-concurrency#waiters)
+  that ends without what was waited for. A `match` on the kind that names every variant and has no
+  arm for `_` needs one.
+
+- A layer of your own that builds an `aws.Error` again field by field, to add a request id or to
+  change a message, drops `headers` and `body`, and `error.of` then finds no member. Start from
+  `e.clone()` and set the field that changes.
+- An `aws.Error` of a service is larger: it holds the headers and the body of the error response,
+  at most 1 MiB of body, and `clone()` copies them.
+
+### Amazon S3, from 0.4.0 {#s3-0-5}
+
+This changes in 0.5.0 for a program that changes no line:
+
+- **`put_object`, `upload_part` and the other operations that [take a checksum by
+  default](/guide/s3#checksums) send two more headers**, `x-amz-sdk-checksum-algorithm: CRC32` and `x-amz-checksum-crc32`, and the signature
+  covers them.
+- **An operation S3 refuses without a checksum sends a CRC32 where 0.4.0 sent `Content-MD5`**:
+  `delete_objects`, `put_bucket_tagging` and the like. A `content_md5` you give yourself is still
+  sent as it is. A request that names `MD5` as its `checksum_algorithm` is refused.
+- **`get_object`, `get_object_annotation` and `get_part` send `x-amz-checksum-mode: ENABLED`**,
+  unless the request has a `range`, and an answer that states a checksum is checked. A call that
+  returned damaged bytes fails as `ChecksumMismatch`, and behind a retry layer it is sent again
+  first. A streamed answer can now fail at its end: see [above](/guide/s3#checksums).
+- **A store that speaks the protocol of S3 may refuse those headers.** Set both fields of
+  `aws.Config` to `.WhenRequired`, or `AWS_REQUEST_CHECKSUM_CALCULATION=when_required` and
+  `AWS_RESPONSE_CHECKSUM_VALIDATION=when_required` with `aws.Config.from_env()`. What is left then
+  is the CRC32 of the operations that require a checksum, where 0.4.0 sent `Content-MD5`.
+- **A word in one of those two variables that is neither `when_supported` nor `when_required`**
+  fails `aws.Config.from_env()`, as `InvalidChecksumSetting`.
+- **An error S3 sends after a 200 is sent again** by a retry layer when its code is a retryable
+  one: see [above](/guide/s3#multipart-upload).
+- **A test that compares the headers of a request** sees the new ones.
+
+And for code that implements or calls the runtime's own interfaces: `aws.Call` and `aws.Signer` each
+have one more operation, `presign`, with a body that fails as `NoPresigning`, so a layer without it
+compiles. `aws.Config` has two more fields, and `aws.Request` and `aws.RestOp` have more too, all
+with defaults. `aws.Body` is built with `aws.Body.checked` where an answer states a checksum, and
+`aws.checksum.check` takes the path of the request between the algorithms and the answer:
+`aws.checksum.check(answers, path, resp)`.
+
+### Endpoints, from 0.4.0 {#endpoints-0-5}
+
+Three things change in 0.5.0 for a program that changes no line:
+
+- **DynamoDB, DynamoDB Streams, EventBridgeV2 and Kinesis go to another host** when the account is
+  known: from the credentials, or for DynamoDB from the ARN of a table. A DynamoDB call that went to
+  `dynamodb.eu-west-1.amazonaws.com` goes to `{account}.ddb.eu-west-1.amazonaws.com`. Whatever names
+  the regional host, a firewall or the allow-list of a proxy, has to allow the new one. Or the program
+  sets `account_id_endpoint_mode: .Disabled`, or `AWS_ACCOUNT_ID_ENDPOINT_MODE=disabled` with
+  `aws.Config.from_env()`, and its calls go where 0.4.0 sent them. A program with `endpoint_url` is
+  not affected. Credentials name an account only where their source does: see
+  [Credentials](/guide/credentials#account).
+- **The same four services cost one more credentials lookup for each call** with `aws.crt.Live`.
+  `.Disabled` removes it. And a call to one of them whose credentials cannot be had fails with the
+  error of the credentials before its endpoint is resolved.
+- **The Timestream operations with a discovered endpoint are refused** as `NoEndpointDiscovery`
+  where they were sent to the regional endpoint. Add `aws.Call.Discovery(config)` after
+  `aws.Call.Live(config)`. A program that asked `DescribeEndpoints` itself and built its client with
+  `endpoint_url`, as [Limits](/project/limits#discovery) shows it, goes on working unchanged.
+
+And for code that implements or calls the runtime's own interfaces: `aws.Credentials` has a
+fourth field, `account_id`, empty by default. `aws.Signer` has two more operations about the
+caller, `account_id()` and `key_id()`, which answer nothing unless a signer says otherwise.
+`aws.Request` has the field `address`, a `str` in 0.5.0, and `aws.Api` the fields `discovery` and `discovered`, all
+with defaults. `aws.crt.Native.credentials_get` takes two more arguments and there is a new entry,
+`blood_aws_credentials_identity`, so `shim.c` and `crt.blood` go together: build and install the CRT
+again from the new tag.
+
+### Endpoints, from 0.5.0 {#endpoints-0-6}
+
+One change of 0.6.0 breaks source code:
+
+- **`aws.Request.address` is an `aws.DiscoveredAddress`, where it was a `str`.** A program that
+  set `address` to a URL no longer compiles. Only `aws.Call.Discovery` builds the value, and it is
+  good for the service it was discovered for alone. A program that sent a call to an address of
+  its own that way sets `endpoint_url` in the `aws.Config` of a client for that address instead,
+  as [Limits](/project/limits#discovery) shows it. A request that names no address needs no
+  change.
+
+And this changes for a program that changes no line:
+
+- **`aws.Config.from_env()` reads `AWS_ENDPOINT_DISCOVERY_ENABLED`**, and the other variables of
+  [the table above](/guide/endpoints#settings). A word in it that is not `true`, `false` or `auto` fails
+  `from_env()` as `InvalidEndpointDiscovery`. With `true` and `aws.Call.Discovery` in the stack,
+  the 46 operations of DynamoDB that can be discovered ask `DescribeEndpoints` first. With `false`,
+  the Timestream operations that must be discovered are refused as `EndpointDiscoveryRequired`.
+- **A discovered call that the service answers with the status 421** is sent once more to an
+  address asked for anew, as one answered `InvalidEndpointException` is.
+- **A Multi-Region Access Point and a directory bucket no longer fail as `UnsupportedAuth`**:
+  the first fails as `NoSigV4A` with a signer that does not sign SigV4A, and the second as
+  `NoS3ExpressSession` without `aws.Call.S3Express`.
+- **An S3 Control call that names an ARN of another region is refused**, as `NoEndpoint`, unless
+  `s3_use_arn_region` is set: see [S3 Control](/guide/endpoints#s3-control). A client of S3 Control generated
+  with 0.5.0 sent such a call to the region of the ARN.
+
+`aws.Api`, `aws.Config` and `aws.Request` have more fields, all with defaults.
