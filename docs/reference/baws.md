@@ -32,7 +32,10 @@ unchanged, and they are covered: `add-client.sh` and `install-crt.sh` stay throu
 
 A release from 1.1.0 on carries a prebuilt `baws` for each system it carries an archive of the CRT
 for: `baws-<version>-linux-x86_64`, `-linux-arm64`, `-macos-arm64` and `-windows-x86_64.exe`, each
-with a line in the release's `SHA256SUMS`. There are three ways to get it.
+with a line in the release's `SHA256SUMS`. There are three ways to get it: the bootstrap of the
+release, Homebrew, and from source. Whichever way it comes, `baws` is experimental in 1.1.0 and
+outside [the compatibility promise](/project/compatibility#not-covered). No release carries a
+`baws` for a Mac with an Intel processor: there, build it from source.
 
 **The bootstrap of the release.** It needs no Blood and no clone. The version is required, and is
 the tag of a release: there is no "latest", so the line installs the same program today and in a
@@ -299,7 +302,7 @@ The three are [`scripts/install-crt.sh`](/reference/scripts#install-crt) `--preb
 `--provenance` and `--remove`, written again in Blood: the same options under the same names, the
 same environment, the same checks in the same order, the same exit statuses, and the same last
 line. Where [the guide](/guide/your-project#crt-archive) writes
-`scripts/install-crt.sh --prebuilt --version v1.0.0`, `baws crt install --version v1.0.0` does the
+`scripts/install-crt.sh --prebuilt --version v1.1.0`, `baws crt install --version v1.1.0` does the
 same, and needs no clone and no script.
 
 | Option | Meaning |

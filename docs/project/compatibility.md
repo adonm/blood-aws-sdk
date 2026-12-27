@@ -392,8 +392,15 @@ That is what one maintainer can keep.
 - **[`baws`](/reference/baws), the command-line tool.** It is new in 1.1.0 and experimental: its
   commands, options and exit statuses may change in a minor release until it has run on macOS and
   Windows. So may what `aws.codegen` declares for it: `run_as`, `Front`, `RuntimeCheck`,
-  `models_commit`, `client_note`, `ClientNote`, `generator_note` and `GeneratorNote`. The scripts it stands beside are not affected:
+  `models_commit`, `client_note`, `ClientNote`, `generator_note` and `GeneratorNote`. So may the
+  ways `baws` is installed, new in 1.1.0 as well: the bootstraps `scripts/install-baws.sh` and
+  `scripts/install-baws.ps1`, `scripts/brew-formula.sh` and the Homebrew formula it writes, and
+  the names of the programs a release carries. The scripts `baws` stands beside are not affected:
   `add-client.sh` and `install-crt.sh` are [covered](#covered) as before, and stay through 1.x.
+- **The line a generated client records its generator in**, new in 1.1.0: the
+  `// Generator: aws.codegen ...` comment in [`service.blood`](/reference/generated-packages).
+  Neither its presence nor its format is covered in 1.1.0. It is a comment: no program compiles
+  differently for it.
 - **The examples, the tests and `aws.conformance`.** `examples.Traced` is a layer of the examples.
 - **The behaviours listed as [not specified](#unspecified).**
 - **What Blood decides**: [When Blood moves](#blood).

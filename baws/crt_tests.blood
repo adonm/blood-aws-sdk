@@ -257,13 +257,39 @@ priv fn tape_note(mut t: ToolTape, line: str) {
     t.calls.push(line.clone())
 }
 
-/// The files under `dir`, as paths below it, in the order of their names.
+/// What `path` is called below `dir`, with `/` between its parts whatever the host writes
+/// there, or nothing when `path` is not below `dir`. `std.fs_ops.walk_dir` joins what it
+/// finds with the separator of the host it runs on (`std.path.host_flavor()`), on a
+/// simulated disk too: on Windows a file of `/c/vendor` comes back as `/c/vendor\lib\a.lib`.
+priv fn name_below(dir: str, path: str) -> Option<str> {
+    let n = dir.len()
+    if path.len() <= n + 1 || !path.starts_with(dir) { return .None }
+    let rest: str = path[n..].clone()
+    if !rest.starts_with("/") && !rest.starts_with("\\") { return .None }
+    .Some(std.text.replace(rest[1..].clone(), "\\", "/"))
+}
+
+test "a walked path is named below its directory with slashes, whatever separator the host joined it with" {
+    assert name_below("/c/vendor", "/c/vendor/lib/a.lib") == Option<str>.Some("lib/a.lib")
+    assert name_below("/c/vendor", "/c/vendor\\lib\\a.lib") == Option<str>.Some("lib/a.lib")
+    assert name_below("/c/vendor", "/c/vendor\\MANIFEST.txt") == Option<str>.Some("MANIFEST.txt")
+    assert name_below("/c/vendor", "/c/vendor/lib\\a.lib") == Option<str>.Some("lib/a.lib")
+    // Not below it: the directory itself, a neighbour whose name starts the same, another place.
+    assert name_below("/c/vendor", "/c/vendor") == .None
+    assert name_below("/c/vendor", "/c/vendor/") == .None
+    assert name_below("/c/vendor", "/c/vendors/a") == .None
+    assert name_below("/c/vendor", "/d/vendor/a") == .None
+}
+
+/// The files under `dir`, as paths below it with `/` between their parts, in the order of
+/// those names: the same list on every host.
 priv fn files_under(dir: str) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
     let walked = try std.fs_ops.walk_dir(dir)
     let .Ok(entries) = walked else { return out }
     for entry in entries {
-        if !entry.is_dir && entry.path.starts_with("${dir}/") { out.push(entry.path[dir.len() + 1..].clone()) }
+        if entry.is_dir { continue }
+        if name_below(dir, entry.path) is .Some(name) { out.push(name) }
     }
     sorted(out)
 }
@@ -501,7 +527,7 @@ test "crt install ends with 2 for a version that is none, a commit that is none,
         lay_release(LINUX, gz(good_items(V, LINUX)))?
         for bad in ["v9..", "v9", "9.0.0", "v1.2.3.4", "v1.2.x", "v1.0.0-", "v1.0.0+", "v1.0.0-a..b", "V1.0.0", "v1.0.0-rc.1+", "v01.2.3-"] {
             let got = run_captured(["crt", "install", "--version", bad.clone(), "--from", "/rel", "--attestation", "skip"])
-            assert got.code == 2 && got.err == "baws: '${bad}' is not a version: write it as the tag is, v1.0.0 or v1.0.0-rc.1\n"
+            assert got.code == 2 && got.err == "baws: '${bad}' is not a version: write it as the tag is, v1.1.0 or v1.1.0-rc.1\n"
         }
         for bad in ["v1.2.3/..", "v1.0.0 x", "v1.0.0;id", "../v1.0.0", "v1.0.0_1"] {
             let got = run_captured(["crt", "install", "--version", bad.clone(), "--from", "/rel", "--attestation", "skip"])
@@ -568,7 +594,7 @@ test "crt install takes the version of the tag the project pins, and needs one w
         let named = run_captured(["crt", "install", "--project", "/p", "--version", "v9.9.9", "--from", "/rel", "--attestation", "skip"])
         assert named.code == 3 && std.text.contains(named.err, "names no blood-aws-crt-v9.9.9-linux-x86_64.tar.gz")
         // Pinned to a branch or to a commit, the project names no release.
-        let needed = "baws: --version is needed: the tag your project depends on, as in --version v1.0.0\n"
+        let needed = "baws: --version is needed: the tag your project depends on, as in --version v1.1.0\n"
         std.sys.Fs.write_atomic("/p/package.lock", lock_text("1.0.0", "      ref: \"refs/heads/main\"\n", COMMIT))?
         let branch = run_captured(["crt", "install", "--project", "/p", "--from", "/rel", "--attestation", "skip"])
         assert branch.code == 2 && branch.err == needed
@@ -737,7 +763,7 @@ test "crt verify asks gh what an install asks, about any archive, and installs n
         assert none.code == 2 && none.err == "baws: crt verify: no such file\n"
         assert run_captured(["crt", "verify", "/rel", "--version", V]).code == 2
         assert run_captured(["crt", "verify", "/rel/blood-aws-crt-v1.0.0-macos-arm64.tar.gz", "--version", "v1"]).code == 2
-        assert run_captured(["crt", "verify", "/rel/blood-aws-crt-v1.0.0-macos-arm64.tar.gz"]).err == "baws: --version is needed: the tag your project depends on, as in --version v1.0.0\n"
+        assert run_captured(["crt", "verify", "/rel/blood-aws-crt-v1.0.0-macos-arm64.tar.gz"]).err == "baws: --version is needed: the tag your project depends on, as in --version v1.1.0\n"
         ()
     }
     // A name of the current directory goes to gh behind `./`: it is taken for no option.

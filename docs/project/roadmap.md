@@ -1,12 +1,13 @@
 ---
 title: Roadmap
-description: What 1.0.0 is and what it is not, what each release before it held, and what remains after it - a request accepted by AWS itself, HTTP/2 against a service, and what waits on Blood and on aws-c-http.
+description: What 1.0.0 is and what it is not, what 1.1.0 adds, what each release before held, and what remains - a request accepted by AWS itself, HTTP/2 against a service, and what waits on Blood and on aws-c-http.
 ---
 
 # Roadmap
 
-1.0.0 is the version these pages describe. It is the first that
-[promises to keep programs compiling](/project/compatibility), and it is not the end of the list:
+1.1.0 is the version these pages describe. 1.0.0 was the first that
+[promises to keep programs compiling](/project/compatibility), and 1.1.0 is the first minor
+release under that promise. It is not the end of the list:
 [What remains](#what-remains) says what separates blood-aws from an SDK you would run in production
 without a second thought. Nothing to come has a date.
 
@@ -18,11 +19,42 @@ without a second thought. Nothing to come has a date.
 | 0.6.0 | Every feature that is left: the rest of Amazon S3 and of signing, the rest of credentials and of endpoints | <a :href="$facts.repository + '/issues/6'" target="_blank" rel="noreferrer">#6</a> and <a :href="$facts.repository + '/issues/7'" target="_blank" rel="noreferrer">#7</a>, but for the two items named [below](#released-0-6-0). Released |
 | 0.7.0 | Distribution: every client one command away, the rule for versions, the CRT without building it by hand | <a :href="$facts.repository + '/issues/8'" target="_blank" rel="noreferrer">#8</a>, but for the two items named [below](#not-in-0-7-0). Released |
 | 1.0.0 | The promise: a public API that was reviewed and is written down, a policy on what a version may change, fuzzing, and every protocol against AWS's emulator | <a :href="$facts.repository + '/issues/9'" target="_blank" rel="noreferrer">#9</a>, but for what is said [below](#not-in-1-0-0). Released |
+| 1.1.0 | `baws`, the project's command-line tool, in every release and experimental; a generated client records its generator | Released. No program on 1.0.0 has anything to change: [below](#released-1-1-0) |
 
 The plan has fewer releases than it had. The issues were written when this work was planned as more
 versions, and what was left moved up twice: 0.5.0 was released as one version where four were
 planned, and 0.6.0 holds what issues #6 and #7 list, where each had a version of its own. An issue
 may still carry an older number in its title. This page is the plan.
+
+## Released in 1.1.0 {#released-1-1-0}
+
+1.1.0 changes nothing a program on 1.0.0 names: the public declarations of the runtime are those
+of 1.0.0, and the checked-in clients declare what they declared.
+[From 1.0.0 to 1.1.0](/guide/upgrading#to-1-1-0) is the whole move.
+
+- **[`baws`](/reference/baws).** One program for a project outside this repository: `baws add`
+  generates the client of a service without building a generator first, `baws list` reads the
+  catalog, `baws doctor` checks what the project needs on its machine and ends each finding with
+  the command that mends it, and `baws crt install`, `crt verify` and `crt remove` do what the
+  prebuilt modes of `scripts/install-crt.sh` do. A release carries it for Linux x86-64 and arm64,
+  macOS arm64 and Windows x86-64, in the same `SHA256SUMS` and under the same attestation as the
+  archives of the CRT. On Linux it is one static file, and the same bytes at each build.
+  [Three ways to get it](/reference/baws#install): the bootstrap of the release, Homebrew, and
+  from source.
+- **It is experimental.** `baws`, its bootstraps and its formula are
+  [outside the promise](/project/compatibility#not-covered) in 1.1.0. The scripts it stands
+  beside are covered as before.
+- **A generated client records its generator**: one comment line in `service.blood`, with the
+  release of the generator and the commit of AWS's models its model was held against.
+  `baws doctor` reads it.
+- **The generator of 1.0.0 is held against every later runtime.** `api/generator-compat.txt`
+  lists `v1.0.0`, and CI builds clients with that release's generator against the runtime of each
+  push.
+
+What 1.1.0 leaves, for `baws`: the program for Windows is best effort in a release, no release
+carries one for a Mac with an Intel processor, and it is experimental: a later minor release
+brings it under the promise. Everything under
+[What remains](#what-remains) is as 1.0.0 left it.
 
 ## Released in 1.0.0 {#before-1-0-0}
 

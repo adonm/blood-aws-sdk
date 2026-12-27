@@ -18,8 +18,9 @@ description: The tests behind blood-aws - unit tests, SigV4 test vectors, fuzzin
 
 0.5.0 had 856 tests and eleven checked-in clients. `aws.s3transfer` and `aws.s3control`, the
 twelfth client, are new in 0.6.0, which had 1,062 tests. What 0.7.0 adds is in the tests of the
-generator, for its `add` and `list` and for the catalog: it had 1,133. What 1.0.0 adds is mostly
-the [fuzz targets](#fuzzing), and the tests of the timestamps.
+generator, for its `add` and `list` and for the catalog: it had 1,133. What 1.0.0 added is mostly
+the [fuzz targets](#fuzzing), and the tests of the timestamps: it had 1,220. What 1.1.0 adds is
+mostly the tests of `baws`.
 
 With the other checks:
 

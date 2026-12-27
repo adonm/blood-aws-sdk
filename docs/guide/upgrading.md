@@ -17,6 +17,9 @@ release with the most to change. This page lists all of it, grouped by what you 
 What travels on the wire did not change, but for the retry layer's two headers and what is
 listed under [behaviour](#behaviour).
 
+A program that is on 1.0.0 already has nothing to change for 1.1.0:
+[From 1.0.0 to 1.1.0](#to-1-1-0), at the end of this page.
+
 ## Move to the new version {#move}
 
 - **Blood.** 1.0.0 is written for Blood {{ $facts.blood_version }}, as 0.7.0 was.
@@ -373,3 +376,34 @@ clients of the JSON protocols grew.
 - `blood test`.
 - Read [Compatibility](/project/compatibility#your-side) once: the rules there keep a program
   compiling from 1.0.0 on.
+
+## From 1.0.0 to 1.1.0 {#to-1-1-0}
+
+Nothing to change in a program. 1.1.0 is a minor release under
+[the compatibility promise](/project/compatibility#releases): the public declarations of the
+runtime are those of 1.0.0, line for line (<SourceLink path="api/surface.txt" /> did not change),
+and nothing listed under [behaviour](#behaviour) changed again.
+
+- **Move.** Write `v1.1.0` where `package.blood` says `v1.0.0`, in the line of every package of
+  blood-aws, and fetch: the packages are released together and
+  [do not mix](/guide/your-project). Blood is {{ $facts.blood_version }}, as for 1.0.0.
+- **The CRT.** The libraries, their pins, the patch and the C file are those of 1.0.0. An
+  installed CRT of 1.0.0 serves a program on 1.1.0; a clone at the tag takes the archive of
+  `v1.1.0`.
+- **Clients you generated into your project.** They compile against the runtime of 1.1.0 as they
+  are: [a check in CI](/project/compatibility#generated-yours) builds clients with the generator
+  of 1.0.0 against this runtime. Generating one again is optional. What it brings is one line in
+  `service.blood`, which says which generator wrote the client and which commit of AWS's models
+  its model was held against: [the files of a client](/reference/generated-packages). The
+  declarations are the same.
+
+What is new:
+
+- **[`baws`](/reference/baws)**, the project's command-line tool, experimental in 1.1.0 and
+  outside the compatibility promise: `add`, `list`, `doctor`, `crt install`, `crt verify`,
+  `crt remove` and `version`. A release carries it for Linux x86-64 and arm64, macOS arm64 and
+  Windows x86-64: [Getting it](/reference/baws#install). The scripts it stands beside,
+  `add-client.sh` and `install-crt.sh`, are unchanged and work as before.
+- **A generated client records its generator**, in the line named above.
+- **`add --project DIR` takes a link to a directory.** The generator of 1.0.0 answered that such
+  a `DIR` is not a directory.

@@ -120,7 +120,7 @@ has run for no tag yet, and [the rehearsal](#rehearsal) below is how it is tried
 
 <SourceLink path=".github/workflows/release-crt.yml" /> runs when a release is published, a
 pre-release too, and for its tag. It can be started again by hand for a tag that has a release:
-`gh workflow run release-crt.yml --ref v1.0.0`. A run started on a branch stops at its first job.
+`gh workflow run release-crt.yml --ref v1.1.0`. A run started on a branch stops at its first job.
 
 | Job | What it does |
 |---|---|
