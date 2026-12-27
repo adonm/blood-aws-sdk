@@ -27,7 +27,7 @@ once, where the program starts:
 <ClientList />
 
   Any other client is [generated](/guide/generating):
-  [one command](/guide/your-project#any-service) generates it, in a clone or in a project
+  [one command](/guide/your-project#any-service), `baws add`, generates it into a project
   of your own.
 
 - **A runtime**, in Blood: errors, configuration, the protocols, an XML and a CBOR reader and writer, retries,
@@ -101,7 +101,8 @@ uses AWS's public API models and AWS's open-source C libraries.
 
 | If you want to | Read |
 |---|---|
-| Run something | [Getting started](/guide/getting-started) |
+| Call AWS from a project of your own | [Getting started](/guide/getting-started) |
+| Build the library from source, or run its tests | [Working in a clone](/project/contributing#clone) |
 | Move code written for 0.7.0 | [Upgrading from 0.7 to 1.0](/guide/upgrading) |
 | Know what a release may change | [Compatibility](/project/compatibility) |
 | Understand the code above without knowing Blood | [Blood in ten minutes](/guide/blood-concepts) |

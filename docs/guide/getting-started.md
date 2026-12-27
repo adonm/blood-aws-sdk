@@ -1,102 +1,156 @@
 ---
 title: Getting started
-description: Install Blood, build the AWS Common Runtime, run the tests and the examples, and make a first call.
+description: Install Blood and baws, install the AWS Common Runtime from a release, create a project, add the client of a service, and make a first call.
 ---
 
 # Getting started
 
-From nothing to a call against AWS Emulator, and then against a real account. Allow ten minutes.
+From nothing to a program of your own that calls AWS, in a project of your own. Nothing on this
+page needs a clone of this repository: the tool for it is [`baws`](/reference/baws), the project's
+command-line tool, which is written in Blood.
+
+To build the library from source, run its tests or change it, see
+[Working in a clone](/project/contributing#clone) instead.
 
 ## What you need
 
-- Linux on x86-64 or arm64, or macOS on arm64. CI runs on all three. On Windows, CI takes the steps
-  of this page in Git Bash, with Blood's installer for Windows: [Limits](/project/limits#platform)
-  says what is different there.
-- `git`, `cmake`, `ninja` or `make`, and Clang 16 or newer.
-- For the examples against AWS Emulator: Debian or Ubuntu for the install script, `curl`, `gpg`, the
-  AWS CLI and `python3`.
+- Linux on x86-64 or arm64 with glibc, or macOS 15 or newer on arm64.
+- `curl`, and Clang 16 or newer: Blood builds a program with it, and compiles the one C file of
+  the binding on your machine.
+- Not Windows, for this page: a program outside a clone of this repository
+  [does not link there yet](/project/limits#platform). On Windows a program is built
+  [in a clone](/project/contributing#in-a-package-of-your-own).
+- Not a Mac with an Intel processor: Blood has no toolchain for that system.
 
 ## 1. Install Blood {{ $facts.blood_version }}
 
-The repository pins the version of Blood it was written against, in `workspace.blood`. Install that
-one:
+Each release of this library is written against one version of Blood. `v{{ $facts.library_version }}`
+is written against Blood {{ $facts.blood_version }}:
 
 <div class="language-sh"><pre><code>curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
 sh install.sh --version {{ $facts.blood_version }}
 export PATH="$HOME/.blood/bin:$PATH"</code></pre></div>
 
-## 2. Get the repository
+## 2. Install `baws` {#baws}
 
-<div class="language-sh"><pre><code>git clone {{ $facts.repository }}.git
-cd {{ $facts.repository.split('/').pop() }}</code></pre></div>
-
-## 3. Build the AWS Common Runtime
-
-The library binds AWS's C libraries, which are built from source, once:
+There are three ways, and each gives the same program:
 
 ```sh
-scripts/build-crt.sh
+# The bootstrap of the release: needs no Blood and no clone
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.2.0/scripts/install-baws.sh | sh -s -- --version v1.2.0
+
+# Or Homebrew, on macOS (arm64) and Linux (x86-64 and arm64)
+brew install guizmaii-opensource/tap/baws
+
+# Or from source, in a clone of this repository at the tag
+blood build baws.main --release -o baws
 ```
 
-It fetches {{ $facts.crt.length }} libraries at pinned tags, builds them as static libraries and
-installs them into `aws/crt/vendor`, which is not checked in. That takes
-{{ $facts.measured.timings.build_crt }}. [Scripts](/reference/scripts#build-crt) lists the versions
-and the options.
-
-A clone at the tag of
-a release can take the same libraries from the release's archive in place of this build, with no
-CMake and no C build. On Windows it is run in Git Bash:
+The bootstrap checks the program against the SHA-256 the release lists and puts it into
+`$HOME/.local/bin`; its last line says so when that directory is not on your `PATH`. A release
+carries a `baws` for Linux x86-64 and arm64, macOS arm64 and Windows x86-64, and
+[Getting it](/reference/baws#install) has the line for PowerShell and what each way checks. There
+is no `baws` for a Mac with an Intel processor: Blood has no toolchain for that system.
 
 ```sh
-scripts/install-crt.sh --prebuilt --version v1.2.0 --vendor
+baws version
 ```
 
-It checks the archive and unpacks it into `aws/crt/vendor`. The archive has to be of the libraries
-the checkout pins, so a clone of the `main` branch that has moved its pins builds from source.
-[In a project of your own](/guide/your-project#crt-archive) says what is checked and for which
-systems there is an archive.
+::: info Experimental
+`baws` is experimental in {{ $facts.library_version }} and outside
+[the compatibility promise](/project/compatibility#not-covered): its commands and what it prints
+can change in a minor release. The two scripts it stands for,
+[`scripts/install-crt.sh --prebuilt`](/reference/scripts#install-crt) and
+[`scripts/add-client.sh`](/reference/scripts#add-client), remain and are covered by the promise.
+[In a project of your own](/guide/your-project) shows the same steps with them.
+:::
 
-## 4. Run the tests
+## 3. Install the AWS Common Runtime {#crt}
+
+The library binds AWS's C libraries, the AWS Common Runtime (CRT). Each release carries them
+built, as an archive for each system:
 
 ```sh
-blood test
+baws crt install --version v1.2.0
 ```
 
-That runs {{ $n($facts.tests.total) }} tests, none of which touches the network.
-[What is tested](/project/testing) says what they cover.
+Write no `sudo` in front. `baws` fetches the archive of your system, checks it as you, and then
+asks for `sudo` once, for one fixed command that copies the checked files into
+`/usr/local/include/blood-aws-crt` and `/usr/local/lib/blood-aws-crt`, which is where a fetched
+package finds them. What it checks, and it installs nothing when a check fails:
 
-## 5. Run the examples against AWS Emulator
+- the SHA-256 of the archive is the one in the release's `SHA256SUMS`;
+- when GitHub's CLI, `gh`, is installed and logged in, GitHub confirms that the release workflow
+  of this repository built the file from that tag. Without `gh` the install goes ahead, and its
+  last line starts with `BUILD PROVENANCE: NOT CHECKED`. `--attestation require` stops instead;
+- the archive holds only plain files, each as its manifest lists it, for this system and for a
+  glibc or a macOS that is not newer than yours.
 
-[AWS Emulator](https://github.com/aws/aws-emulator) is AWS's own local emulator. The examples reach it
-the way they reach AWS: over TLS, with keys it makes for the run, and it verifies the signature of
-every request.
+[`baws crt`](/reference/baws#crt) has every option, the step as root, and `baws crt remove`.
+When no archive fits the machine, a Linux with musl say, it ends with status 3, and the CRT is
+[built from source](/guide/your-project#crt).
+
+## 4. Create a project {#project}
+
+<div class="language-sh"><pre><code>blood new app
+cd app
+blood toolchain use {{ $facts.blood_version }}</code></pre></div>
+
+Blood has no registry: a package is a folder of a Git repository, fetched as source at a tag.
+Add the runtime, the binding to the CRT, and the client of a service, all at the same release:
+
+<div class="language-sh"><pre><code>blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path aws     --caps Clock,Env,Random
+blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
+blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path aws/sqs --name aws.sqs --caps Clock,Env,Random</code></pre></div>
+
+Each command writes one `Dep` line into `package.blood`, and `package.lock` pins the commit and a
+hash of the files. After a change made to those lines by hand, `blood pkg lock` writes the lock
+file again. `--caps` hands a package the [capabilities](/guide/your-project#capabilities)
+it declares, and `--allow-ffi` lets the binding compile its C file.
+[In a project of your own](/guide/your-project#from-git) explains each part, and
+[how to move to a later release](/guide/your-project#moving).
+
+## 5. The client of a service {#client}
+
+{{ $facts.clients.length }} clients are packages of the repository, and Amazon SQS above is one of
+them: each is one more `blood pkg add` line, with its folder and its name.
+
+<ClientList />
+
+The client of any other of the {{ $n($t.services) }} services is generated into your project, by
+one command. `baws list` finds a service, and `baws add` writes its client:
 
 ```sh
-scripts/install-aws-emulator.sh    # once, on Debian or Ubuntu; checks the package's signature
-scripts/integration.sh
+baws list kinesis
+baws add kinesis
 ```
 
-`scripts/integration.sh` starts the emulator, runs the {{ $facts.examples.length }}
-[example programs](/guide/examples) against it and stops it, and then generates the client of
-Amazon Kinesis and calls it, for which it fetches one model from GitHub. It needs the
-`aws-emulator` command, `curl`, the AWS CLI and `python3`: three examples need a role, a function
-or credentials that the script makes with them. On another system,
-install AWS Emulator the way its guide says. To run only some examples, name them:
-
-```sh
-scripts/integration.sh sqs s3
+```text
+app.aws.kinesis: service Kinesis (Kinesis 2013-12-02), protocol awsJson1_1, 57 operations, 180 structures, 22 enums, 18 errors, 0 skipped, 4 paginated, 3 waiters
+aws/kinesis: 7 files written
+ok: check
+The client is `app.aws.kinesis.Kinesis`, and its layer `app.aws.kinesis.Kinesis.Live`.
+It is part of your package: nothing changes in `package.blood`. Running this again writes it again.
 ```
 
-## 6. A first program of your own
+It fetches the model of the service from GitHub at a pinned commit, checks it against the catalog
+it carries, and writes the client under `aws/kinesis` of the project, as a namespace of your own
+package. Commit those files with your program.
+[The client of any service](/guide/your-project#any-service) says what is written and
+[how it is called](/guide/your-project#any-service-calling). Asked for a service that is a
+package already, `baws add sqs` writes nothing and answers with the `blood pkg add` line.
 
-This is a whole program: it lists the SQS queues of a region.
+## 6. A first program {#first}
+
+This is a whole program but for its first line: it lists the SQS queues of a region. Put it into
+`main.blood` of the project, under the line `namespace app`, in place of what `blood new` wrote
+there.
 
 <<< @/../examples/guide.blood#first{blood}
 
-It is in the repository, in <SourceLink path="examples/guide.blood" />, so it runs as it is:
-
 ```sh
-AWS_REGION=eu-west-1 blood run examples.guide.first.main
+blood check
+AWS_REGION=eu-west-1 blood run app.main
 ```
 
 Reading it from the bottom:
@@ -109,67 +163,61 @@ Reading it from the bottom:
   calls through, and the client. [Wiring a program](/guide/wiring) explains each.
 - `run` knows nothing of that. It needs `aws.sqs.Sqs`, and can fail with `aws.Error`.
 
-`examples.say` is a helper of the examples package that prints one line:
+`blood build app.main -o app` makes one program of it. The same code is compiled with this site,
+in <SourceLink path="examples/guide.blood" />.
 
-<<< @/.vitepress/excerpts/say.blood
-
-### In a package of your own
-
-The quickest way to try a program of your own is as one more package of this workspace:
-
-1. Make a directory next to `examples`, say `myapp`, with a `package.blood` like the one of the
-   examples. Name the package `myapp`, and keep the dependencies you use: `aws`, `aws.crt` with
-   `allow_ffi: true`, and one package for each service. Each line hands on the
-   [capabilities](/guide/your-project#capabilities) the packages declare.
-
-   <<< @/.vitepress/excerpts/examples-package.blood
-
-2. Add `"myapp"` to the `members` of `workspace.blood`.
-3. Put your code in a file of that directory, in the namespace `myapp`, and run its `main` with
-   `blood run myapp.main`.
-
-A program in a repository of its own depends on the packages through `blood pkg`, from Git:
-[In a project of your own](/guide/your-project) shows how, and what is missing.
-
-### `baws`, for a project of your own {#baws}
-
-*New in 1.1.0, and experimental.* [`baws`](/reference/baws) is the project's command-line tool:
-`baws add kinesis` writes the client of a service into a project, `baws doctor` says what the
-project needs on its machine, and `baws crt install` installs the CRT archive of a release. It is
-outside [the compatibility promise](/project/compatibility#not-covered) in 1.2.0 too. There are three
-ways to get it:
+## 7. When something is off: `baws doctor` {#doctor}
 
 ```sh
-# 1. The bootstrap of the release: no Blood, no clone. On Windows: the line for PowerShell in the reference of baws
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.2.0/scripts/install-baws.sh | sh -s -- --version v1.2.0
-
-# 2. Homebrew, on macOS (arm64) and Linux (x86-64 and arm64)
-brew install guizmaii-opensource/tap/baws
-
-# 3. From source, in a clone
-blood build baws.main --release -o baws
+baws doctor
 ```
 
-A release carries a `baws` for Linux x86-64 and arm64, macOS arm64 and Windows x86-64. There is
-no `baws` for a Mac with an Intel processor: Blood has no toolchain for that system.
-[Getting it](/reference/baws#install) has what each way checks.
+It looks at the project and at the machine: the Blood the project pins, `curl` and `gh`, the CRT
+under `/usr/local` and whether it is the one the project's binding is built on, the packages in
+`package.lock`, and the clients `baws add` wrote. It changes nothing. A line that starts with
+`finding` ends with the command that mends it, and the exit status is 1 when there is one:
 
-## 7. Against a real account
+```text
+finding: the project does not depend on the runtime: it has no `package.lock`: blood pkg add github:guizmaii-opensource/blood-aws@v1.2.0 --path aws --caps Clock,Env,Random
+```
 
-Set a region, and have credentials where the CRT's default chain looks: the `AWS_*` environment
-variables, a profile in `~/.aws`, a web identity token, or a container or instance role.
+With nothing to mend, the last line is `ok: nothing to mend`. [`baws doctor`](/reference/baws#doctor)
+lists everything it looks at.
+
+## 8. Run it {#run}
+
+**Against a real account.** Set a region, and have credentials where the CRT's default chain looks:
+the `AWS_*` environment variables, a profile in `~/.aws`, a web identity token, or a container or
+instance role.
 
 ```sh
-AWS_REGION=eu-west-1 blood run examples.list.main
+AWS_REGION=eu-west-1 blood run app.main
 ```
 
-`examples.list.main` only reads: it lists SQS queues and DynamoDB tables. The other examples create
-and delete resources; [The example programs](/guide/examples) says what each one writes.
-
-[Credentials](/guide/credentials) has the details. The chain reads
-[IAM Identity Center (SSO) and `aws login` profiles](/guide/credentials#sso).
+The program only reads: it lists queues. [Credentials](/guide/credentials) has the details. The
+chain reads [IAM Identity Center (SSO) and `aws login` profiles](/guide/credentials#sso).
 
 ::: tip If this works for you
 A signed request accepted by AWS itself is the one thing this project has not been able to verify: it
 was built without AWS credentials. See [What is tested](/project/testing#not-verified).
 :::
+
+**Against AWS Emulator.** [AWS Emulator](https://github.com/aws/aws-emulator) is AWS's own local
+emulator, and what this project's examples run against on every push: it is reached the way AWS
+is, over TLS, and it verifies the signature of every request. Install and start it the way its
+guide says, and point the program at it with the variables the library and the CRT read:
+`AWS_ENDPOINT_URL` for its address, `AWS_CA_BUNDLE` for its certificate, and credentials it
+accepts. [Environment variables](/reference/environment) lists them, and
+[`scripts/integration.sh`](/reference/scripts#integration) is how this repository does it for
+its own examples.
+
+## Where to go next
+
+- [In a project of your own](/guide/your-project): how Blood packages travel, every way to get the
+  CRT and a client, and moving to another release.
+- [Blood in ten minutes](/guide/blood-concepts), then [Wiring a program](/guide/wiring) and
+  [Calling services](/guide/calling-services).
+- [The example programs](/guide/examples): {{ $facts.examples.length }} programs that run end to
+  end in CI.
+- To build from source, run the test suite or work on the library:
+  [Working in a clone](/project/contributing#clone).

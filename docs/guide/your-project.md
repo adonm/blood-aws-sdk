@@ -5,9 +5,10 @@ description: How Blood packages are published and fetched - no registry, Git, so
 
 # In a project of your own
 
-[Getting started](/guide/getting-started) runs everything inside this repository. This page is about a
-program that lives somewhere else. It starts with how Blood distributes packages, because that decides
-the rest.
+[Getting started](/guide/getting-started) takes the shortest way to a program of your own that
+calls AWS. This page is the long form of the same way: how Blood distributes packages, because that
+decides the rest, then every way to get the CRT and the client of a service, with what each one
+checks and trusts, and how a project moves to another release.
 
 ## How Blood packages travel {#packages}
 
@@ -69,43 +70,48 @@ are directories of their own, because the headers of AWS-LC are named like OpenS
 otherwise be found by every other build on the machine. This is for Linux and macOS: on Windows see
 [below](#crt-windows).
 
-There are two ways to fill them. The first, and the default: build the CRT in a checkout of this
-repository, at the release you are going to depend on, and copy it. The second is
-[the archive of a release](#crt-archive).
-
-<div class="language-sh"><pre><code>git clone --depth 1 --branch v{{ $facts.library_version }} {{ $facts.repository }}.git
-cd {{ $facts.repository.split('/').pop() }}
-scripts/build-crt.sh
-sudo scripts/install-crt.sh</code></pre></div>
-
-It needs `git`, `cmake`, `ninja` or `make`, and a C compiler. Nothing is trusted but the pinned
-sources: each library is fetched at a tag and refused when the tag is not the pinned commit.
-[Scripts](/reference/scripts#install-crt) has the details.
+There are two ways to fill them: [the archive of a release](#crt-archive), which one command
+fetches, checks and installs, and [a build from source](#crt-source) in a checkout of this
+repository, which trusts nothing but the pinned sources.
 
 #### From the archive of a release {#crt-archive}
 
 Each release from v0.7.0 on carries the CRT already built,
-as one archive for each system and a file of their SHA-256 sums, `SHA256SUMS`. The same script
-fetches the archive of your system, checks it and installs it. It needs no clone, no CMake and no C
-build:
+as one archive for each system and a file of their SHA-256 sums, `SHA256SUMS`. Two programs fetch
+the archive of your system, check it and install it, with no clone, no CMake and no C build.
+
+[`baws`](/reference/baws#crt), the project's command-line tool, which
+[Getting started](/guide/getting-started#baws) installs. It is experimental in
+{{ $facts.library_version }}, outside [the compatibility promise](/project/compatibility#not-covered):
+
+```sh
+baws crt install --version v1.2.0
+```
+
+In a project that has its `package.lock`, `--version` may be left out: it is then the tag the
+project depends on, and the first line printed says so.
+
+Or the script, which is covered by the promise, and which `baws crt install` is written after:
+the same options, the same checks in the same order, the same one command through `sudo`, the
+same last line.
 
 <div class="language-sh"><pre><code>curl -fsSLO {{ $facts.repository.replace('github.com', 'raw.githubusercontent.com') }}/v1.2.0/scripts/install-crt.sh
 sh install-crt.sh --prebuilt --version v1.2.0</code></pre></div>
 
-In a clone it is `scripts/install-crt.sh --prebuilt --version v1.2.0`. Write no `sudo` in front. The
-script prepares everything as you, in a temporary directory only you can read, and asks for `sudo`
-once, for one fixed command that copies the checked files into place and makes them root's. Where
+In a clone it is `scripts/install-crt.sh --prebuilt --version v1.2.0`. Write no `sudo` in front
+of either. Both prepare everything as you, in a temporary directory only you can read, and ask for
+`sudo` once, for one fixed command that copies the checked files into place and makes them root's. Where
 the two directories are yours to write (Homebrew on an Intel Mac, a member of the group `staff` on
-Debian), it does not ask, and what it installs is then yours, not root's: its last lines say whose
+Debian), they do not ask, and what is installed is then yours, not root's: the last lines say whose
 it is, and warn when others than root can write where it was put.
 
-*New in 1.1.0, and experimental:* [`baws crt install`](/reference/baws#crt) does the same without
-the script: the same checks, the same one command through `sudo`, the same last line. In a project
-it reads the version from `package.lock`.
+What follows is written for the script, and holds for `baws crt install` with the same options;
+[the reference](/reference/baws#crt-differs) lists where the two differ.
 
-`--version` is the tag your project depends on. It is not guessed: the C file of `aws.crt` at that
-tag is compiled against these headers. The script needs `curl`, `tar`, `gzip`, and `sha256sum` or
-`shasum`.
+`--version` is the tag your project depends on. The script does not guess it: the C file of
+`aws.crt` at that tag is compiled against these headers. The script needs `curl`, `tar`, `gzip`,
+and `sha256sum` or `shasum`; `baws` reads the archive itself, and
+[runs `curl` and little else](/reference/baws#crt-programs).
 
 **Which systems.**
 
@@ -119,7 +125,7 @@ tag is compiled against these headers. The script needs `curl`, `tar`, `gzip`, a
 There is no archive for a Linux whose libc is musl or for another processor. There is none for
 macOS on x86-64 either, where the library cannot be used at all: Blood has no toolchain for that
 system. When no archive fits, the script says which case it is, installs nothing and ends with status 3. The
-build from source above remains.
+build [from source](#crt-source) remains.
 
 **What is checked.** Each check that fails stops the install, and nothing is installed:
 
@@ -179,6 +185,20 @@ flags, the oldest glibc or macOS the libraries run on, and the SHA-256 of every 
 are `0755` and files `0644`. Everything is root's when it was installed through `sudo` or as root;
 otherwise it is yours.
 
+#### From source {#crt-source}
+
+Build the CRT in a checkout of this repository, at the release you are going to depend on, and
+copy it:
+
+<div class="language-sh"><pre><code>git clone --depth 1 --branch v{{ $facts.library_version }} {{ $facts.repository }}.git
+cd {{ $facts.repository.split('/').pop() }}
+scripts/build-crt.sh
+sudo scripts/install-crt.sh</code></pre></div>
+
+It needs `git`, `cmake`, `ninja` or `make`, and a C compiler. Nothing is trusted but the pinned
+sources: each library is fetched at a tag and refused when the tag is not the pinned commit.
+[Scripts](/reference/scripts#install-crt) has the details.
+
 #### Upgrading and removing {#crt-upgrade}
 
 To move to another release, run the same command with the new tag. The two directories are replaced
@@ -188,7 +208,8 @@ that was there.
 To remove the CRT, whichever way it was installed:
 
 ```sh
-sudo scripts/install-crt.sh --remove
+baws crt remove                        # asks for sudo itself
+sudo scripts/install-crt.sh --remove   # or the script, in a clone
 ```
 
 #### On Windows {#crt-windows}
@@ -215,7 +236,7 @@ include directory C:/usr/local/include/blood-aws-crt resolves outside package ro
 ```
 
 So on Windows a program is built in a clone, as a package of its workspace: see
-[Getting started](/guide/getting-started#in-a-package-of-your-own).
+[Working in a clone](/project/contributing#in-a-package-of-your-own).
 
 ### 2. Add the packages
 
@@ -250,8 +271,8 @@ fetched.
 
 ### 3. Write the program
 
-Nothing changes in the code: the program of [Getting started](/guide/getting-started#_6-a-first-program-of-your-own)
-compiles as it is, minus the helper of the examples.
+The program of [Getting started](/guide/getting-started#first) is written for such a project: under
+`namespace app` in `main.blood`, it compiles as it is.
 
 ```sh
 blood check
@@ -282,15 +303,21 @@ exit statuses.
 
 ### Four ways to run it {#any-service-ways}
 
-**From a clone of this repository**, at the release the project depends on. `--project` names the
-directory of your `package.blood`:
+**With `baws`**, the project's command-line tool, which
+[Getting started](/guide/getting-started#baws) installs: one program that carries the generator of
+its release, so that nothing is built first and no clone is needed. In the project:
 
 ```sh
-blood run aws.codegen.main -- add kinesis --project ../app
+baws add kinesis
 ```
 
-**Without a clone**, with <SourceLink path="scripts/add-client.sh" />. Download it, read it, and run it
-in the project:
+`baws list kin` lists the services. `baws` is there from 1.1.0 on and is experimental in
+{{ $facts.library_version }}, outside [the compatibility promise](/project/compatibility#not-covered);
+the three ways below are covered by it. [Its page](/reference/baws#add) has the options, the exit
+statuses and [which release of the runtime it writes for](/reference/baws#version-rule).
+
+**With the script**, also without a clone: <SourceLink path="scripts/add-client.sh" />. Download it, read it, and
+run it in the project:
 
 <div class="language-sh"><pre><code>curl -fsSLO {{ $facts.repository.replace('github.com', 'raw.githubusercontent.com') }}/v{{ $facts.library_version }}/scripts/add-client.sh
 sh add-client.sh kinesis</code></pre></div>
@@ -309,12 +336,15 @@ afterwards. The same in one line, for those who pipe a script into a shell:
 
 <div class="language-sh"><pre><code>curl -fsSL {{ $facts.repository.replace('github.com', 'raw.githubusercontent.com') }}/v{{ $facts.library_version }}/scripts/add-client.sh | sh -s -- kinesis</code></pre></div>
 
-**With `baws`**, from 1.1.0 on and experimental: one program that carries the generator of its
-release, so that nothing is built first. `baws add kinesis` in the project.
-[Its page](/reference/baws) says how to build it and which release of the runtime it writes for.
+**From a clone of this repository**, at the release the project depends on. `--project` names the
+directory of your `package.blood`:
 
-**Without a shell**, with a small project of your own next to the program. This is what the script
-does, by hand. The generator is a package like the others, and `aws.codegen.run` is its command line:
+```sh
+blood run aws.codegen.main -- add kinesis --project ../app
+```
+
+**By hand**, with a small project of your own next to the program. This is what the script
+does. The generator is a package like the others, and `aws.codegen.run` is its command line:
 
 <div class="language-sh"><pre><code>blood new generator
 cd generator
@@ -433,10 +463,12 @@ To generate again after
 [moving the tags and running `blood pkg lock`](#moving), run the same command:
 
 ```sh
-sh add-client.sh kinesis
+baws add kinesis          # with the baws of the new release
+sh add-client.sh kinesis  # or the script
 ```
 
-The script builds the generator of the release the lock file now names. The second line of the output
+The script builds the generator of the release the lock file now names, and `baws` writes with
+[the generator it carries](/reference/baws#version-rule). The second line of the output
 says what the new generator changed: `up to date, 7 files unchanged`, or the files it changed, added
 and removed. A change made by hand to a generated file is written over. A `.blood` file the generator
 did not write stops the run with status 4, and nothing is written. So does the client of another
@@ -449,7 +481,7 @@ with the command.
 
 The {{ $word($facts.clients.length) }} checked-in clients are packages already, and are not generated
 into a project. The command answers with the line that adds the package, exits with status 5 and
-writes nothing:
+writes nothing. `baws` starts the line with `baws:` instead:
 
 ```text
 aws.codegen: `aws.sqs` is a package of this library already, and nothing was written. Depend on it:
@@ -509,10 +541,11 @@ error: package.lock: `aws` exceeds its package.blood edge: the ref pin
 
 A release is written against one Blood, and pins the libraries of the CRT. Before the two steps,
 install the Blood the release names and give the project that pin, with `blood toolchain use`, then
-run `scripts/build-crt.sh` and `scripts/install-crt.sh` again from a clone of the release. The first
-builds only what is no longer up to date.
-`scripts/install-crt.sh --prebuilt --version` with the new tag does the same
-[from the release's archive](#crt-upgrade).
+install the CRT of the new release: `baws crt install --version` or
+`scripts/install-crt.sh --prebuilt --version` with the new tag,
+[from the release's archive](#crt-upgrade). Or run `scripts/build-crt.sh` and
+`scripts/install-crt.sh` again from a clone of the release: the first builds only what is no longer
+up to date.
 
 ## Moving your project to Blood 0.0.24 {#blood-0-0-24}
 
@@ -595,10 +628,10 @@ project is not read any more and can be deleted.
 - **Not on Windows.** A program that depends on `aws.crt` from Git does not link there: Blood 0.0.24
   refuses a directory outside the package on Windows. So this way of depending on the library is for
   Linux and macOS: see [step 1](#crt-windows) and [Limits](/project/limits#platform).
-- **The CRT is a second step.** It is built from source by the two scripts above, or
-  taken from a release, which carries it [as an archive](#crt-archive) for Linux on glibc
-  and for macOS 15 on arm64. Every other system builds it. An install from an archive was run on
+- **The CRT is a second step.** It is taken from a release, which carries it
+  [as an archive](#crt-archive) for Linux on glibc and for macOS 15 on arm64, or built
+  [from source](#crt-source) by two scripts. Every other system builds it. An install from an archive was run on
   Linux x86-64, with the pre-release `v0.7.0-rc.1`. None was run on macOS outside CI.
 
 Inside this repository none of this applies: a package next to `examples` is a member of the
-workspace, and [Getting started](/guide/getting-started#in-a-package-of-your-own) shows that way.
+workspace, and [Working in a clone](/project/contributing#in-a-package-of-your-own) shows that way.

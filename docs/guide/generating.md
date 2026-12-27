@@ -11,8 +11,11 @@ AWS publishes a machine-readable model of every service, in
 Blood, turns one model into one Blood package.
 
 {{ $facts.clients.length }} packages are checked in (`aws.s3control` is the newest). Any other service that speaks
-{{ $list($spoken) }} is [one command](#add) away: `blood run aws.codegen.main -- add kms`.
-The steps below do the same by hand, in a clone.
+{{ $list($spoken) }} is one command away. In a project of your own that command is `baws add kms`:
+[Getting started](/guide/getting-started#client) shows it, and
+[In a project of your own](/guide/your-project#any-service) every other way. This page is about the
+generator itself, in a clone of the repository: there the command is
+[`blood run aws.codegen.main -- add kms`](#add), and the steps below do the same by hand.
 
 ## Add a service to the workspace
 
@@ -102,10 +105,11 @@ Some directories are refused, with status 4, and nothing is written then:
   another namespace. The message names the client that is there and the one this run writes.
 - A directory that is not empty and holds none of the generator's files.
 
-[In a project of your own](/guide/your-project#any-service) has the same command for a program
-outside this repository, where the client is written as a namespace of the program's own package.
-From 1.1.0 on there is also [`baws`](/reference/baws), one program that carries the generator:
-`baws add kms --project ../app`. It is experimental.
+For a program outside this repository the client is written as a namespace of the program's own
+package. [`baws`](/reference/baws), one program that carries the generator, does it without a
+clone: `baws add kms` in the project, or `baws add kms --project ../app`. It is there from 1.1.0
+on, and experimental. [In a project of your own](/guide/your-project#any-service) has that and the
+same command run from a clone or through `scripts/add-client.sh`.
 
 ### The services {#list}
 

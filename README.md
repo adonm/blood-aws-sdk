@@ -236,15 +236,55 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
 
 ## Quick start
 
-You need Linux (x86-64 or arm64) or macOS (arm64), `git`, `cmake`, `ninja` or `make`, and
-Clang 16 or newer.
+In a project of your own, with no clone of this repository. You need Linux (x86-64 or arm64,
+glibc) or macOS 15 (arm64), `curl`, and Clang 16 or newer. [`baws`][site-baws] is the project's
+command-line tool, written in Blood.
 
 ```sh
-# Blood 0.0.24
+# 1. Blood 0.0.24
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
 sh install.sh --version 0.0.24
 export PATH="$HOME/.blood/bin:$PATH"
 
+# 2. baws: the bootstrap of the release, into ~/.local/bin
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.2.0/scripts/install-baws.sh | sh -s -- --version v1.2.0
+#    or: brew install guizmaii-opensource/tap/baws
+
+# 3. The AWS Common Runtime, from the archive of the release, checked, into
+#    /usr/local/{include,lib}/blood-aws-crt. No sudo in front: it asks for it once, for the copy.
+baws crt install --version v1.2.0
+
+# 4. A project: the runtime, the binding to the CRT, and one line for each service
+blood new app && cd app && blood toolchain use 0.0.24
+REPO=github:guizmaii-opensource/blood-aws@v1.2.0
+blood pkg add $REPO --path aws     --caps Clock,Env,Random
+blood pkg add $REPO --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
+blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
+
+# 5. The client of a service that is not one of the twelve checked in, into the project
+baws add kinesis
+
+# 6. What the project needs on this machine, and the command that mends what is missing
+baws doctor
+```
+
+[Getting started][site-getting-started] goes through each step, with a first program to put into
+`main.blood` and to run with `AWS_REGION=eu-west-1 blood run app.main`.
+
+`baws` is experimental in 1.2.0 and outside the compatibility promise. The two scripts it stands
+for, [scripts/install-crt.sh](scripts/install-crt.sh) `--prebuilt` and
+[scripts/add-client.sh](scripts/add-client.sh), remain and are covered by it:
+[In a project of your own](#in-a-project-of-your-own) has them. On Windows the bootstrap is
+`install-baws.ps1`, and [`baws`][site-baws] has the line that fetches and runs it in PowerShell;
+a program outside a clone does not link on Windows yet. There is no `baws` for a Mac with an Intel
+processor: Blood has no toolchain for that system.
+
+### In a clone
+
+To build the library from source, run its tests and its examples. You need Blood as above, `git`,
+`cmake`, `ninja` or `make`, and Clang 16 or newer.
+
+```sh
 git clone https://github.com/guizmaii-opensource/blood-aws.git
 cd blood-aws
 
@@ -265,7 +305,7 @@ scripts/integration.sh
 `scripts/integration.sh` needs the `aws-emulator` command, `curl`, the AWS CLI and `python3`. On
 another system, install [AWS Emulator](https://github.com/aws/aws-emulator) the way its guide
 says. Its last step generates the client of Amazon Kinesis, for which it fetches one model from
-GitHub.
+GitHub. [Contributing][site-contributing-clone] has the rest.
 
 To run an example against a real account, set a region and have credentials where the CRT's
 default chain looks: the `AWS_*` environment variables, a profile in `~/.aws` (static keys,
@@ -322,25 +362,17 @@ as source at a tag, and `package.lock` pins the commit and a hash of the files. 
 package gets no capability it was not handed: every package here asks for `.Clock`, `.Env` and
 `.Random`, and `aws.crt`, which compiles C, for `allow_ffi`.
 
-```sh
-# The CRT, where a fetched package finds it: /usr/local/{include,lib}/blood-aws-crt
-git clone --depth 1 --branch v1.2.0 https://github.com/guizmaii-opensource/blood-aws.git
-(cd blood-aws && scripts/build-crt.sh && sudo scripts/install-crt.sh)
-
-# In your project: the runtime, the binding to the CRT, and one line for each service
-REPO=github:guizmaii-opensource/blood-aws@v1.2.0
-blood pkg add $REPO --path aws     --caps Clock,Env,Random
-blood pkg add $REPO --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
-blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
-```
-
-Each release carries the CRT built, as an
+The [quick start](#quick-start) is the short form of this section, with `baws`. The CRT has to be
+where a fetched package finds it, in `/usr/local/{include,lib}/blood-aws-crt`. Each release carries
+it built, as an
 archive for Linux x86-64 and arm64 (glibc), macOS arm64 (macOS 15 or newer) and Windows x86-64,
-with a `SHA256SUMS` file and a GitHub attestation of where it was built. The same script fetches
-the archive of your system, checks it and installs it, with no CMake and no C build:
+with a `SHA256SUMS` file and a GitHub attestation of where it was built. `baws crt install` and
+the script `scripts/install-crt.sh --prebuilt` fetch the archive of your system, check it and
+install it, with no CMake and no C build, and take the same options:
 
 ```sh
-# Linux, macOS. No sudo in front: the script asks for it once, for the copy.
+# Linux, macOS. No sudo in front: baws asks for it once, for the copy, and so does the script.
+baws crt install --version v1.2.0
 scripts/install-crt.sh --prebuilt --version v1.2.0
 scripts/install-crt.sh --prebuilt --version v1.2.0 --attestation require   # stop if the provenance cannot be checked
 sudo scripts/install-crt.sh --remove
@@ -357,24 +389,40 @@ file is the release's and not who built it, and the last line says
 `BUILD PROVENANCE: NOT CHECKED`. `--source-digest COMMIT` also pins the commit of the tag, and
 `--sha256 HEX` a sum you recorded. When no archive fits the system (musl, an older glibc, another
 processor, macOS on x86-64) the script installs nothing and exits with status 3. Building from
-source stays the default and trusts only the pinned sources. On Windows the archive has one use,
+source stays the default of the script and trusts only the pinned sources:
+
+```sh
+git clone --depth 1 --branch v1.2.0 https://github.com/guizmaii-opensource/blood-aws.git
+(cd blood-aws && scripts/build-crt.sh && sudo scripts/install-crt.sh)
+```
+
+On Windows the archive has one use,
 `--vendor` in a clone: a program outside the clone that depends on `aws.crt` from Git does not
 link there, because Blood 0.0.24 refuses a directory outside the package on Windows.
 [In a project of your own](https://guizmaii-opensource.github.io/blood-aws/guide/your-project)
 has the details.
 
+Then the packages, in your project:
+
+```sh
+REPO=github:guizmaii-opensource/blood-aws@v1.2.0
+blood pkg add $REPO --path aws     --caps Clock,Env,Random
+blood pkg add $REPO --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
+blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
+```
+
 `scripts/check-consumer.sh` does this on every push with a program of its own, which it then
 checks, builds and runs. Only the twelve checked-in clients can be named this way.
 One command generates the client of any other of the 459 services into
-your project, as the namespace `<package>.aws.<name>` of your own package. From a clone it is
-`blood run aws.codegen.main -- add kinesis --project DIR`, and without one
-`sh add-client.sh kinesis` with [scripts/add-client.sh](scripts/add-client.sh). The clients are
+your project, as the namespace `<package>.aws.<name>` of your own package: `baws add kinesis` in
+the project. Without `baws` it is `sh add-client.sh kinesis` with
+[scripts/add-client.sh](scripts/add-client.sh), which builds the generator first, and from a clone
+`blood run aws.codegen.main -- add kinesis --project DIR`. The clients are
 not published generated.
 [In a project of your own][site-your-project] explains each step.
 
-Since 1.1.0 `baws`, the project's command-line tool, does both without a clone and without
-building a generator: `baws add kinesis` in the project, and `baws crt install` for the archive of
-the CRT. It is experimental in 1.2.0 too, outside the compatibility promise; the two scripts stay.
+`baws`, the project's command-line tool since 1.1.0, needs no clone and builds no generator. It
+is experimental in 1.2.0 too, outside the compatibility promise; the two scripts stay.
 There are three ways to get it:
 
 ```sh
@@ -707,6 +755,7 @@ Made with 🩸 by <a href="https://github.com/guizmaii">Jules Ivanic</a>
 
 [site]: https://guizmaii-opensource.github.io/blood-aws/
 [site-getting-started]: https://guizmaii-opensource.github.io/blood-aws/guide/getting-started
+[site-contributing-clone]: https://guizmaii-opensource.github.io/blood-aws/project/contributing#clone
 [site-blood-concepts]: https://guizmaii-opensource.github.io/blood-aws/guide/blood-concepts
 [site-calling-services]: https://guizmaii-opensource.github.io/blood-aws/guide/calling-services
 [site-wiring]: https://guizmaii-opensource.github.io/blood-aws/guide/wiring

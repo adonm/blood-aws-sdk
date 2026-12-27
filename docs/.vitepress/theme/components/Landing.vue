@@ -367,7 +367,7 @@ const mapping = [
               AWS: the signatures rest on AWS's published test vectors and on the emulator checking every request.
             </li>
             <li><b>Only the latest release gets fixes.</b></li>
-            <li><b>Linux and macOS.</b> On Windows it builds inside a clone of the repository only. The AWS Common Runtime is built from source by a script, or taken from the archive of a release.</li>
+            <li><b>Linux and macOS.</b> On Windows it builds inside a clone of the repository only. The AWS Common Runtime is taken from the archive of a release by one command, or built from source by a script.</li>
           </ul>
           <p class="honest-links">
             <a class="text-link" :href="withBase('/project/limits')">Every limit <span aria-hidden="true">→</span></a>
@@ -380,15 +380,16 @@ const mapping = [
 
     <section class="band final">
       <div class="wrap">
-        <h2>Try it in ten minutes.</h2>
+        <h2>Try it in a project of your own.</h2>
         <p class="lead">
-          Install Blood, build the runtime once, and run {{ facts.examples.length }} example programs against AWS's own local
-          emulator.
+          Install Blood and <a :href="withBase('/reference/baws')"><code>baws</code></a>, the project's command-line
+          tool, written in Blood. It installs the AWS Common Runtime from a release and writes the client of any service
+          into your project: no clone, and no C build. It is experimental in {{ facts.library_version }}.
         </p>
         <p class="lead">
-          In a project of your own, <a :href="withBase('/reference/baws')"><code>baws</code></a>, the
-          project's command-line tool, writes the client of any service into it and installs the AWS Common Runtime from a
-          release. New in 1.1.0, and experimental.
+          Or clone the repository, build the runtime from source, and run {{ facts.examples.length }} example programs
+          against AWS's own local emulator:
+          <a :href="withBase('/project/contributing#clone')">working in a clone</a>.
         </p>
         <div class="actions center">
           <a class="btn primary" :href="withBase('/guide/getting-started')">Getting started</a>

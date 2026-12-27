@@ -126,12 +126,15 @@ Blood.
 ## Do I have to build the C libraries myself? {#build-c}
 
 No, on Linux with glibc, on macOS 15 on arm64, and in a clone on Windows.
-Each release carries the CRT as an archive, and `scripts/install-crt.sh --prebuilt --version <tag>`,
-with the tag of the release, checks it and installs it. From 1.1.0
-[`baws crt install`](/reference/baws#crt) does the same without a clone. With `--vendor` it goes into a clone in place of the build.
+Each release carries the CRT as an archive, and
+[`baws crt install --version <tag>`](/reference/baws#crt), with the tag of the release, checks it
+and installs it, without a clone: [Getting started](/guide/getting-started#crt).
+`scripts/install-crt.sh --prebuilt --version <tag>` does the same. With `--vendor` either puts it
+into a clone in place of the build.
 [In a project of your own](/guide/your-project#crt-archive) says what is checked and whom you then
 trust. Building from source, with `scripts/build-crt.sh`, in
-{{ $facts.measured.timings.build_crt }}, stays the default, and it is the only way on a Linux with musl and on
+{{ $facts.measured.timings.build_crt }}, is what a clone does by default and what trusts the
+pinned sources alone, and it is the only way on a Linux with musl and on
 another processor. On macOS on x86-64 there is nothing to build for: Blood has no toolchain for
 that system.
 
@@ -161,9 +164,9 @@ The layers of `aws.crt` [sign SigV4A](/guide/endpoints#sigv4a), and
 Yes, in two ways: [generate it](/guide/generating), or
 [declare the operations you need by hand](/guide/handwritten-service).
 
-Generating it is [one command](/guide/generating#add), in a clone or in
-[a project of your own](/guide/your-project#any-service): there `baws add kinesis`, with
-[`baws`](/reference/baws), needs no clone and no Blood build of the generator.
+Generating it is one command. In [a project of your own](/guide/your-project#any-service) it is
+`baws add kinesis`, with [`baws`](/reference/baws), which needs no clone and no Blood build of the
+generator; in a clone it is [`blood run aws.codegen.main -- add kinesis`](/guide/generating#add).
 
 ## Why are not all the clients checked in? {#why-not-all}
 

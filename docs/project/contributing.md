@@ -5,10 +5,116 @@ description: How to work on blood-aws - the checks to run, where each kind of ch
 
 # Contributing and CI
 
-## Set up
+## Working in a clone {#clone}
 
-[Getting started](/guide/getting-started) covers it: Blood {{ $facts.blood_version }}, a clone, and
-`scripts/build-crt.sh` once. After that, everything is a command from the root of the repository.
+[Getting started](/guide/getting-started) is for a program that uses the library, and needs no
+clone. This section is for building the library from source, running its tests and its examples,
+and changing it. After it, everything is a command from the root of the repository.
+
+You need Linux on x86-64 or arm64, or macOS on arm64: CI runs on all three. On Windows, CI takes
+these steps in Git Bash, with Blood's installer for Windows, and
+[Limits](/project/limits#platform) says what is different there. You also need `git`, `cmake`,
+`ninja` or `make`, and Clang 16 or newer.
+
+### 1. Blood and the repository {#clone-repository}
+
+The repository pins the version of Blood it was written against, in `workspace.blood`. Install that
+one:
+
+<div class="language-sh"><pre><code>curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+sh install.sh --version {{ $facts.blood_version }}
+export PATH="$HOME/.blood/bin:$PATH"</code></pre></div>
+
+Then the repository:
+
+<div class="language-sh"><pre><code>git clone {{ $facts.repository }}.git
+cd {{ $facts.repository.split('/').pop() }}</code></pre></div>
+
+### 2. Build the AWS Common Runtime {#clone-crt}
+
+The library binds AWS's C libraries, which are built from source, once:
+
+```sh
+scripts/build-crt.sh
+```
+
+It fetches {{ $facts.crt.length }} libraries at pinned tags, builds them as static libraries and
+installs them into `aws/crt/vendor`, which is not checked in. That takes
+{{ $facts.measured.timings.build_crt }}. [Scripts](/reference/scripts#build-crt) lists the versions
+and the options.
+
+A clone at the tag of a release can take the same libraries from the release's archive in place of
+this build, with no CMake and no C build. On Windows it is run in Git Bash:
+
+```sh
+scripts/install-crt.sh --prebuilt --version v1.2.0 --vendor
+```
+
+It checks the archive and unpacks it into `aws/crt/vendor`;
+[`baws crt install --version v1.2.0 --vendor`](/reference/baws#crt) does the same. The archive has
+to be of the libraries the checkout pins, so a clone of the `main` branch that has moved its pins
+builds from source. [In a project of your own](/guide/your-project#crt-archive) says what is
+checked and for which systems there is an archive.
+
+### 3. Run the tests {#clone-tests}
+
+```sh
+blood test
+```
+
+That runs {{ $n($facts.tests.total) }} tests, none of which touches the network.
+[What is tested](/project/testing) says what they cover.
+
+### 4. Run the examples against AWS Emulator {#clone-examples}
+
+[AWS Emulator](https://github.com/aws/aws-emulator) is AWS's own local emulator. The examples reach it
+the way they reach AWS: over TLS, with keys it makes for the run, and it verifies the signature of
+every request.
+
+```sh
+scripts/install-aws-emulator.sh    # once, on Debian or Ubuntu; checks the package's signature
+scripts/integration.sh
+```
+
+`scripts/integration.sh` starts the emulator, runs the {{ $facts.examples.length }}
+[example programs](/guide/examples) against it and stops it, and then generates the client of
+Amazon Kinesis and calls it, for which it fetches one model from GitHub. It needs the
+`aws-emulator` command, `curl`, the AWS CLI and `python3`: three examples need a role, a function
+or credentials that the script makes with them. The install script also needs `gpg`. On another
+system, install AWS Emulator the way its guide says. To run only some examples, name them:
+
+```sh
+scripts/integration.sh sqs s3
+```
+
+An example runs against a real account as well, with a region and credentials where the CRT's
+[default chain](/guide/credentials) looks. This one only reads, and
+[The example programs](/guide/examples) says what each of the others creates:
+
+```sh
+AWS_REGION=eu-west-1 blood run examples.list.main
+```
+
+No request has been accepted by AWS itself yet: [What is tested](/project/testing#not-verified).
+
+### A package of your own in the workspace {#in-a-package-of-your-own}
+
+The quickest way to try a program of your own against a change to the library is as one more
+package of this workspace. On Windows it is the only way for now: a program outside a clone
+[does not link there](/guide/your-project#crt-windows).
+
+1. Make a directory next to `examples`, say `myapp`, with a `package.blood` like the one of the
+   examples. Name the package `myapp`, and keep the dependencies you use: `aws`, `aws.crt` with
+   `allow_ffi: true`, and one package for each service. Each line hands on the
+   [capabilities](/guide/your-project#capabilities) the packages declare.
+
+   <<< @/.vitepress/excerpts/examples-package.blood
+
+2. Add `"myapp"` to the `members` of `workspace.blood`.
+3. Put your code in a file of that directory, in the namespace `myapp`, and run its `main` with
+   `blood run myapp.main`. The program of
+   [Getting started](/guide/getting-started#first) is in the examples as
+   `examples.guide.first.main`.
 
 ## The checks
 

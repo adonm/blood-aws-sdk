@@ -312,7 +312,11 @@ function clientPage(client) {
 
   out.push('## Use it {#use}', '')
   out.push(
-    `- Depend on the package: \`Dep { name: "${pkg}", caps: [.Clock, .Env, .Random] }\` in the \`deps\` of your \`package.blood\`, with the \`source\` that [a project of your own](../guide/your-project) names outside a clone.`,
+    '- Depend on the package. In a project of your own that is one line, after the two of the runtime and the binding that [Getting started](../guide/getting-started#project) has:',
+    '',
+    `  <div class="language-sh"><pre><code>blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path aws/${client.dir} --name ${pkg} --caps Clock,Env,Random</code></pre></div>`,
+    '',
+    `  In a clone of the repository, a package of the workspace names it in its \`deps\`: \`Dep { name: "${pkg}", caps: [.Clock, .Env, .Random] }\`.`,
     `- Provide its layer, \`${pkg}.${service.name}.Live\`, on top of \`aws.Call\`: see [Wiring a program](../guide/wiring).`,
     `- A function that calls it says \`needs { ${pkg}.${service.name} } fails { aws.Error }\`, and an operation is a function of the service: \`${pkg}.${service.name}.${first ? first.fn : 'operation'}(...)\`. [Calling services](../guide/calling-services) shows how requests are built and answers read.`,
     '',

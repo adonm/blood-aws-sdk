@@ -771,19 +771,20 @@ priv fn announce(names: Vec<str>) -> u64 needs { Outbox } fails { aws.Error } {
 
 namespace examples.guide.first
 
+// In this package the program runs as `AWS_REGION=eu-west-1 blood run examples.guide.first.main`.
+// Getting started has a reader put the region under `namespace app` in a project of their own,
+// so it uses nothing of the examples package: no `examples.say`.
 // #region first
 /// Lists the SQS queues of a region, the first ten of them.
-///
-///     AWS_REGION=eu-west-1 blood run examples.guide.first.main
 priv fn run() needs { aws.sqs.Sqs, std.sys.Stdio } fails { aws.Error } {
     let page = aws.sqs.Sqs.list_queues(aws.sqs.ListQueuesRequest { max_results: .Some(10) })?
     let urls = page.queue_urls ?? []
-    examples.say("${urls.len()} queues")
+    std.sys.Stdio.write_out("${urls.len()} queues\n") ?? ()
     for url in urls {
-        examples.say("  ${url}")
+        std.sys.Stdio.write_out("  ${url}\n") ?? ()
     }
     // One page: a token for the next one means there are more.
-    if page.next_token is .Some(_) { examples.say("  and more") }
+    if page.next_token is .Some(_) { std.sys.Stdio.write_out("  and more\n") ?? () }
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
