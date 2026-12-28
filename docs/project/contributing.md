@@ -178,6 +178,7 @@ Depending on what you touched:
 | The generator's `add` or `list`, the catalog, or `COMMIT` of `scripts/fetch-models.sh` | `scripts/check-add-client.sh MODELS_DIR` |
 | The release workflow, a workflow it calls, or a script they run | [A dry run](#rehearsal) of the release workflow on your branch, once it is pushed |
 | `scripts/watch-models.sh`, or the workflow that runs it | `scripts/watch-models.sh --self-test` |
+| `scripts/watch-blood.sh`, `scripts/watch-crt.sh`, `scripts/watch-tools.sh`, `scripts/watch-lib.sh`, or a workflow that runs one | `scripts/watch-blood.sh --self-test` and `scripts/watch-crt.sh --self-test`, then each of the three with no argument, which asks GitHub and writes nothing |
 | [The repository's tools](/reference/scripts#tools), `tools/` | `blood test tools`, then the scripts that run them: `scripts/check-surface.sh`, `scripts/check-models-update.sh --self-test` and `scripts/crt-pins.sh --check` |
 | A pin of `scripts/build-crt.sh`, a patch under `aws/crt/patches`, or the script itself | `scripts/crt-pins.sh`, then `node docs/scripts/crt-history.mjs --write`: the first writes what `baws doctor` knows, the second [which CRT each release has](/project/compatibility#crt-releases). `scripts/crt-pins.sh --check` and the build of this site fail until both are checked in |
 | This website, `docs/` | `cd docs && npm ci && npm run build` |
@@ -399,7 +400,10 @@ How it is put together:
   artifact. The same job builds `aws.conformance.main` and runs it on the models and on that
   workspace; what it prints is in the job's summary.
 - The workflow's token can only read the repository.
-- Actions are pinned by commit, which Dependabot keeps current.
+- Actions are pinned by commit, which Dependabot keeps current. It looks every day, at the actions
+  and at the packages this site is built with. What it cannot see has a watch of its own, below:
+  [AWS's models](#models-move), [Blood](#blood-moves), [the CRT](#crt-moves) and
+  [the tools the checks fetch](#tools-move).
 - A newer push to the same branch cancels the run of the older one.
 
 ### When AWS's models move {#models-move}
@@ -442,6 +446,83 @@ The second line moves the commit where tests of the generator and two pages of t
 it. The issue speaks for the checked-in clients only. Before a release,
 [`scripts/check-models-update.sh`](/reference/scripts#check-models-update) is run on every
 client, and [Releasing](#releasing), step 2, says which kind of release carries the update.
+
+### When Blood moves {#blood-moves}
+
+New in 1.7.0. <SourceLink path=".github/workflows/blood.yml" /> runs
+[`scripts/watch-blood.sh`](/reference/scripts#watch-blood) every day at 05:23 UTC. When
+[Blood](https://github.com/anomalyco/blood) has no release newer than the one `workspace.blood`
+pins, the run ends and says nothing. When it has, the script fetches the newest one into a
+scratch directory, raises the pin in a scratch copy of the checkout and runs `blood check` there.
+The result is one issue, `Blood moved: <pinned> → <latest>`, with the label `blood`: the releases
+in between, whether the type check passed, with the end of what it printed when it did not, the
+lines that move the pin, and the files that name the pinned version. The issue is rewritten each
+day while the pin is behind, and closed when it has caught up.
+
+It is an issue and not a pull request because moving the pin is the small part. Blood is
+pre-alpha: a new version can refuse code the last one took, and many sentences of these pages
+say what one version of Blood does. Those are tried again by a person. The workflow pushes
+nothing, and its run is red only when it could not look.
+
+```sh
+scripts/watch-blood.sh          # asks GitHub, and prints the issue when Blood is newer
+scripts/watch-blood.sh --try    # and type-checks this checkout with the newest Blood, in a scratch copy
+```
+
+[When Blood moves](/project/compatibility#blood) says which kind of release follows.
+
+### When the AWS Common Runtime moves {#crt-moves}
+
+New in 1.7.0. <SourceLink path=".github/workflows/crt.yml" /> runs
+[`scripts/watch-crt.sh`](/reference/scripts#watch-crt) every day at 05:37 UTC. It asks GitHub for
+the release tags of each of the libraries `scripts/build-crt.sh` pins. When one has a release
+newer than its pin, the workflow keeps **one pull request**, `AWS Common Runtime: <library> <tag>,
+...`, from the branch `deps/aws-crt`, for all the libraries that moved. Its commit, by
+`github-actions[bot]`, changes the four files that say which CRT this is: the table of
+`scripts/build-crt.sh`, `baws/crt_pins.blood`, `docs/data/crt-history.json` and the table of the
+README. The text has each library with its pinned and its newest release, the release notes to
+read, whether each patch under `aws/crt/patches` still applies to the newer sources, and what to
+look at before merging. When no pin is behind any more, the pull request is closed and the branch
+deleted.
+
+Nothing is merged for you, and a green run is not enough to merge on: a new CRT is new code under
+every request. Before merging, the text asks for CI on the branch, the release notes, the patch
+to aws-c-http, whose head says when it goes, and the first entry of `docs/data/crt-history.json`.
+
+Three things to know about that pull request:
+
+- **Its CI was started by the workflow, not by the pull request.** GitHub starts no workflow for
+  a push or a pull request made with the token of a workflow. So the job starts CI on the
+  branch itself, and a comment links the run. That run builds the CRT from the new sources on
+  the four systems and builds the archives. A commit you push to the branch starts CI as any
+  push does.
+- **The branch is the workflow's.** It is replaced as a whole when another release appears or
+  the default branch goes on. Once somebody else has committed to it, the workflow leaves it
+  alone, and says so in its log.
+- **Closing it without merging is an answer.** A pull request of the same title is not opened
+  again. The next release of a library changes the title.
+
+The repository has to let workflows open pull requests: Settings, Actions, General, "Allow GitHub
+Actions to create and approve pull requests". Without it the branch is pushed, and the run fails
+and names the setting.
+
+The same move on your machine, which commits nothing:
+
+```sh
+scripts/watch-crt.sh            # asks GitHub, and prints the pull request when a library is newer
+scripts/watch-crt.sh --apply    # moves the pins in this checkout, and runs scripts/crt-pins.sh --check
+```
+
+### When a pinned tool moves {#tools-move}
+
+New in 1.7.0. Three tools are fetched by the checks at a version written in a script, with a
+SHA-256 or a digest beside it: the OpenTelemetry Collector (`scripts/fetch-otelcol.sh`), AWS's
+emulator of the Lambda runtime interface (`scripts/check-lambda.sh`) and the AWS Distro for
+OpenTelemetry Collector (`aws-proof/parts/telemetry.sh`). <SourceLink path=".github/workflows/tools.yml" />
+runs [`scripts/watch-tools.sh`](/reference/scripts#watch-tools) every day at 05:52 UTC, and keeps
+one issue, `Pinned tools moved: ...`, with the label `tools`, while one of them has a newer
+release. AWS Emulator is not among them: `scripts/install-aws-emulator.sh` installs the latest
+package of AWS's LTS channel, which is no pin.
 
 ### The website's workflow
 

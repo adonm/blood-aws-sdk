@@ -98,14 +98,22 @@ With 1.7.0 the library has the features it set out to have. No feature release i
 after it. What follows is upkeep:
 
 - **A minor release when a new Blood breaks source.** Blood is pre-alpha, and a new version of
-  it can refuse code the last one took: [When Blood moves](/project/compatibility#blood).
+  it can refuse code the last one took: [When Blood moves](/project/compatibility#blood). A job
+  looks at Blood's releases once a day, type-checks the repository with a newer one, and says
+  what it found in an issue: [`watch-blood.sh`](/reference/scripts#watch-blood).
 - **A minor release when AWS's models bring something worth having.** A job looks at
   [AWS's models](https://github.com/aws/api-models-aws) once a day, and says in an issue of the
   repository when they have moved and what taking them would change:
   [`watch-models.sh`](/reference/scripts#watch-models).
-- **A patch release for a bug.**
+- **A patch release for a bug**, and for a fix in the AWS Common Runtime. A job looks at the
+  releases of the pinned C libraries once a day and opens a pull request that moves the pins,
+  for a person to read and merge: [`watch-crt.sh`](/reference/scripts#watch-crt).
 - **A new feature only when a user asks for one.** <a :href="$facts.repository + '/issues'" target="_blank" rel="noreferrer">An issue</a>
   is where to ask.
+
+The upkeep is driven by those jobs and by Dependabot, which between them look every day at
+what the repository pins: [Contributing](/project/contributing#blood-moves) has each. None
+of them merges or releases anything.
 
 [Only the latest release is maintained](/project/compatibility#maintained), as before, and how
 soon a release follows a bug, a new Blood or a request is not promised: the project has one

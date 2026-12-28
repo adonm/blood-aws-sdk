@@ -1,0 +1,123 @@
+name: AWS Common Runtime
+
+# Looks, once a day, whether AWS has released a newer version of a C library of the AWS
+# Common Runtime that this repository pins (the table of scripts/build-crt.sh), and keeps
+# one pull request that moves the pins: "AWS Common Runtime: <library> <tag>, ...", from the
+# branch `deps/aws-crt`. Also by hand: Actions, "AWS Common Runtime", "Run workflow".
+#
+# All of it is scripts/watch-crt.sh, which runs the same way on a clone:
+#
+#   - no library has a release newer than its pin: the run ends, green. A pull request
+#     that is still open is closed, and the branch deleted;
+#   - one has: the four files that say which CRT this is are written for the newest
+#     releases (`--apply`), committed as github-actions[bot] on `deps/aws-crt`, and the pull
+#     request is opened, or rewritten when it is open already. All libraries that moved
+#     are in the one pull request. Its text has each library with its pinned and its newest
+#     release, says whether the patches under aws/crt/patches still apply, and lists what a
+#     person looks at before merging. Nothing is merged by this workflow.
+#
+# The run is red only when it could not look or could not write: GitHub did not answer,
+# the repository does not let workflows open pull requests, the script itself is broken.
+#
+# CI on the pull request. GitHub starts no workflow for a push or a pull request made with
+# the token of a workflow. So the job that pushed starts CI on the branch itself
+# (`gh workflow run ci.yml`, which that token may do), and links the run in a comment. CI
+# calls crt-archives.yml, so the archives are built and installed in that run too.
+#
+# Once, in the settings of the repository: Settings, Actions, General, "Workflow
+# permissions", "Allow GitHub Actions to create and approve pull requests". Without it the
+# branch is pushed, the job fails and says so.
+#
+# What each job may do:
+#   look   reads the repository, the tags of the libraries and, for a library that has a
+#          patch, its newer sources, which it holds the patch against and does not build.
+#          It may write nothing; what it found leaves it as an artifact.
+#   pull   may push, write pull requests and start a workflow, and nothing else. It builds
+#          nothing and fetches nothing from the libraries: it checks out the repository,
+#          and writes the four files from the tags and commits of the artifact, each held
+#          to its shape first (a `v`, digits and dots; forty hexadecimal digits), with the
+#          names and the addresses of the libraries taken from scripts/build-crt.sh. The
+#          one program it runs besides `git` and `gh` is docs/scripts/crt-history.mjs of
+#          the checkout, on the Node of the runner, with no package installed. It pushes
+#          to `deps/aws-crt` and to no other branch, and leaves that branch alone when
+#          somebody else has committed to it. It runs on the default branch only.
+# No secret is used but the token GitHub gives each job. A schedule runs on the default
+# branch only; GitHub switches the schedules of a repository off after sixty days without
+# a commit, and says so by e-mail.
+on:
+  schedule:
+    # Every day at 05:37 UTC.
+    - cron: "37 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crt
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  look:
+    name: Where the libraries are
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare each pinned library with its latest release
+        env:
+          CRT_WATCH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          scripts/watch-crt.sh --out "$RUNNER_TEMP/watch" > /dev/null
+          {
+            echo "### $(cat "$RUNNER_TEMP/watch/summary")"
+            if [ -f "$RUNNER_TEMP/watch/body.md" ]; then
+              echo
+              cat "$RUNNER_TEMP/watch/body.md"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crt-watch
+          path: ${{ runner.temp }}/watch
+          if-no-files-found: error
+          retention-days: 14
+
+  pull:
+    name: One pull request moves the pins
+    needs: look
+    # A run started by hand on another branch looks, and stops there.
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # To push the branch `deps/aws-crt`, and to delete it.
+      contents: write
+      # To open, rewrite, comment on and close the pull request.
+      pull-requests: write
+      # To start CI on the branch, and to find the run it started.
+      actions: write
+    steps:
+      # The whole history, to tell the commits of the branch from those of the default
+      # branch; and the token stays with Git, which pushes with it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: crt-watch
+          path: ${{ runner.temp }}/watch
+      - name: Push the branch, and open, rewrite or close the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CRT_WATCH_BASE: ${{ github.event.repository.default_branch }}
+        run: scripts/watch-crt.sh --pr "$RUNNER_TEMP/watch"
