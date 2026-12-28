@@ -1,0 +1,48 @@
+/// What the events of 1.6.0 (`events_1_6.blood`) have beside their members: the instant of
+/// a change of Amazon DocumentDB, and the text of a header of a message of RabbitMQ.
+namespace aws.lambda_runtime.events
+
+/// A whole number as `int_at` reads one, or nothing for `null`.
+priv fn opt_int_at(bytes: [u8], mut at: u64, depth: u64) -> Option<i64> fails { std.json.Bad } {
+    if null_at(bytes, mut at) { return .None }
+    .Some(int_at(bytes, mut at, depth)?)
+}
+
+// ---- Amazon DocumentDB: when a change was made
+
+/// New in 1.6.0. When the change was made: the seconds of `cluster_time`
+/// (`{"$$timestamp":{"t":1676588775,"i":9}}`, where `t` counts seconds since the Unix epoch
+/// and `i` the changes within one second). Nothing for an event without a cluster time, and
+/// for one that is not written that way.
+pub fn DocumentDbChange.changed_at(change: DocumentDbChange) -> Option<std.time.Timestamp> {
+    let .Some(time) = change.cluster_time else { return .None }
+    let .Some(parts) = time.get_view("$$timestamp") else { return .None }
+    let .Some(t) = parts.get_view("t") else { return .None }
+    let seconds: i64 = t.as_i64() ?? ((try std.num.parse_i64((t.as_str() ?? "").trim())).ok() ?? -1)
+    // Beyond what the nanoseconds hold there is no instant to give.
+    if seconds < 0 || seconds > 9_000_000_000 { return .None }
+    .Some(std.time.Timestamp { ns: seconds * 1_000_000_000 })
+}
+
+// ---- Amazon MQ for RabbitMQ: a header as a text
+
+/// New in 1.6.0. The header `name` of a message of RabbitMQ as a text. Lambda writes a
+/// header that is a text as an object with the list of its bytes (`{"bytes":[118,97]}`),
+/// which is read as the text those bytes are in UTF-8; a header that came as a text is
+/// given as it is, and any other (a number, a list) as its JSON. Nothing for a header the
+/// message does not have, and for one that is `null`.
+pub fn RabbitMqBasicProperties.header_text(properties: RabbitMqBasicProperties, name: str) -> Option<str> {
+    let .Some(value) = (try properties.headers.get(name)).ok() else { return .None }
+    if value.is_null() { return .None }
+    if value.as_str() is .Some(text) { return .Some(text) }
+    if value.get_view("bytes") is .Some(list) && list.is_array() {
+        let bytes: Vec<u8> = []
+        for i in 0..list.len() {
+            let n: i64 = if list.at_view(i) is .Some(item) { item.as_i64() ?? 0 } else { 0 }
+            // A byte above 127 comes as the negative number Java has for it, as for Kafka.
+            bytes.push((((n % 256) + 256) % 256).to_u8())
+        }
+        return .Some(std.text.from_utf8_lossy(bytes.view_of()))
+    }
+    .Some(value.encode())
+}

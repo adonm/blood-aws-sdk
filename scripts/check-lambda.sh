@@ -35,7 +35,10 @@
 #     named extensions/watcher;
 #   - the emulator starts it, it registers by its file name, is told of two invocations
 #     with their ids, and of the shutdown when the emulator is ended;
-#   - set not to start (WATCHER_MODE=broken), it tells Lambda so (/extension/init/error).
+#   - set not to start (WATCHER_MODE=broken), it tells Lambda so (/extension/init/error);
+#   - new in 1.6.0: set to take telemetry (WATCHER_TELEMETRY=1), it listens and subscribes to
+#     the Telemetry API. The emulator answers 202 (`Telemetry.NotSupported`) and sends none:
+#     the script checks that the extension says so and serves its events all the same.
 #
 # The emulator looks for extensions in /opt/extensions and nowhere else. The script writes
 # nothing there: it starts the emulator in a mount namespace of its own (`unshare -m`, as
@@ -504,6 +507,22 @@ check_extension() {
   curl --silent --noproxy '*' --max-time 60 --output /dev/null --data "$(http_event / '' '')" \
     "http://127.0.0.1:$PORT/2015-03-31/functions/function/invocations" || :
   logged "extension: one that cannot start tells Lambda so" 'Extension.InitError'
+  stop_emulator
+
+  # New in 1.6.0: the same extension subscribes to the Telemetry API. The emulator takes the
+  # request (202, `Telemetry.NotSupported`) and sends no telemetry, so this shows that the
+  # extension listens, that its subscription is one the emulator takes, and that it serves
+  # its events as before. What it reads of a delivery is checked by the tests of the package.
+  : >"$work/emulator.log"
+  start "$1" GREETING=hello WATCHER_TELEMETRY=1
+  invoke "$(http_event /hello name=Ada '"queryStringParameters":{"name":"Ada"},')"
+  expect "telemetry: the function beside an extension that listens is answered" '"statusCode":200' 'hello Ada'
+  logged "telemetry: the extension subscribed, and the emulator took it and sends nothing (202)" \
+    '[watcher] telemetry: the subscription was taken and nothing is sent here (202)'
+  invoke "$(http_event / '' '')"
+  expect "telemetry: and the next invocation is answered" '"statusCode":200' 'hello world'
+  end_emulator
+  logged "telemetry: the extension was told of the shutdown" '[watcher] shutdown ('
   stop_emulator
   PRIVATE=''
 }

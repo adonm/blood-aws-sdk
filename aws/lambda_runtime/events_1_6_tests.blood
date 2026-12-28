@@ -1,0 +1,277 @@
+/// The events added in 1.6.0, read from the samples of AWS's documentation
+/// (docs.aws.amazon.com), of aws-lambda-go (`events/testdata/`, at the commit 4111853), of
+/// aws-lambda-rust-runtime (`lambda-events/src/fixtures/`, at a9c7007) and of Powertools for
+/// AWS Lambda (Python, `tests/events/`, at b1412ee), minified. A comment by a sample says
+/// where it is from.
+namespace aws.lambda_runtime.events
+
+test "the three triggers of a custom challenge of Cognito are read, and answered with their own event" {
+    // aws-lambda-go, cognito-event-userpools-define-auth-challenge.json
+    let define: CognitoDefineAuthChallengeEvent = std.json.decode("{\"version\":\"1\",\"region\":\"us-west-2\",\"userPoolId\":\"<userPoolId>\",\"userName\":\"<userName>\",\"callerContext\":{\"awsSdkVersion\":\"aws-sdk-unknown-unknown\",\"clientId\":\"<clientId>\"},\"triggerSource\":\"DefineAuthChallenge_Authentication\",\"request\":{\"userAttributes\":{\"sub\":\"<sub>\",\"cognito:user_status\":\"CONFIRMED\",\"phone_number_verified\":\"true\",\"cognito:phone_number_alias\":\"+12223334455\",\"phone_number\":\"+12223334455\"},\"session\":[{\"challengeName\":\"PASSWORD_VERIFIER\",\"challengeResult\":true,\"challengeMetadata\":\"metadata\"}],\"clientMetadata\":{\"exampleMetadataKey\":\"example metadata value\"},\"userNotFound\":false},\"response\":{\"challengeName\":\"challengeName\",\"issueTokens\":true,\"failAuthentication\":true}}")?
+    assert define.version == "1" && define.trigger_source == "DefineAuthChallenge_Authentication" && define.aws_region == "us-west-2"
+    assert define.user_pool_id == "<userPoolId>" && define.user_name == "<userName>" && define.caller_context.client_id == "<clientId>"
+    assert (define.request.user_attributes.get("cognito:user_status") ?? "") == "CONFIRMED" && define.request.user_attributes.len() == 5
+    assert define.request.session.len() == 1 && define.request.session[0].challenge_name == "PASSWORD_VERIFIER"
+    assert define.request.session[0].challenge_result && define.request.session[0].challenge_metadata == "metadata"
+    assert ((define.request.client_metadata ?? Map.new()).get("exampleMetadataKey") ?? "") == "example metadata value" && !define.request.user_not_found
+    assert define.response.challenge_name == .Some("challengeName") && define.response.issue_tokens && define.response.fail_authentication
+    // The handler sets its answer in the event and returns the event.
+    define.response = CognitoDefineAuthChallengeResponse { challenge_name: .Some("CUSTOM_CHALLENGE") }
+    assert std.json.encode(define).ends_with(",\"userNotFound\":false},\"response\":{\"challengeName\":\"CUSTOM_CHALLENGE\",\"issueTokens\":false,\"failAuthentication\":false}}")
+    // As Cognito sends it, with nulls where the answer goes, and for a user it does not have
+    // (after aws-lambda-rust-runtime, example-cognito-event-userpools-define-auth-challenge-user-not-found.json).
+    let first: CognitoDefineAuthChallengeEvent = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"DefineAuthChallenge_Authentication\",\"request\":{\"userAttributes\":null,\"session\":[{\"challengeName\":\"SRP_A\",\"challengeResult\":true,\"challengeMetadata\":null}],\"clientMetadata\":null,\"userNotFound\":true},\"response\":{\"challengeName\":null,\"issueTokens\":null,\"failAuthentication\":null}}")?
+    assert first.request.user_attributes.is_empty() && first.request.session[0].challenge_metadata == "" && first.request.client_metadata is .None && first.request.user_not_found
+    assert first.response.challenge_name is .None && !first.response.issue_tokens && !first.response.fail_authentication
+    // An answer that issues the tokens names no challenge, and none is written.
+    assert std.json.encode(CognitoDefineAuthChallengeResponse { issue_tokens: true }) == "{\"issueTokens\":true,\"failAuthentication\":false}"
+
+    // aws-lambda-go, cognito-event-userpools-create-auth-challenge.json
+    let create: CognitoCreateAuthChallengeEvent = std.json.decode("{\"version\":\"1\",\"region\":\"us-west-2\",\"userPoolId\":\"<userPoolId>\",\"userName\":\"<userName>\",\"callerContext\":{\"awsSdkVersion\":\"aws-sdk-unknown-unknown\",\"clientId\":\"<clientId>\"},\"triggerSource\":\"CreateAuthChallenge_Authentication\",\"request\":{\"userAttributes\":{\"sub\":\"<sub>\",\"cognito:user_status\":\"CONFIRMED\",\"phone_number_verified\":\"true\",\"cognito:phone_number_alias\":\"+12223334455\",\"phone_number\":\"+12223334455\"},\"challengeName\":\"CUSTOM_CHALLENGE\",\"session\":[{\"challengeName\":\"PASSWORD_VERIFIER\",\"challengeResult\":true,\"challengeMetadata\":\"metadata\"}],\"clientMetadata\":{\"exampleMetadataKey\":\"example metadata value\"},\"userNotFound\":false},\"response\":{\"publicChallengeParameters\":{\"a\":\"b\"},\"privateChallengeParameters\":{\"c\":\"d\"},\"challengeMetadata\":\"challengeMetadata\"}}")?
+    assert create.trigger_source == "CreateAuthChallenge_Authentication" && create.request.challenge_name == "CUSTOM_CHALLENGE"
+    assert create.request.session.len() == 1 && create.request.session[0].challenge_result && create.request.user_attributes.len() == 5
+    assert ((create.response.public_challenge_parameters ?? Map.new()).get("a") ?? "") == "b" && ((create.response.private_challenge_parameters ?? Map.new()).get("c") ?? "") == "d"
+    assert create.response.challenge_metadata == .Some("challengeMetadata")
+    let question: Map<str, str> = Map.new()
+    question.insert("captchaUrl", "https://example.com/captcha.png")
+    let secret: Map<str, str> = Map.new()
+    secret.insert("answer", "5")
+    create.response = CognitoCreateAuthChallengeResponse { public_challenge_parameters: .Some(question), private_challenge_parameters: .Some(secret) }
+    assert std.json.encode(create).ends_with(",\"response\":{\"publicChallengeParameters\":{\"captchaUrl\":\"https://example.com/captcha.png\"},\"privateChallengeParameters\":{\"answer\":\"5\"}}}")
+
+    // aws-lambda-go, cognito-event-userpools-verify-auth-challenge.json
+    let verify: CognitoVerifyAuthChallengeEvent = std.json.decode("{\"version\":\"1\",\"region\":\"us-west-2\",\"userPoolId\":\"<userPoolId>\",\"userName\":\"<userName>\",\"callerContext\":{\"awsSdkVersion\":\"aws-sdk-unknown-unknown\",\"clientId\":\"<clientId>\"},\"triggerSource\":\"VerifyAuthChallengeResponse_Authentication\",\"request\":{\"userAttributes\":{\"sub\":\"<sub>\",\"cognito:user_status\":\"CONFIRMED\",\"phone_number_verified\":\"true\",\"cognito:phone_number_alias\":\"+12223334455\",\"phone_number\":\"+12223334455\"},\"privateChallengeParameters\":{\"secret\":\"11122233\"},\"challengeAnswer\":\"123xxxx\",\"clientMetadata\":{\"exampleMetadataKey\":\"example metadata value\"},\"userNotFound\":false},\"response\":{\"answerCorrect\":true}}")?
+    assert verify.trigger_source == "VerifyAuthChallengeResponse_Authentication" && verify.request.challenge_answer == "123xxxx"
+    assert (verify.request.private_challenge_parameters.get("secret") ?? "") == "11122233" && verify.response.answer_correct
+    verify.response.answer_correct = false
+    assert std.json.encode(verify).ends_with(",\"response\":{\"answerCorrect\":false}}")
+    // aws-lambda-rust-runtime, example-cognito-event-userpools-verify-auth-challenge-null-answer-correct.json
+    let unjudged: CognitoVerifyAuthChallengeEvent = std.json.decode("{\"version\":\"1\",\"region\":\"us-west-2\",\"userPoolId\":\"<userPoolId>\",\"userName\":\"<userName>\",\"callerContext\":{\"awsSdkVersion\":\"aws-sdk-unknown-unknown\",\"clientId\":\"<clientId>\"},\"triggerSource\":\"VerifyAuthChallengeResponse_Authentication\",\"request\":{\"userAttributes\":{\"sub\":\"<sub>\",\"cognito:user_status\":\"CONFIRMED\",\"phone_number_verified\":\"true\",\"cognito:phone_number_alias\":\"+12223334455\",\"phone_number\":\"+12223334455\"},\"privateChallengeParameters\":{\"secret\":\"11122233\"},\"challengeAnswer\":\"123xxxx\",\"clientMetadata\":{\"exampleMetadataKey\":\"example metadata value\"},\"userNotFound\":false},\"response\":{\"answerCorrect\":null}}")?
+    assert !unjudged.response.answer_correct && unjudged.request.challenge_answer == "123xxxx"
+    // An answer that is no text, which aws-lambda-go reads as anything, is its JSON.
+    let object: CognitoVerifyAuthChallengeRequest = std.json.decode("{\"challengeAnswer\":{\"code\":7},\"userNotFound\":\"true\"}")?
+    assert object.challenge_answer == "{\"code\":7}" && object.user_not_found && object.private_challenge_parameters.is_empty()
+}
+
+test "the migrate user trigger of Cognito is read, and its answer leaves out what the function does not set" {
+    // aws-lambda-go, cognito-event-userpools-migrateuser.json
+    let e: CognitoMigrateUserEvent = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"UserMigration_Authentication\",\"region\":\"<region>\",\"userPoolId\":\"<userPoolId>\",\"userName\":\"<userName>\",\"callerContext\":{\"awsSdkVersion\":\"<calling aws sdk with version>\",\"clientId\":\"<apps client id>\"},\"request\":{\"password\":\"<password>\",\"validationData\":{\"exampleMetadataKey\":\"example metadata value\"},\"clientMetadata\":{\"exampleMetadataKey\":\"example metadata value\"}},\"response\":{\"userAttributes\":{\"email\":\"<email>\",\"phone_number\":\"<phone_number>\"},\"finalUserStatus\":\"<final_user_status>\",\"messageAction\":\"<message-action>\",\"desiredDeliveryMediums\":[\"<desired-delivery-mediums-1>\",\"<desired-delivery-mediums-2>\"],\"forceAliasCreation\":true}}")?
+    assert e.trigger_source == "UserMigration_Authentication" && e.user_name == "<userName>" && e.request.password == "<password>"
+    assert ((e.request.validation_data ?? Map.new()).get("exampleMetadataKey") ?? "") == "example metadata value"
+    assert ((e.request.client_metadata ?? Map.new()).get("exampleMetadataKey") ?? "") == "example metadata value"
+    assert (e.response.user_attributes.get("email") ?? "") == "<email>" && e.response.final_user_status == .Some("<final_user_status>")
+    assert e.response.message_action == .Some("<message-action>") && (e.response.desired_delivery_mediums ?? []).len() == 2
+    assert e.response.force_alias_creation && !e.response.enable_sms_mfa
+    // aws-lambda-rust-runtime, example-cognito-event-userpools-migrateuser-null-fields.json
+    let nulls: CognitoMigrateUserEvent = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"UserMigration_Authentication\",\"region\":\"<region>\",\"userPoolId\":\"<userPoolId>\",\"userName\":\"<userName>\",\"callerContext\":{\"awsSdkVersion\":\"<calling aws sdk with version>\",\"clientId\":\"<apps client id>\"},\"request\":{\"password\":\"<password>\",\"validationData\":{\"exampleMetadataKey\":\"example metadata value\"},\"clientMetadata\":{\"exampleMetadataKey\":\"example metadata value\"}},\"response\":{\"userAttributes\":null,\"finalUserStatus\":\"<final_user_status>\",\"messageAction\":\"<message-action>\",\"desiredDeliveryMediums\":[\"<desired-delivery-mediums-1>\",\"<desired-delivery-mediums-2>\"],\"forceAliasCreation\":null}}")?
+    assert nulls.response.user_attributes.is_empty() && !nulls.response.force_alias_creation
+    // The forgot-password flow sends no password, and Cognito sends nulls where the answer goes.
+    let forgot: CognitoMigrateUserEvent = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"UserMigration_ForgotPassword\",\"userName\":\"ada\",\"request\":{\"password\":null,\"validationData\":null,\"clientMetadata\":null},\"response\":{\"userAttributes\":null,\"finalUserStatus\":null,\"messageAction\":null,\"desiredDeliveryMediums\":null,\"forceAliasCreation\":null,\"enableSMSMFA\":null}}")?
+    assert forgot.request.password == "" && forgot.request.validation_data is .None && forgot.response.final_user_status is .None && forgot.response.desired_delivery_mediums is .None
+    let found: Map<str, str> = Map.new()
+    found.insert("email", "ada@example.com")
+    forgot.response = CognitoMigrateUserResponse { user_attributes: found, final_user_status: .Some("CONFIRMED"), message_action: .Some("SUPPRESS") }
+    assert std.json.encode(forgot).ends_with(",\"request\":{\"password\":\"\"},\"response\":{\"userAttributes\":{\"email\":\"ada@example.com\"},\"finalUserStatus\":\"CONFIRMED\",\"messageAction\":\"SUPPRESS\",\"forceAliasCreation\":false,\"enableSMSMFA\":false}}")
+}
+
+test "the custom sender triggers of Cognito are one event, read for an e-mail and for an SMS" {
+    // Powertools for AWS Lambda (Python), cognitoCustomEmailSenderEvent.json
+    let mail: CognitoCustomSenderEvent = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"CustomEmailSender_SignUp\",\"region\":\"region\",\"userPoolId\":\"userPoolId\",\"userName\":\"userName\",\"callerContext\":{\"awsSdkVersion\":\"awsSdkVersion\",\"clientId\":\"clientId\"},\"request\":{\"userAttributes\":{\"phone_number_verified\":false,\"email_verified\":true},\"type\":\"customEmailSenderRequestV1\",\"code\":\"someCode\"}}")?
+    assert mail.trigger_source == "CustomEmailSender_SignUp" && mail.aws_region == "region" && mail.user_pool_id == "userPoolId" && mail.user_name == "userName"
+    assert mail.request.sender_type == "customEmailSenderRequestV1" && mail.request.code == "someCode" && mail.request.client_metadata is .None
+    // The attributes of that sample are flags, not texts: each is read as its JSON.
+    assert (mail.request.user_attributes.get("email_verified") ?? "") == "true" && (mail.request.user_attributes.get("phone_number_verified") ?? "") == "false"
+    // Powertools for AWS Lambda (Python), cognitoCustomSMSSenderEvent.json
+    let sms: CognitoCustomSenderEvent = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"CustomSMSSender_SignUp\",\"region\":\"region\",\"userPoolId\":\"userPoolId\",\"userName\":\"userName\",\"callerContext\":{\"awsSdkVersion\":\"awsSdkVersion\",\"clientId\":\"clientId\"},\"request\":{\"userAttributes\":{\"phone_number_verified\":false,\"email_verified\":true},\"type\":\"customEmailSenderRequestV1\",\"code\":\"someCode\"}}")?
+    assert sms.trigger_source == "CustomSMSSender_SignUp" && sms.request.code == "someCode"
+    // As AWS documents the request of the SMS sender, with the metadata of the application.
+    let documented: CognitoCustomSenderEvent = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"CustomSMSSender_ForgotPassword\",\"request\":{\"type\":\"customSMSSenderRequestV1\",\"code\":\"AYADeILxywKhhaq8Ys4mh0aHutYAgQACABVhd3MtY3J5cHRvLXB1YmxpYy1rZXk=\",\"clientMetadata\":{\"tenant\":\"blue\"},\"userAttributes\":{\"phone_number\":\"+12065550100\"}}}")?
+    assert documented.request.sender_type == "customSMSSenderRequestV1" && ((documented.request.client_metadata ?? Map.new()).get("tenant") ?? "") == "blue"
+    // Cognito reads no answer: the event is written without one.
+    assert std.json.encode(documented).ends_with(",\"request\":{\"type\":\"customSMSSenderRequestV1\",\"code\":\"AYADeILxywKhhaq8Ys4mh0aHutYAgQACABVhd3MtY3J5cHRvLXB1YmxpYy1rZXk=\",\"userAttributes\":{\"phone_number\":\"+12065550100\"},\"clientMetadata\":{\"tenant\":\"blue\"}}}")
+}
+
+test "the inbound federation trigger of Cognito is read for an OIDC and for a SAML provider" {
+    // aws-lambda-go, cognito-event-userpools-inbound-federation-oidc.json
+    let oidc: CognitoInboundFederationEvent = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"InboundFederation_ExternalProvider\",\"region\":\"us-east-1\",\"userPoolId\":\"us-east-1_EXAMPLE\",\"userName\":\"testuser\",\"callerContext\":{\"awsSdkVersion\":\"aws-sdk-unknown-unknown\",\"clientId\":\"1example23456789\"},\"request\":{\"providerName\":\"ExampleOIDCProvider\",\"providerType\":\"OIDC\",\"attributes\":{\"tokenResponse\":{\"access_token\":\"eyExample\",\"token_type\":\"Bearer\",\"expires_in\":\"3600\"},\"idToken\":{\"sub\":\"user123\",\"email\":\"testuser@example.com\",\"email_verified\":\"true\"},\"userInfo\":{\"email\":\"testuser@example.com\",\"given_name\":\"Test\",\"family_name\":\"User\"}}},\"response\":{\"userAttributesToMap\":{\"email\":\"testuser@example.com\",\"given_name\":\"Test\",\"family_name\":\"User\"}}}")?
+    assert oidc.trigger_source == "InboundFederation_ExternalProvider" && oidc.user_pool_id == "us-east-1_EXAMPLE" && oidc.user_name == "testuser"
+    assert oidc.request.provider_name == "ExampleOIDCProvider" && oidc.request.provider_type == "OIDC"
+    assert ((oidc.request.attributes.token_response ?? Map.new()).get("expires_in") ?? "") == "3600"
+    assert ((oidc.request.attributes.id_token ?? Map.new()).get("sub") ?? "") == "user123"
+    assert ((oidc.request.attributes.user_info ?? Map.new()).get("family_name") ?? "") == "User" && oidc.request.attributes.saml_response is .None
+    assert oidc.response.user_attributes_to_map.len() == 3 && (oidc.response.user_attributes_to_map.get("given_name") ?? "") == "Test"
+    // aws-lambda-go, cognito-event-userpools-inbound-federation-saml.json
+    let saml: CognitoInboundFederationEvent = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"InboundFederation_ExternalProvider\",\"region\":\"us-east-1\",\"userPoolId\":\"us-east-1_EXAMPLE\",\"userName\":\"testuser\",\"callerContext\":{\"awsSdkVersion\":\"aws-sdk-unknown-unknown\",\"clientId\":\"1example23456789\"},\"request\":{\"providerName\":\"ExampleSAMLProvider\",\"providerType\":\"SAML\",\"attributes\":{\"samlResponse\":{\"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress\":\"testuser@example.com\",\"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/givenname\":\"Test\",\"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname\":\"User\"}}},\"response\":{\"userAttributesToMap\":{\"email\":\"testuser@example.com\",\"given_name\":\"Test\",\"family_name\":\"User\"}}}")?
+    assert saml.request.provider_type == "SAML" && saml.request.attributes.token_response is .None && saml.request.attributes.id_token is .None
+    assert ((saml.request.attributes.saml_response ?? Map.new()).get("http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname") ?? "") == "User"
+    // The function keeps one attribute and drops the others: only what it names is written.
+    let kept: Map<str, str> = Map.new()
+    kept.insert("email", "testuser@example.com")
+    saml.response.user_attributes_to_map = kept
+    assert std.json.encode(saml).ends_with(",\"response\":{\"userAttributesToMap\":{\"email\":\"testuser@example.com\"}}}")
+    // An answer that keeps all the provider gave is an empty map, which is written.
+    let all: CognitoInboundFederationResponse = std.Default.default()
+    assert std.json.encode(all) == "{\"userAttributesToMap\":{}}"
+}
+
+test "a batch of ActiveMQ is read from the sample of AWS's page and from those of its runtimes" {
+    // docs.aws.amazon.com/lambda/latest/dg/with-mq.html, "Example Amazon MQ record events", ActiveMQ
+    let e: ActiveMqEvent = std.json.decode("{\"eventSource\":\"aws:mq\",\"eventSourceArn\":\"arn:aws:mq:us-east-2:111122223333:broker:test:b-9bcfa592-423a-4942-879d-eb284b418fc8\",\"messages\":[{\"messageID\":\"ID:b-9bcfa592-423a-4942-879d-eb284b418fc8-1.mq.us-east-2.amazonaws.com-37557-1234520418293-4:1:1:1:1\",\"messageType\":\"jms/text-message\",\"deliveryMode\":1,\"replyTo\":null,\"type\":null,\"expiration\":\"60000\",\"priority\":1,\"correlationId\":\"myJMSCoID\",\"redelivered\":false,\"destination\":{\"physicalName\":\"testQueue\"},\"data\":\"QUJDOkFBQUE=\",\"timestamp\":1598827811958,\"brokerInTime\":1598827811958,\"brokerOutTime\":1598827811959,\"properties\":{\"index\":\"1\",\"doAlarm\":\"false\",\"myCustomProperty\":\"value\"}},{\"messageID\":\"ID:b-9bcfa592-423a-4942-879d-eb284b418fc8-1.mq.us-east-2.amazonaws.com-37557-1234520418293-4:1:1:1:1\",\"messageType\":\"jms/bytes-message\",\"deliveryMode\":1,\"replyTo\":null,\"type\":null,\"expiration\":\"60000\",\"priority\":2,\"correlationId\":\"myJMSCoID1\",\"redelivered\":false,\"destination\":{\"physicalName\":\"testQueue\"},\"data\":\"LQaGQ82S48k=\",\"timestamp\":1598827811958,\"brokerInTime\":1598827811958,\"brokerOutTime\":1598827811959,\"properties\":{\"index\":\"1\",\"doAlarm\":\"false\",\"myCustomProperty\":\"value\"}}]}")?
+    assert e.event_source == "aws:mq" && e.event_source_arn == "arn:aws:mq:us-east-2:111122223333:broker:test:b-9bcfa592-423a-4942-879d-eb284b418fc8"
+    assert e.messages.len() == 2
+    let text = e.messages[0].clone()
+    assert text.message_id == "ID:b-9bcfa592-423a-4942-879d-eb284b418fc8-1.mq.us-east-2.amazonaws.com-37557-1234520418293-4:1:1:1:1"
+    assert text.message_type == "jms/text-message" && text.delivery_mode == 1 && text.reply_to is .None && text.jms_type is .None
+    // The page has the expiration as a text, aws-lambda-go as a number.
+    assert text.expiration == 60000 && text.priority == 1 && text.correlation_id == .Some("myJMSCoID") && !text.redelivered
+    assert text.destination.physical_name == "testQueue" && std.text.from_utf8_lossy(text.data.bytes.view_of()) == "ABC:AAAA"
+    assert text.timestamp == 1598827811958 && text.broker_in_time == 1598827811958 && text.broker_out_time == 1598827811959
+    assert text.properties.len() == 3 && (text.properties.get("myCustomProperty") ?? "") == "value" && (text.properties.get("doAlarm") ?? "") == "false"
+    let bytes = e.messages[1].clone()
+    assert bytes.message_type == "jms/bytes-message" && bytes.priority == 2 && bytes.data.bytes.len() == 8 && bytes.data.bytes[0] == 0x2d
+    // The data is written as the base64 it came as.
+    assert std.text.contains(std.json.encode(e), "\"correlationId\":\"myJMSCoID1\",\"redelivered\":false,\"destination\":{\"physicalName\":\"testQueue\"},\"data\":\"LQaGQ82S48k=\"")
+
+    // aws-lambda-go, activemq-event.json: `correlationID`, and the expiration as a number.
+    let go: ActiveMqEvent = std.json.decode("{\"eventSource\":\"aws:mq\",\"eventSourceArn\":\"arn:aws:mq:us-west-2:533019413397:broker:shask-test:b-0f5b7522-2b41-4f85-a615-735a4e6d96b5\",\"messages\":[{\"messageID\":\"ID:b-0f5b7522-2b41-4f85-a615-735a4e6d96b5-2.mq.us-west-2.amazonaws.com-34859-1598944546501-4:12:1:1:3\",\"messageType\":\"jms/text-message\",\"timestamp\":1599863938941,\"deliveryMode\":1,\"correlationID\":\"\",\"replyTo\":\"null\",\"destination\":{\"physicalName\":\"testQueue\"},\"redelivered\":false,\"type\":\"\",\"expiration\":0,\"priority\":0,\"data\":\"RW50ZXIgc29tZSB0ZXh0IGhlcmUgZm9yIHRoZSBtZXNzYWdlIGJvZHkuLi4=\",\"brokerInTime\":1599863938943,\"brokerOutTime\":1599863938944,\"properties\":{\"testKey\":\"testValue\"}}]}")?
+    assert go.messages.len() == 1 && go.messages[0].correlation_id == .Some("") && go.messages[0].reply_to == .Some("null") && go.messages[0].jms_type == .Some("")
+    assert go.messages[0].expiration == 0 && go.messages[0].timestamp == 1599863938941 && (go.messages[0].properties.get("testKey") ?? "") == "testValue"
+    assert std.text.from_utf8_lossy(go.messages[0].data.bytes.view_of()) == "Enter some text here for the message body..."
+    // aws-lambda-rust-runtime, example-activemq-event-null-properties.json
+    let bare: ActiveMqEvent = std.json.decode("{\"eventSource\":\"aws:mq\",\"eventSourceArn\":\"arn:aws:mq:us-west-2:533019413397:broker:shask-test:b-0f5b7522-2b41-4f85-a615-735a4e6d96b5\",\"messages\":[{\"messageID\":\"ID:b-0f5b7522-2b41-4f85-a615-735a4e6d96b5-2.mq.us-west-2.amazonaws.com-34859-1598944546501-4:12:1:1:3\",\"messageType\":\"jms/text-message\",\"timestamp\":1599863938941,\"deliveryMode\":1,\"correlationID\":\"\",\"replyTo\":\"null\",\"destination\":{\"physicalName\":\"testQueue\"},\"redelivered\":false,\"type\":\"\",\"expiration\":0,\"priority\":0,\"data\":\"RW50ZXIgc29tZSB0ZXh0IGhlcmUgZm9yIHRoZSBtZXNzYWdlIGJvZHkuLi4=\",\"brokerInTime\":1599863938943,\"brokerOutTime\":1599863938944,\"properties\":null}]}")?
+    assert bare.messages.len() == 1 && bare.messages[0].properties.is_empty()
+    // Powertools for AWS Lambda (Python), activeMQEvent.json: members left out, and others this does not have.
+    let powertools: ActiveMqEvent = std.json.decode("{\"eventSource\":\"aws:amq\",\"eventSourceArn\":\"arn:aws:mq:us-west-2:112556298976:broker:test:b-9bcfa592-423a-4942-879d-eb284b418fc8\",\"messages\":[{\"messageID\":\"ID:b-9bcfa592-423a-4942-879d-eb284b418fc8-1.mq.us-west-2.amazonaws.com-37557-1234520418293-4:1:1:1:1\",\"messageType\":\"jms/text-message\",\"data\":\"QUJDOkFBQUE=\",\"connectionId\":\"myJMSCoID\",\"redelivered\":false,\"destination\":{\"physicalName\":\"testQueue\"},\"timestamp\":1598827811958,\"brokerInTime\":1598827811958,\"brokerOutTime\":1598827811959,\"properties\":{\"testKey\":\"testValue\"}},{\"messageID\":\"ID:b-9bcfa592-423a-4942-879d-eb284b418fc8-1.mq.us-west-2.amazonaws.com-37557-1234520418293-4:1:1:1:1\",\"messageType\":\"jms/text-message\",\"data\":\"eyJ0aW1lb3V0IjowLCJkYXRhIjoiQ1pybWYwR3c4T3Y0YnFMUXhENEUifQ==\",\"connectionId\":\"myJMSCoID2\",\"redelivered\":false,\"destination\":{\"physicalName\":\"testQueue\"},\"timestamp\":1598827811958,\"brokerInTime\":1598827811958,\"brokerOutTime\":1598827811959,\"properties\":{\"testKey\":\"testValue\"}},{\"messageID\":\"ID:b-9bcfa592-423a-4942-879d-eb284b418fc8-1.mq.us-west-2.amazonaws.com-37557-1234520418293-4:1:1:1:1\",\"messageType\":\"jms/bytes-message\",\"data\":\"3DTOOW7crj51prgVLQaGQ82S48k=\",\"connectionId\":\"myJMSCoID1\",\"persistent\":false,\"destination\":{\"physicalName\":\"testQueue\"},\"timestamp\":1598827811958,\"brokerInTime\":1598827811958,\"brokerOutTime\":1598827811959,\"properties\":{\"testKey\":\"testValue\"}}]}")?
+    assert powertools.event_source == "aws:amq" && powertools.messages.len() == 3 && powertools.messages[0].correlation_id is .None && powertools.messages[2].delivery_mode == 0
+    assert std.text.from_utf8_lossy(powertools.messages[1].data.bytes.view_of()) == "{\"timeout\":0,\"data\":\"CZrmf0Gw8Ov4bqLQxD4E\"}"
+    // Both spellings of one member in one message are a member twice; data that is no base64 is its text.
+    let twice = try std.json.decode<ActiveMqMessage>("{\"correlationId\":\"a\",\"correlationID\":\"b\"}")
+    assert twice is .Err(_)
+    let plain: ActiveMqMessage = std.json.decode("{\"data\":\"not base64!\",\"expiration\":null,\"properties\":{\"n\":1}}")?
+    assert std.text.from_utf8_lossy(plain.data.bytes.view_of()) == "not base64!" && plain.expiration == 0 && (plain.properties.get("n") ?? "") == "1"
+}
+
+test "a batch of RabbitMQ is read by queue, with its headers" {
+    // docs.aws.amazon.com/lambda/latest/dg/with-mq.html, "Example Amazon MQ record events", RabbitMQ
+    let e: RabbitMqEvent = std.json.decode("{\"eventSource\":\"aws:rmq\",\"eventSourceArn\":\"arn:aws:mq:us-east-2:111122223333:broker:pizzaBroker:b-9bcfa592-423a-4942-879d-eb284b418fc8\",\"rmqMessagesByQueue\":{\"pizzaQueue::/\":[{\"basicProperties\":{\"contentType\":\"text/plain\",\"contentEncoding\":null,\"headers\":{\"header1\":{\"bytes\":[118,97,108,117,101,49]},\"header2\":{\"bytes\":[118,97,108,117,101,50]},\"numberInHeader\":10},\"deliveryMode\":1,\"priority\":34,\"correlationId\":null,\"replyTo\":null,\"expiration\":\"60000\",\"messageId\":null,\"timestamp\":\"Jan 1, 1970, 12:33:41 AM\",\"type\":null,\"userId\":\"AIDACKCEVSQ6C2EXAMPLE\",\"appId\":null,\"clusterId\":null,\"bodySize\":80},\"redelivered\":false,\"data\":\"eyJ0aW1lb3V0IjowLCJkYXRhIjoiQ1pybWYwR3c4T3Y0YnFMUXhENEUifQ==\"}]}}")?
+    assert e.event_source == "aws:rmq" && e.event_source_arn == "arn:aws:mq:us-east-2:111122223333:broker:pizzaBroker:b-9bcfa592-423a-4942-879d-eb284b418fc8"
+    assert e.messages_by_queue.len() == 1
+    let queue: Vec<RabbitMqMessage> = e.messages_by_queue.get("pizzaQueue::/") ?? []
+    assert queue.len() == 1 && !queue[0].redelivered
+    assert std.text.from_utf8_lossy(queue[0].data.bytes.view_of()) == "{\"timeout\":0,\"data\":\"CZrmf0Gw8Ov4bqLQxD4E\"}"
+    let p = queue[0].basic_properties.clone()
+    assert p.content_type == .Some("text/plain") && p.content_encoding is .None && p.delivery_mode == 1 && p.priority == 34
+    assert p.correlation_id is .None && p.reply_to is .None && p.expiration == "60000" && p.message_id is .None
+    assert p.timestamp == "Jan 1, 1970, 12:33:41 AM" && p.amqp_type is .None && p.user_id == "AIDACKCEVSQ6C2EXAMPLE" && p.app_id is .None && p.cluster_id is .None && p.body_size == 80
+    // A header that is a text comes as its bytes; a number as a number.
+    assert p.headers.len() == 3 && p.header_text("header1") == .Some("value1") && p.header_text("header2") == .Some("value2")
+    assert p.header_text("numberInHeader") == .Some("10") && p.header_text("none") is .None
+    assert std.text.contains(std.json.encode(e), "\"headers\":{\"header1\":{\"bytes\":[118,97,108,117,101,49]},\"header2\":{\"bytes\":[118,97,108,117,101,50]},\"numberInHeader\":10}")
+    // aws-lambda-go, rabbitmq-event.json: the same message of another queue.
+    let go: RabbitMqEvent = std.json.decode("{\"eventSource\":\"aws:rmq\",\"eventSourceArn\":\"arn:aws:mq:us-west-2:112556298976:broker:test:b-9bcfa592-423a-4942-879d-eb284b418fc8\",\"rmqMessagesByQueue\":{\"test::/\":[{\"basicProperties\":{\"contentType\":\"text/plain\",\"contentEncoding\":null,\"headers\":{\"header1\":{\"bytes\":[118,97,108,117,101,49]},\"header2\":{\"bytes\":[118,97,108,117,101,50]},\"numberInHeader\":10},\"deliveryMode\":1,\"priority\":34,\"correlationId\":null,\"replyTo\":null,\"expiration\":\"60000\",\"messageId\":null,\"timestamp\":\"Jan 1, 1970, 12:33:41 AM\",\"type\":null,\"userId\":\"AIDACKCEVSQ6C2EXAMPLE\",\"appId\":null,\"clusterId\":null,\"bodySize\":80},\"redelivered\":false,\"data\":\"eyJ0aW1lb3V0IjowLCJkYXRhIjoiQ1pybWYwR3c4T3Y0YnFMUXhENEUifQ==\"}]}}")?
+    assert (go.messages_by_queue.get("test::/") ?? []).len() == 1
+    // Headers that are `null` or left out are none, and a header written in other ways is still a text.
+    let odd: RabbitMqBasicProperties = std.json.decode("{\"headers\":{\"plain\":\"as it is\",\"high\":{\"bytes\":[-61,-87]},\"gone\":null,\"flag\":true}}")?
+    assert odd.header_text("plain") == .Some("as it is") && odd.header_text("high") == .Some("é") && odd.header_text("gone") is .None && odd.header_text("flag") == .Some("true")
+    let none: RabbitMqBasicProperties = std.json.decode("{\"headers\":null,\"bodySize\":\"80\"}")?
+    assert none.headers.is_empty() && none.body_size == 80
+}
+
+test "a batch of a change stream of DocumentDB is read, for each kind of change" {
+    // docs.aws.amazon.com/lambda/latest/dg/with-documentdb.html, "Example Amazon DocumentDB event"
+    let e: DocumentDbEvent = std.json.decode("{\"eventSourceArn\":\"arn:aws:rds:us-east-1:123456789012:cluster:canaryclusterb2a659a2-qo5tcmqkcl03\",\"events\":[{\"event\":{\"_id\":{\"_data\":\"0163eeb6e7000000090100000009000041e1\"},\"clusterTime\":{\"$$timestamp\":{\"t\":1676588775,\"i\":9}},\"documentKey\":{\"_id\":{\"$$oid\":\"63eeb6e7d418cd98afb1c1d7\"}},\"fullDocument\":{\"_id\":{\"$$oid\":\"63eeb6e7d418cd98afb1c1d7\"},\"anyField\":\"sampleValue\"},\"ns\":{\"db\":\"test_database\",\"coll\":\"test_collection\"},\"operationType\":\"insert\"}}],\"eventSource\":\"aws:docdb\"}")?
+    assert e.event_source == "aws:docdb" && e.event_source_arn == "arn:aws:rds:us-east-1:123456789012:cluster:canaryclusterb2a659a2-qo5tcmqkcl03"
+    assert e.events.len() == 1
+    let insert = e.events[0].event.clone()
+    assert insert.operation_type == "insert" && insert.ns.db == "test_database" && insert.ns.coll == "test_collection" && insert.to is .None
+    assert std.json.encode(insert.id ?? std.json.Value.Null) == "{\"_data\":\"0163eeb6e7000000090100000009000041e1\"}"
+    assert std.json.encode(insert.document_key ?? std.json.Value.Null) == "{\"_id\":{\"$$oid\":\"63eeb6e7d418cd98afb1c1d7\"}}"
+    assert std.json.encode(insert.full_document ?? std.json.Value.Null) == "{\"_id\":{\"$$oid\":\"63eeb6e7d418cd98afb1c1d7\"},\"anyField\":\"sampleValue\"}"
+    assert (insert.changed_at() ?? std.time.Timestamp { ns: 0 }).ns == 1_676_588_775_000_000_000
+    assert insert.update_description is .None && insert.lsid is .None && insert.txn_number is .None
+    // It is written as it came, with what is nothing left out.
+    assert std.json.encode(e).starts_with("{\"eventSourceArn\":\"arn:aws:rds:us-east-1:123456789012:cluster:canaryclusterb2a659a2-qo5tcmqkcl03\",\"events\":[{\"event\":{\"_id\":{\"_data\":\"0163eeb6e7000000090100000009000041e1\"},\"operationType\":\"insert\",\"clusterTime\":{\"$$timestamp\":{\"t\":1676588775,\"i\":9}},\"ns\":{\"db\":\"test_database\",\"coll\":\"test_collection\"},\"documentKey\":")
+
+    // aws-lambda-rust-runtime, example-documentdb-update-event.json
+    let updated: DocumentDbEvent = std.json.decode("{\"eventSourceArn\":\"arn:aws:rds:us-east-1:123456789012:cluster:canaryclusterb2a659a2-qo5tcmqkcl03\",\"events\":[{\"event\":{\"_id\":{\"_data\":\"0163eeb6e7000000090100000009000041e1\"},\"operationType\":\"update\",\"clusterTime\":{\"$$timestamp\":{\"t\":1676588775,\"i\":9}},\"ns\":{\"db\":\"test_database\",\"coll\":\"test_collection\"},\"documentKey\":{\"_id\":{\"$$oid\":\"63eeb6e7d418cd98afb1c1d7\"}},\"updateDescription\":{\"updatedFields\":{\"email\":\"alice@10gen.com\"},\"removedFields\":[\"phoneNumber\"],\"truncatedArrays\":[{\"field\":\"vacation_time\",\"newSize\":36}]}}}],\"eventSource\":\"aws:docdb\"}")?
+    let update = updated.events[0].event.clone()
+    assert update.operation_type == "update" && update.full_document is .None
+    let what = update.update_description ?? DocumentDbUpdateDescription {}
+    assert std.json.encode(what.updated_fields ?? std.json.Value.Null) == "{\"email\":\"alice@10gen.com\"}" && what.removed_fields == ["phoneNumber"]
+    assert what.truncated_arrays.len() == 1 && what.truncated_arrays[0].field == "vacation_time" && what.truncated_arrays[0].new_size == 36
+    // aws-lambda-rust-runtime, example-documentdb-rename-event.json
+    let renamed: DocumentDbEvent = std.json.decode("{\"eventSourceArn\":\"arn:aws:rds:us-east-1:123456789012:cluster:canaryclusterb2a659a2-qo5tcmqkcl03\",\"events\":[{\"event\":{\"_id\":{\"_data\":\"0163eeb6e7000000090100000009000041e1\"},\"clusterTime\":{\"$$timestamp\":{\"t\":1676588775,\"i\":9}},\"documentKey\":{\"_id\":{\"$$oid\":\"63eeb6e7d418cd98afb1c1d7\"}},\"ns\":{\"db\":\"test_database\",\"coll\":\"test_collection\"},\"to\":{\"db\":\"test_database_new\",\"coll\":\"test_collection_new\"},\"operationType\":\"rename\"}}],\"eventSource\":\"aws:docdb\"}")?
+    assert renamed.events[0].event.operation_type == "rename" && (renamed.events[0].event.to ?? DocumentDbNamespace {}).coll == "test_collection_new"
+    // aws-lambda-rust-runtime, example-documentdb-replace-event.json, -delete-event.json and -drop-event.json
+    let replaced: DocumentDbEvent = std.json.decode("{\"eventSourceArn\":\"arn:aws:rds:us-east-1:123456789012:cluster:canaryclusterb2a659a2-qo5tcmqkcl03\",\"events\":[{\"event\":{\"_id\":{\"_data\":\"0163eeb6e7000000090100000009000041e1\"},\"operationType\":\"replace\",\"clusterTime\":{\"$$timestamp\":{\"t\":1676588775,\"i\":9}},\"ns\":{\"db\":\"engineering\",\"coll\":\"users\"},\"documentKey\":{\"_id\":{\"$$oid\":\"63eeb6e7d418cd98afb1c1d7\"}}}}],\"eventSource\":\"aws:docdb\"}")?
+    assert replaced.events[0].event.operation_type == "replace" && replaced.events[0].event.ns.db == "engineering" && replaced.events[0].event.ns.coll == "users"
+    let deleted: DocumentDbEvent = std.json.decode("{\"eventSourceArn\":\"arn:aws:rds:us-east-1:123456789012:cluster:canaryclusterb2a659a2-qo5tcmqkcl03\",\"events\":[{\"event\":{\"_id\":{\"_data\":\"0163eeb6e7000000090100000009000041e1\"},\"clusterTime\":{\"$$timestamp\":{\"t\":1676588775,\"i\":9}},\"documentKey\":{\"_id\":{\"$$oid\":\"63eeb6e7d418cd98afb1c1d7\"}},\"ns\":{\"db\":\"test_database\",\"coll\":\"test_collection\"},\"operationType\":\"delete\"}}],\"eventSource\":\"aws:docdb\"}")?
+    assert deleted.events[0].event.operation_type == "delete" && deleted.events[0].event.document_key is .Some(_)
+    let dropped: DocumentDbEvent = std.json.decode("{\"eventSourceArn\":\"arn:aws:rds:us-east-1:123456789012:cluster:canaryclusterb2a659a2-qo5tcmqkcl03\",\"events\":[{\"event\":{\"_id\":{\"_data\":\"0163eeb6e7000000090100000009000041e1\"},\"clusterTime\":{\"$$timestamp\":{\"t\":1676588775,\"i\":9}},\"documentKey\":{\"_id\":{\"$$oid\":\"63eeb6e7d418cd98afb1c1d7\"}},\"ns\":{\"db\":\"test_database\",\"coll\":\"test_collection\"},\"operationType\":\"drop\"}}],\"eventSource\":\"aws:docdb\"}")?
+    assert dropped.events[0].event.operation_type == "drop" && dropped.events[0].event.ns.coll == "test_collection"
+    // aws-lambda-rust-runtime, example-documentdb-drop-database-event.json: a namespace without a collection.
+    let database: DocumentDbEvent = std.json.decode("{\"eventSourceArn\":\"arn:aws:rds:us-east-1:123456789012:cluster:canaryclusterb2a659a2-qo5tcmqkcl03\",\"events\":[{\"event\":{\"_id\":{\"_data\":\"0163eeb6e7000000090100000009000041e1\"},\"clusterTime\":{\"$$timestamp\":{\"t\":1676588775,\"i\":9}},\"ns\":{\"db\":\"test_database\"},\"operationType\":\"dropDatabase\"}}],\"eventSource\":\"aws:docdb\"}")?
+    assert database.events[0].event.operation_type == "dropDatabase" && database.events[0].event.ns.db == "test_database" && database.events[0].event.ns.coll == ""
+    // aws-lambda-rust-runtime, example-documentdb-invalidate-event.json: no namespace at all.
+    let invalidated: DocumentDbEvent = std.json.decode("{\"eventSourceArn\":\"arn:aws:rds:us-east-1:123456789012:cluster:canaryclusterb2a659a2-qo5tcmqkcl03\",\"events\":[{\"event\":{\"_id\":{\"_data\":\"0163eeb6e7000000090100000009000041e1\"},\"clusterTime\":{\"$$timestamp\":{\"t\":1676588775,\"i\":9}},\"operationType\":\"invalidate\"}}],\"eventSource\":\"aws:docdb\"}")?
+    assert invalidated.events[0].event.operation_type == "invalidate" && invalidated.events[0].event.ns.db == "" && invalidated.events[0].event.document_key is .None
+    // A cluster time that is none, or not written as Extended JSON has it, is no instant.
+    let odd: DocumentDbChange = std.json.decode("{\"clusterTime\":{\"$$timestamp\":{\"t\":\"1676588775\"}},\"ns\":null}")?
+    assert (odd.changed_at() ?? std.time.Timestamp { ns: 0 }).ns == 1_676_588_775_000_000_000 && odd.ns.db == ""
+    let other: DocumentDbChange = std.json.decode("{\"clusterTime\":\"2023-02-16T23:06:15Z\"}")?
+    let empty: DocumentDbChange = std.Default.default()
+    assert other.changed_at() is .None && empty.changed_at() is .None
+}
+
+test "the request of a custom authorizer of AWS IoT is read, and its answer written as AWS documents it" {
+    // aws-lambda-go, iot-custom-auth-request.json: the object of
+    // docs.aws.amazon.com/iot/latest/developerguide/custom-auth-lambda.html with values in it.
+    let e: IotCustomAuthorizerRequest = std.json.decode("{\"token\":\"aToken\",\"signatureVerified\":true,\"protocols\":[\"tls\",\"http\",\"mqtt\"],\"protocolData\":{\"tls\":{\"serverName\":\"serverName\"},\"http\":{\"headers\":{\"X-Request-ID\":\"abc123\"},\"queryString\":\"?foo=bar\"},\"mqtt\":{\"username\":\"myUserName\",\"password\":\"bXlQYXNzd29yZA==\",\"clientId\":\"myClientId\"}},\"connectionMetadata\":{\"id\":\"e56f08c3-c559-490f-aa9f-7e8427d0f57b\"}}")?
+    assert e.token == "aToken" && e.signature_verified && e.protocols == ["tls", "http", "mqtt"]
+    let data: IotProtocolData = e.protocol_data.clone() ?? IotProtocolData {}
+    let plain: IotTlsContext = data.tls.clone() ?? IotTlsContext {}
+    assert plain.server_name == "serverName" && plain.x509_certificate_pem is .None && plain.principal_id is .None
+    let http: IotHttpContext = data.http.clone() ?? std.Default.default()
+    assert (http.headers.get("X-Request-ID") ?? "") == "abc123" && http.query_string == "?foo=bar"
+    let mqtt: IotMqttContext = data.mqtt.clone() ?? IotMqttContext {}
+    assert mqtt.username == "myUserName" && mqtt.client_id == "myClientId"
+    // The password comes as base64, and is the bytes.
+    assert std.text.from_utf8_lossy((mqtt.password ?? aws.Blob.from_text("")).bytes.view_of()) == "myPassword"
+    assert (e.connection_metadata ?? IotConnectionMetadata {}).id == "e56f08c3-c559-490f-aa9f-7e8427d0f57b"
+    assert std.text.contains(std.json.encode(e), "\"mqtt\":{\"username\":\"myUserName\",\"password\":\"bXlQYXNzd29yZA==\",\"clientId\":\"myClientId\"}")
+    // docs.aws.amazon.com/iot/latest/developerguide/custom-auth-509cert.html: with a client certificate.
+    let x509: IotCustomAuthorizerRequest = std.json.decode("{\"token\":\"aToken\",\"signatureVerified\":true,\"protocols\":[\"tls\",\"mqtt\"],\"protocolData\":{\"tls\":{\"serverName\":\"serverName\",\"x509CertificatePem\":\"x509CertificatePem\",\"principalId\":\"principalId\"},\"mqtt\":{\"clientId\":\"myClientId\"}},\"connectionMetadata\":{\"id\":\"UUID\"}}")?
+    let with_certificate: IotProtocolData = x509.protocol_data.clone() ?? IotProtocolData {}
+    let tls: IotTlsContext = with_certificate.tls.clone() ?? IotTlsContext {}
+    assert tls.x509_certificate_pem == .Some("x509CertificatePem") && tls.principal_id == .Some("principalId")
+    let connect: IotMqttContext = with_certificate.mqtt.clone() ?? IotMqttContext {}
+    assert connect.client_id == "myClientId" && connect.username == "" && connect.password is .None && with_certificate.http is .None
+    // "Any fields that aren't relevant to the connection request aren't included."
+    let bare: IotCustomAuthorizerRequest = std.json.decode("{\"signatureVerified\":false,\"protocols\":[\"tls\"],\"protocolData\":null}")?
+    assert bare.token == "" && !bare.signature_verified && bare.protocol_data is .None && bare.connection_metadata is .None
+
+    // aws-lambda-go, iot-custom-auth-response.json: the answer of AWS's page.
+    let answer: IotCustomAuthorizerResponse = std.json.decode("{\"isAuthenticated\":true,\"principalId\":\"xxxxxxxx\",\"disconnectAfterInSeconds\":86400,\"refreshAfterInSeconds\":300,\"policyDocuments\":[{\"Version\":\"2012-10-17\",\"Statement\":[{\"Action\":[\"iot:Publish\"],\"Effect\":\"Allow\",\"Resource\":[\"arn:aws:iot:us-east-1:<your_aws_account_id>:topic/customauthtesting\"]}]}]}")?
+    assert answer.is_authenticated && answer.principal_id == "xxxxxxxx" && answer.disconnect_after_in_seconds == .Some(86400) && answer.refresh_after_in_seconds == .Some(300)
+    assert answer.policy_documents.len() == 1
+    assert std.json.encode(answer) == "{\"isAuthenticated\":true,\"principalId\":\"xxxxxxxx\",\"disconnectAfterInSeconds\":86400,\"refreshAfterInSeconds\":300,\"policyDocuments\":[{\"Version\":\"2012-10-17\",\"Statement\":[{\"Action\":[\"iot:Publish\"],\"Effect\":\"Allow\",\"Resource\":[\"arn:aws:iot:us-east-1:<your_aws_account_id>:topic/customauthtesting\"]}]}]}"
+    // An answer that refuses: the two times are left out, and the list of policies is written empty.
+    assert std.json.encode(IotCustomAuthorizerResponse { principal_id: "unknown" }) == "{\"isAuthenticated\":false,\"principalId\":\"unknown\",\"policyDocuments\":[]}"
+}
+
+test "the request of a pre-provisioning hook of AWS IoT is read, and its answer written" {
+    // aws-lambda-go, iot-preprovision-hook-request.json: the object of
+    // docs.aws.amazon.com/iot/latest/developerguide/pre-provisioning-hook.html with values in it.
+    let e: IotPreProvisioningHookRequest = std.json.decode("{\"claimCertificateId\":\"string\",\"certificateId\":\"string\",\"certificatePem\":\"string\",\"templateArn\":\"arn:aws:iot:us-east-1:1234567890:provisioningtemplate/MyTemplate\",\"clientId\":\"221a6d10-9c7f-42f1-9153-e52e6fc869c1\",\"parameters\":{\"param1\":\"parma1value\",\"param2\":\"param2value\"}}")?
+    assert e.claim_certificate_id == "string" && e.certificate_id == "string" && e.certificate_pem == "string"
+    assert e.template_arn == "arn:aws:iot:us-east-1:1234567890:provisioningtemplate/MyTemplate" && e.client_id == "221a6d10-9c7f-42f1-9153-e52e6fc869c1"
+    assert e.parameters.len() == 2 && (e.parameters.get("param2") ?? "") == "param2value"
+    // aws-lambda-go, iot-preprovision-hook-response.json
+    let answer: IotPreProvisioningHookResponse = std.json.decode("{\"allowProvisioning\":true,\"parameterOverrides\":{\"Key1\":\"newCustomValue1\",\"Key2\":\"newCustomValue2\"}}")?
+    assert answer.allow_provisioning && ((answer.parameter_overrides ?? Map.new()).get("Key1") ?? "") == "newCustomValue1"
+    assert std.json.encode(answer) == "{\"allowProvisioning\":true,\"parameterOverrides\":{\"Key1\":\"newCustomValue1\",\"Key2\":\"newCustomValue2\"}}"
+    assert std.json.encode(IotPreProvisioningHookResponse {}) == "{\"allowProvisioning\":false}"
+    // The message of a rule with a Lambda action has the shape its SQL statement gives it: it is read as anything.
+    let selected: std.json.Value = std.json.decode("{\"temperature\":21.5,\"topic\":\"sensors/kitchen\"}")?
+    assert ((try selected.get("topic")).ok() ?? std.json.Value.Null).as_str() == .Some("sensors/kitchen")
+}

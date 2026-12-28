@@ -518,8 +518,18 @@ scripts/check-lambda.sh                              # runs it beside lambda_fun
 It creates nothing, and calls no service of AWS. It has run under the emulator, on x86-64, and
 not on AWS Lambda.
 
+*New in 1.6.0.* With `WATCHER_TELEMETRY=1` in the environment of the function, it also
+subscribes to the [Lambda Telemetry API](/guide/lambda#telemetry), and says in the log what
+Lambda reports of each invocation and how many lines the function wrote. The emulator takes the
+subscription and sends nothing, which the extension says; what it does with a delivery is tested
+against a scripted Telemetry API.
+
 ::: details Source
 <<< @/../examples/lambda_extension/extension.blood{blood}
+:::
+
+::: details Source, with telemetry
+<<< @/../examples/lambda_extension/telemetry.blood{blood}
 :::
 
 ## The snippets of this guide

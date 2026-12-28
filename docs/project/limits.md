@@ -61,8 +61,27 @@ next event, and gives it the time AWS documents at a shutdown, no run has shown.
 registration asks for the account id (`Lambda-Extension-Accept-Feature: accountId`), which the
 emulator does not give: `Registration.account_id` has only been read from a server of the
 tests. An internal extension, registered from inside the process of a function, was not tried.
-The Telemetry API and the Logs API are not supported: an extension receives those on a port it
-listens on, and the package has no HTTP server.
+
+[The Telemetry API and the Logs API](/guide/lambda#telemetry), new in 1.6.0, have met less than
+that. **The emulator does not serve them**: `aws-lambda-rie` 1.38 answers `PUT
+/2022-07-01/telemetry` with 202 and `{"errorMessage":"Telemetry API is not supported","errorType":"Telemetry.NotSupported"}`,
+answers `PUT /2020-08-15/logs` the same way with `Logs.NotSupported`, and sends nothing. So the
+emulator has shown that an extension written with this package listens, that the emulator takes
+its subscription, and that it serves its events beside it, and no more. Everything else is
+tested against a server of the package's tests that plays Lambda: it answers the subscription
+and sends `POST` requests to the listener, with a `Content-Length` and in chunks, in pieces, and
+some that are no delivery. The events it sends are the examples of [AWS's schema
+reference](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-schema-reference.html) and of [its page on the Logs
+API](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-logs-api.html), which are also what the reading of each type
+of event is held against. What no run has shown: that Lambda reaches the listener under the name
+`sandbox.localdomain` when it is bound to every address of the machine, on a port the system
+chose; that Lambda takes an answer with `Connection: close` for each batch without complaint;
+that it sends a batch again after a 503; what it sends after a `SHUTDOWN` event, and when; and
+the schema `2025-01-29`, which the subscription asks for by default and of which AWS's page
+shows fewer examples than of the two before it. The subscription asks for the protocol `HTTP`;
+there is nothing for `TCP`. The record of `platform.report` on [AWS's page of the Telemetry
+API](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-schema-reference.html) is documented as a schema and not as
+an example, so its test reads the example of the Logs API and one written after that schema.
 
 [The events](/reference/lambda-runtime#events) are written by hand after the declarations and the
 samples of two of AWS's runtimes, of Powertools for AWS Lambda and of the AWS SAM CLI, which do
@@ -83,6 +102,21 @@ nothing, where aws-lambda-go writes `null` or an empty list: that Cognito reads 
 not there as one that changes nothing is what AWS documents, and no user pool has been given
 such an answer. A custom resource of CloudFormation is read and its answer made, and nothing
 here sends that answer.
+
+[The events of 1.6.0](/guide/lambda#events-1-6-0) are read the same way, from samples of AWS's
+pages, of aws-lambda-go, of aws-lambda-rust-runtime and of Powertools for AWS Lambda. Where they
+rest on less: a change of Amazon DocumentDB other than an insert is read after
+aws-lambda-rust-runtime alone, since [AWS's page](https://docs.aws.amazon.com/lambda/latest/dg/with-documentdb.html)
+shows an insert and aws-lambda-go has no structure for the source; the event of the custom
+e-mail and SMS senders of Cognito is read after AWS's pages and the two samples of Powertools,
+whose attributes are flags and not texts, and its code is not decrypted, which takes the AWS
+Encryption SDK; `enableSMSMFA` of the answer of the migrate user trigger is what [AWS
+documents](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-lambda-migrate-user.html), and
+aws-lambda-go does not declare it; `correlationId` of a message of ActiveMQ is written as
+[AWS's page](https://docs.aws.amazon.com/lambda/latest/dg/with-mq.html) has it, where aws-lambda-go writes
+`correlationID`, and both are read. A rule of AWS IoT with a Lambda action has no structure:
+its event is what the rule selects. No broker, no cluster, no user pool and no device has sent
+one of these to a function written with this package.
 
 [What is tested](/project/testing#emulator) lists what the emulator has answered, protocol by
 protocol, and [what it cannot serve](/project/testing#emulator-cannot): HTTP/2, bearer tokens,

@@ -1,0 +1,413 @@
+/// The Telemetry API and the Logs API: what is read of the events AWS documents, the
+/// subscription as Lambda is sent it, the scripted layer, and the live layer against a
+/// server of the test that plays Lambda: it answers the registration and the subscription,
+/// and sends its batches to where the extension listens. Lambda's emulator sends none.
+namespace aws.lambda_runtime
+
+test "the events of the Telemetry API are read as AWS's schema reference shows them" {
+    // docs.aws.amazon.com/lambda/latest/dg/telemetry-schema-reference.html: every example
+    // of an event on the page, in its order, as one delivery.
+    let events = TelemetryEvent.batch("[{\"time\":\"2022-10-12T00:00:15.064Z\",\"type\":\"platform.initStart\",\"record\":{\"initializationType\":\"on-demand\",\"phase\":\"init\",\"runtimeVersion\":\"nodejs-14.v3\",\"runtimeVersionArn\":\"arn\",\"functionName\":\"myFunction\",\"functionVersion\":\"$$LATEST\",\"instanceId\":\"82561ce0-53dd-47d1-90e0-c8f5e063e62e\",\"instanceMaxMemory\":256}},{\"time\":\"2022-10-12T00:01:15.000Z\",\"type\":\"platform.initReport\",\"record\":{\"initializationType\":\"on-demand\",\"status\":\"success\",\"phase\":\"init\",\"metrics\":{\"durationMs\":125.33},\"spans\":[{\"name\":\"someTimeSpan\",\"start\":\"2022-06-02T12:02:33.913Z\",\"durationMs\":90.1}]}},{\"time\":\"2022-10-12T00:00:15.064Z\",\"type\":\"platform.start\",\"record\":{\"requestId\":\"6d68ca91-49c9-448d-89b8-7ca3e6dc66aa\",\"version\":\"$$LATEST\",\"tracing\":{\"spanId\":\"54565fb41ac79632\",\"type\":\"X-Amzn-Trace-Id\",\"value\":\"Root=1-62e900b2-710d76f009d6e7785905449a;Parent=0efbd19962d95b05;Sampled=1\"}}},{\"time\":\"2022-10-12T00:01:15.000Z\",\"type\":\"platform.runtimeDone\",\"record\":{\"requestId\":\"6d68ca91-49c9-448d-89b8-7ca3e6dc66aa\",\"status\":\"success\",\"tracing\":{\"spanId\":\"54565fb41ac79632\",\"type\":\"X-Amzn-Trace-Id\",\"value\":\"Root=1-62e900b2-710d76f009d6e7785905449a;Parent=0efbd19962d95b05;Sampled=1\"},\"spans\":[{\"name\":\"someTimeSpan\",\"start\":\"2022-08-02T12:01:23:521Z\",\"durationMs\":80.0}],\"metrics\":{\"durationMs\":140.0,\"producedBytes\":16}}},{\"time\":\"2022-10-12T00:00:15.064Z\",\"type\":\"platform.restoreStart\",\"record\":{\"runtimeVersion\":\"nodejs-14.v3\",\"runtimeVersionArn\":\"arn\",\"functionName\":\"myFunction\",\"functionVersion\":\"$$LATEST\",\"instanceId\":\"82561ce0-53dd-47d1-90e0-c8f5e063e62e\",\"instanceMaxMemory\":256}},{\"time\":\"2022-10-12T00:00:15.064Z\",\"type\":\"platform.restoreRuntimeDone\",\"record\":{\"status\":\"success\",\"spans\":[{\"name\":\"someTimeSpan\",\"start\":\"2022-08-02T12:01:23:521Z\",\"durationMs\":80.0}]}},{\"time\":\"2022-10-12T00:00:15.064Z\",\"type\":\"platform.restoreReport\",\"record\":{\"status\":\"success\",\"metrics\":{\"durationMs\":15.19},\"spans\":[{\"name\":\"someTimeSpan\",\"start\":\"2022-08-02T12:01:23:521Z\",\"durationMs\":30.0}]}},{\"time\":\"2022-10-12T00:02:15.000Z\",\"type\":\"platform.extension\",\"record\":{\"events\":[\"INVOKE\",\"SHUTDOWN\"],\"name\":\"my-telemetry-extension\",\"state\":\"Ready\"}},{\"time\":\"2022-10-12T00:02:35.000Z\",\"type\":\"platform.telemetrySubscription\",\"record\":{\"name\":\"my-telemetry-extension\",\"state\":\"Subscribed\",\"types\":[\"platform\",\"function\"]}},{\"time\":\"2022-10-12T00:02:35.000Z\",\"type\":\"platform.logsDropped\",\"record\":{\"droppedBytes\":12345,\"droppedRecords\":123,\"reason\":\"Some logs were dropped because the downstream consumer is slower than the logs production rate\"}},{\"time\":\"2022-10-12T00:03:50.000Z\",\"type\":\"function\",\"record\":\"[INFO] Hello world, I am a function!\"},{\"time\":\"2022-10-12T00:03:50.000Z\",\"type\":\"function\",\"record\":{\"timestamp\":\"2022-10-12T00:03:50.000Z\",\"level\":\"INFO\",\"requestId\":\"79b4f56e-95b1-4643-9700-2807f4e68189\",\"message\":\"Hello world, I am a function!\"}},{\"time\":\"2022-10-12T00:03:50.000Z\",\"type\":\"extension\",\"record\":\"[INFO] Hello world, I am an extension!\"},{\"time\":\"2022-10-12T00:03:50.000Z\",\"type\":\"extension\",\"record\":{\"timestamp\":\"2022-10-12T00:03:50.000Z\",\"level\":\"INFO\",\"requestId\":\"79b4f56e-95b1-4643-9700-2807f4e68189\",\"message\":\"Hello world, I am an extension!\"}}]")
+    assert events.len() == 14
+
+    let init = events[0].init_start() ?? TelemetryInitStart {}
+    assert events[0].event_type == "platform.initStart" && events[0].is_platform() && events[0].time.ns == 1_665_532_815_064_000_000
+    assert init.initialization_type == "on-demand" && init.phase == "init" && init.runtime_version == "nodejs-14.v3" && init.runtime_version_arn == "arn"
+    assert init.function_name == "myFunction" && init.function_version == "$$LATEST" && init.instance_id == "82561ce0-53dd-47d1-90e0-c8f5e063e62e" && init.instance_max_memory == 256
+    // An accessor gives nothing for an event of another type.
+    assert events[0].start() is .None && events[0].init_report() is .None && events[0].log_line() is .None
+
+    let report = events[1].init_report() ?? TelemetryPhase {}
+    assert report.initialization_type == "on-demand" && report.status == "success" && report.phase == "init" && report.metrics.duration_ms == 125.33 && report.error_type == ""
+    assert report.spans.len() == 1 && report.spans[0].name == "someTimeSpan" && report.spans[0].duration_ms == 90.1 && report.spans[0].start.ns == 1_654_171_353_913_000_000
+
+    let start = events[2].start() ?? TelemetryInvocation {}
+    assert start.request_id == "6d68ca91-49c9-448d-89b8-7ca3e6dc66aa" && start.version == "$$LATEST" && start.status == ""
+    assert start.trace_id == "Root=1-62e900b2-710d76f009d6e7785905449a;Parent=0efbd19962d95b05;Sampled=1" && start.span_id == "54565fb41ac79632"
+
+    let done = events[3].runtime_done() ?? TelemetryInvocation {}
+    assert done.request_id == "6d68ca91-49c9-448d-89b8-7ca3e6dc66aa" && done.status == "success" && done.metrics.duration_ms == 140.0 && done.metrics.produced_bytes == 16
+    // The start of the span of that example is no instant (`12:01:23:521Z`): it reads as none.
+    assert done.spans.len() == 1 && done.spans[0].duration_ms == 80.0 && done.spans[0].start.ns == 0 && done.span_id == "54565fb41ac79632"
+
+    let restore = events[4].restore_start() ?? TelemetryInitStart {}
+    assert restore.function_name == "myFunction" && restore.instance_max_memory == 256 && restore.initialization_type == "" && events[4].init_start() is .None
+    let restored = events[5].restore_runtime_done() ?? TelemetryPhase {}
+    assert restored.status == "success" && restored.spans.len() == 1 && restored.metrics.duration_ms == 0.0
+    let restore_report = events[6].restore_report() ?? TelemetryPhase {}
+    assert restore_report.status == "success" && restore_report.metrics.duration_ms == 15.19 && restore_report.spans[0].duration_ms == 30.0
+
+    let extension = events[7].extension_state() ?? TelemetryExtensionState {}
+    assert extension.name == "my-telemetry-extension" && extension.state == "Ready" && extension.events == ["INVOKE", "SHUTDOWN"] && extension.error_type == ""
+    let subscription = events[8].subscription_state() ?? TelemetrySubscriptionState {}
+    assert subscription.name == "my-telemetry-extension" && subscription.state == "Subscribed" && subscription.types == ["platform", "function"]
+    let dropped = events[9].logs_dropped() ?? TelemetryDropped {}
+    assert dropped.dropped_bytes == 12345 && dropped.dropped_records == 123 && dropped.reason.starts_with("Some logs were dropped")
+
+    // A line of the function: a text, and an object where the log format of the function is JSON.
+    assert events[10].is_function_log() && !events[10].is_platform() && events[10].log_line() == .Some("[INFO] Hello world, I am a function!")
+    assert events[11].is_function_log() && events[11].log_line() == .Some("{\"timestamp\":\"2022-10-12T00:03:50.000Z\",\"level\":\"INFO\",\"requestId\":\"79b4f56e-95b1-4643-9700-2807f4e68189\",\"message\":\"Hello world, I am a function!\"}")
+    assert member_text(events[11].record, "level") == "INFO"
+    assert events[12].is_extension_log() && events[12].log_line() == .Some("[INFO] Hello world, I am an extension!")
+    assert events[13].is_extension_log() && !events[13].is_function_log() && member_text(events[13].record, "message") == "Hello world, I am an extension!"
+}
+
+test "the events of the Logs API are read with the same accessors" {
+    // docs.aws.amazon.com/lambda/latest/dg/runtimes-logs-api.html: every example of a
+    // message on the page, in its order.
+    let events = TelemetryEvent.batch("[{\"time\":\"2020-08-20T12:31:32.123Z\",\"type\":\"function\",\"record\":\"Hello World\"},{\"time\":\"2020-08-20T12:31:32.123Z\",\"type\":\"platform.start\",\"record\":{\"requestId\":\"6f7f0961f83442118a7af6fe80b88d56\"}},{\"time\":\"2020-08-20T12:31:32.123Z\",\"type\":\"platform.end\",\"record\":{\"requestId\":\"6f7f0961f83442118a7af6fe80b88d56\"}},{\"time\":\"2022-07-17T18:41:57.083Z\",\"type\":\"platform.initRuntimeDone\",\"record\":{\"initializationType\":\"snap-start\",\"status\":\"success\"}},{\"time\":\"2022-07-17T18:41:57.083Z\",\"type\":\"platform.initReport\",\"record\":{\"initializationType\":\"snap-start\",\"metrics\":{\"durationMs\":731.79,\"billedDurationMs\":732}}},{\"time\":\"2020-08-20T12:31:32.123Z\",\"type\":\"platform.report\",\"record\":{\"requestId\":\"6f7f0961f83442118a7af6fe80b88d56\",\"metrics\":{\"durationMs\":101.51,\"billedDurationMs\":300,\"memorySizeMB\":512,\"maxMemoryUsedMB\":33,\"initDurationMs\":116.67}}},{\"time\":\"2020-08-20T12:31:32.123Z\",\"type\":\"platform.fault\",\"record\":\"RequestId: d783b35e-a91d-4251-af17-035953428a2c Process exited before completing request\"},{\"time\":\"2020-08-20T12:31:32.123Z\",\"type\":\"platform.extension\",\"record\":{\"name\":\"Foo.bar\",\"state\":\"Ready\",\"events\":[\"INVOKE\",\"SHUTDOWN\"]}},{\"time\":\"2022-07-17T18:43:44.782Z\",\"type\":\"platform.restoreStart\",\"record\":{}},{\"time\":\"2022-07-17T18:43:45.936Z\",\"type\":\"platform.restoreReport\",\"record\":{\"metrics\":{\"durationMs\":70.87,\"billedDurationMs\":13}}},{\"time\":\"2021-02-04T20:00:05.123Z\",\"type\":\"platform.runtimeDone\",\"record\":{\"requestId\":\"6f7f0961f83442118a7af6fe80b88\",\"status\":\"success\"}},{\"time\":\"2021-02-04T20:00:05.123Z\",\"type\":\"platform.runtimeDone\",\"record\":{\"requestId\":\"6f7f0961f83442118a7af6fe80b88\",\"status\":\"failure\"}},{\"time\":\"2021-02-04T20:00:05.123Z\",\"type\":\"platform.runtimeDone\",\"record\":{\"requestId\":\"6f7f0961f83442118a7af6fe80b88\",\"status\":\"timeout\"}},{\"time\":\"2022-07-17T18:43:45.936Z\",\"type\":\"platform.restoreRuntimeDone\",\"record\":{\"status\":\"success\"}}]")
+    assert events.len() == 14
+    assert events[0].log_line() == .Some("Hello World") && events[0].time.ns == 1_597_926_692_123_000_000
+    assert (events[1].start() ?? TelemetryInvocation {}).request_id == "6f7f0961f83442118a7af6fe80b88d56"
+    // `platform.end` is of the Logs API alone.
+    assert (events[2].end() ?? TelemetryInvocation {}).request_id == "6f7f0961f83442118a7af6fe80b88d56" && events[2].report() is .None
+    let init_done = events[3].init_runtime_done() ?? TelemetryPhase {}
+    assert init_done.initialization_type == "snap-start" && init_done.status == "success"
+    let init_report = events[4].init_report() ?? TelemetryPhase {}
+    assert init_report.metrics.duration_ms == 731.79 && init_report.metrics.billed_duration_ms == 732.0
+    let report = events[5].report() ?? TelemetryInvocation {}
+    assert report.request_id == "6f7f0961f83442118a7af6fe80b88d56" && report.metrics.duration_ms == 101.51 && report.metrics.billed_duration_ms == 300.0
+    assert report.metrics.memory_size_mb == 512 && report.metrics.max_memory_used_mb == 33 && report.metrics.init_duration_ms == 116.67 && report.metrics.restore_duration_ms == 0.0
+    // A fault is a text, read as a line.
+    assert events[6].event_type == "platform.fault" && events[6].log_line() == .Some("RequestId: d783b35e-a91d-4251-af17-035953428a2c Process exited before completing request")
+    assert (events[7].extension_state() ?? TelemetryExtensionState {}).name == "Foo.bar"
+    // An empty record is an event all the same.
+    assert events[8].restore_start() is .Some(_) && (events[9].restore_report() ?? TelemetryPhase {}).metrics.duration_ms == 70.87
+    assert (events[10].runtime_done() ?? TelemetryInvocation {}).status == "success" && (events[11].runtime_done() ?? TelemetryInvocation {}).status == "failure"
+    assert (events[12].runtime_done() ?? TelemetryInvocation {}).status == "timeout" && (events[13].restore_runtime_done() ?? TelemetryPhase {}).status == "success"
+    // The subscription of the Logs API says its state under a name of its own.
+    let subscribed = TelemetryEvent.of("platform.logsSubscription", "{\"name\":\"Foo.bar\",\"state\":\"Subscribed\",\"types\":[\"function\",\"platform\"]}")
+    assert (subscribed.subscription_state() ?? TelemetrySubscriptionState {}).types == ["function", "platform"]
+}
+
+test "a delivery is read leniently: nothing of it is lost and nothing fails it" {
+    // Members of other types than documented, members left out, and a type this does not know.
+    let events = TelemetryEvent.batch("[{\"time\":\"soon\",\"type\":\"platform.report\",\"record\":{\"requestId\":7,\"status\":null,\"metrics\":{\"durationMs\":\"12.5\",\"billedDurationMs\":13,\"maxMemoryUsedMB\":\"64\",\"memorySizeMB\":128.0,\"restoreDurationMs\":3.25},\"spans\":[1,{\"name\":\"responseLatency\"}],\"tracing\":{\"type\":\"other\",\"value\":\"x\"}}},{\"type\":\"platform.somethingNew\",\"record\":{\"a\":1},\"more\":true},{\"type\":\"function\"},7,\"text\"]")
+    assert events.len() == 5
+    let report = events[0].report() ?? TelemetryInvocation {}
+    assert events[0].time.ns == 0 && report.request_id == "" && report.status == "" && report.metrics.duration_ms == 12.5 && report.metrics.billed_duration_ms == 13.0
+    assert report.metrics.max_memory_used_mb == 64 && report.metrics.memory_size_mb == 128 && report.metrics.restore_duration_ms == 3.25
+    assert report.spans.len() == 1 && report.spans[0].name == "responseLatency" && report.trace_id == "" && report.span_id == ""
+    assert events[1].event_type == "platform.somethingNew" && events[1].is_platform() && events[1].record.encode() == "{\"a\":1}"
+    // A line without a record is the JSON of nothing; an item that is no object is its own record.
+    assert events[2].log_line() == .Some("null") && events[3].event_type == "" && events[3].record.encode() == "7" && events[4].record.as_str() == .Some("text")
+    // A body that is one object is one event, one that is no JSON is kept as its text, and an empty one is none.
+    let one = TelemetryEvent.batch("{\"type\":\"function\",\"record\":\"alone\"}")
+    assert one.len() == 1 && one[0].log_line() == .Some("alone")
+    let none = TelemetryEvent.batch("not json")
+    assert none.len() == 1 && none[0].event_type == "" && none[0].record.as_str() == .Some("not json")
+    assert TelemetryEvent.batch("").is_empty() && TelemetryEvent.batch("[]").is_empty()
+    assert TelemetryEvent.function_log("hello").log_line() == .Some("hello") && TelemetryEvent.of("function", "no json").log_line() == .Some("no json")
+}
+
+test "a subscription is written as AWS documents its body" {
+    // docs.aws.amazon.com/lambda/latest/dg/telemetry-api-reference.html, "Subscribe".
+    assert (try subscription_json(TelemetrySubscription {}, TELEMETRY_SCHEMA_VERSION, "http://sandbox.localdomain:8080")).ok() == .Some("{\"schemaVersion\":\"2025-01-29\",\"types\":[\"platform\",\"function\"],\"destination\":{\"protocol\":\"HTTP\",\"URI\":\"http://sandbox.localdomain:8080\"}}")
+    let all = TelemetrySubscription {
+        types: TelemetryTypes { extension: true },
+        buffering: TelemetryBuffering { max_items: 1000, max_bytes: 262144, timeout_ms: 100 },
+        schema_version: "2022-12-13",
+    }
+    assert (try subscription_json(all, TELEMETRY_SCHEMA_VERSION, "http://sandbox.localdomain:8080")).ok() == .Some("{\"schemaVersion\":\"2022-12-13\",\"types\":[\"platform\",\"function\",\"extension\"],\"buffering\":{\"maxItems\":1000,\"maxBytes\":262144,\"timeoutMs\":100},\"destination\":{\"protocol\":\"HTTP\",\"URI\":\"http://sandbox.localdomain:8080\"}}")
+    // One bound alone: the others are left to Lambda.
+    let slow = TelemetrySubscription { types: TelemetryTypes { platform: false }, buffering: TelemetryBuffering { timeout_ms: 25 } }
+    assert (try subscription_json(slow, LOGS_SCHEMA_VERSION, "http://sandbox.localdomain:1")).ok() == .Some("{\"schemaVersion\":\"2021-03-18\",\"types\":[\"function\"],\"buffering\":{\"timeoutMs\":25},\"destination\":{\"protocol\":\"HTTP\",\"URI\":\"http://sandbox.localdomain:1\"}}")
+    let nothing = try subscription_json(TelemetrySubscription { types: TelemetryTypes { platform: false, function: false } }, TELEMETRY_SCHEMA_VERSION, "http://sandbox.localdomain:1")
+    assert nothing is .Err(e) && e.failed_as(aws.error.INVALID_INPUT)
+}
+
+/// What the extension of a test was handed with one event.
+priv struct Round {
+    priv event_type: str
+    priv telemetry: Vec<TelemetryEvent>
+}
+
+/// What the extension of a test heard.
+priv struct Heard {
+    priv subscribed: TelemetrySubscribed = TelemetrySubscribed {}
+    priv rounds: Vec<Round> = []
+}
+
+priv fn new_heard() -> std.sync.Mutex<Heard> {
+    std.sync.Mutex.new(Heard {})
+}
+
+/// An extension as a program writes one that takes telemetry: it subscribes, and serves
+/// its events with what Lambda sent.
+priv fn hears(heard: std.sync.Mutex<Heard>, logs: bool, last_wait_ms: u64) needs { ExtensionsApi, TelemetryApi } fails { aws.Error } {
+    let subscribed = if logs { TelemetryApi.subscribe_logs(TelemetrySubscription {})? } else { TelemetryApi.subscribe(TelemetrySubscription {})? }
+    heard.with { mut h => h.subscribed = subscribed.clone() }
+    run_telemetry_extension(last_wait_ms, { event, telemetry =>
+        heard.with { mut h => h.rounds.push(Round { event_type: event.event_type.clone(), telemetry: telemetry.clone() }) }
+        .Ok(())
+    })?
+}
+
+test "an extension that takes telemetry is tested against the two scripted layers" {
+    let heard = new_heard()
+    let batches: Vec<Vec<TelemetryEvent>> = [
+        [TelemetryEvent.of("platform.initStart", "{\"functionName\":\"greeter\"}"), TelemetryEvent.of("platform.start", "{\"requestId\":\"r-1\"}")],
+        [TelemetryEvent.function_log("hello"), TelemetryEvent.of("platform.report", "{\"requestId\":\"r-1\",\"metrics\":{\"durationMs\":2.5}}")],
+    ]
+    let told: Vec<Told> = []
+    provide { ExtensionsApi.Scripted(Registration { function_name: "greeter" }, [ExtensionEvent.invoke("r-1"), ExtensionEvent.invoke("r-2"), ExtensionEvent.shutdown("SPINDOWN")]), TelemetryApi.Scripted(batches) } {
+        let ended = try start_extension(ExtensionEvents {}, { _ => try hears(heard, false, 2000) })
+        assert ended is .Ok(_)
+        // A second subscription, to the Logs API, is kept as well: the scripted layer refuses none.
+        let logs = try TelemetryApi.subscribe_logs(TelemetrySubscription { types: TelemetryTypes { function: false }, schema_version: "2020-08-15" })
+        assert logs is .Ok(l) && l.delivers && l.status == 200
+        let none = try TelemetryApi.subscribe(TelemetrySubscription { types: TelemetryTypes { platform: false, function: false } })
+        assert none is .Err(e) && e.failed_as(aws.error.INVALID_INPUT)
+        told = TelemetryRecorded.subscriptions()
+        let left = try TelemetryApi.receive(0)
+        assert left is .Ok(l) && l.is_empty()
+    }
+    let h = std.sync.Mutex.into_inner(move heard)
+    assert h.subscribed.delivers && h.subscribed.status == 200 && h.subscribed.said == "OK" && h.subscribed.destination == "http://sandbox.localdomain:0"
+    // The first batch with the first event, the second with the second, and none after them.
+    assert h.rounds.len() == 3 && h.rounds[0].event_type == "INVOKE" && h.rounds[2].event_type == "SHUTDOWN"
+    assert h.rounds[0].telemetry.len() == 2 && (h.rounds[0].telemetry[1].start() ?? TelemetryInvocation {}).request_id == "r-1"
+    assert h.rounds[1].telemetry.len() == 2 && h.rounds[1].telemetry[0].log_line() == .Some("hello") && (h.rounds[1].telemetry[1].report() ?? TelemetryInvocation {}).metrics.duration_ms == 2.5
+    assert h.rounds[2].telemetry.is_empty()
+    assert told.len() == 2 && told[0].what == "subscribe" && told[0].body == "{\"schemaVersion\":\"2025-01-29\",\"types\":[\"platform\",\"function\"],\"destination\":{\"protocol\":\"HTTP\",\"URI\":\"http://sandbox.localdomain:0\"}}"
+    assert told[1].what == "subscribe-logs" && told[1].body == "{\"schemaVersion\":\"2020-08-15\",\"types\":[\"platform\"],\"destination\":{\"protocol\":\"HTTP\",\"URI\":\"http://sandbox.localdomain:0\"}}"
+}
+
+// ---- The live layer, against a server that plays Lambda
+
+/// A delivery as Lambda sends one: a `POST` with the batch as its body.
+priv fn post_of(body: str) -> str {
+    "POST / HTTP/1.1\r\nHost: sandbox.localdomain\r\nUser-Agent: Go-http-client/1.1\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n${body}"
+}
+
+priv fn deliver_on(conn: std.os.Fd, request: str, piece: u64) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let step = if piece == 0 { request.len() } else { piece }
+    let at: u64 = 0
+    while at < request.len() {
+        let end = if at + step < request.len() { at + step } else { request.len() }
+        std.sys.Net.send(conn, request[at..end])?
+        at = end
+    }
+    // The extension answers and closes: all it said is read.
+    let seen = std.bytes.Bytes.new()
+    loop {
+        if std.sys.Net.recv_upto(conn, mut seen, 65_536)? == 0 { break }
+    }
+    std.text.from_utf8_lossy(seen.view_of())
+}
+
+/// Sends `request` to the listener of the extension on `port`, in writes of `piece` bytes
+/// (0: in one), and gives what the extension answered; empty where nothing took it.
+priv fn deliver(port: u16, request: str, piece: u64) -> str needs { std.sys.Net } {
+    let got = try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)
+    match got {
+        .Ok(conn) => {
+            let answer = (try deliver_on(conn, request, piece)).ok() ?? ""
+            std.sys.Net.close(move conn) ?? ()
+            answer
+        },
+        .Err(_) => "",
+    }
+}
+
+/// The port of the destination a subscription names.
+priv fn port_in(request: str) -> u16 {
+    let mark = "\"URI\":\"http://127.0.0.1:"
+    let .Some(at) = (try request.find(mark)).ok() else { return 0 }
+    let from = at + mark.len()
+    let to = from
+    while to < request.len() && request.byte(to) >= '0' && request.byte(to) <= '9' { to += 1 }
+    (try std.num.parse_u16(request[from..to])).ok() ?? 0
+}
+
+/// What the server of a test was asked, and what the extension answered its deliveries.
+priv struct Played {
+    priv asked: Vec<str> = []
+    priv answers: Vec<str> = []
+}
+
+/// What Lambda does in a test. `early` are the deliveries it sends while the extension
+/// waits for its first event, `between` those before the shutdown, `late` those after it
+/// told the extension of the shutdown.
+priv struct Script {
+    priv subscribed: Reply
+    priv early: Vec<str> = []
+    priv between: Vec<str> = []
+    priv late: Vec<str> = []
+    priv piece: u64 = 0
+}
+
+priv fn play_on(conn: std.os.Fd, script: Script, mut out: Played) needs { std.sys.Net } fails { std.sys.IoError } {
+    let .Some(register) = read_request(conn)? else { return }
+    out.asked.push(register)
+    send_reply(conn, registered_reply("b1c2d3e4-0000-4000-8000-000000000001", "{\"functionName\":\"greeter\",\"functionVersion\":\"$$LATEST\",\"handler\":\"bootstrap\"}\n"))?
+    let .Some(subscribe) = read_request(conn)? else { return }
+    let port = port_in(subscribe)
+    out.asked.push(subscribe)
+    send_reply(conn, script.subscribed)?
+    let .Some(first) = read_request(conn)? else { return }
+    out.asked.push(first)
+    // The extension waits for its event: Lambda sends, and the extension takes it there.
+    for d in script.early { out.answers.push(deliver(port, d, script.piece)) }
+    send_reply(conn, event_reply("{\"eventType\":\"INVOKE\",\"deadlineMs\":1542409706888,\"requestId\":\"9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d\"}\n"))?
+    let .Some(second) = read_request(conn)? else { return }
+    out.asked.push(second)
+    for d in script.between { out.answers.push(deliver(port, d, script.piece)) }
+    send_reply(conn, event_reply("{\"eventType\":\"SHUTDOWN\",\"deadlineMs\":1542409708888,\"shutdownReason\":\"SPINDOWN\"}\n"))?
+    for d in script.late { out.answers.push(deliver(port, d, script.piece)) }
+}
+
+/// Lambda for one extension: the Extensions API and the Telemetry API on one connection,
+/// and the deliveries to where the subscription says.
+priv fn play_lambda(listener: std.os.Fd, script: Script) -> Played needs { std.sys.Net } {
+    let out = Played {}
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            let _ = try play_on(conn, script, mut out)
+            std.sys.Net.close(move conn) ?? ()
+        },
+        .Err(_) => {},
+    }
+    out
+}
+
+priv fn listens(endpoint: str, logs: bool, last_wait_ms: u64) -> Heard needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    let heard = new_heard()
+    let ended: Result<(), aws.Error> = try {
+        // On Lambda the host is `sandbox.localdomain`; the server of the test is reached here.
+        provide { TelemetryApi.Live(endpoint, "watcher", TelemetryOptions { host: "127.0.0.1" }) } {
+            start_extension(ExtensionEvents {}, { _ => try hears(heard, logs, last_wait_ms) })?
+        }
+    }
+    let out = std.sync.Mutex.into_inner(move heard)
+    ended?
+    out
+}
+
+test "the live Telemetry API subscribes, and takes what Lambda sends while the extension waits for its events" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let start = "[{\"time\":\"2022-10-12T00:00:15.064Z\",\"type\":\"platform.initStart\",\"record\":{\"initializationType\":\"on-demand\",\"phase\":\"init\",\"functionName\":\"greeter\"}},{\"time\":\"2022-10-12T00:00:15.064Z\",\"type\":\"platform.start\",\"record\":{\"requestId\":\"9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d\",\"version\":\"$$LATEST\"}}]"
+        let line = "[{\"time\":\"2022-10-12T00:03:50.000Z\",\"type\":\"function\",\"record\":\"[INFO] Hello world, I am a function!\"}]"
+        let report = "[{\"time\":\"2022-10-12T00:01:15.000Z\",\"type\":\"platform.runtimeDone\",\"record\":{\"requestId\":\"9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d\",\"status\":\"success\"}},{\"time\":\"2022-10-12T00:01:16.000Z\",\"type\":\"platform.report\",\"record\":{\"requestId\":\"9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d\",\"status\":\"success\",\"metrics\":{\"durationMs\":101.51,\"billedDurationMs\":102,\"memorySizeMB\":512,\"maxMemoryUsedMB\":33}}}]"
+        let last = "[{\"time\":\"2022-10-12T00:02:35.000Z\",\"type\":\"platform.logsDropped\",\"record\":{\"droppedBytes\":1,\"droppedRecords\":1,\"reason\":\"slow\"}}]"
+        let script = Script {
+            subscribed: Reply { body: "\"OK\"\n" },
+            // Two batches before the first event: with a length, and in chunks.
+            early: [post_of(start), "POST / HTTP/1.1\r\nHost: sandbox.localdomain\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n${in_chunks(line, 9, "", "")}"],
+            // Before the shutdown: a batch, and two requests that are none, which are refused.
+            between: [post_of(report), "GET /health HTTP/1.1\r\nHost: sandbox.localdomain\r\n\r\n", "POST / HTTP/1.1\r\nContent-Length: many\r\n\r\n"],
+            // After the shutdown, which is when the extension waits for a last batch.
+            late: [post_of(last)],
+            piece: 23,
+        }
+        let played = Played {}
+        let outcome = scope {
+            let client: std.tasks.Task<Heard, aws.Error> = fork { listens(endpoint, false, 10_000)? }
+            played = play_lambda(listener, script)
+            std.tasks.Task.join(move client)
+        }
+        let h = outcome?
+        // What Lambda was asked: the registration, the subscription with the id and the
+        // destination, and the two events.
+        assert played.asked.len() == 4 && played.asked[0].starts_with("POST /2020-01-01/extension/register HTTP/1.1\r\n")
+        assert played.asked[1].starts_with("PUT /2022-07-01/telemetry HTTP/1.1\r\n") && std.text.contains(played.asked[1], "\r\nLambda-Extension-Identifier: b1c2d3e4-0000-4000-8000-000000000001\r\n")
+        let port = port_in(played.asked[1])
+        assert port != 0 && played.asked[1].ends_with("\r\n\r\n{\"schemaVersion\":\"2025-01-29\",\"types\":[\"platform\",\"function\"],\"destination\":{\"protocol\":\"HTTP\",\"URI\":\"http://127.0.0.1:${port}\"}}")
+        assert played.asked[2].starts_with("GET /2020-01-01/extension/event/next HTTP/1.1\r\n") && played.asked[3].starts_with("GET /2020-01-01/extension/event/next HTTP/1.1\r\n")
+        assert h.subscribed.delivers && h.subscribed.status == 200 && h.subscribed.said == "\"OK\"" && h.subscribed.destination == "http://127.0.0.1:${port}"
+        // Each delivery was answered, on a connection the extension then closed.
+        assert played.answers.len() == 6
+        let taken = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        let refused = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        assert played.answers[0] == taken && played.answers[1] == taken && played.answers[2] == taken
+        assert played.answers[3] == refused
+        assert played.answers[4] == refused
+        assert played.answers[5] == taken
+        // And handed over with the event that followed it.
+        assert h.rounds.len() == 2 && h.rounds[0].event_type == "INVOKE" && h.rounds[1].event_type == "SHUTDOWN"
+        let first = h.rounds[0].telemetry.clone()
+        assert first.len() == 3 && (first[0].init_start() ?? TelemetryInitStart {}).function_name == "greeter"
+        assert (first[1].start() ?? TelemetryInvocation {}).request_id == "9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d" && first[2].log_line() == .Some("[INFO] Hello world, I am a function!")
+        let second = h.rounds[1].telemetry.clone()
+        assert second.len() == 3 && (second[0].runtime_done() ?? TelemetryInvocation {}).status == "success"
+        assert (second[1].report() ?? TelemetryInvocation {}).metrics.max_memory_used_mb == 33 && (second[2].logs_dropped() ?? TelemetryDropped {}).reason == "slow"
+    }
+}
+
+test "the live Logs API subscribes under its own path, and an emulator that takes the request and sends nothing is told apart" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        // What aws-lambda-rie 1.38 answers a subscription to the Logs API.
+        let script = Script { subscribed: Reply { status: 202, body: "{\"errorMessage\":\"Logs API is not supported\",\"errorType\":\"Logs.NotSupported\"}\n" } }
+        let played = Played {}
+        let outcome = scope {
+            let client: std.tasks.Task<Heard, aws.Error> = fork { listens(endpoint, true, 0)? }
+            played = play_lambda(listener, script)
+            std.tasks.Task.join(move client)
+        }
+        let h = outcome?
+        assert played.asked.len() == 4 && played.asked[1].starts_with("PUT /2020-08-15/logs HTTP/1.1\r\n")
+        assert std.text.contains(played.asked[1], "{\"schemaVersion\":\"2021-03-18\",\"types\":[\"platform\",\"function\"],\"destination\":")
+        assert !h.subscribed.delivers && h.subscribed.status == 202 && h.subscribed.said == "{\"errorMessage\":\"Logs API is not supported\",\"errorType\":\"Logs.NotSupported\"}"
+        // Nothing was sent, and the extension served its events all the same.
+        assert h.rounds.len() == 2 && h.rounds[0].telemetry.is_empty() && h.rounds[1].telemetry.is_empty()
+    }
+}
+
+/// An extension that registers where `register` says so, subscribes, and gives how that failed.
+priv fn subscribes_only(endpoint: str, register: bool, subscription: TelemetrySubscription) -> Option<aws.Error> needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    provide { TelemetryApi.Live(endpoint, "watcher", TelemetryOptions {}) } {
+        if register { let _ = ExtensionsApi.register(ExtensionEvents {})? }
+        (try TelemetryApi.subscribe(subscription)).err()
+    }
+}
+
+test "a subscription Lambda refuses, one before the registration and one that asks for nothing are failures that say so" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        // docs.aws.amazon.com/lambda/latest/dg/telemetry-api-reference.html: the answer 400.
+        let replies: Vec<Reply> = [
+            registered_reply("b1c2d3e4-0000-4000-8000-000000000001", "{}"),
+            Reply { status: 400, body: "{\"errorType\":\"ValidationError\",\"errorMessage\":\"URI port is not provided; types should not be empty\"}" },
+        ]
+        let asked: Vec<str> = []
+        let outcome = scope {
+            let client: std.tasks.Task<Option<aws.Error>, aws.Error> = fork { subscribes_only(endpoint, true, TelemetrySubscription {})? }
+            asked = serve_script(listener, replies)
+            std.tasks.Task.join(move client)
+        }
+        assert asked.len() == 2 && std.text.contains(asked[1], "\"URI\":\"http://sandbox.localdomain:")
+        assert outcome is .Ok(_)
+        assert outcome is .Ok(.Some(_))
+        assert outcome is .Ok(.Some(e)) && e.kind == .Service && e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED)
+        assert outcome is .Ok(.Some(e)) && e.status == 400
+        assert outcome is .Ok(.Some(e)) && std.text.contains(e.message, "ValidationError")
+
+        // Before the registration, and for no type: nothing is sent, and the server sees a connection that says nothing.
+        let unasked: Vec<str> = []
+        let early = scope {
+            let client: std.tasks.Task<Option<aws.Error>, aws.Error> = fork { subscribes_only(endpoint, false, TelemetrySubscription {})? }
+            unasked = serve_script(listener, [accepted_reply()])
+            std.tasks.Task.join(move client)
+        }
+        assert unasked.is_empty() && early is .Ok(.Some(e)) && e.failed_as(aws.error.INVALID_INPUT) && std.text.contains(e.message, "before it registered")
+        let empty = scope {
+            let client: std.tasks.Task<Option<aws.Error>, aws.Error> = fork { subscribes_only(endpoint, true, TelemetrySubscription { types: TelemetryTypes { platform: false, function: false } })? }
+            unasked = serve_script(listener, [registered_reply("b1c2d3e4-0000-4000-8000-000000000001", "{}"), accepted_reply()])
+            std.tasks.Task.join(move client)
+        }
+        assert unasked.len() == 1 && empty is .Ok(.Some(e)) && e.failed_as(aws.error.INVALID_INPUT)
+
+        // A host that is none, and a port that is taken: the layer is not provided.
+        let no_host = try { provide { TelemetryApi.Live(endpoint, "watcher", TelemetryOptions { host: "sandbox localdomain" }) } { () } }
+        assert no_host is .Err(e) && e.failed_as(aws.error.INVALID_INPUT)
+    }
+}

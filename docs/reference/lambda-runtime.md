@@ -343,8 +343,9 @@ answer, what is nothing is left out, which keeps what the user has:
 
 <<< @/.vitepress/excerpts/lambda-events-cognito-tokens.blood
 
-The triggers that are not here (define, create and verify auth challenge, migrate user, the
-custom e-mail and SMS senders, inbound federation) are read as `std.json.Value`.
+The other triggers (define, create and verify auth challenge, migrate user, the custom e-mail
+and SMS senders, inbound federation) were read as `std.json.Value` in 1.5.0, and have structures
+since 1.6.0: [below](#events-1-6-0).
 
 A subscription filter of Amazon CloudWatch Logs. `decode` fails as `InvalidEvent` for a `data`
 that is no base64 of a gzip of the JSON of log events, and for one that unpacks to more than
@@ -390,8 +391,64 @@ of EventBridge Scheduler with its default input send an `EventBridgeEvent`, whos
 `{}` from the first and the text `"{}"` from the second. The samples of all three are among the
 tests.
 
-The triggers of Cognito other than these, Amazon MQ, Amazon DocumentDB, AWS IoT, Amazon Lex,
-AWS Config, CodeCommit, CodePipeline and the rest have no structure here.
+### The events of 1.6.0 {#events-1-6-0}
+
+*New in 1.6.0*, read as the structures before them are, and held against the samples named with
+each. [The guide](/guide/lambda#events-1-6-0) says what is particular to each.
+
+The three triggers of a custom authentication flow of an Amazon Cognito user pool
+([define](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-lambda-define-auth-challenge.html),
+[create](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-lambda-create-auth-challenge.html) and
+[verify auth challenge](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-lambda-verify-auth-challenge-response.html)),
+answered with their own event as the triggers of 1.5.0 are. Samples: aws-lambda-go, and
+aws-lambda-rust-runtime for the answers with `null`:
+
+<<< @/.vitepress/excerpts/lambda-events-cognito-challenge.blood
+
+The [migrate user](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-lambda-migrate-user.html)
+trigger, the custom [e-mail](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-lambda-custom-email-sender.html)
+and [SMS](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-lambda-custom-sms-sender.html) sender
+triggers, which send one event and are told apart by `trigger_source`, and the
+[inbound federation](https://docs.aws.amazon.com/cognito/latest/developerguide/user-pool-lambda-inbound-federation.html)
+trigger. Samples: aws-lambda-go, aws-lambda-rust-runtime, and Powertools for AWS Lambda (Python)
+for the custom senders. With these, every trigger of a user pool that AWS's guide lists has a
+structure:
+
+<<< @/.vitepress/excerpts/lambda-events-cognito-more.blood
+
+[Amazon MQ](https://docs.aws.amazon.com/lambda/latest/dg/with-mq.html), for a broker of ActiveMQ and for one of
+RabbitMQ. `data` is the bytes of a message, read from base64 and written as base64; data that is
+no base64 is read as the bytes of the text it came as, as for Kafka. `correlation_id` of an
+ActiveMQ message is read from `correlationId`, as AWS's page writes it, and from
+`correlationID`, as aws-lambda-go does. A header of RabbitMQ is kept as it came, and
+`header_text` reads one as a text. Samples: the two of AWS's page, aws-lambda-go,
+aws-lambda-rust-runtime and Powertools for AWS Lambda (Python):
+
+<<< @/.vitepress/excerpts/lambda-events-mq.blood
+
+A change stream of [Amazon DocumentDB](https://docs.aws.amazon.com/lambda/latest/dg/with-documentdb.html). A document, a
+key and a resume token are `std.json.Value`, in MongoDB's Extended JSON. AWS documents one
+sample, an insert; the members beyond it are those aws-lambda-rust-runtime declares, whose
+fixtures are the other samples (update, replace, delete, drop, rename, dropDatabase,
+invalidate). aws-lambda-go has no structure for this source:
+
+<<< @/.vitepress/excerpts/lambda-events-documentdb.blood
+
+AWS IoT Core: the request and the answer of a
+[custom authorizer](https://docs.aws.amazon.com/iot/latest/developerguide/custom-auth-lambda.html), with the client
+certificate where the authorizer is used [with X.509
+certificates](https://docs.aws.amazon.com/iot/latest/developerguide/custom-auth-509cert.html), and of a
+[pre-provisioning hook](https://docs.aws.amazon.com/iot/latest/developerguide/pre-provisioning-hook.html). A policy
+document of an answer is `std.json.Value`: the policy as a JSON object. Samples: aws-lambda-go,
+and the request of AWS's page on X.509 certificates:
+
+<<< @/.vitepress/excerpts/lambda-events-iot.blood
+
+A [rule of AWS IoT with a Lambda action](https://docs.aws.amazon.com/iot/latest/developerguide/lambda-rule-action.html)
+has no structure, and can have none: the event is the MQTT message as the SQL statement of the
+rule selects it. It is read as a structure of yours, or as `std.json.Value`.
+
+Amazon Lex, AWS Config, CodeCommit, CodePipeline and the rest have no structure here.
 
 ## Extensions {#extensions}
 
@@ -439,8 +496,81 @@ second after. `ExtensionsApi.Scripted(registration, events)` answers `register` 
 what it was told: `Told.what` is `register`, with the events asked for as `body`, `init-error`
 or `exit-error`.
 
-What is not there: the Telemetry API and the Logs API, which an extension receives on a port of
-its own, and an internal extension, registered from inside the process of a function.
+`ExtensionsApi` is for an external extension: nothing here registers one from inside the
+process of a function.
+
+### Telemetry {#telemetry}
+
+*New in 1.6.0.* The [Lambda Telemetry API](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html), version
+`2022-07-01`, and the [Logs API](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-logs-api.html) it supersedes,
+version `2020-08-15`. [The guide](/guide/lambda#telemetry) goes through an extension that uses
+it.
+
+<<< @/.vitepress/excerpts/lambda-telemetry-service.blood
+
+<<< @/.vitepress/excerpts/lambda-telemetry-subscription.blood
+
+<<< @/.vitepress/excerpts/lambda-telemetry-layers.blood
+
+`TelemetryApi.Live(endpoint, name, options)` gives `ExtensionsApi` and `TelemetryApi` together,
+and is provided in place of `ExtensionsApi.Live`: the one task of an extension waits for its
+next event and for what Lambda sends in the same wait, on the system's poller (`std.sys.Poll`).
+When it is provided it connects to the Runtime API and listens on `options.port`, on every
+address of the machine.
+
+| Operation | What `TelemetryApi.Live` does | Lambda's answer |
+|---|---|---|
+| `subscribe` | `PUT /2022-07-01/telemetry`, with the id of the extension and `{"schemaVersion":...,"types":[...],"buffering":{...},"destination":{"protocol":"HTTP","URI":"http://sandbox.localdomain:PORT"}}` | 200 and `OK`: `delivers` is true. 202 from a local testing environment, as [AWS documents](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api-reference.html) it: `delivers` is false |
+| `subscribe_logs` | `PUT /2020-08-15/logs`, the same way, with the schema `2021-03-18` where none is named | The same |
+| `receive(wait_ms)` | Takes the deliveries that wait on the listener; with `wait_ms` above 0 and none waiting, waits that long at most for one. Gives the events taken since the last call | |
+| `ExtensionsApi.next` | `GET /2020-01-01/extension/event/next`, and takes the deliveries that come while Lambda has no event | 200, with the event |
+
+A member of `TelemetryBuffering` that is 0 is left out, and Lambda uses its default; the ranges
+are Lambda's to check ([AWS documents](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api-reference.html)
+1,000 to 10,000 items, 262,144 to 1,048,576 bytes, 25 to 30,000 ms). A subscription that names no
+type fails as `aws.error.INVALID_INPUT` before anything is sent, as does one before `register`.
+Lambda's refusal (400 for a subscription it does not accept) is `RuntimeApiRefused`, with the
+status in `aws.Error.status` and what Lambda said in the message.
+
+A delivery is an HTTP `POST` with a JSON list, with a `Content-Length` or in chunks. Each is
+answered on a connection that is then closed (`Connection: close`):
+
+| A delivery | The answer | What becomes of it |
+|---|---|---|
+| A JSON list of events | 200 | Its events are kept for `receive`, in order |
+| A body that is one object, or no JSON | 200 | Kept: one event, with no type and the text as its record where it is no JSON |
+| Any, when 100,000 events wait for `receive` | 503 | Not kept: Lambda holds it, and sends it again as AWS documents for a subscriber that does not take a batch |
+| No `POST`, a head that is no HTTP, more than 8 MiB, or no byte for 5 seconds | 400 | Dropped |
+
+<<< @/.vitepress/excerpts/lambda-telemetry-event.blood
+
+<<< @/.vitepress/excerpts/lambda-telemetry-records.blood
+
+An event is read leniently. `event_type` is the type as Lambda wrote it and `record` what came
+with it, so an event of a type AWS adds is handed over as it is. Each function that reads a
+record gives nothing for an event of another type, and reads a member that is left out or of
+another type as empty or 0. They cover the types of [AWS's schema
+reference](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-schema-reference.html) and those of the Logs API:
+
+| `event_type` | Read by | The record |
+|---|---|---|
+| `platform.initStart`, `platform.restoreStart` | `init_start`, `restore_start` | `TelemetryInitStart` |
+| `platform.initRuntimeDone`, `platform.initReport`, `platform.restoreRuntimeDone`, `platform.restoreReport` | `init_runtime_done`, `init_report`, `restore_runtime_done`, `restore_report` | `TelemetryPhase` |
+| `platform.start`, `platform.runtimeDone`, `platform.report`; `platform.end` of the Logs API | `start`, `runtime_done`, `report`, `end` | `TelemetryInvocation` |
+| `platform.extension` | `extension_state` | `TelemetryExtensionState` |
+| `platform.telemetrySubscription`; `platform.logsSubscription` of the Logs API | `subscription_state` | `TelemetrySubscriptionState` |
+| `platform.logsDropped` | `logs_dropped` | `TelemetryDropped` |
+| `function`, `extension`; `platform.fault` of the Logs API | `log_line` | The text, or the JSON of a line of a function whose log format is JSON |
+
+`TelemetryApi.Scripted(batches)` hands out one batch for each `receive`, whatever the wait asked
+for, answers a subscription as Lambda answers one it takes, and records it:
+`TelemetryRecorded.subscriptions()` gives each as a `Told` whose `what` is `subscribe` or
+`subscribe-logs` and whose `body` is the subscription as JSON.
+
+What is not there: a destination of the protocol `TCP`, and a delivery over anything but the
+one listener of the layer. Lambda's emulator takes a subscription and sends nothing, so the
+reading of a delivery is tested against a server of the tests alone
+([limits](/project/limits#not-verified)).
 
 ## The environment {#environment}
 

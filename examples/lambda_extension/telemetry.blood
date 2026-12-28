@@ -1,0 +1,58 @@
+/// The same extension, taking telemetry (new in 1.6.0): with `WATCHER_TELEMETRY=1` in the
+/// environment of the function it subscribes to the Lambda Telemetry API, and says in the
+/// log what Lambda reports of each invocation and how many lines the function wrote.
+///
+/// The emulator AWS publishes takes the subscription and sends nothing, and the extension
+/// says so: `scripts/check-lambda.sh` checks that much. What it does with a delivery is
+/// tested against a scripted Telemetry API; nothing here has run on AWS Lambda itself.
+namespace examples.lambda_extension
+
+// #region telemetry
+/// What the extension says of the telemetry Lambda sent: the report of each invocation.
+/// It gives how many lines of the function were among it.
+priv fn tell(telemetry: Vec<aws.lambda_runtime.TelemetryEvent>) -> u64 needs { std.sys.Stdio } {
+    let lines: u64 = 0
+    for t in telemetry {
+        if t.is_function_log() { lines += 1 }
+        if t.report() is .Some(r) {
+            note("report ${r.request_id}: ${r.metrics.duration_ms} ms, ${r.metrics.max_memory_used_mb} MB of ${r.metrics.memory_size_mb}")
+        }
+    }
+    lines
+}
+
+/// The extension with telemetry: it registers, subscribes before its first event, and is
+/// then handed each event with what Lambda sent up to it. It does not ask for the lines of
+/// the extensions: it writes some itself, and would be sent them.
+priv fn watch_telemetry() needs { aws.lambda_runtime.ExtensionsApi, aws.lambda_runtime.TelemetryApi, std.sys.Env, std.sys.Stdio } fails { aws.Error } {
+    aws.lambda_runtime.start_extension(aws.lambda_runtime.ExtensionEvents {}, { said =>
+        try {
+            note("registered beside ${said.function_name} (${said.function_version})")
+            set_up()?
+            let subscribed = aws.lambda_runtime.TelemetryApi.subscribe(aws.lambda_runtime.TelemetrySubscription {})?
+            if subscribed.delivers {
+                note("telemetry: Lambda sends it to ${subscribed.destination}")
+            } else {
+                // 202: a local testing environment, as AWS documents it.
+                note("telemetry: the subscription was taken and nothing is sent here (${subscribed.status})")
+            }
+            let lines: u64 = 0
+            // After the shutdown Lambda sends what it still holds: half a second for it.
+            let last_wait_ms: u64 = if subscribed.delivers { 500 } else { 0 }
+            aws.lambda_runtime.run_telemetry_extension(last_wait_ms, { event, telemetry =>
+                lines += tell(telemetry)
+                if event.is_shutdown() { note("shutdown (${event.shutdown_reason}) after ${lines} lines of the function") }
+                .Ok(())
+            })?
+        }
+    })?
+}
+
+priv fn live_telemetry() needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { aws.Error } {
+    // In place of `ExtensionsApi.Live`: this layer is the Extensions API as well, and listens
+    // for what Lambda sends on a port the system chooses.
+    provide { aws.lambda_runtime.TelemetryApi.Live(aws.lambda_runtime.endpoint()?, aws.lambda_runtime.extension_name(), aws.lambda_runtime.TelemetryOptions {}) } {
+        watch_telemetry()?
+    }
+}
+// #endregion telemetry

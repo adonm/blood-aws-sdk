@@ -149,6 +149,10 @@ in `aws.lambda_runtime.events`, after the events AWS documents:
 | A custom resource of AWS CloudFormation. *New in 1.5.0* | `CloudFormationCustomResourceRequest` | Not read: the function sends a `CloudFormationCustomResourceResponse` [itself](#more-events) |
 | A transformation of Amazon Data Firehose. *New in 1.5.0* | `FirehoseEvent` | `FirehoseResponse` |
 | A rotation of AWS Secrets Manager. *New in 1.5.0* | `SecretsManagerRotationEvent` | Not read |
+| The other triggers of an Amazon Cognito user pool. *New in 1.6.0* | `CognitoDefineAuthChallengeEvent`, `CognitoCreateAuthChallengeEvent`, `CognitoVerifyAuthChallengeEvent`, `CognitoMigrateUserEvent`, `CognitoCustomSenderEvent`, `CognitoInboundFederationEvent` | The event itself, with its `response` set; not read for a custom sender |
+| Amazon MQ. *New in 1.6.0* | `ActiveMqEvent`, `RabbitMqEvent` | Not read |
+| A change stream of Amazon DocumentDB. *New in 1.6.0* | `DocumentDbEvent` | Not read |
+| AWS IoT Core: a custom authorizer, a pre-provisioning hook. *New in 1.6.0* | `IotCustomAuthorizerRequest`, `IotPreProvisioningHookRequest` | `IotCustomAuthorizerResponse`, `IotPreProvisioningHookResponse` |
 
 A member AWS sends that a structure does not have is skipped, and one that is left out is read as
 empty, so an event that gained a member is still read. The time of an S3 record and of an
@@ -172,8 +176,8 @@ For any other source, and for an event of your own, the event type is a structur
   authentication) is written with `"response":{}`. In an answer of the pre token generation
   trigger, what is nothing is left out, and Cognito keeps what the user has. Versions 2 and 3 of
   that trigger are one structure, `CognitoPreTokenGenerationV2Event`. The other triggers (the
-  three of a custom challenge, migrate user, the custom senders, inbound federation) are read as
-  `std.json.Value`.
+  three of a custom challenge, migrate user, the custom senders, inbound federation) have
+  structures since 1.6.0: [below](#events-1-6-0).
 - **CloudWatch Logs packs its log events**: `awslogs.data` is base64 of the gzip of their JSON.
   `e.awslogs.decode()` unpacks them into a `CloudWatchLogsData`, and fails with the code
   `InvalidEvent` for a `data` that is none of that or unpacks to more than 64 MiB
@@ -200,6 +204,43 @@ For any other source, and for an event of your own, the event type is a structur
 These were held against the samples of aws-lambda-go, of aws-lambda-rust-runtime and of `sam
 local generate-event`, which are the tests of the package. No service of AWS has sent one to a
 function written with it.
+
+### The events of 1.6.0 {#events-1-6-0}
+
+*New in 1.6.0.* What is worth knowing of each before its fields:
+
+- **Every trigger of a Cognito user pool has a structure now.** The three of a custom
+  authentication flow (`CognitoDefineAuthChallengeEvent`, `CognitoCreateAuthChallengeEvent`,
+  `CognitoVerifyAuthChallengeEvent`), migrate user and inbound federation are answered with
+  their own event, as the triggers of 1.5.0 are. In an answer, what is nothing is left out. The
+  custom e-mail sender and the custom SMS sender send the same event, `CognitoCustomSenderEvent`:
+  `trigger_source` says which, and `request.code` is the code for the user, encrypted with the
+  KMS key of the user pool. Decrypting it takes the AWS Encryption SDK, which this library does
+  not have.
+- **A message of Amazon MQ holds bytes.** `data` is read from the base64 Lambda sends, for
+  ActiveMQ (`ActiveMqEvent`) and for RabbitMQ (`RabbitMqEvent`). The messages of RabbitMQ come
+  by queue and virtual host: `messages_by_queue` has them under `pizzaQueue::/`. A header of
+  RabbitMQ that is a text comes as the list of its bytes, and `properties.header_text("name")`
+  reads it. A function that fails has the whole batch handed over again: [AWS
+  documents](https://docs.aws.amazon.com/lambda/latest/dg/with-mq.html) no answer that names single messages.
+- **A change of Amazon DocumentDB keeps its documents as they came.** `full_document`,
+  `document_key` and the resume token `id` are `std.json.Value`, in MongoDB's Extended JSON
+  (`{"$oid":"63eeb6e7d418cd98afb1c1d7"}`). `change.changed_at()` reads the seconds of
+  `cluster_time`. [AWS's page](https://docs.aws.amazon.com/lambda/latest/dg/with-documentdb.html) shows an insert; the
+  other kinds of change are read after the declarations and the samples of
+  aws-lambda-rust-runtime.
+- **AWS IoT has two events with a shape**: the request of a
+  [custom authorizer](https://docs.aws.amazon.com/iot/latest/developerguide/custom-auth-lambda.html)
+  (`IotCustomAuthorizerRequest`, answered with an `IotCustomAuthorizerResponse`) and of a
+  [pre-provisioning hook](https://docs.aws.amazon.com/iot/latest/developerguide/pre-provisioning-hook.html)
+  (`IotPreProvisioningHookRequest`, `IotPreProvisioningHookResponse`). The password of an MQTT
+  connection is bytes, read from base64. **A rule with a Lambda action has none**: its event is
+  the message as the SQL statement of the rule selects it, so it is a structure of yours, or
+  `std.json.Value`.
+
+These were held against the samples of AWS's pages, of aws-lambda-go, of
+aws-lambda-rust-runtime and of Powertools for AWS Lambda, which are the tests of the package. No
+service of AWS has sent one to a function written with it.
 
 ### `null` in an event {#null}
 
@@ -445,13 +486,69 @@ arm64: the extension is not run under QEMU. On AWS Lambda itself no extension wr
 package has run.
 :::
 
+### Telemetry {#telemetry}
+
+*New in 1.6.0.* An extension can ask Lambda for telemetry: what the platform knows of each
+invocation (when it started, how long it took, how much memory it used: the `REPORT` line of
+the log, as numbers), and every line the function writes. It subscribes to the [Lambda Telemetry
+API](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html) once, after it registered and before its first
+event, and Lambda then sends batches of events over HTTP to a port the extension listens on.
+
+`aws.lambda_runtime.TelemetryApi` is that API as a service. `TelemetryApi.Live` is provided in
+place of `ExtensionsApi.Live`: it is the Extensions API as well, opens the listener, and names
+it in the subscription (`http://sandbox.localdomain:PORT`). The example extension does this when
+`WATCHER_TELEMETRY=1` is set:
+
+<<< @/../examples/lambda_extension/telemetry.blood#telemetry{blood}
+
+`subscribe` takes a `TelemetrySubscription`: the types to send (`TelemetryTypes {}` is the
+events of the platform and the lines of the function), how Lambda may buffer them, and the
+schema of the events, which is the latest AWS documents (`2025-01-29`) where none is named. Its
+answer says whether Lambda sends: `delivers` is false where the subscription was taken with 202,
+which AWS documents as the answer of a local testing environment.
+
+`run_telemetry_extension` is `run_extension` with telemetry: the handler is given each event of
+the Extensions API with the telemetry Lambda sent up to it. An extension has one task, so the
+deliveries are taken while it waits for its next event. Two things follow:
+
+- **The telemetry of an invocation comes after it.** The `platform.runtimeDone` and the
+  `platform.report` of an invocation are handed over with the next event, which is the next
+  invocation or the shutdown: Lambda freezes the environment in between.
+- **The last batch comes after the `SHUTDOWN` event.** `run_telemetry_extension` waits for it
+  as long as its first argument says, in milliseconds. [AWS documents](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html)
+  2 seconds at most for an extension to take what Lambda still holds.
+
+A `TelemetryEvent` has the time, the type as Lambda wrote it, and the record as
+`std.json.Value`. A function for each type AWS documents reads the record: `e.report()` gives a
+`TelemetryInvocation` with its `metrics` for a `platform.report` and nothing for any other
+event, `e.log_line()` the text of a line of the function. An event of a type this package does
+not know is handed over all the same. [The reference](/reference/lambda-runtime#telemetry) has
+them all, and what the listener answers.
+
+`TelemetryApi.subscribe_logs` subscribes to the older [Logs
+API](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-logs-api.html) instead, whose events are read by the same
+functions. An extension uses one of the two.
+
+A test gives `TelemetryApi.Scripted` the batches, one for each event, beside
+`ExtensionsApi.Scripted`:
+
+<<< @/../examples/lambda_extension/telemetry_tests.blood#telemetry-test{blood}
+
+::: warning Not delivered by AWS's emulator, never run on AWS Lambda
+`aws-lambda-rie` answers a subscription with 202 and `Telemetry.NotSupported`, and sends no
+telemetry. [`scripts/check-lambda.sh`](/reference/scripts#check-lambda) checks what it can:
+that the extension listens, that its subscription is one the emulator takes, and that it serves
+its events all the same. What the listener reads of a delivery is tested against a server of the
+package's tests that plays Lambda, with the examples of AWS's pages. No delivery of Lambda itself
+has reached an extension written with this package.
+:::
+
 ## What is not there {#limits}
 
 - **A run on AWS Lambda.** See the top of this page.
-- **The Telemetry API and the Logs API.** An [extension](#extensions) written with this package
-  registers and is told of invocations and of the shutdown. It subscribes to no telemetry and to
-  no logs: an extension that receives them listens on a port for what Lambda sends, and the
-  package has no HTTP server.
+- **Telemetry over TCP, and telemetry from the emulator.** An [extension](#telemetry) asks for
+  the protocol `HTTP`; the package has nothing for a destination of the protocol `TCP`. The
+  emulator sends no telemetry at all, so no delivery of Lambda has been read outside the tests.
 - **An internal extension.** `ExtensionsApi` is for an external extension, a program of its own.
   Nothing here registers an extension from inside the process of a function, and that was not
   tried.

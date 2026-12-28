@@ -690,6 +690,14 @@ unpacks a layer:
 | The function answers that event, and a second one | The extension was told of each invocation, with the id the function's answer has |
 | The emulator is ended | The extension was told of the shutdown, and had counted two invocations |
 | An event, with the extension set not to start (`WATCHER_MODE=broken`) | `Extension.InitError`: the extension told the emulator it could not start |
+| *New in 1.6.0.* Two events, with the extension set to take telemetry (`WATCHER_TELEMETRY=1`) | Both are answered, and the extension said that its subscription to the Telemetry API was taken with 202 and that nothing is sent |
+| The emulator is ended | That extension was told of the shutdown |
+
+The emulator does not serve the [Telemetry API](/guide/lambda#telemetry): it answers a
+subscription with 202 and `Telemetry.NotSupported`, and sends no telemetry. Those two rows show
+that the extension listens, that its subscription is one the emulator takes, and that it serves
+its events all the same. What it reads of a delivery is checked by the tests of
+`aws.lambda_runtime`, against a server that plays Lambda.
 
 The emulator looks for extensions in `/opt/extensions` and nowhere else. The script writes
 nothing there. It starts the emulator in a mount namespace of its own, in which a directory of

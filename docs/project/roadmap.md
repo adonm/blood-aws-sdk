@@ -37,8 +37,8 @@ may still carry an older number in its title. This page is the plan.
 
 ## Planned: 1.6.0 {#planned-1-6-0}
 
-Nothing in it may change a program on 1.5.0. Two items are written, and say so; the others
-are not, and nothing has a date.
+Nothing in it may change a program on 1.5.0, and nothing has a date. An item marked *written*
+is in the repository and not released; the others are not written yet.
 
 - **Proof on AWS itself.** No request of this library has been accepted by AWS with real
   credentials, no function or extension written with it has run on AWS Lambda, and no token or
@@ -48,14 +48,20 @@ are not, and nothing has a date.
   library was held against. **This needs an AWS account, which the project does not have**:
   it is first in the plan, and the one item that does not depend on the work alone. It was
   planned for 1.5.0, as "a run on AWS Lambda itself".
-- **The Lambda Telemetry API and the Logs API**, for an extension. Lambda sends both to a port
-  the extension listens on, and `aws.lambda_runtime` has no HTTP server today:
-  [Limits](/project/limits#not-verified).
-- **The triggers of an Amazon Cognito user pool that are left.** 1.5.0 reads seven: pre
-  sign-up, post confirmation, pre and post authentication, pre token generation in its two
+- **The Lambda Telemetry API and the Logs API**, for an extension. *Written.*
+  [`TelemetryApi`](/guide/lambda#telemetry) subscribes to either, and its live layer listens for
+  what Lambda sends while the extension waits for its events, and reads the events AWS documents
+  into typed records. AWS's emulator takes the subscription and sends nothing, so a delivery
+  has been read from a server of the tests alone: [Limits](/project/limits#not-verified).
+- **The triggers of an Amazon Cognito user pool that are left.** *Written.* 1.5.0 reads seven:
+  pre sign-up, post confirmation, pre and post authentication, pre token generation in its two
   forms, and custom message. The others (the three of a custom challenge, migrate user, the
-  custom senders, inbound federation) are read by a structure of your own or as raw JSON.
-- **Typed events for Amazon MQ, Amazon DocumentDB and AWS IoT.**
+  custom e-mail and SMS senders, inbound federation) have [structures](/guide/lambda#events-1-6-0)
+  now, so every trigger AWS's guide lists has one.
+- **Typed events for Amazon MQ, Amazon DocumentDB and AWS IoT.** *Written*:
+  [ActiveMQ and RabbitMQ, a change stream of DocumentDB, and the custom authorizer and the
+  pre-provisioning hook of AWS IoT Core](/guide/lambda#events-1-6-0). A rule of AWS IoT with a
+  Lambda action has no structure: its event is what the rule selects.
 - **Generated test layers that script the operations whose request body is streamed.**
   *Written.* Up to 1.5.0 the `_upload` form of an operation failed as `NotProvided` under a
   generated test layer, and a layer of the test's own answered it, with

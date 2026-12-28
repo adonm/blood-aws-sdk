@@ -1,0 +1,351 @@
+namespace aws.lambda_runtime
+
+/// New in 1.6.0. What `TelemetryApi.Live` takes beside the address of the Runtime API and
+/// the name of the extension: where it listens for what Lambda sends.
+pub struct TelemetryOptions {
+    /// The port it listens on. 0 lets the system choose a free one, which is then the port
+    /// the subscription names. Lambda keeps port 9001 for itself.
+    pub port: u16 = 0
+    /// The host the subscription names in its destination. On Lambda that is
+    /// `sandbox.localdomain`, the one name AWS documents for an extension that listens.
+    pub host: str = "sandbox.localdomain"
+}
+
+/// How long a delivery of Lambda may send no byte before it is given up, in nanoseconds.
+/// Lambda is on the same machine and sends a batch at once; this is so that a connection
+/// that says nothing does not hold the extension.
+priv const DELIVERY_STALL_NS: u64 = 5_000_000_000
+
+/// The most bytes one delivery may have. AWS documents a delivery of twice `maxBytes` and
+/// some more, and `maxBytes` is 1,048,576 at most.
+priv const MAX_DELIVERY: u64 = 8_388_608
+
+/// The most events that are kept for `receive`. A delivery that comes when that many wait
+/// is answered 503, so that Lambda keeps it and sends it again, as AWS documents for a
+/// subscriber that does not take a batch.
+priv const MAX_QUEUED: u64 = 100_000
+
+priv fn new_telemetry_queue() -> std.sync.Mutex<Vec<TelemetryEvent>> {
+    std.sync.Mutex.new([])
+}
+
+priv fn no_listener(port: u16, e: std.sys.IoError) -> aws.Error {
+    aws.Error { kind: .Transport, code: aws.error.CONNECTION_ERROR, message: "the extension cannot listen for telemetry on port ${port}: ${e.kind}" }
+}
+
+priv fn bad_telemetry_host(host: str) -> aws.Error {
+    aws.Error { kind: .Config, code: aws.error.INVALID_INPUT, message: "`${host}` is no host to send telemetry to: `TelemetryOptions.host` is a name or an address, `sandbox.localdomain` on Lambda" }
+}
+
+priv fn host_ok(host: str) -> bool {
+    if host.is_empty() { return false }
+    for i in 0..host.len() {
+        let c = host.byte(i)
+        let fine = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == ':' || c == '[' || c == ']'
+        if !fine { return false }
+    }
+    true
+}
+
+/// Opens the listener of the extension, on every address of the machine: Lambda reaches it
+/// by the name `sandbox.localdomain`. It does not block: a delivery is taken when there is
+/// one.
+priv fn open_listener(options: TelemetryOptions) -> std.sync.Mutex<Option<std.os.Fd>> needs { std.sys.Net } fails { aws.Error } {
+    if !host_ok(options.host) { fail bad_telemetry_host(options.host) }
+    let got = try std.sys.Net.listen(std.sys.SocketAddr.unspecified(options.port), std.sys.ListenOptions {})
+    match got {
+        .Ok(fd) => {
+            let set = try std.sys.Net.set_nonblocking(fd, true)
+            match set {
+                .Ok(_) => std.sync.Mutex.new(.Some(fd)),
+                .Err(e) => {
+                    std.sys.Net.close(move fd) ?? ()
+                    fail no_listener(options.port, e)
+                },
+            }
+        },
+        .Err(e) => fail no_listener(options.port, e),
+    }
+}
+
+priv fn port_of(l: Option<std.os.Fd>) -> u16 needs { std.sys.Net } {
+    if l is .Some(fd) { (try std.sys.Net.local_port(fd)).ok() ?? 0 } else { 0 }
+}
+
+priv fn listener_port(listener: std.sync.Mutex<Option<std.os.Fd>>) -> u16 needs { std.sys.Net } {
+    listener.with { mut l => port_of(l) }
+}
+
+priv fn bad_delivery(why: str) -> aws.Error {
+    aws.Error { kind: .Serialization, code: aws.error.MALFORMED_RESPONSE, message: "a delivery of telemetry is no HTTP/1.1 request this reads: ${why}" }
+}
+
+/// What the head of a delivery says of its body.
+priv struct DeliveryHead {
+    priv length: u64 = 0
+    priv chunked: bool = false
+}
+
+/// Reads the head of a delivery: `text` is what stands before the empty line.
+priv fn delivery_head(text: str) -> DeliveryHead fails { aws.Error } {
+    let out = DeliveryHead {}
+    let first = true
+    for line in text.split("\r\n") {
+        if first {
+            first = false
+            let parts = line.split(" ")
+            if parts.len() != 3 || !parts[2].starts_with("HTTP/1.") { fail bad_delivery("its first line is not a request line") }
+            if parts[0] != "POST" && parts[0] != "PUT" { fail bad_delivery("its method is `${parts[0]}`") }
+            continue
+        }
+        let colon = (try line.find(":")).ok() ?? fail bad_delivery("a header has no colon")
+        let name = line[0..colon].trim()
+        let value = line[colon + 1..line.len()].trim()
+        if std.text.eq_ignore_ascii_case(name, "transfer-encoding") {
+            if !std.text.eq_ignore_ascii_case(value, "chunked") { fail bad_delivery("its body is encoded in a way this does not read (`Transfer-Encoding: ${value}`)") }
+            out.chunked = true
+        }
+        if std.text.eq_ignore_ascii_case(name, "content-length") {
+            out.length = (try std.num.parse_u64(value)).ok() ?? fail bad_delivery("its `Content-Length` is no number")
+            if out.length > MAX_DELIVERY { fail bad_delivery("its body is ${out.length} bytes, and ${MAX_DELIVERY} is the most that is read") }
+        }
+    }
+    if first { fail bad_delivery("it is empty") }
+    out
+}
+
+priv fn delivery_more(conn: std.os.Fd, mut seen: std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    if seen.len() > MAX_DELIVERY + MAX_HEAD { fail bad_delivery("it is longer than ${MAX_DELIVERY} bytes") }
+    let ready = try ready_within(conn, .Readable, DELIVERY_STALL_NS)
+    match ready {
+        .Ok(true) => {},
+        .Ok(false) => fail bad_delivery("no byte of it came for ${DELIVERY_STALL_NS / 1_000_000} ms"),
+        .Err(e) => fail broken(e, "reading a delivery of telemetry"),
+    }
+    let got = try std.sys.Net.recv_upto(conn, mut seen, 65_536)
+    match got {
+        .Ok(n) => {
+            if n == 0 { fail bad_delivery("the connection was closed before it was whole") }
+        },
+        .Err(e) => fail broken(e, "reading a delivery of telemetry"),
+    }
+}
+
+/// Reads one delivery off `conn`, whole: its body.
+priv fn read_delivery(conn: std.os.Fd) -> Vec<u8> needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    let seen = std.bytes.Bytes.new()
+    let end: u64 = loop {
+        if head_end(seen.view_of()) is .Some(at) { break at }
+        if seen.len() > MAX_HEAD { fail bad_delivery("its headers are longer than ${MAX_HEAD} bytes") }
+        delivery_more(conn, mut seen)?
+    }
+    let head = delivery_head(std.text.from_utf8_lossy(seen.view_range(0, end)))?
+    let from = end + 4
+    if head.chunked {
+        let chunks = Chunks { at: from }
+        while !read_chunks(mut chunks, seen.view_of())? {
+            delivery_more(conn, mut seen)?
+        }
+        return chunks.body
+    }
+    while seen.len() < from + head.length {
+        delivery_more(conn, mut seen)?
+    }
+    let body: Vec<u8> = []
+    body.push_bytes(seen.view_range(from, from + head.length))
+    body
+}
+
+/// Takes the events of `body` into the queue; false where the queue is full.
+priv fn keep_delivery(queue: std.sync.Mutex<Vec<TelemetryEvent>>, body: [u8]) -> bool {
+    let events = telemetry_events_of(body)
+    queue.with { mut q =>
+        if q.len() >= MAX_QUEUED {
+            false
+        } else {
+            for e in events { q.push(e.clone()) }
+            true
+        }
+    }
+}
+
+/// Reads the delivery on `conn` and answers it: 200 for one that was taken, 503 where the
+/// queue is full, 400 for what is no delivery. The connection is closed after the answer,
+/// and says so (`Connection: close`): Lambda opens another for its next batch.
+priv fn serve_delivery(conn: std.os.Fd, queue: std.sync.Mutex<Vec<TelemetryEvent>>) needs { std.sys.Net, std.sys.Poll } {
+    // The listener does not block; the connection of one delivery does, bounded by its wait.
+    std.sys.Net.set_nonblocking(conn, false) ?? ()
+    let got = try read_delivery(conn)
+    let status = match got {
+        .Ok(body) => if keep_delivery(queue, body.view_of()) { "200 OK" } else { "503 Service Unavailable" },
+        .Err(_) => "400 Bad Request",
+    }
+    // An answer Lambda does not take is Lambda's to notice: it sends the batch again.
+    std.sys.Net.send(conn, "HTTP/1.1 ${status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") ?? ()
+}
+
+/// Takes every delivery that waits on the listener, and returns when none does: how many
+/// it took.
+priv fn take_deliveries(listener: std.os.Fd, queue: std.sync.Mutex<Vec<TelemetryEvent>>) -> u64 needs { std.sys.Net, std.sys.Poll } {
+    let taken: u64 = 0
+    loop {
+        let got = try std.sys.Net.accept_nonblocking(listener)
+        match got {
+            .Ok(conn) => {
+                serve_delivery(conn, queue)
+                std.sys.Net.close(move conn) ?? ()
+                taken += 1
+            },
+            // None waits, or the listener failed: either way there is none to take now.
+            .Err(_) => return taken,
+        }
+    }
+}
+
+/// Waits until `conn` has the answer of the Extensions API to read, and takes the deliveries
+/// of Lambda that come in the meantime. One task and one poller: the extension has no other.
+priv fn answer_or_deliveries(conn: std.os.Fd, listener: std.os.Fd, queue: std.sync.Mutex<Vec<TelemetryEvent>>) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register_fd(mut poller, conn.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: 2 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        events.clear()
+        let _ = std.sys.Poll.wait(mut poller, mut events, .None)?
+        let answered = false
+        for e in events {
+            if e.token.raw == 1 { answered = true }
+        }
+        // The deliveries first, also when the answer is there: what Lambda sent before the
+        // event belongs with it.
+        let _ = take_deliveries(listener, queue)
+        if answered { return }
+    }
+}
+
+/// Takes the deliveries that wait on the listener, and where none does, waits `wait_ns` at
+/// most for one. The wait is for a delivery, whatever was taken before this call: at the
+/// end of an extension it is for the last batch, and the batches before it are there already.
+priv fn deliveries_within(listener: std.os.Fd, queue: std.sync.Mutex<Vec<TelemetryEvent>>, wait_ns: u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    if take_deliveries(listener, queue) > 0 || wait_ns == 0 { return }
+    if ready_within(listener, .Readable, wait_ns)? {
+        let _ = take_deliveries(listener, queue)
+    }
+}
+
+priv fn live_receive(listener: std.sync.Mutex<Option<std.os.Fd>>, queue: std.sync.Mutex<Vec<TelemetryEvent>>, wait_ms: u64) -> Vec<TelemetryEvent> needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    let wait_ns = (if wait_ms > MAX_STALL_MS { MAX_STALL_MS } else { wait_ms }) * 1_000_000
+    let waited: Result<(), std.sys.IoError> = listener.with { mut l =>
+        if l is .Some(fd) { try deliveries_within(fd, queue, wait_ns) } else { .Ok(()) }
+    }
+    if waited is .Err(e) { fail broken(e, "waiting for a delivery of telemetry") }
+    queue.with { mut q => std.mem.take(mut q) }
+}
+
+priv fn next_or_deliveries(conn: std.os.Fd, listener: std.sync.Mutex<Option<std.os.Fd>>, queue: std.sync.Mutex<Vec<TelemetryEvent>>, endpoint: str, extension_id: str) -> Answer needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    let path = extension_path("event/next")
+    let doing = "GET ${path}"
+    write_request(conn, endpoint, "GET", path, [aws.Header { name: EXTENSION_ID_HEADER, value: extension_id.clone() }], [])?
+    let waited: Result<(), std.sys.IoError> = listener.with { mut l =>
+        if l is .Some(fd) { try answer_or_deliveries(conn, fd, queue) } else { .Ok(()) }
+    }
+    if waited is .Err(e) { fail broken(e, doing) }
+    // No bound: Lambda answers when there is an event, and freezes the environment until then.
+    read_answer(conn, doing, 0)?
+}
+
+priv fn telemetry_next_on(mut l: Option<std.os.Fd>, listener: std.sync.Mutex<Option<std.os.Fd>>, queue: std.sync.Mutex<Vec<TelemetryEvent>>, endpoint: str, extension_id: str) -> ExtensionEvent needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    let got: Result<Answer, aws.Error> = if l is .Some(conn) { try next_or_deliveries(conn, listener, queue, endpoint, extension_id) } else { .Err(no_link()) }
+    let answer = got?
+    if says_close(answer) { renew(mut l, endpoint) }
+    extension_event_of(answer)?
+}
+
+/// `ExtensionsApi.next` of an extension that listens: the next event, and while there is
+/// none, the deliveries of Lambda.
+priv fn telemetry_next(link: std.sync.Mutex<Option<std.os.Fd>>, listener: std.sync.Mutex<Option<std.os.Fd>>, queue: std.sync.Mutex<Vec<TelemetryEvent>>, endpoint: str, id: std.sync.Mutex<str>, asked: std.sync.Mutex<bool>) -> Option<ExtensionEvent> needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    let extension_id = extension_id_of(id)
+    if extension_id.is_empty() { fail not_registered("asked for an event") }
+    mark_asked(asked)
+    let got: Result<ExtensionEvent, aws.Error> = link.with { mut l => try telemetry_next_on(mut l, listener, queue, endpoint, extension_id) }
+    .Some(got?)
+}
+
+/// Sends a subscription: `api_path` is the path of the API asked, `schema` the schema asked
+/// for where the subscription names none.
+priv fn live_subscribe(link: std.sync.Mutex<Option<std.os.Fd>>, listener: std.sync.Mutex<Option<std.os.Fd>>, endpoint: str, host: str, id: std.sync.Mutex<str>, api_path: str, schema: str, subscription: TelemetrySubscription) -> TelemetrySubscribed needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    let extension_id = extension_id_of(id)
+    if extension_id.is_empty() { fail not_registered("subscribed to telemetry") }
+    let destination = "http://${host}:${listener_port(listener)}"
+    let body = subscription_json(subscription, schema, destination)?
+    let headers: Vec<aws.Header> = [
+        aws.Header { name: EXTENSION_ID_HEADER, value: extension_id },
+        aws.Header { name: "Content-Type", value: "application/json" },
+    ]
+    let a = ask(link, endpoint, "PUT", api_path, headers, std.bytes.of_str(body), 0)?
+    accepted(a, "the subscription of the extension to telemetry (`PUT ${api_path}`)")?
+    TelemetrySubscribed { delivers: a.status == 200, status: a.status, said: std.text.from_utf8_lossy(a.body.view_of()).trim().clone(), destination }
+}
+
+/// New in 1.6.0. The Extensions API and the Telemetry API of Lambda for an extension that
+/// takes telemetry: it gives `ExtensionsApi` as `ExtensionsApi.Live` does, with the same
+/// `endpoint` and `name`, and `TelemetryApi` beside it. An extension provides this layer in
+/// place of `ExtensionsApi.Live`.
+///
+/// When it is provided it connects to the Runtime API and opens a listener on
+/// `options.port`, on every address of the machine. `subscribe` names
+/// `http://HOST:PORT` of that listener as the destination; this package asks for the
+/// protocol `HTTP`, and has none for `TCP`. Lambda then sends its batches there, each as a
+/// `POST` with a JSON list.
+///
+/// The extension has one task, so the deliveries are taken where it waits: while `next`
+/// waits for an event, and in `receive`. Lambda sends while the environment runs, which
+/// is while the extension waits in `next`, and the events are kept for the `receive` that
+/// follows: 100,000 of them at most, after which a delivery is answered 503 and Lambda
+/// keeps it. Each delivery is answered 200 on a connection that is then closed
+/// (`Connection: close`). One that sends no byte for 5 seconds, that is longer than 8 MB or
+/// that is no HTTP request is answered 400 and dropped; a body that is no JSON list is
+/// kept, as `TelemetryEvent.batch` says.
+///
+/// Nothing bounds `next`, as in `ExtensionsApi.Live`. A subscription before the
+/// registration fails as `InvalidInput`, and nothing is sent for it.
+pub layer TelemetryApi.Live(endpoint: str, name: str, options: TelemetryOptions): ExtensionsApi, TelemetryApi needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    let link: std.sync.Mutex<Option<std.os.Fd>> = open_link(endpoint)?
+    defer close_link(move link)
+    let listener: std.sync.Mutex<Option<std.os.Fd>> = open_listener(options)?
+    defer close_link(move listener)
+    let id: std.sync.Mutex<str> = new_extension_id()
+    let asked: std.sync.Mutex<bool> = new_flag()
+    let queue: std.sync.Mutex<Vec<TelemetryEvent>> = new_telemetry_queue()
+
+    fn register(events: ExtensionEvents) -> Registration fails { aws.Error } {
+        live_extension_register(link, endpoint, name, id, events)?
+    }
+
+    fn next() -> Option<ExtensionEvent> fails { aws.Error } {
+        telemetry_next(link, listener, queue, endpoint, id, asked)?
+    }
+
+    fn init_failed(failure: Failure) fails { aws.Error } {
+        if was_asked(asked) { return }
+        live_extension_failed(link, endpoint, id, "init/error", failure)?
+    }
+
+    fn exit_failed(failure: Failure) fails { aws.Error } {
+        if !was_asked(asked) { return }
+        live_extension_failed(link, endpoint, id, "exit/error", failure)?
+    }
+
+    fn subscribe(subscription: TelemetrySubscription) -> TelemetrySubscribed fails { aws.Error } {
+        live_subscribe(link, listener, endpoint, options.host, id, "/${TELEMETRY_API_VERSION}/telemetry", TELEMETRY_SCHEMA_VERSION, subscription)?
+    }
+
+    fn subscribe_logs(subscription: TelemetrySubscription) -> TelemetrySubscribed fails { aws.Error } {
+        live_subscribe(link, listener, endpoint, options.host, id, "/${LOGS_API_VERSION}/logs", LOGS_SCHEMA_VERSION, subscription)?
+    }
+
+    fn receive(wait_ms: u64) -> Vec<TelemetryEvent> fails { aws.Error } {
+        live_receive(listener, queue, wait_ms)?
+    }
+}

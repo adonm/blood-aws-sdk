@@ -1,0 +1,26 @@
+namespace examples.lambda_extension
+
+// #region telemetry-test
+test "the extension subscribes to telemetry, and says what Lambda reports of each invocation" {
+    let said = aws.lambda_runtime.Registration { function_name: "greeter", function_version: "$$LATEST" }
+    let events: Vec<aws.lambda_runtime.ExtensionEvent> = [
+        aws.lambda_runtime.ExtensionEvent.invoke("r1"),
+        aws.lambda_runtime.ExtensionEvent.invoke("r2"),
+        aws.lambda_runtime.ExtensionEvent.shutdown("SPINDOWN"),
+    ]
+    // What Lambda sent before each of the three events. The report of an invocation comes
+    // with the event after it.
+    let batches: Vec<Vec<aws.lambda_runtime.TelemetryEvent>> = [
+        [aws.lambda_runtime.TelemetryEvent.of("platform.start", "{\"requestId\":\"r1\"}")],
+        aws.lambda_runtime.TelemetryEvent.batch("[{\"time\":\"2022-10-12T00:03:50.000Z\",\"type\":\"function\",\"record\":\"hello Ada\"},{\"time\":\"2022-10-12T00:03:50.100Z\",\"type\":\"platform.report\",\"record\":{\"requestId\":\"r1\",\"status\":\"success\",\"metrics\":{\"durationMs\":101.5,\"billedDurationMs\":102,\"memorySizeMB\":512,\"maxMemoryUsedMB\":33}}}]"),
+        [aws.lambda_runtime.TelemetryEvent.function_log("hello world"), aws.lambda_runtime.TelemetryEvent.of("platform.report", "{\"requestId\":\"r2\",\"metrics\":{\"durationMs\":2,\"memorySizeMB\":512,\"maxMemoryUsedMB\":34}}")],
+    ]
+    provide { aws.lambda_runtime.ExtensionsApi.Scripted(said, events), aws.lambda_runtime.TelemetryApi.Scripted(batches), std.sys.Env.Test, std.sys.Stdio.Capture } {
+        watch_telemetry()?
+        let asked = aws.lambda_runtime.TelemetryRecorded.subscriptions()
+        assert asked.len() == 1 && asked[0].what == "subscribe" && std.text.contains(asked[0].body, "\"types\":[\"platform\",\"function\"]")
+        assert (std.sys.Stdio.CaptureControl.stdout_text() ?? "") == "[watcher] registered beside greeter ($$LATEST)\n[watcher] telemetry: Lambda sends it to http://sandbox.localdomain:0\n[watcher] report r1: 101.5 ms, 33 MB of 512\n[watcher] report r2: 2.0 ms, 34 MB of 512\n[watcher] shutdown (SPINDOWN) after 2 lines of the function\n"
+        ()
+    }
+}
+// #endregion telemetry-test

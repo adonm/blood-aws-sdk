@@ -9,6 +9,9 @@
 /// `AWS_LAMBDA_RUNTIME_API` and is told of each invocation there.
 /// `scripts/check-lambda.sh` runs it under the emulator AWS publishes; nothing here has run
 /// on AWS Lambda itself.
+///
+/// With `WATCHER_TELEMETRY=1` in the environment of the function it also subscribes to the
+/// Lambda Telemetry API (new in 1.6.0): `telemetry.blood`.
 namespace examples.lambda_extension
 
 // #region extension
@@ -52,8 +55,9 @@ priv fn live() needs { std.sys.Env, std.sys.Net, std.sys.Stdio } fails { aws.Err
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Stdio } {
-    let watched = try live()
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+    // New in 1.6.0: with `WATCHER_TELEMETRY=1` the extension also takes telemetry (`telemetry.blood`).
+    let watched = if (std.sys.Env.var("WATCHER_TELEMETRY") ?? "") == "1" { try live_telemetry() } else { try live() }
     match watched {
         .Ok(_) => 0,
         .Err(e) => {
