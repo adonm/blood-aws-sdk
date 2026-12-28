@@ -1,0 +1,147 @@
+name: Dependabot merges
+
+# Merges the pull requests of Dependabot that need no person: a patch or a minor update of
+# the actions the workflows pin, or of the packages the website is built with
+# (.github/dependabot.yml), once every check of its commit is green. A major update is left
+# for a person, and so is every pull request that is not Dependabot's: those of the jobs of
+# this repository (`deps/aws-crt`, `deps/aws-models`, `deps/blood`, `deps/tools`) are never
+# merged here. All of the deciding is scripts/dependabot-merge.sh, which says at its head
+# what may be merged, and runs the same way on a clone (`--print`).
+#
+# Two steps, because the kind of an update and the end of its checks are known at
+# different times:
+#
+#   verdict  when Dependabot opens or rebases a pull request: dependabot/fetch-metadata
+#            reads what Dependabot wrote about the update, and the script puts the label
+#            `automerge` on the pull request, or takes it off;
+#   merge    when a run of CI or of the website ends well on a branch of Dependabot: the
+#            script finds the pull request of that commit, holds again everything but the
+#            kind of the update (Dependabot's own, signed commits; only workflow files, or
+#            only docs/package.json and its lock file), reads the checks of the commit
+#            ("CI" and "Build the website" succeeded, none failed, none still running), and
+#            merges it, squashed. Also by hand, for every open one: Actions, "Dependabot
+#            merges", "Run workflow".
+#
+# Nothing has to be switched on in the settings: not "Allow auto-merge", and no rule of the
+# default branch. The script reads the checks itself, where `gh pr merge --auto` would
+# merge at once in a repository that requires none.
+#
+# What a merge made here leaves to do, and this job does. GitHub starts no workflow for
+# what a workflow did with its own token: the commit that lands on the default branch
+# would be neither checked nor published. So the job that merged starts ci.yml and
+# website.yml on the default branch (`gh workflow run`, which that token may do), and says
+# so in a comment on the pull request. The commit on the default branch is Dependabot's,
+# squashed by GitHub: the one kind of commit there that the owner did not write.
+#
+# What each job may do:
+#   verdict  runs for a pull request of Dependabot, with the token GitHub gives such a
+#            run, which reads only unless a workflow asks for more: it asks to write pull
+#            requests, for the label, and nothing else. It checks out the default branch,
+#            not the pull request, and runs nothing of the pull request.
+#   merge    runs on the default branch, after another workflow (`workflow_run`), so with
+#            the code of the default branch whatever the branch that was checked. It may
+#            merge (contents), comment (pull requests), start a workflow (actions) and
+#            read the checks, and nothing else. It checks out the default branch and runs
+#            nothing of the pull request.
+# No secret is used but the token GitHub gives each job. One third-party action,
+# dependabot/fetch-metadata, pinned by the commit of its release v3.1.0: it reads the
+# event and the commit message, and is handed a token that reads.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+  workflow_run:
+    workflows: [CI, Website]
+    types: [completed]
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verdict:
+    name: Is it a patch or a minor update
+    # Dependabot's own pull requests, from a branch of this repository. GitHub also makes
+    # a run of this workflow for every other pull request: it ends here.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: dependabot-verdict-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      # For the script, which is read from the default branch.
+      contents: read
+      # To put the label on the pull request, and to take it off.
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Read what Dependabot says of the update
+        id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: ${{ github.token }}
+      - name: Put the label on, or take it off
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEPENDABOT_BASE: ${{ github.event.repository.default_branch }}
+          DEPENDABOT_ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
+          DEPENDABOT_UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: scripts/dependabot-merge.sh --verdict "$NUMBER" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  merge:
+    name: Merge when every check is green
+    # A run of CI or of the website that ended well, for a push to a branch of Dependabot
+    # in this repository; or a person who asks for all of them to be looked at.
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch ||
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # One merge at a time: the second run finds the pull request merged, and says so.
+    concurrency:
+      group: dependabot-merge
+      cancel-in-progress: false
+    permissions:
+      # To merge, and to delete the branch that was merged.
+      contents: write
+      # To read the pull request, and to comment on it.
+      pull-requests: write
+      # To start CI and the website on the default branch.
+      actions: write
+      # To read the checks of the commit.
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      # The branch and the commit reach the script as values of its environment, never as
+      # text of it, and the script holds both to their shape.
+      - name: Merge what may be merged, and start CI and the website on the default branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEPENDABOT_BASE: ${{ github.event.repository.default_branch }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ -n "$HEAD_BRANCH" ]; then
+            scripts/dependabot-merge.sh --merge "$HEAD_BRANCH" "$HEAD_COMMIT" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            scripts/dependabot-merge.sh --merge-all | tee -a "$GITHUB_STEP_SUMMARY"
+          fi

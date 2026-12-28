@@ -18,7 +18,7 @@ It needs Node 20 or newer. It does not need Blood, the CRT or the models.
 cd docs
 npm ci
 npm run dev        # a local server that reloads as you edit
-npm run build      # the site, in docs/.vitepress/dist
+npm run build      # the site, in docs/.vitepress/dist, and the check of its links and anchors
 npm run preview    # serves what was built
 ```
 

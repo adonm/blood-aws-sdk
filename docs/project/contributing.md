@@ -178,7 +178,8 @@ Depending on what you touched:
 | The generator's `add` or `list`, the catalog, or `COMMIT` of `scripts/fetch-models.sh` | `scripts/check-add-client.sh MODELS_DIR` |
 | The release workflow, a workflow it calls, or a script they run | [A dry run](#rehearsal) of the release workflow on your branch, once it is pushed |
 | `scripts/watch-models.sh`, or the workflow that runs it | `scripts/watch-models.sh --self-test` |
-| `scripts/watch-blood.sh`, `scripts/watch-crt.sh`, `scripts/watch-tools.sh`, `scripts/watch-lib.sh`, or a workflow that runs one | `scripts/watch-blood.sh --self-test` and `scripts/watch-crt.sh --self-test`, then each of the three with no argument, which asks GitHub and writes nothing |
+| `scripts/watch-blood.sh`, `scripts/watch-crt.sh`, `scripts/watch-tools.sh`, `scripts/watch-lib.sh`, `scripts/watch-pr-lib.sh`, or a workflow that runs one | `--self-test` of each of the three, then each with no argument, which asks GitHub and writes nothing |
+| `scripts/proof-issue.sh`, `scripts/dependabot-merge.sh`, `scripts/watch-links.sh`, `docs/scripts/links.mjs`, or a workflow that runs one | `--self-test` of the script, which needs no network and no account |
 | [The repository's tools](/reference/scripts#tools), `tools/` | `blood test tools`, then the scripts that run them: `scripts/check-surface.sh`, `scripts/check-models-update.sh --self-test` and `scripts/crt-pins.sh --check` |
 | A pin of `scripts/build-crt.sh`, a patch under `aws/crt/patches`, or the script itself | `scripts/crt-pins.sh`, then `node docs/scripts/crt-history.mjs --write`: the first writes what `baws doctor` knows, the second [which CRT each release has](/project/compatibility#crt-releases). `scripts/crt-pins.sh --check` and the build of this site fail until both are checked in |
 | This website, `docs/` | `cd docs && npm ci && npm run build` |
@@ -512,21 +513,33 @@ has to let workflows open pull requests, [as for the CRT](#crt-moves).
 New in 1.7.0. <SourceLink path=".github/workflows/blood.yml" /> runs
 [`scripts/watch-blood.sh`](/reference/scripts#watch-blood) every day at 05:23 UTC. When
 [Blood](https://github.com/anomalyco/blood) has no release newer than the one `workspace.blood`
-pins, the run ends and says nothing. When it has, the script fetches the newest one into a
-scratch directory, raises the pin in a scratch copy of the checkout and runs `blood check` there.
-The result is one issue, `Blood moved: <pinned> → <latest>`, with the label `blood`: the releases
-in between, whether the type check passed, with the end of what it printed when it did not, the
-lines that move the pin, and the files that name the pinned version. The issue is rewritten each
-day while the pin is behind, and closed when it has caught up.
+pins, the run ends and says nothing. When it has, the workflow keeps **one pull request**,
+`Blood: <pinned> → <latest>`, from the branch `deps/blood`.
 
-It is an issue and not a pull request because moving the pin is the small part. Blood is
-pre-alpha: a new version can refuse code the last one took, and many sentences of these pages
-say what one version of Blood does. Those are tried again by a person. The workflow pushes
-nothing, and its run is red only when it could not look.
+The first job, which may write nothing, makes the whole move in a scratch copy of the checkout,
+with the newest Blood in a scratch directory: the sums of the release in
+`.github/actions/setup`, Blood's own migration rules (`blood rewrite`, in both workspaces), the
+pin of both `workspace.blood` files, the version `baws doctor` and the README name, and the lock
+file of `telemetry/`. It then runs `blood check` there. The second job runs nothing of that: it
+holds the files it was handed to a list of paths (no workflow, no script, no link), and commits
+them as `github-actions[bot]`. The text says whether `blood check` passed, with the end of what
+it printed when it did not, what `blood rewrite` changed, the releases in between with their
+notes, and what stays for a person.
+
+**CI on the pull request is the verdict**, not the type check of the text: it builds and tests
+everything with the new Blood on the four systems. What a green run does not tell is in the
+checklist of the text. Blood is pre-alpha, and many sentences of these pages say what one
+version of Blood does: those are tried again by a person, and the files that name the old
+version are listed for it. Nothing is merged for you.
+
+What [the pull request of the CRT](#crt-moves) says about its CI, its branch and closing it is
+true of this one, and it needs the same setting of the repository. The same move on your
+machine, which commits nothing:
 
 ```sh
-scripts/watch-blood.sh          # asks GitHub, and prints the issue when Blood is newer
-scripts/watch-blood.sh --try    # and type-checks this checkout with the newest Blood, in a scratch copy
+scripts/watch-blood.sh          # asks GitHub, and prints the pull request when Blood is newer
+scripts/watch-blood.sh --try    # and makes the move in a scratch copy, and type-checks it
+scripts/watch-blood.sh --apply  # makes the move in this checkout
 ```
 
 [When Blood moves](/project/compatibility#blood) says which kind of release follows.
@@ -581,9 +594,55 @@ SHA-256 or a digest beside it: the OpenTelemetry Collector (`scripts/fetch-otelc
 emulator of the Lambda runtime interface (`scripts/check-lambda.sh`) and the AWS Distro for
 OpenTelemetry Collector (`aws-proof/parts/telemetry.sh`). <SourceLink path=".github/workflows/tools.yml" />
 runs [`scripts/watch-tools.sh`](/reference/scripts#watch-tools) every day at 05:52 UTC, and keeps
-one issue, `Pinned tools moved: ...`, with the label `tools`, while one of them has a newer
-release. AWS Emulator is not among them: `scripts/install-aws-emulator.sh` installs the latest
-package of AWS's LTS channel, which is no pin.
+**one pull request**, `Pinned tools: <tool> <version>, ...`, from the branch `deps/tools`, while
+one of them has a newer release. Its first job, which may write nothing, fetches each newer
+release and takes its SHA-256, or asks the registry for the digest of the image. Its second
+writes the versions and the sums into the three scripts, having held them to their shape.
+
+**The sums are trust on first use, and the text says so.** They are those of what GitHub or the
+registry served on that day. Where a release publishes its own file of checksums, the sum is held
+against it, and the text says that it was; the releases of the collector have none today. CI on
+the pull request runs `check-telemetry.sh` and `check-lambda.sh` with the new tools. The image is
+run by [the proof on AWS](/project/aws-proof) only, which no pull request starts. A registry that
+answers 429 five times leaves the image for the next day, and the text says so.
+
+[The pull request of the CRT](#crt-moves) says the rest: its CI, its branch, closing it, and the
+setting. AWS Emulator is not among the three: `scripts/install-aws-emulator.sh` installs the
+latest package of AWS's LTS channel, which is no pin.
+
+### When Dependabot opens a pull request {#dependabot-merges}
+
+New in 1.7.0. Dependabot (<SourceLink path=".github/dependabot.yml" />) keeps two things up: the
+actions the workflows pin, and the packages this website is built with.
+<SourceLink path=".github/workflows/dependabot.yml" /> merges its pull requests by itself when
+all of this holds, and [`scripts/dependabot-merge.sh`](/reference/scripts#dependabot-merge) is
+what decides:
+
+- the update is a **patch or a minor** one. A major one is left for you;
+- the pull request is Dependabot's own: its author, its branch, every commit signed by it, and
+  only the files such an update changes (workflow files, or `docs/package.json` and its lock);
+- **"CI" and "Build the website" succeeded** for its commit, and no other check failed or is
+  still running.
+
+The merge is a squash, so the default branch gets one commit, by Dependabot. A workflow's merge
+starts no workflow, so the same job then starts CI and the website on the default branch, and
+says so in a comment. Nothing has to be switched on in the settings. The pull requests of the
+jobs above (`deps/aws-crt`, `deps/aws-models`, `deps/blood`, `deps/tools`) are never merged this
+way: the script takes no pull request that is not Dependabot's.
+
+To keep one from being merged, push a commit to it or make it a draft. The label `automerge` says
+what the workflow made of a pull request. If GitHub refuses the merge of an update of the actions
+because a workflow may not change a workflow file, a comment says so, and the merge is one click.
+
+### The proof on AWS, weekly {#proof-weekly}
+
+New in 1.7.0. Once the repository variable `AWS_PROOF_ROLE_ARN` holds the role of
+[the proof on AWS](/project/aws-proof#run), <SourceLink path=".github/workflows/aws-proof.yml" />
+runs the parts of `quick` every Monday at 03:17 UTC, in `us-east-1`. Without the variable the
+scheduled run ends green and says that it did nothing. A scheduled run that fails opens one
+issue, **AWS proof failed** (label `aws-proof`), with the parts that failed and the run; the
+next green one closes it. When the sweep could not show that the account is clean, the issue
+says so first.
 
 ### With nobody watching {#unattended}
 
@@ -606,9 +665,18 @@ New in 1.7.0. Three workflows keep the others going, and none of them builds any
 ### The website's workflow
 
 <SourceLink path=".github/workflows/website.yml" /> builds this site on every push. The build fails on
-a dead link, and on an excerpt whose declaration was renamed or removed, so documentation that quotes
-code cannot fall behind it silently. On the default branch it also publishes the site to GitHub Pages.
+a dead link inside the site, on a link to an anchor its page does not have
+(<SourceLink path="docs/scripts/links.mjs" />, the last step of `npm run build`), and on an excerpt
+whose declaration was renamed or removed, so documentation that quotes code cannot fall behind it
+silently. On the default branch it also publishes the site to GitHub Pages.
 See [This website](/project/website#publishing).
+
+New in 1.7.0. The links that leave the site are asked for once a week, on Tuesdays at 04:11 UTC, by
+<SourceLink path=".github/workflows/links.yml" />, which runs
+[`scripts/watch-links.sh`](/reference/scripts#watch-links). A link is dead when its site answers 404
+or 410 twice, or its host does not exist. A site that refuses a program or was asked too often
+(401, 403, 429) is listed apart as "could not check", and is never counted. One issue,
+**Website: dead links** (label `website`), is open while a link is dead.
 
 ## Releasing {#releasing}
 

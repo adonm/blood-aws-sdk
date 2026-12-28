@@ -41,9 +41,12 @@ repository.
 | [`check-surface.sh`](#check-surface) | Compares the public declarations the compatibility promise covers with `api/surface.txt`, and says which kind of release a difference needs |
 | [`check-models-update.sh`](#check-models-update) | Says whether a models update only adds to the generated clients, or changes or removes |
 | [`watch-models.sh`](#watch-models) | Says whether AWS's models have moved past the pinned commit, makes the update, and says what it changes or removes. Run daily by a workflow, which keeps one pull request that takes it, red when it breaks something. New in 1.3.0, a pull request from 1.7.0 |
-| [`watch-blood.sh`](#watch-blood) | Says whether Blood has a release newer than the pinned one, and whether this repository type-checks with it. Run daily by a workflow, which keeps one issue about it. New in 1.7.0 |
+| [`watch-blood.sh`](#watch-blood) | Says whether Blood has a release newer than the pinned one, and makes the mechanical part of the move to it. Run daily by a workflow, which keeps one pull request that carries it. New in 1.7.0 |
 | [`watch-crt.sh`](#watch-crt) | Says whether a library of the CRT has a release newer than its pin, and moves the pins. Run daily by a workflow, which keeps one pull request that does. New in 1.7.0 |
-| [`watch-tools.sh`](#watch-tools) | Says whether a tool the checks fetch at a pinned version has a newer release. Run daily by a workflow, which keeps one issue about it. New in 1.7.0 |
+| [`watch-tools.sh`](#watch-tools) | Says whether a tool the checks fetch at a pinned version has a newer release, and moves the pins and their sums. Run daily by a workflow, which keeps one pull request that does. New in 1.7.0 |
+| [`proof-issue.sh`](#proof-issue) | Keeps one issue about a scheduled proof on AWS that failed. New in 1.7.0 |
+| [`dependabot-merge.sh`](#dependabot-merge) | Merges a patch or a minor update of Dependabot whose checks are green, and nothing else. New in 1.7.0 |
+| [`watch-links.sh`](#watch-links) | Asks for every address the website links to, and keeps one issue about those that are gone. Run weekly by a workflow. New in 1.7.0 |
 | [`check-generator-compat.sh`](#check-generator-compat) | Builds clients written by the generators of earlier releases, and by the one of the commit under test, against this runtime |
 | [`tools/`](#tools) | No script: the package `aws.tools`, in Blood, which `check-surface.sh`, `check-models-update.sh`, `check-generator-compat.sh --coverage` and `crt-pins.sh` run. New in 1.5.0 |
 | [`crt-pins.sh`](#crt-pins) | Writes the table of the CRT that `baws doctor` carries. New in 1.1.0 |
@@ -1481,42 +1484,61 @@ New in 1.7.0.
 
 ```sh
 scripts/watch-blood.sh                # asks GitHub which releases Blood has
-scripts/watch-blood.sh --try          # and type-checks this checkout with the newest, in a scratch copy
+scripts/watch-blood.sh --try          # and makes the move to the newest in a scratch copy, and type-checks it
 scripts/watch-blood.sh --out DIR ...  # keeps what it found in DIR
-scripts/watch-blood.sh --issue DIR    # makes the issues say what DIR says
-scripts/watch-blood.sh --print DIR    # prints the `gh` commands --issue would run
+scripts/watch-blood.sh --apply        # makes the move in this checkout, and commits nothing
+scripts/watch-blood.sh --pr DIR       # makes the pull requests say what DIR says
+scripts/watch-blood.sh --print DIR    # prints what --pr would push and ask of `gh`
 scripts/watch-blood.sh --self-test
 ```
 
 Says whether [Blood](https://github.com/anomalyco/blood) has a release newer than the one
-`workspace.blood` pins. It changes nothing in the checkout. What it finds is the title and the
-text of one GitHub issue, and [a workflow](#blood-daily) runs it once a day.
+`workspace.blood` pins, and makes the mechanical part of the move to it. What it finds is the
+title, the text and the files of one pull request, and [a workflow](#blood-daily) runs it once a
+day.
 
 A release is a tag `vX.Y.Z`, read with `git ls-remote`. Any other tag is not looked at, so a
 pre-release is never the latest. When no release is newer than the pin, it says so and ends.
-Otherwise it prints the title and the text: both versions, the releases in between with their
-notes, the lines that move the pin in every file that holds it, and the files that name the
-pinned version, since most of them say what that version does.
 
-`--try` adds a type check. It fetches the archive of the newest release for this system and
-the `SHA256SUMS.txt` of the same release, holds the one against the other, and unpacks the
-archive into a scratch directory. It copies the files of the checkout to another, raises the
-pin of `workspace.blood` there, and runs `blood check` in it with that toolchain and a scratch
-`HOME`. The text then says that it passed, or that it failed, with the end of what `blood check`
-printed inside a code block. A try that cannot be made, because the release has no archive yet
-or the system has none, is said in the text and fails nothing. That Blood is one this repository
-pins no sum for, so `--try` belongs where nothing can be written.
+**The move** (`--try`, `--apply`). It fetches the archive of the newest release for this system
+and the `SHA256SUMS.txt` of the same release, holds the one against the other, and unpacks the
+archive into a scratch directory, with a scratch `HOME`. Then, with that toolchain, in a copy of
+the files of the checkout (`--try`) or in the checkout (`--apply`):
 
-With `--out DIR`, the directory holds `state` (`current` or `moved`), and for `moved` the `title`
-(`Blood moved: <pinned> → <latest>`), `body.md`, `summary`, `try` (`passed`, `failed` or
-`not tried`) and `try.log`. `--issue DIR` keeps at most one issue open, with the label `blood`,
-the way [`watch-models.sh`](#watch-models) keeps its own, and takes a title only when it is the
-prefix and versions.
+| What | How |
+|---|---|
+| `.github/actions/setup/blood-toolchain.sha256` | The sums of the four archives, from `SHA256SUMS.txt`, and of the two installers, computed over what is served at the tag |
+| `.github/actions/setup/blood-earlier.sha256` | Gains the sum of the old archive for Linux, which [`check-generator-compat.sh`](#check-generator-compat) installs |
+| Whatever Blood's migration rules change | `blood rewrite --to NEW --from OLD --apply`, in the telemetry workspace and then at the root |
+| `workspace.blood`, `telemetry/workspace.blood` | The pin |
+| `baws/main.blood`, `README.md` | The version `baws doctor` is written for, the badge and the install lines |
+| `telemetry/package.lock` | [`telemetry.sh pkg update`](#telemetry): Blood's own packages at the new tag |
+
+With `--try`, `blood check` then runs in the copy. A step that fails is a finding and not an
+error: the text says it, with the end of what was printed inside a code block, and the rest of
+the move is made. That Blood is one this repository pins no sum for, so `--try` belongs where
+nothing can be written.
+
+With `--out DIR`, the directory holds `state` (`current`, `moved`, or `waiting` when the release
+has no archive yet), and for `moved` the `versions`, the `title` (`Blood: <pinned> → <latest>`),
+`body.md`, `summary`, `try` (`passed`, `failed` or `not tried`) with `try.log`, and under `move/`
+the paths the move changed and those files.
+
+**`--pr DIR`** keeps one pull request from the branch `deps/blood`, the way
+[`watch-crt.sh`](#watch-crt) keeps its own; <SourceLink path="scripts/watch-pr-lib.sh" /> is what
+the two newer scripts share. It runs nothing of `DIR` and nothing of Blood. It takes the two
+versions, held to their shape, and the files, each held first: a path git tracks in the checkout,
+of a kind a move changes (the two files of sums, `README.md`, `telemetry/package.lock`, a `.blood`
+file, a file under `scripts/` or `docs/`), a regular file and no link, within a size and a count.
+A workflow is never among them. The sums have to be the six lines of the new release, and
+`workspace.blood` has to pin it. The commit is by `github-actions[bot]`, and CI and the website
+are started on the branch, with a comment that links the runs.
 
 `BLOOD_WATCH_PINNED` stands for the pinned version, to see what the script says of another pin.
 The exit status is 0 whenever it could say what it found, a newer Blood that refuses this
-repository included; 1 when the self-test fails; 2 when it could not look. `--self-test` needs no
-network and no Blood, and CI runs it on every push. `watch-blood.sh`, `watch-crt.sh` and `watch-tools.sh` share
+repository included; 1 when the self-test fails; 2 when it could not look, or was handed
+something it does not take. `--self-test` needs no network and no Blood, and CI runs it on every
+push. `watch-blood.sh`, `watch-crt.sh`, `watch-tools.sh` and `watch-links.sh` share
 <SourceLink path="scripts/watch-lib.sh" />: how release tags are read, and how one issue is kept.
 
 ## `watch-crt.sh` {#watch-crt}
@@ -1582,25 +1604,122 @@ It needs `git`; `node` for the last two files; `gh` for `--pr`.
 New in 1.7.0.
 
 ```sh
-scripts/watch-tools.sh                # asks GitHub which releases each pinned tool has
+scripts/watch-tools.sh                # asks GitHub which releases each pinned tool has, and takes the sums of a newer one
 scripts/watch-tools.sh --out DIR      # keeps what it found in DIR
-scripts/watch-tools.sh --issue DIR    # makes the issues say what DIR says
-scripts/watch-tools.sh --print DIR    # prints the `gh` commands --issue would run
+scripts/watch-tools.sh --apply [DIR]  # moves the pins in this checkout, and commits nothing
+scripts/watch-tools.sh --pr DIR       # makes the pull requests say what DIR says
+scripts/watch-tools.sh --print DIR    # prints what --pr would push and ask of `gh`
+scripts/watch-tools.sh --self-test
 ```
 
-Says whether a tool that the checks fetch at a pinned version has a newer release. There are
-three, and Dependabot sees none of them, since each is a version and a sum written in a script:
+Says whether a tool that the checks fetch at a pinned version has a newer release, and moves the
+pin and its sums. There are three, and Dependabot sees none of them, since each is a version and
+a sum written in a script:
 
 | Tool | Pinned in | Used by |
 |---|---|---|
-| The OpenTelemetry Collector, `otelcol` | `VERSION` of [`fetch-otelcol.sh`](#fetch-otelcol) | [`check-telemetry.sh`](#check-telemetry) |
-| AWS's emulator of the Lambda runtime interface | `RIE_TAG` of [`check-lambda.sh`](#check-lambda) | The same script |
-| The AWS Distro for OpenTelemetry Collector | `COLLECTOR_IMAGE` of `aws-proof/parts/telemetry.sh` | [The proof on AWS](/project/aws-proof) |
+| The OpenTelemetry Collector, `otelcol` | `VERSION` and `SHA256_LINUX_X86_64` of [`fetch-otelcol.sh`](#fetch-otelcol) | [`check-telemetry.sh`](#check-telemetry) |
+| AWS's emulator of the Lambda runtime interface | `RIE_TAG` and the two `RIE_SHA256_*` of [`check-lambda.sh`](#check-lambda) | The same script |
+| The AWS Distro for OpenTelemetry Collector | `COLLECTOR_IMAGE` and `COLLECTOR_DIGEST` of `aws-proof/parts/telemetry.sh` | [The proof on AWS](/project/aws-proof) |
 
-It changes nothing, and [a workflow](#tools-daily) keeps one issue about it, `Pinned tools moved:
-...`, with the label `tools`. The text says, for each tool, what moving its pin takes. AWS Emulator
-is not watched: `install-aws-emulator.sh` installs the latest package of AWS's LTS channel. The
-exit status is 0 whenever it could say what it found, and 2 when it could not look.
+**The sums are computed here**, over the bytes that were fetched: the archive of `otelcol`, the
+two programs of `aws-lambda-rie`, and for the image the index that `public.ecr.aws` answers for
+the tag, whose SHA-256 is the digest Docker pulls by. That is trust on first use: a sum says the
+file is the one served that day, and not who built it. A file of checksums the release publishes
+is looked for, and the sum is held against it when it is there. The registry answers 429 at
+times: it is asked five times, with a new anonymous token each time, and a tool whose files
+could not be fetched is left for the next run and named in the text. Nothing that was fetched is
+run.
+
+[A workflow](#tools-daily) keeps one pull request, `Pinned tools: <tool> <version>, ...`, from
+the branch `deps/tools`. `--pr DIR` takes from `DIR` one line a tool and the day, each held to
+its shape (a name of the three, two tags, sums of 64 hexadecimal digits), and writes them into
+the three scripts itself: no file of `DIR` reaches the checkout. AWS Emulator is not watched:
+`install-aws-emulator.sh` installs the latest package of AWS's LTS channel. The exit status is 0
+whenever it could say what it found, 1 when the self-test fails, and 2 when it could not look.
+`--self-test` needs no network, and CI runs it on every push.
+
+## `proof-issue.sh` {#proof-issue}
+
+New in 1.7.0.
+
+```sh
+scripts/proof-issue.sh --jobs FILE [--out DIR]   # reads how the jobs of a run ended
+scripts/proof-issue.sh --issue DIR               # makes the issues say what DIR says
+scripts/proof-issue.sh --print DIR               # prints the `gh` commands --issue would run
+scripts/proof-issue.sh --self-test
+```
+
+Keeps one issue, **AWS proof failed** (label `aws-proof`), about a scheduled run of
+[the proof on AWS](/project/aws-proof#schedule). `FILE` is the jobs of the run as GitHub's API
+gives them, one JSON object a line. When every job succeeded, the state is `current` and an open
+issue is closed. Otherwise the text names the parts that failed and links the run. When the job
+that sweeps the account did not succeed, the text begins by saying that the account is not known
+to be clean and that what is left may cost money. It reads no log and asks AWS nothing.
+`--self-test` needs `jq` and no network, and CI runs it on every push.
+
+## `dependabot-merge.sh` {#dependabot-merge}
+
+New in 1.7.0.
+
+```sh
+scripts/dependabot-merge.sh --verdict NUMBER          # puts the label `automerge` on a pull request, or takes it off
+scripts/dependabot-merge.sh --merge BRANCH COMMIT     # merges the pull request of that commit, when it may be
+scripts/dependabot-merge.sh --merge-all               # the same, for every open one that has the label
+scripts/dependabot-merge.sh --print ...               # prints the `gh` commands that write, and runs those that read
+scripts/dependabot-merge.sh --self-test
+```
+
+What <SourceLink path=".github/workflows/dependabot.yml" /> runs:
+[Contributing](/project/contributing#dependabot-merges) says when a pull request is merged.
+
+`--verdict` is told the ecosystem and the kind of the update by the workflow
+(`DEPENDABOT_ECOSYSTEM`, `DEPENDABOT_UPDATE_TYPE`, which `dependabot/fetch-metadata` reads). The
+label goes on for a patch or a minor update of `github_actions` or `npm_and_yarn`, and comes off
+for anything else, an update whose kind is not known included.
+
+`--merge` trusts the label for the kind of the update only, and holds the rest again: the author
+is `dependabot[bot]`; the branch is `dependabot/github_actions/...` or
+`dependabot/npm_and_yarn/...` of this repository, and its head is `COMMIT`; it is no draft; every
+commit is Dependabot's and signed; and the files are workflow files only, or `docs/package.json`
+and its lock only. Then the checks of the commit: `CI` and `Build the website` succeeded, and no
+other failed or is still running. The merge is a squash that names the commit it read the checks
+of, so a branch that moved in between is not merged. After it the script starts `ci.yml` and
+`website.yml` on the default branch, deletes the branch and comments.
+
+The exit status is 0 whenever it could say what it did, "nothing" included, and 2 when `gh`
+refused. `--self-test` runs every case on a `gh` it writes itself, and CI runs it on every push.
+
+## `watch-links.sh` {#watch-links}
+
+New in 1.7.0.
+
+```sh
+cd docs && npm ci && npm run build && cd ..
+scripts/watch-links.sh [--out DIR]    # asks for every address the built site links to
+scripts/watch-links.sh --issue DIR    # makes the issues say what DIR says
+scripts/watch-links.sh --print DIR    # prints the `gh` commands --issue would run
+scripts/watch-links.sh --self-test
+```
+
+Runs `node docs/scripts/links.mjs --external` on the built site, and keeps one issue,
+**Website: dead links** (label `website`). <SourceLink path="docs/scripts/links.mjs" /> has two
+uses. Without an argument it is the last step of `npm run build`: every link inside the site has
+to lead to a page or a file, and to an element with that id when it names an anchor, which
+VitePress does not look at. With `--external` it asks for each address that leaves the site,
+once:
+
+| Answer | Counted as |
+|---|---|
+| 200 to 399, after redirections | Alive |
+| 404 or 410 twice, or a host that does not exist | Dead |
+| 401, 403, 429, an error of a server, no answer in time, each after three tries | Could not check: listed apart, and never dead |
+
+The links into this repository on GitHub, several hundred, are not asked of GitHub: the path is
+looked for in the checkout. No more than two requests are open to one host. On a machine that
+resolves no host name at all, a host that does not resolve is "could not check". The exit status
+is 0 whenever it could say what it found, and 2 when there is no built site. `--self-test` makes
+a site and a server on this machine, needs Node and no package, and CI runs it on every push.
 
 ## `check-generator-compat.sh` {#check-generator-compat}
 
@@ -2186,7 +2305,7 @@ What stays as it is, and why:
 | `install-baws.sh`, `install-baws.ps1` | People run them from a URL on a machine that may have no Blood, to get what would run them |
 | `install-aws-emulator.sh`, `fetch-models.sh` | A download, a signature or a sum, and a package manager: programs of the system, called one after another |
 | `brew-formula.sh`, `package-baws.sh` | The release workflow runs them in jobs that have no Blood, and the first is run by hand in a clone of the tap |
-| The `check-*.sh` that make a project, a release or a machine up and run `blood`, `baws` or an installer in it; `integration.sh`, `fuzz.sh`, `generate.sh`, `telemetry.sh`, `watch-models.sh`, `watch-blood.sh`, `watch-crt.sh`, `watch-tools.sh` | They start programs, mostly `blood` itself, and hold what those print and how they end against what is expected. That is what a shell is for, and a port would be the same calls with more words |
+| The `check-*.sh` that make a project, a release or a machine up and run `blood`, `baws` or an installer in it; `integration.sh`, `fuzz.sh`, `generate.sh`, `telemetry.sh`, `watch-models.sh`, `watch-blood.sh`, `watch-crt.sh`, `watch-tools.sh`, `watch-links.sh`, `proof-issue.sh`, `dependabot-merge.sh` | They start programs, mostly `blood` itself, and hold what those print and how they end against what is expected. That is what a shell is for, and a port would be the same calls with more words |
 | `fuzz-diff.py` | Its decoders are written apart from the library, in another language, on purpose: a reader in Blood held against a reader in Blood shares what it gets wrong |
 | `telemetry-stand-ins.py` | Two HTTP servers that stand in for a service and a collector, written against Python's own server so that they share nothing with the client under test |
 
@@ -2227,12 +2346,12 @@ New in 1.7.0. <SourceLink path=".github/workflows/blood.yml" /> runs
 
 | Job | What it does | What it may do |
 |---|---|---|
-| Where Blood is | Runs `watch-blood.sh --try --out`: it reads Blood's release tags and, when one is newer, type-checks a scratch copy of the checkout with it. What it found is in the summary of the run and in the artifact `blood-watch`, kept 14 days | Read the repository |
-| One issue says it | `watch-blood.sh --issue` on that artifact. It builds nothing and runs nothing that was fetched | Write issues |
+| Where Blood is | Runs `watch-blood.sh --try --out`: it reads Blood's release tags and, when one is newer, makes the move in a scratch copy of the checkout with it and type-checks the copy. What it found is in the summary of the run and in the artifact `blood-watch`, kept 14 days | Read the repository |
+| One pull request makes the move | `watch-blood.sh --pr` on that artifact, on the default branch only. It builds nothing and runs nothing that was fetched: it holds the files of the artifact to a list of paths and commits them | Push the branch `deps/blood`, write pull requests, start a workflow |
 
 The run is green whatever Blood did: a newer Blood that refuses this repository is said in the
-issue. It is red only when it could not look. It pushes nothing:
-[Contributing](/project/contributing#blood-moves) says why this is an issue and not a pull request.
+pull request, and CI on its branch is the verdict. It is red only when it could not look.
+[Contributing](/project/contributing#blood-moves) has what stays for a person.
 
 ## The CRT, daily {#crt-daily}
 
@@ -2254,8 +2373,21 @@ setting of the repository the workflow needs.
 
 New in 1.7.0. <SourceLink path=".github/workflows/tools.yml" /> runs
 [`watch-tools.sh`](#watch-tools) every day at 05:52 UTC, and by hand from the Actions page. Its
-first job reads the release tags of three repositories and may only read this one. Its second
-writes the issue, and may write issues and nothing else.
+first job reads the release tags of three repositories, fetches what a newer release is pinned
+by and takes its sums, and may only read this repository. Its second moves the pins on the
+branch `deps/tools` and keeps the pull request: it may push that branch, write pull requests and
+start a workflow. [Contributing](/project/contributing#tools-move) says what the sums are worth.
+
+## The other workflows that keep the repository up {#upkeep}
+
+New in 1.7.0. Each runs one script of this page, and none uses a secret but the token GitHub
+gives a job.
+
+| Workflow | When | Jobs, and what each may do |
+|---|---|---|
+| <SourceLink path=".github/workflows/dependabot.yml" /> | A pull request of Dependabot; the end of a run of CI or of the website on one of its branches; by hand | "Is it a patch or a minor update" runs [`dependabot-merge.sh --verdict`](#dependabot-merge): read the repository, write pull requests. "Merge when every check is green" runs `--merge`: merge and delete the branch, comment, start a workflow, read checks |
+| <SourceLink path=".github/workflows/aws-proof.yml" />, on its schedule | Mondays at 03:17 UTC, when the variable `AWS_PROOF_ROLE_ARN` is set | The jobs of [the proof](/project/aws-proof#run), then "One issue says how a scheduled run ended", which runs [`proof-issue.sh`](#proof-issue): read the repository and the jobs of the run, write issues. It has no credentials of AWS |
+| <SourceLink path=".github/workflows/links.yml" /> | Tuesdays at 04:11 UTC, and by hand | "Where the links lead" builds the site and runs [`watch-links.sh --out`](#watch-links): read the repository. "One issue says it" runs `--issue`: write issues |
 
 ## The website's scripts
 

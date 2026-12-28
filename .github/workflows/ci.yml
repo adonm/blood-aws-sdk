@@ -72,8 +72,8 @@ jobs:
           git fetch -q --depth 1 origin "+refs/heads/$BASE:refs/remotes/origin/$BASE"
           scripts/watch-models.sh --verdict "origin/$BASE"
       # What looks for a newer Blood once a day (.github/workflows/blood.yml): how it reads
-      # release tags, the text of its issue and what it asks of `gh`.
-      - name: The watch of Blood reads the release tags, writes its issue and keeps one open
+      # release tags, the move, with a `blood` written for it, and what it pushes and asks of `gh`.
+      - name: The watch of Blood reads the release tags, makes the move, and keeps one branch and one pull request
         run: scripts/watch-blood.sh --self-test
       # What moves the pins of the CRT once a day (.github/workflows/crt.yml): the move, in
       # a repository written for it, and what it pushes and asks of `gh`.
@@ -96,6 +96,19 @@ jobs:
         run: |
           blood lint | tee "$RUNNER_TEMP/lint.out"
           grep -q '^ok: 0 lint findings' "$RUNNER_TEMP/lint.out"
+      # What the other workflows that keep the repository up run, each on a repository, a
+      # site or a `gh` written for it: the pins of the tools the checks fetch (tools.yml),
+      # the issue of a scheduled proof on AWS that failed (aws-proof.yml), the merging of
+      # Dependabot's patch and minor updates (dependabot.yml), and the links of the website
+      # (website.yml, links.yml), on the Node of the runner with no package installed.
+      - name: The watch of the pinned tools moves the pins, and keeps one branch and one pull request
+        run: scripts/watch-tools.sh --self-test
+      - name: A scheduled proof on AWS that failed is said in one issue, and first when the account may not be clean
+        run: scripts/proof-issue.sh --self-test
+      - name: Dependabot's patch and minor updates are merged when their checks are green, and nothing else is
+        run: scripts/dependabot-merge.sh --self-test
+      - name: The check of the website's links finds a dead link and a dead anchor, and keeps one issue
+        run: scripts/watch-links.sh --self-test
       - name: Build the examples
         run: |
           for example in handwritten sqs dynamodb list scheduler s3 iam sns ec2 bedrock eventbridgev2 \

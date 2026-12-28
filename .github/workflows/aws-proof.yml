@@ -3,11 +3,11 @@ name: AWS proof
 # The proof on AWS itself: docs/project/aws-proof.md says what it shows, what it costs and
 # how the account is prepared (aws-proof/README.md, one CloudFormation stack).
 #
-# It is started by hand and by nothing else: it makes things in an AWS account that cost
-# money while they exist. A push or a pull request never runs it. Its jobs name the GitHub
-# environment `aws-proof`, and the role they assume trusts the tokens of that environment
-# of this repository alone, so the rules of the environment decide from which branch it
-# may run. The environment has to be there, with its rule (the branch `main` alone), before
+# It is started by hand, and once a week by a schedule: it makes things in an AWS account
+# that cost money while they exist. A push or a pull request never runs it. Its jobs name
+# the GitHub environment `aws-proof`, and the role they assume trusts the tokens of that
+# environment of this repository alone, so the rules of the environment decide from which
+# branch it may run. The environment has to be there, with its rule (the branch `main` alone), before
 # the first run: GitHub makes an environment that a job names and that does not exist,
 # without any rule. It should have no required reviewers: every job of a run names the
 # environment, the last one too, which deletes what is left, and each would wait for an
@@ -15,7 +15,27 @@ name: AWS proof
 #
 # No key of AWS is stored anywhere: each job asks GitHub for a token of its own (OpenID
 # Connect) and exchanges it for credentials of the role that last an hour.
+#
+# The schedule. Every Monday the parts of `quick` run in us-east-1 (minutes, under 0.10 USD
+# a run: aws-proof/README.md), on the default branch, which is the only branch a schedule
+# runs on. A schedule has no inputs, so the role is read from a variable of the repository,
+# AWS_PROOF_ROLE_ARN (Settings, Secrets and variables, Actions, Variables: an ARN is no
+# secret). While that variable is not set, a scheduled run does nothing and ends green with
+# a notice: the owner sets it once a run started by hand has passed. It is a variable of
+# the repository and not of the environment because the job that reads it names no
+# environment, so that a schedule never makes the environment `aws-proof` by naming it
+# before a person has made it with its rule. GitHub switches the schedules of a repository
+# off after sixty days without a commit, and says so by e-mail.
+#
+# A scheduled run that fails opens or rewrites one issue, "AWS proof failed" (label
+# `aws-proof`), with the parts that failed and the run, and the next one that passes closes
+# it: scripts/proof-issue.sh, in the last job. When the job "Nothing is left" did not
+# succeed, the issue starts with that: the account is not known to be clean, and that may
+# cost. A run started by hand writes no issue: whoever started it is watching it.
 on:
+  schedule:
+    # Every Monday at 03:17 UTC.
+    - cron: "17 3 * * 1"
   workflow_dispatch:
     inputs:
       role-arn:
@@ -65,19 +85,29 @@ jobs:
     timeout-minutes: 5
     permissions: {}
     outputs:
+      # Empty when a scheduled run found no role to assume: no other job runs then.
       parts: ${{ steps.plan.outputs.parts }}
       region: ${{ steps.plan.outputs.region }}
+      # The role, once it is known to be the ARN of a role and nothing else.
+      role-arn: ${{ steps.plan.outputs.role-arn }}
     steps:
-      # The inputs reach the script as values of its environment, never as text of it.
+      # The inputs reach the script as values of its environment, never as text of it. A
+      # schedule has none: the variable of the repository, us-east-1 and `quick`.
       - name: Read the inputs
         id: plan
         env:
-          ROLE_ARN: ${{ inputs.role-arn }}
-          REGION: ${{ inputs.region }}
-          PARTS: ${{ inputs.parts }}
+          ROLE_ARN: ${{ github.event_name == 'schedule' && vars.AWS_PROOF_ROLE_ARN || inputs.role-arn }}
+          REGION: ${{ github.event_name == 'schedule' && 'us-east-1' || inputs.region }}
+          PARTS: ${{ github.event_name == 'schedule' && 'quick' || inputs.parts }}
+          SCHEDULED: ${{ github.event_name == 'schedule' }}
         run: |
+          if [ "$SCHEDULED" = true ] && [ -z "$ROLE_ARN" ]; then
+            echo "::notice::The weekly proof on AWS did not run: the repository has no variable AWS_PROOF_ROLE_ARN. Set it to the output RoleArn of the stack of aws-proof/role.yaml once a run started by hand has passed (Settings, Secrets and variables, Actions, Variables)."
+            echo "parts=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if ! [[ "$ROLE_ARN" =~ ^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]+$ ]]; then
-            echo "::error::role-arn is not the ARN of an IAM role"
+            echo "::error::role-arn, or for a schedule the variable AWS_PROOF_ROLE_ARN, is not the ARN of an IAM role"
             exit 1
           fi
           # The API takes any text for an input of the type `choice`: the list again.
@@ -120,12 +150,16 @@ jobs:
             echo "::error::no part was asked for"
             exit 1
           fi
-          echo "parts=$json" >> "$GITHUB_OUTPUT"
-          echo "region=$REGION" >> "$GITHUB_OUTPUT"
+          {
+            echo "parts=$json"
+            echo "region=$REGION"
+            echo "role-arn=$ROLE_ARN"
+          } >> "$GITHUB_OUTPUT"
 
   part:
     name: ${{ matrix.part }}
     needs: plan
+    if: needs.plan.outputs.parts != ''
     runs-on: ubuntu-24.04
     environment: aws-proof
     # The part, then what deletes it, which waits for AWS: see the two steps.
@@ -143,7 +177,7 @@ jobs:
       PART: ${{ matrix.part }}
       # Its account is what is replaced in everything a run keeps, also when AWS no longer
       # answers.
-      PROOF_ROLE_ARN: ${{ inputs.role-arn }}
+      PROOF_ROLE_ARN: ${{ needs.plan.outputs.role-arn }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
@@ -193,7 +227,7 @@ jobs:
       - name: Assume the role, with a token of GitHub
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
-          role-to-assume: ${{ inputs.role-arn }}
+          role-to-assume: ${{ needs.plan.outputs.role-arn }}
           aws-region: ${{ needs.plan.outputs.region }}
           role-session-name: blood-aws-proof-${{ matrix.part }}
           role-duration-seconds: 3600
@@ -226,7 +260,7 @@ jobs:
         if: always()
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
-          role-to-assume: ${{ inputs.role-arn }}
+          role-to-assume: ${{ needs.plan.outputs.role-arn }}
           aws-region: ${{ needs.plan.outputs.region }}
           role-session-name: blood-aws-proof-${{ matrix.part }}-teardown
           role-duration-seconds: 3600
@@ -281,13 +315,13 @@ jobs:
     # when a service could not be asked whether something is.
     name: Nothing is left
     needs: [plan, part]
-    if: always() && needs.plan.result == 'success'
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.parts != ''
     runs-on: ubuntu-24.04
     environment: aws-proof
     timeout-minutes: 90
     env:
       AWS_REGION: ${{ needs.plan.outputs.region }}
-      PROOF_ROLE_ARN: ${{ inputs.role-arn }}
+      PROOF_ROLE_ARN: ${{ needs.plan.outputs.role-arn }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The event bus the example of EventBridgeV2 makes is asked for through the client
@@ -300,7 +334,7 @@ jobs:
       - name: Assume the role, with a token of GitHub
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
-          role-to-assume: ${{ inputs.role-arn }}
+          role-to-assume: ${{ needs.plan.outputs.role-arn }}
           aws-region: ${{ needs.plan.outputs.region }}
           role-session-name: blood-aws-proof-sweep
           role-duration-seconds: 3600
@@ -327,3 +361,35 @@ jobs:
               echo "The results are not shown: the id of the account could not be replaced in them. The log of the job has them."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  report:
+    # For a run a schedule started, whatever became of it: one issue says that it failed,
+    # and is closed by the run that passes. The job names no environment and asks AWS
+    # nothing: it reads how the jobs of this run ended, and writes issues.
+    name: One issue says how a scheduled run ended
+    needs: [plan, part, sweep]
+    if: always() && github.event_name == 'schedule' && (needs.plan.result != 'success' || needs.plan.outputs.parts != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # For the script, which is all this job runs.
+      contents: read
+      # To read how the jobs of this run ended.
+      actions: read
+      # To open, rewrite and close the issue, and to make its label once.
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open, rewrite or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          PROOF_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh api "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" --paginate --jq '.jobs[]' > "$RUNNER_TEMP/jobs.json"
+          scripts/proof-issue.sh --jobs "$RUNNER_TEMP/jobs.json" --out "$RUNNER_TEMP/report" | tee -a "$GITHUB_STEP_SUMMARY"
+          scripts/proof-issue.sh --issue "$RUNNER_TEMP/report"

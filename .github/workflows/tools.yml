@@ -4,18 +4,41 @@ name: Pinned tools
 # release: the OpenTelemetry Collector of scripts/fetch-otelcol.sh, AWS's emulator of the
 # Lambda runtime interface of scripts/check-lambda.sh, and the AWS Distro for OpenTelemetry
 # Collector of aws-proof/parts/telemetry.sh. Dependabot does not see them: each is a version
-# and a SHA-256 in a script. It says what it finds in one issue, "Pinned tools moved: ..."
-# (label `tools`), which is rewritten while a pin is behind and closed when none is. It
-# pushes nothing. Also by hand: Actions, "Pinned tools", "Run workflow".
+# and a SHA-256 in a script. It keeps one pull request that moves the pins: "Pinned tools:
+# <tool> <version>, ...", from the branch `deps/tools`. Also by hand: Actions, "Pinned
+# tools", "Run workflow".
 #
-# All of the looking is scripts/watch-tools.sh, which runs the same way on a clone. The run
-# is green whatever it finds, and red only when it could not look.
+# All of it is scripts/watch-tools.sh, which runs the same way on a clone:
+#
+#   - no tool has a release newer than its pin: the run ends, green. A pull request that is
+#     still open is closed, and the branch deleted;
+#   - one has: what the newer release is pinned by is fetched (the archive, the two
+#     programs, the image index of the tag), its SHA-256 is computed, and the version and
+#     the sums are written into the script that holds them, committed as
+#     github-actions[bot] on `deps/tools`. The pull request is opened, or rewritten when it
+#     is open already. All tools that moved are in the one pull request. Its text says that
+#     each sum was computed by the job over what it fetched that day, which is trust on
+#     first use, and what the release's own file of sums said where it has one. Nothing is
+#     merged by this workflow;
+#   - one has, and its files are not there yet, or the registry did not answer: that tool
+#     is left for the next run, and said.
+#
+# The run is red only when it could not look or could not write. CI and the build of the
+# website are started on the branch by the job that pushed, as .github/workflows/crt.yml
+# says of its own; and as there, the repository has to let workflows open pull requests
+# (Settings, Actions, General, "Allow GitHub Actions to create and approve pull requests").
 #
 # What each job may do:
-#   look   reads the repository and the tags of three repositories. It fetches and runs
-#          nothing else, and may write nothing; what it found leaves it as an artifact.
-#   issue  may write issues, and nothing else: it hands the title and the text of the
-#          artifact to `gh`. What comes from elsewhere is versions, digits and dots.
+#   look   reads the repository, the tags of three repositories, the assets of their
+#          releases and one answer of public.ecr.aws. It runs nothing of what it fetched,
+#          and may write nothing; what it found leaves it as an artifact.
+#   pull   may push, write pull requests and start a workflow, and nothing else. It builds
+#          nothing and fetches nothing: it checks out the repository, and writes the three
+#          scripts from the lines of the artifact, each held to its shape first: a tool of
+#          the three at the tag the checkout pins, a tag that is digits and dots and
+#          newer, sums of sixty-four hexadecimal digits, a date. It pushes to `deps/tools`
+#          and to no other branch, and leaves that branch alone when somebody else has
+#          committed to it. It runs on the default branch only.
 # No secret is used but the token GitHub gives each job.
 on:
   schedule:
@@ -38,14 +61,14 @@ jobs:
   look:
     name: Where the pinned tools are
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Compare each pinned tool with its latest release
+      - name: Compare each pinned tool with its latest release, and take the sums of a newer one
         env:
           TOOLS_WATCH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -64,26 +87,33 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  issue:
-    name: One issue says it
+  pull:
+    name: One pull request moves the pins
     needs: look
+    # A run started by hand on another branch looks, and stops there.
+    if: github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
-      # For the script, which is all this job runs.
-      contents: read
-      # To open, rewrite and close the issue, and to make its label once.
-      issues: write
+      # To push the branch `deps/tools`, and to delete it.
+      contents: write
+      # To open, rewrite, comment on and close the pull request.
+      pull-requests: write
+      # To start CI and the build of the website on the branch, and to find their runs.
+      actions: write
     steps:
+      # The whole history, to tell the commits of the branch from those of the default
+      # branch; and the token stays with Git, which pushes with it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
+          fetch-depth: 0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tools-watch
           path: ${{ runner.temp }}/watch
-      - name: Open, rewrite or close the issue
+      - name: Push the branch, and open, rewrite or close the pull request
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: scripts/watch-tools.sh --issue "$RUNNER_TEMP/watch"
+          WATCH_BASE: ${{ github.event.repository.default_branch }}
+        run: scripts/watch-tools.sh --pr "$RUNNER_TEMP/watch"

@@ -99,8 +99,8 @@ after it. What follows is upkeep:
 
 - **A minor release when a new Blood breaks source.** Blood is pre-alpha, and a new version of
   it can refuse code the last one took: [When Blood moves](/project/compatibility#blood). A job
-  looks at Blood's releases once a day, type-checks the repository with a newer one, and says
-  what it found in an issue: [`watch-blood.sh`](/reference/scripts#watch-blood).
+  looks at Blood's releases once a day, and opens a pull request that makes the move to a
+  newer one, for CI to try and a person to finish: [`watch-blood.sh`](/reference/scripts#watch-blood).
 - **A release when AWS's models bring something worth having.** A job looks at
   [AWS's models](https://github.com/aws/api-models-aws) once a day and opens a pull request that
   takes them, for a person to read and merge. Its CI is red when the update changes or removes
@@ -113,8 +113,16 @@ after it. What follows is upkeep:
   is where to ask.
 
 The upkeep is driven by those jobs and by Dependabot, which between them look every day at
-what the repository pins: [Contributing](/project/contributing#blood-moves) has each. None
-of them merges or releases anything.
+what the repository pins: [Contributing](/project/contributing#blood-moves) has each. Four
+more jobs keep the rest:
+
+- [the tools the checks fetch at a pinned version](/project/contributing#tools-move) get a pull request when one has a newer release;
+- [Dependabot's patch and minor updates](/project/contributing#dependabot-merges) are merged once their checks are green;
+- [the proof on AWS](/project/contributing#proof-weekly) runs each week, once an account is set, and says in an issue when it failed;
+- the links of the website are checked by every build, and those that leave it once a week.
+
+None of them releases anything, and the only thing merged without a person is a patch or a
+minor update of Dependabot.
 
 The repository also looks after itself where nobody is watching: the schedules are
 [kept switched on](/reference/scripts#keep-schedules), a run that failed for want of a runner

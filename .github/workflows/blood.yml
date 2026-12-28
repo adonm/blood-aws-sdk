@@ -2,32 +2,54 @@ name: Blood
 
 # Looks, once a day, whether Blood (https://github.com/anomalyco/blood) has released a
 # version newer than the one this repository pins (`toolchain:` in workspace.blood), and
-# says what it finds in one issue. It pushes nothing: taking the update is a change a person
-# makes, with the commands the issue gives. Also by hand: Actions, "Blood", "Run workflow".
+# keeps one pull request that carries the mechanical part of the move: "Blood: <pinned> →
+# <latest>", from the branch `deps/blood`. Also by hand: Actions, "Blood", "Run workflow".
 #
-# All of the looking is scripts/watch-blood.sh, which runs the same way on a clone:
+# All of it is scripts/watch-blood.sh, which runs the same way on a clone:
 #
-#   - no release is newer than the pinned one: the run ends, green, and says nothing. An
-#     issue that is still open is closed;
-#   - one is: the archive of the newest release is fetched, held against the sums of its own
-#     release, and `blood check` runs with it in a scratch copy of the checkout whose pin is
-#     raised. The issue "Blood moved: <pinned> → <latest>" (label `blood`) is opened, or
-#     rewritten when it is open already: there is one, not one a day, and rewriting it
-#     notifies nobody. It names the releases in between, says whether the type check
-#     passed, and has the lines that move the pin.
+#   - no release is newer than the pinned one: the run ends, green, and says nothing. A
+#     pull request that is still open is closed, and the branch deleted;
+#   - one is: the archive of the newest release is fetched and held against the sums of its
+#     own release, and the move is made with it in a scratch copy of the checkout: the sums
+#     CI holds Blood against, Blood's own migration rules (`blood rewrite`), the pin in the
+#     files that hold it, the lock file of the telemetry workspace. `blood check` runs
+#     there. What the move changed is committed as github-actions[bot] on `deps/blood`, and
+#     the pull request is opened, or rewritten when it is open already. Its text names the
+#     releases in between, says whether the type check passed and what the rules changed,
+#     and lists what stays a person's: the sentences of the pages that say what one version
+#     of Blood does. Nothing is merged by this workflow, and CI on the branch is the verdict;
+#   - one is, and it has no archive to fetch yet: the run ends green with a warning, and
+#     the next one makes the move.
 #
-# The run is green in both cases, and when the newer Blood refuses this repository too, or
-# has no archive to try yet: those are findings, and the issue says them. It is red only
-# when it could not look: GitHub did not answer, the script itself is broken.
+# The run is green also when the newer Blood refuses this repository: that is a finding,
+# and the pull request says it. It is red only when it could not look or could not write:
+# GitHub did not answer, the repository does not let workflows open pull requests, the
+# script itself is broken.
+#
+# CI on the pull request. GitHub starts no workflow for a push or a pull request made with
+# the token of a workflow. So the job that pushed starts ci.yml and website.yml on the
+# branch itself (`gh workflow run`, which that token may do), and links the runs in a
+# comment.
+#
+# Once, in the settings of the repository: Settings, Actions, General, "Workflow
+# permissions", "Allow GitHub Actions to create and approve pull requests". Without it the
+# branch is pushed, the job fails and says so.
 #
 # What each job may do:
 #   look   reads the repository and the tags of Blood. It runs a Blood that this
 #          repository pins no sum for, on purpose, so it may write nothing, is handed no
-#          token, and what it found leaves it as an artifact.
-#   issue  may write issues, and nothing else. It builds nothing and runs nothing that was
-#          fetched: it checks out the script and hands the title and the text of the
-#          artifact to `gh`. The title has to be the two versions; what the type check
-#          printed is inside a code block of the text (see scripts/watch-blood.sh).
+#          token, and what it found leaves it as an artifact: the text, and the files the
+#          move changed.
+#   pull   may push, write pull requests and start a workflow, and nothing else. It builds
+#          nothing, fetches nothing from Blood and runs nothing of the artifact: it checks
+#          out the repository and copies the files of the artifact over those of the
+#          checkout, each held first (scripts/watch-blood.sh, `pr_check`): a path that git
+#          tracks here and that a move may change (a source of Blood, the two files of
+#          sums, the README, the lock file; never a script, an action or a workflow), no
+#          link, of a bounded size, and the files of sums in the shape of sums of that
+#          release. It pushes to `deps/blood` and to no other branch, and leaves that
+#          branch alone when somebody else has committed to it. It runs on the default
+#          branch only.
 # No secret is used but the token GitHub gives each job. A schedule runs on the default
 # branch only; GitHub switches the schedules of a repository off after sixty days without
 # a commit, and says so by e-mail.
@@ -61,7 +83,7 @@ jobs:
           persist-credentials: false
       # No Blood is set up: the pinned one is not needed to read tags, and the newer one
       # is fetched by the script, into a scratch directory.
-      - name: Compare the pinned Blood with the latest, and try the latest
+      - name: Compare the pinned Blood with the latest, and make the move in a scratch copy
         env:
           BLOOD_WATCH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -78,28 +100,37 @@ jobs:
           name: blood-watch
           path: ${{ runner.temp }}/watch
           if-no-files-found: error
+          # .github/actions/setup/blood-toolchain.sha256 is among the files of the move.
+          include-hidden-files: true
           retention-days: 14
 
-  issue:
-    name: One issue says it
+  pull:
+    name: One pull request carries the move
     needs: look
+    # A run started by hand on another branch looks, and stops there.
+    if: github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
-      # For the script, which is all this job runs.
-      contents: read
-      # To open, rewrite and close the issue, and to make its label once.
-      issues: write
+      # To push the branch `deps/blood`, and to delete it.
+      contents: write
+      # To open, rewrite, comment on and close the pull request.
+      pull-requests: write
+      # To start CI and the build of the website on the branch, and to find their runs.
+      actions: write
     steps:
+      # The whole history, to tell the commits of the branch from those of the default
+      # branch; and the token stays with Git, which pushes with it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
+          fetch-depth: 0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: blood-watch
           path: ${{ runner.temp }}/watch
-      - name: Open, rewrite or close the issue
+      - name: Push the branch, and open, rewrite or close the pull request
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: scripts/watch-blood.sh --issue "$RUNNER_TEMP/watch"
+          WATCH_BASE: ${{ github.event.repository.default_branch }}
+        run: scripts/watch-blood.sh --pr "$RUNNER_TEMP/watch"

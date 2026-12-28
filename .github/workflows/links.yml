@@ -1,0 +1,122 @@
+name: Website links
+
+# Asks, once a week, for every address the website links to outside itself, and keeps one
+# issue about those that are gone: "Website: dead links" (label `website`), which is
+# rewritten while a link is dead and closed when none is. Also by hand: Actions, "Website
+# links", "Run workflow".
+#
+# The links inside the site, and their anchors, are not this workflow's: every build of the
+# site checks them (docs/scripts/links.mjs, which `npm run build` runs after VitePress), so
+# website.yml fails on one, on every push.
+#
+# All of the looking is scripts/watch-links.sh, which runs the same way on a clone. What a
+# site answers is one of three things, and only the second opens the issue:
+#
+#   - alive: any answer from 200 to 399;
+#   - dead: 404 or 410, or a host name that does not exist, twice in a row;
+#   - could not check: 401, 403 and 429, which is what a site answers a program it does not
+#     want or one that asks too often, an error of a server, no answer in time. These are
+#     listed in the summary of the run, and in the issue when it is open, under their own
+#     heading. They are never counted as dead.
+#
+# The several hundred links into this repository on GitHub are not asked of GitHub: the
+# path is looked for in the checkout. The run is green whatever it finds, and red only when
+# it could not look: the site did not build, the script itself is broken.
+#
+# What each job may do:
+#   look   reads the repository, builds the site with the packages of docs/package-lock.json
+#          and asks for the addresses the site links to. It may write nothing; what it
+#          found leaves it as an artifact.
+#   issue  may write issues, and nothing else: it hands the title and the text of the
+#          artifact to `gh`. The title has to be the one above, to the letter.
+# No secret is used but the token GitHub gives each job. A schedule runs on the default
+# branch only; GitHub switches the schedules of a repository off after sixty days without
+# a commit, and says so by e-mail.
+on:
+  schedule:
+    # Every Tuesday at 04:11 UTC.
+    - cron: "11 4 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: links
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  look:
+    name: Where the links lead
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: docs/package-lock.json
+      - name: Install the site's dependencies
+        working-directory: docs
+        run: npm ci
+      # As website.yml builds it, so that the links are those of the published site.
+      - name: Build the site
+        working-directory: docs
+        env:
+          DOCS_BASE: /${{ github.event.repository.name }}/
+          DOCS_ORIGIN: https://${{ github.repository_owner }}.github.io
+          DOCS_REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: npm run build
+      - name: Ask for every address the site links to
+        env:
+          DOCS_BASE: /${{ github.event.repository.name }}/
+          DOCS_REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
+          LINKS_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          scripts/watch-links.sh --out "$RUNNER_TEMP/watch" > /dev/null
+          {
+            echo "### $(cat "$RUNNER_TEMP/watch/summary")"
+            echo
+            cat "$RUNNER_TEMP/watch/report.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: links-watch
+          path: ${{ runner.temp }}/watch
+          if-no-files-found: error
+          retention-days: 14
+
+  issue:
+    name: One issue says it
+    needs: look
+    # A run started by hand on another branch looks, and stops there.
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # For the script, which is all this job runs.
+      contents: read
+      # To open, rewrite and close the issue, and to make its label once.
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: links-watch
+          path: ${{ runner.temp }}/watch
+      - name: Open, rewrite or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: scripts/watch-links.sh --issue "$RUNNER_TEMP/watch"

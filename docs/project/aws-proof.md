@@ -35,7 +35,8 @@ the parts to run:
 gh workflow run aws-proof.yml -f role-arn=arn:aws:iam::123456789012:role/blood-aws-proof -f region=us-east-1 -f parts=quick
 ```
 
-It is never started by a push or a pull request. No key of AWS is stored anywhere: each
+It is never started by a push or a pull request. [Once a week](#schedule) it starts by
+itself, when the repository says which role to use. No key of AWS is stored anywhere: each
 job asks GitHub for a token (OpenID Connect) and exchanges it for credentials of the role
 that last an hour, and the role trusts the tokens of the environment `aws-proof` of this
 repository alone. The repository is trusted by its name, `owner/name`, which is what the
@@ -71,6 +72,28 @@ with the id of the account replaced. The id is replaced in the output of a check
 check ends, and once more in everything in a step that runs whatever became of the part,
 a part that was stopped at its time limit included; the artifact is uploaded only when
 that step succeeded.
+
+### Once a week {#schedule}
+
+New in 1.7.0. The workflow also has a schedule: every Monday at 03:17 UTC it runs the parts
+of `quick` in `us-east-1`, with the role whose ARN the repository variable
+`AWS_PROOF_ROLE_ARN` holds (Settings, Secrets and variables, Actions, Variables). An ARN is
+no secret: it names the role, and the role trusts this repository's environment alone.
+While the variable is not set, the scheduled run ends green and says that it did nothing,
+so a repository without an account loses nothing by the schedule. GitHub runs a schedule
+from the default branch only, and switches the schedules of a repository off after sixty
+days without a commit.
+
+A scheduled run that fails is not read by anyone, so its last job writes one issue, **AWS
+proof failed**, with the label `aws-proof`: the parts that failed and the run. The issue is
+rewritten by the next failure and closed by the next run that is green. When the job that
+looks for what is left did not succeed, the issue says first that the account is not known
+to be clean, since that is the outcome that can cost. That job holds no credentials of AWS:
+it reads how the jobs of its own run ended
+([`proof-issue.sh`](/reference/scripts#proof-issue)). A run started by hand writes no issue.
+
+Fifty-two runs of `quick` a year are under 0.45 USD a month by the estimates of
+`aws-proof/README.md`.
 
 ## The parts {#parts}
 

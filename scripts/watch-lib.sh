@@ -91,7 +91,9 @@ fenced() {
 # opened when there is none; an edit sends no notification. For `current` it is closed with
 # a comment. Any older open one of that label and title is closed as replaced. The label is
 # made when the repository has none of that name. scripts/watch-models.sh keeps its issue
-# this way too, for the days when it cannot make a pull request.
+# this way too, for the days when it cannot make a pull request. ISSUE_CURRENT, when the
+# caller sets it, is what the closing comment says in place of "Nothing is newer than what is
+# pinned"; a title may be PREFIX alone.
 issue() {
     dir=$1
     how=$2
@@ -124,8 +126,8 @@ issue() {
     case $state in
         current)
             if [ -n "$kept" ]; then
-                act issue close "$kept" --reason completed --comment "Nothing is newer than what is pinned: $(head -n 1 "$dir/summary" | cut -c1-300)"
-                echo "closed #$kept: the pin is current"
+                act issue close "$kept" --reason completed --comment "${ISSUE_CURRENT:-Nothing is newer than what is pinned}: $(head -n 1 "$dir/summary" | cut -c1-300)"
+                echo "closed #$kept: ${ISSUE_CURRENT:-the pin is current}"
             else
                 echo "nothing to do: the pin is current and no issue is open"
             fi
@@ -136,10 +138,10 @@ issue() {
             # The title was written by the job that looked. It is taken when it is what
             # that job writes: the prefix, then versions and the names of what is pinned.
             case $title in
-                "$PREFIX "*) ;;
+                "$PREFIX" | "$PREFIX "*) ;;
                 *) cannot "the title in $dir does not start with '$PREFIX'" ;;
             esac
-            printf '%s\n' "${title#"$PREFIX"}" | grep -Eq '^[A-Za-z0-9 .,→-]{1,200}$' ||
+            printf '%s\n' "${title#"$PREFIX"}" | grep -Eq '^[A-Za-z0-9 .,→-]{0,200}$' ||
                 cannot "the title in $dir has more in it than names and versions"
             [ "$(wc -c < "$dir/body.md")" -le 65000 ] || cannot "the text in $dir is longer than an issue takes"
             if [ -n "$kept" ]; then

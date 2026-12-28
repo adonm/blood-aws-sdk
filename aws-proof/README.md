@@ -79,6 +79,27 @@ gh workflow run aws-proof.yml --repo guizmaii-opensource/blood-aws -f role-arn=a
 `parts` is `quick`, `all`, or names of parts separated by spaces. The first run should be
 `quick`.
 
+### Every week, by itself
+
+Once a run by hand was green, the same workflow can run `quick` in `us-east-1` every Monday
+at 03:17 UTC. Give the repository the ARN of the role as a **variable** (not a secret: it
+names a role, and is no key): Settings, Secrets and variables, Actions, Variables, "New
+repository variable", `AWS_PROOF_ROLE_ARN`. Or:
+
+```sh
+gh variable set AWS_PROOF_ROLE_ARN --repo guizmaii-opensource/blood-aws --body arn:aws:iam::123456789012:role/blood-aws-proof
+```
+
+Make it a variable of the repository, not of the environment: the job that reads it names
+no environment. Without the variable, the scheduled run ends green and says that it did
+nothing. Delete the variable to stop the weekly runs.
+
+A scheduled run that fails opens the issue "AWS proof failed" (label `aws-proof`), with the
+parts that failed and the run, and the next green one closes it. When the last job could
+not show that the account is clean, the issue begins with that. GitHub runs a schedule from
+the default branch only, which is the branch the environment allows, and switches the
+schedules of a repository off after sixty days without a commit: it says so by e-mail.
+
 ## What the stack makes
 
 Nothing that costs: IAM only.
@@ -135,6 +156,9 @@ them again before you rely on one. A new account's free tier covers some of it.
 | rds | 20 to 35 minutes | about 0.02 USD: a `db.t4g.micro`, 20 GB and a public IPv4 address for half an hour |
 | memorydb | 45 to 90 minutes | about 0.10 USD: a `db.t4g.small` node for an hour |
 | mrap | 15 to 60 minutes | nothing to speak of |
+
+The weekly run is `quick`: 52 runs a year at under 0.10 USD each, so under 5.20 USD a
+year, or under 0.45 USD a month.
 
 What would cost is something left running. Every job deletes what it made, also after a
 failure, and the last job of a run looks for the prefix in the four regions a run may
