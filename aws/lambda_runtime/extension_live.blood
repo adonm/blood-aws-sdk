@@ -1,0 +1,156 @@
+namespace aws.lambda_runtime
+
+priv const EXTENSION_NAME_HEADER: str = "Lambda-Extension-Name"
+priv const EXTENSION_ID_HEADER: str = "Lambda-Extension-Identifier"
+priv const EXTENSION_ERROR_HEADER: str = "Lambda-Extension-Function-Error-Type"
+/// The features an extension says it takes as it registers, and the one there is: with
+/// `accountId` Lambda adds the account of the function to its answer.
+priv const EXTENSION_FEATURE_HEADER: str = "Lambda-Extension-Accept-Feature"
+priv const EXTENSION_FEATURES: str = "accountId"
+
+priv fn new_extension_id() -> std.sync.Mutex<str> {
+    std.sync.Mutex.new("")
+}
+
+priv fn extension_id_of(id: std.sync.Mutex<str>) -> str {
+    id.with { mut s => s.clone() }
+}
+
+/// The member `key` of the object `v` as a text: a text as it is, and anything else, a
+/// member that is not there and `null` included, as `""`.
+priv fn member_text(v: std.json.Value, key: str) -> str {
+    let .Some(member) = v.get_view(key) else { return "" }
+    member.as_str() ?? ""
+}
+
+/// `deadlineMs` of an event as an instant; the start of the Unix epoch for what is none.
+priv fn deadline_of(v: std.json.Value) -> std.time.Timestamp {
+    let .Some(member) = v.get_view("deadlineMs") else { return std.time.Timestamp { ns: 0 } }
+    let ms: i64 = member.as_i64() ?? ((try std.num.parse_i64((member.as_str() ?? "").trim())).ok() ?? 0)
+    // Beyond what the nanoseconds hold there is no deadline to count to.
+    std.time.Timestamp { ns: if ms > 0 && ms < 9_000_000_000_000 { ms * 1_000_000 } else { 0 } }
+}
+
+/// The registration the answer to `register` holds.
+priv fn registration_of(a: Answer) -> Registration fails { aws.Error } {
+    accepted(a, "the registration of the extension")?
+    let extension_id = header_of(a, EXTENSION_ID_HEADER)
+    if extension_id.is_empty() { fail malformed("the answer to the registration of the extension has no `${EXTENSION_ID_HEADER}`") }
+    if !header_text_ok(extension_id) { fail malformed("the `${EXTENSION_ID_HEADER}` of the answer to the registration is no value of a header") }
+    // A body that is no JSON object says nothing of the function: the registration stands.
+    let said = (try std.json.Value.parse_bytes(a.body)).ok() ?? std.json.Value.Null
+    Registration {
+        extension_id,
+        function_name: member_text(said, "functionName"),
+        function_version: member_text(said, "functionVersion"),
+        handler: member_text(said, "handler"),
+        account_id: member_text(said, "accountId"),
+    }
+}
+
+/// The event the answer to `event/next` holds.
+priv fn extension_event_of(a: Answer) -> ExtensionEvent fails { aws.Error } {
+    accepted(a, "to hand over the next event of the extension")?
+    let said = (try std.json.Value.parse_bytes(a.body)).ok() ?? fail malformed("the next event of the extension is no JSON")
+    let event_type = member_text(said, "eventType")
+    if event_type.is_empty() { fail malformed("the next event of the extension has no `eventType`") }
+    let trace_id = ""
+    if said.get_view("tracing") is .Some(tracing) {
+        // The one type there is; another is a header this does not know how to read.
+        let kind = member_text(tracing, "type")
+        if kind.is_empty() || std.text.eq_ignore_ascii_case(kind, "X-Amzn-Trace-Id") { trace_id = member_text(tracing, "value") }
+    }
+    ExtensionEvent {
+        event_type,
+        deadline: deadline_of(said),
+        request_id: member_text(said, "requestId"),
+        invoked_function_arn: member_text(said, "invokedFunctionArn"),
+        trace_id,
+        shutdown_reason: member_text(said, "shutdownReason"),
+    }
+}
+
+priv fn extension_path(last: str) -> str {
+    "/${EXTENSIONS_API_VERSION}/extension/${last}"
+}
+
+priv fn bad_extension_name(name: str) -> aws.Error {
+    aws.Error {
+        kind: .Config,
+        code: aws.error.INVALID_INPUT,
+        message: "`${name}` is no name of an extension: it is the file name of the program in `extensions/`, which `extension_name()` gives, and goes into a header",
+    }
+}
+
+priv fn live_extension_register(link: std.sync.Mutex<Option<std.os.Fd>>, endpoint: str, name: str, id: std.sync.Mutex<str>, events: ExtensionEvents) -> Registration needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    if !extension_id_of(id).is_empty() { fail registered_twice() }
+    if !header_text_ok(name) || std.text.contains(name, "/") { fail bad_extension_name(name) }
+    let headers: Vec<aws.Header> = [
+        aws.Header { name: EXTENSION_NAME_HEADER, value: name.clone() },
+        aws.Header { name: EXTENSION_FEATURE_HEADER, value: EXTENSION_FEATURES },
+        aws.Header { name: "Content-Type", value: "application/json" },
+    ]
+    let registration = registration_of(ask(link, endpoint, "POST", extension_path("register"), headers, std.bytes.of_str(events_json(events)), 0)?)?
+    id.with { mut s => s = registration.extension_id.clone() }
+    registration
+}
+
+priv fn live_extension_next(link: std.sync.Mutex<Option<std.os.Fd>>, endpoint: str, id: std.sync.Mutex<str>, asked: std.sync.Mutex<bool>) -> Option<ExtensionEvent> needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    let extension_id = extension_id_of(id)
+    if extension_id.is_empty() { fail not_registered("asked for an event") }
+    mark_asked(asked)
+    // No bound: Lambda answers when there is an event, and freezes the environment until then.
+    .Some(extension_event_of(ask(link, endpoint, "GET", extension_path("event/next"), [aws.Header { name: EXTENSION_ID_HEADER, value: extension_id }], [], 0)?)?)
+}
+
+/// Posts `failure` to `init/error` or `exit/error`: the type in a header, as a failure of
+/// a function goes to the Runtime API, and the failure as JSON in the body.
+priv fn live_extension_failed(link: std.sync.Mutex<Option<std.os.Fd>>, endpoint: str, id: std.sync.Mutex<str>, last: str, failure: Failure) needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    let extension_id = extension_id_of(id)
+    if extension_id.is_empty() { fail not_registered("said that it failed") }
+    let headers: Vec<aws.Header> = [
+        aws.Header { name: EXTENSION_ID_HEADER, value: extension_id },
+        aws.Header { name: EXTENSION_ERROR_HEADER, value: failure_headers(failure)[1].value.clone() },
+        aws.Header { name: "Content-Type", value: "application/json" },
+    ]
+    accepted(ask(link, endpoint, "POST", extension_path(last), headers, failure_body(failure), 0)?, "the failure of the extension")?
+}
+
+/// New in 1.5.0. The Extensions API Lambda runs beside the function, at `endpoint`: what
+/// `endpoint()` reads from `AWS_LAMBDA_RUNTIME_API`, where Lambda serves it with the Runtime
+/// API. `name` is the name the extension registers by. For an external extension that is the
+/// file name of its program in `extensions/`, which `extension_name()` gives: Lambda knows
+/// the program by it, and refuses another.
+///
+/// One connection, opened when the layer is provided, which fails where there is nothing to
+/// connect to. It speaks HTTP/1.1 as `RuntimeApi.Live` does, and as that layer bounds
+/// nothing in time: `next` waits for as long as there is no event, and Lambda freezes the
+/// environment until then. As it registers, the extension asks for the feature `accountId`,
+/// so that `Registration.account_id` is given.
+///
+/// An event asked for and a failure said before the registration, and a second
+/// registration, fail as `InvalidInput`, and nothing is sent for them.
+pub layer ExtensionsApi.Live(endpoint: str, name: str): ExtensionsApi needs { std.sys.Net } fails { aws.Error } {
+    let link: std.sync.Mutex<Option<std.os.Fd>> = open_link(endpoint)?
+    defer close_link(move link)
+    let id: std.sync.Mutex<str> = new_extension_id()
+    let asked: std.sync.Mutex<bool> = new_flag()
+
+    fn register(events: ExtensionEvents) -> Registration fails { aws.Error } {
+        provide { NoPoll } { live_extension_register(link, endpoint, name, id, events)? }
+    }
+
+    fn next() -> Option<ExtensionEvent> fails { aws.Error } {
+        provide { NoPoll } { live_extension_next(link, endpoint, id, asked)? }
+    }
+
+    fn init_failed(failure: Failure) fails { aws.Error } {
+        if was_asked(asked) { return }
+        provide { NoPoll } { live_extension_failed(link, endpoint, id, "init/error", failure)? }
+    }
+
+    fn exit_failed(failure: Failure) fails { aws.Error } {
+        if !was_asked(asked) { return }
+        provide { NoPoll } { live_extension_failed(link, endpoint, id, "exit/error", failure)? }
+    }
+}

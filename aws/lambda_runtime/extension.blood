@@ -1,0 +1,297 @@
+/// The Lambda Extensions API, new in 1.5.0: what a Blood program needs to be an extension of
+/// a Lambda function. An external extension is a program of its own that Lambda starts
+/// beside the function, from the directory `extensions/` of a layer. It registers, and is
+/// then told of each invocation of the function and of the end of the execution
+/// environment, so that it can do its own work around them: gather, flush, clean up.
+///
+/// The API is served where the Runtime API is (`AWS_LAMBDA_RUNTIME_API`), under the version
+/// `2020-01-01`:
+///
+///   - `POST /2020-01-01/extension/register`, with the header `Lambda-Extension-Name` and the
+///     body `{"events":["INVOKE","SHUTDOWN"]}`; the answer carries the id of the extension in
+///     the header `Lambda-Extension-Identifier`, which every later request sends back;
+///   - `GET /2020-01-01/extension/event/next`, which waits for the next event;
+///   - `POST /2020-01-01/extension/init/error` and `/exit/error`, with the header
+///     `Lambda-Extension-Function-Error-Type`.
+///
+/// Sources, as AWS's documentation was not at hand when this was written: the handlers of
+/// the emulator AWS publishes (`internal/lambda/rapi` of
+/// https://github.com/aws/aws-lambda-runtime-interface-emulator), the crate
+/// `lambda-extension` of https://github.com/awslabs/aws-lambda-rust-runtime, and the
+/// examples of https://github.com/aws-samples/aws-lambda-extensions.
+///
+/// It has been run under that emulator (`scripts/check-lambda.sh`). Nothing here has run on
+/// AWS Lambda. The Logs API and the Telemetry API are not here.
+namespace aws.lambda_runtime
+
+/// New in 1.5.0. The version of the Extensions API this package speaks, as its paths name it.
+pub const EXTENSIONS_API_VERSION: str = "2020-01-01"
+
+/// New in 1.5.0. The events an extension asks for when it registers. An external extension
+/// may ask for both, which is what `ExtensionEvents {}` asks for. An extension that
+/// registers from inside the program of the function (an internal one) may ask for `invoke`
+/// alone: Lambda refuses its registration otherwise.
+pub struct ExtensionEvents {
+    /// `INVOKE`: each invocation of the function.
+    pub invoke: bool = true
+    /// `SHUTDOWN`: the end of the execution environment.
+    pub shutdown: bool = true
+}
+
+/// New in 1.5.0. What Lambda answers an extension that registers.
+pub struct Registration {
+    /// The id Lambda gave the extension (`Lambda-Extension-Identifier`). The layer keeps it
+    /// and sends it with every request; it is here to be logged.
+    pub extension_id: str = ""
+    /// The name of the function the extension runs beside (`functionName`).
+    pub function_name: str = ""
+    /// Its version: `$LATEST` or a number (`functionVersion`).
+    pub function_version: str = ""
+    /// Its handler (`handler`).
+    pub handler: str = ""
+    /// The account the function belongs to (`accountId`). Lambda gives it to an extension
+    /// that asks for the feature `accountId` as it registers, which the live layer does;
+    /// empty where Lambda gave none.
+    pub account_id: str = ""
+}
+
+/// New in 1.5.0. One event of the Extensions API: an invocation of the function
+/// (`INVOKE`), or the end of the execution environment (`SHUTDOWN`).
+pub struct ExtensionEvent {
+    /// `INVOKE` or `SHUTDOWN` (`eventType`), as Lambda wrote it: `is_invoke` and
+    /// `is_shutdown` read it.
+    pub event_type: str = ""
+    /// For an invocation, when Lambda ends it; for a shutdown, when Lambda ends the
+    /// extension if it has not ended by itself (`deadlineMs`).
+    pub deadline: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    /// The id of the invocation (`requestId`); empty for a shutdown.
+    pub request_id: str = ""
+    /// The ARN the function was invoked by (`invokedFunctionArn`); empty for a shutdown.
+    pub invoked_function_arn: str = ""
+    /// The AWS X-Ray tracing header of the invocation (`tracing.value`, where
+    /// `tracing.type` is `X-Amzn-Trace-Id`); empty when Lambda sent none, and for a shutdown.
+    pub trace_id: str = ""
+    /// Why the environment ends: `SPINDOWN`, `TIMEOUT` or `FAILURE` (`shutdownReason`);
+    /// empty for an invocation.
+    pub shutdown_reason: str = ""
+}
+
+/// True for an invocation of the function.
+pub fn ExtensionEvent.is_invoke(e: ExtensionEvent) -> bool {
+    e.event_type == "INVOKE"
+}
+
+/// True for the end of the execution environment: the last event an extension is given.
+pub fn ExtensionEvent.is_shutdown(e: ExtensionEvent) -> bool {
+    e.event_type == "SHUTDOWN"
+}
+
+/// The time left before `deadline`; nothing once it has passed.
+pub fn ExtensionEvent.remaining(e: ExtensionEvent) -> std.time.Duration needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns
+    if e.deadline.ns <= now { return std.time.nanos(0) }
+    std.time.nanos((e.deadline.ns - now).to_u64())
+}
+
+/// The trace the invocation is part of, as `Context.trace_parent` gives it to a function.
+pub fn ExtensionEvent.trace_parent(e: ExtensionEvent) -> Option<aws.TraceParent> {
+    aws.TraceParent.from_xray(e.trace_id)
+}
+
+/// An `INVOKE` event for the invocation `request_id`, as a test hands one to
+/// `ExtensionsApi.Scripted`.
+pub fn ExtensionEvent.invoke(request_id: str) -> ExtensionEvent {
+    ExtensionEvent { event_type: "INVOKE", request_id: request_id.clone() }
+}
+
+/// A `SHUTDOWN` event with the reason `reason` (`SPINDOWN`, `TIMEOUT`, `FAILURE`), as a test
+/// hands one to `ExtensionsApi.Scripted`.
+pub fn ExtensionEvent.shutdown(reason: str) -> ExtensionEvent {
+    ExtensionEvent { event_type: "SHUTDOWN", shutdown_reason: reason.clone() }
+}
+
+/// New in 1.5.0. Lambda's Extensions API: where an extension registers and asks for its
+/// next event.
+///
+/// `Live` speaks to the one Lambda runs beside the function. `Scripted` is one in memory,
+/// for tests. The service is not `shareable`: one task registers and asks for events.
+pub service ExtensionsApi {
+    /// Registers the extension for `events`, and gives what Lambda says of the function.
+    /// An extension registers once, before anything else, while the function starts.
+    fn register(events: ExtensionEvents) -> Registration fails { aws.Error }
+
+    /// The next event. Asking for the first one tells Lambda that the extension is ready;
+    /// asking for another, that it is done with the one before. It waits for as long as
+    /// there is none: Lambda freezes the environment in between. Nothing when there is none
+    /// to come: `Scripted` says so when its events are used up.
+    fn next() -> Option<ExtensionEvent> fails { aws.Error }
+
+    /// Says that the extension could not start, and how (`/extension/init/error`): for a
+    /// failure after it registered and before it asked for its first event. Lambda takes it
+    /// only then, so once `next` was asked this does nothing.
+    fn init_failed(failure: Failure) fails { aws.Error }
+
+    /// Says that the extension fails and is about to end (`/extension/exit/error`): for a
+    /// failure after it asked for its first event. Before that, this does nothing:
+    /// `init_failed` is what Lambda takes then.
+    fn exit_failed(failure: Failure) fails { aws.Error }
+}
+
+/// New in 1.5.0. Serves the events of an extension until its last: each is given to
+/// `handler`, and when the handler returns, the next one is asked for, which is how Lambda
+/// is told that the extension is done with an event. It returns after the handler returned
+/// from a `SHUTDOWN` event, and when the Extensions API says there is no event to come.
+///
+/// Lambda waits for an extension before it freezes the environment after an invocation, so
+/// what `handler` does for an `INVOKE` event is time the caller of the function may wait
+/// for. For a `SHUTDOWN` event it has until `ExtensionEvent.deadline`.
+///
+/// It fails when the Extensions API does, and when `handler` fails: an event has no answer
+/// a failure could be told as, so a handler that fails has failed the extension. Under
+/// `start_extension` Lambda is told so before the program ends.
+pub fn run_extension(handler: (ExtensionEvent) -> Result<(), aws.Error>) needs { ExtensionsApi } fails { aws.Error } {
+    loop {
+        let .Some(event) = ExtensionsApi.next()? else { break }
+        let last = event.is_shutdown()
+        match handler(event) {
+            .Ok(_) => {},
+            .Err(e) => fail e,
+        }
+        if last { break }
+    }
+}
+
+/// New in 1.5.0. Registers the extension for `events` and runs `body`, which is the whole
+/// extension: what it sets up, with what Lambda said of the function, and then its
+/// `run_extension`. When `body` fails, Lambda is told: that the extension could not start
+/// where it had not asked for an event yet (`ExtensionsApi.init_failed`), and that it fails
+/// where it had (`ExtensionsApi.exit_failed`). The failure is passed on either way, and the
+/// program ends with it. A registration that fails is passed on as it is: there is no
+/// extension yet to tell Lambda of.
+pub fn start_extension(events: ExtensionEvents, body: (Registration) -> Result<(), aws.Error>) needs { ExtensionsApi } fails { aws.Error } {
+    let registration = ExtensionsApi.register(events)?
+    match body(registration) {
+        .Ok(_) => {},
+        .Err(e) => {
+            // The layer sends the one of the two that Lambda takes at this point. Whatever
+            // comes of telling Lambda, the failure to pass on is the extension's own.
+            ExtensionsApi.init_failed(Failure.of(e)) ?? ()
+            ExtensionsApi.exit_failed(Failure.of(e)) ?? ()
+            fail e
+        },
+    }
+}
+
+/// New in 1.5.0. The name an external extension registers by: the file name of the program,
+/// which is the name Lambda knows it by (the file in `extensions/`). Empty where the system
+/// does not say how the program was started.
+pub fn extension_name() -> str needs { std.sys.Env } {
+    let .Some(started_as) = std.sys.Env.arg0_bytes() else { return "" }
+    file_name_of(std.text.from_utf8_lossy(started_as.view_of()))
+}
+
+/// What follows the last `/` or `\\` of `path`.
+priv fn file_name_of(path: str) -> str {
+    let from: u64 = 0
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if c == '/' || c == '\\' { from = i + 1 }
+    }
+    path[from..path.len()].clone()
+}
+
+// ---- In memory, for tests
+
+priv struct ExtensionTape {
+    /// The events still to hand out, the next one last.
+    priv left: Vec<ExtensionEvent>
+    priv registration: Registration
+    priv told: Vec<Told> = []
+    priv registered: bool = false
+    priv asked: bool = false
+}
+
+priv fn new_extension_tape(registration: Registration, events: Vec<ExtensionEvent>) -> std.sync.Mutex<ExtensionTape> {
+    let left: Vec<ExtensionEvent> = []
+    let i = events.len()
+    while i > 0 {
+        i -= 1
+        left.push(events[i].clone())
+    }
+    std.sync.Mutex.new(ExtensionTape { left, registration: registration.clone() })
+}
+
+/// What an extension registers for, as the body of its registration.
+priv fn events_json(events: ExtensionEvents) -> str {
+    let names: Vec<str> = []
+    if events.invoke { names.push("INVOKE") }
+    if events.shutdown { names.push("SHUTDOWN") }
+    "{\"events\":${std.json.encode(names)}}"
+}
+
+priv fn not_registered(what: str) -> aws.Error {
+    aws.Error { kind: .Config, code: aws.error.INVALID_INPUT, message: "the extension ${what} before it registered: `ExtensionsApi.register` comes first, and `start_extension` calls it" }
+}
+
+priv fn registered_twice() -> aws.Error {
+    aws.Error { kind: .Config, code: aws.error.INVALID_INPUT, message: "the extension registered already: an extension registers once" }
+}
+
+priv fn tape_register(mut t: ExtensionTape, events: ExtensionEvents) -> Registration fails { aws.Error } {
+    if t.registered { fail registered_twice() }
+    t.registered = true
+    t.told.push(Told { what: "register", body: events_json(events) })
+    t.registration.clone()
+}
+
+priv fn tape_event(mut t: ExtensionTape) -> Option<ExtensionEvent> fails { aws.Error } {
+    if !t.registered { fail not_registered("asked for an event") }
+    t.asked = true
+    t.left.try_pop()
+}
+
+/// New in 1.5.0. Reads back what an `ExtensionsApi.Scripted` was told. The layer gives it
+/// beside `ExtensionsApi`.
+pub service ExtensionRecorded {
+    /// Everything it was told so far, in order. `Told.what` is `register`, with the events
+    /// asked for as the body Lambda is sent, `init-error` or `exit-error`, with the failure
+    /// as the JSON Lambda is sent.
+    fn told() -> Vec<Told>
+}
+
+/// New in 1.5.0. An Extensions API in memory, for the tests of an extension: it answers a
+/// registration with `registration`, hands out `events` in order and then says there is
+/// none to come, so that `run_extension` returns where the events do not end with a
+/// `SHUTDOWN`, and it keeps what it was told for `ExtensionRecorded.told`. Nothing is
+/// opened and nothing waits. As the live layer, it refuses an event asked for before the
+/// registration and a second registration (`InvalidInput`), and takes a failure to start
+/// only before the first event was asked for and a failure after that only from then on.
+pub layer ExtensionsApi.Scripted(registration: Registration, events: Vec<ExtensionEvent>): ExtensionsApi, ExtensionRecorded {
+    let tape: std.sync.Mutex<ExtensionTape> = new_extension_tape(registration, events)
+
+    fn register(events: ExtensionEvents) -> Registration fails { aws.Error } {
+        let got: Result<Registration, aws.Error> = tape.with { mut t => try tape_register(mut t, events) }
+        got?
+    }
+
+    fn next() -> Option<ExtensionEvent> fails { aws.Error } {
+        let got: Result<Option<ExtensionEvent>, aws.Error> = tape.with { mut t => try tape_event(mut t) }
+        got?
+    }
+
+    fn init_failed(failure: Failure) fails { aws.Error } {
+        tape.with { mut t =>
+            if t.registered && !t.asked { t.told.push(Told { what: "init-error", body: std.json.encode(failure) }) }
+        }
+    }
+
+    fn exit_failed(failure: Failure) fails { aws.Error } {
+        tape.with { mut t =>
+            if t.asked { t.told.push(Told { what: "exit-error", body: std.json.encode(failure) }) }
+        }
+    }
+
+    fn told() -> Vec<Told> {
+        tape.with { mut t => t.told.clone() }
+    }
+}

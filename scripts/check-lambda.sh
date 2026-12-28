@@ -28,6 +28,22 @@
 #     connection. The emulator hands over what was written before the failure and says
 #     nothing of the trailers: that Lambda reads them is not checked here.
 #
+# Then, new in 1.5.0, an external extension written with aws.lambda_runtime.ExtensionsApi,
+# examples/lambda_extension, beside that function, for this machine's processor:
+#
+#   - `baws lambda package --extension watcher` writes the content of a layer, one program
+#     named extensions/watcher;
+#   - the emulator starts it, it registers by its file name, is told of two invocations
+#     with their ids, and of the shutdown when the emulator is ended;
+#   - set not to start (WATCHER_MODE=broken), it tells Lambda so (/extension/init/error).
+#
+# The emulator looks for extensions in /opt/extensions and nowhere else. The script writes
+# nothing there: it starts the emulator in a mount namespace of its own (`unshare -m`, as
+# root, as a user who may make one, or through `sudo -n`), in which a directory of the
+# script stands at /opt. Where no namespace can be made that part is left out, and said;
+# with LAMBDA_CHECK_EXTENSION=require it has to run. LAMBDA_CHECK_UNSHARE names the command
+# to try first (`sudo -n unshare -m`).
+#
 # This is the emulator, not the service: nothing here runs on AWS Lambda. What the emulator
 # does not have - the sandbox of Lambda, its freezing of a function between invocations,
 # the limits of the service - is not checked here, and the SIGTERM is this script's.
@@ -117,10 +133,12 @@ done
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/aws-lambda-check.XXXXXX")
 emulator=''
+# What ends the emulator: `kill`, or `sudo -n kill` for one that sudo started (check_extension).
+KILL='kill'
 # stop_emulator: ends the emulator this script started, and with it the function.
 stop_emulator() {
   if [ -n "$emulator" ]; then
-    kill "$emulator" 2>/dev/null || :
+    $KILL "$emulator" 2>/dev/null || :
     wait "$emulator" 2>/dev/null || :
     emulator=''
   fi
@@ -173,11 +191,14 @@ package() {
 }
 
 # start BOOTSTRAP [NAME=value...]: the emulator on that program, with those variables for
-# it. The emulator starts the program at the first event it is sent.
+# it. The emulator starts the program at the first event it is sent. $PRIVATE, where it is
+# set, is what starts the emulator in a mount namespace of its own (check_extension).
+PRIVATE=''
 start() {
   bootstrap=$1
   shift
-  env "$@" "$work/aws-lambda-rie" --log-level warn --runtime-api-address "127.0.0.1:$API_PORT" \
+  # shellcheck disable=SC2086
+  $PRIVATE env "$@" "$work/aws-lambda-rie" --log-level warn --runtime-api-address "127.0.0.1:$API_PORT" \
     --runtime-interface-emulator-address "127.0.0.1:$PORT" "$bootstrap" >>"$work/emulator.log" 2>&1 &
   emulator=$!
   tries=0
@@ -356,8 +377,96 @@ this is '
   stop_emulator
 }
 
+# logged WHAT TEXT: waits until the log of the emulator, which has what the function and
+# the extension print, has TEXT.
+logged() {
+  tries=0
+  until grep -qF -- "$2" "$work/emulator.log"; do
+    tries=$((tries + 1))
+    if [ "$tries" -gt 50 ]; then
+      cat "$work/emulator.log" >&2
+      fail "$1: the log of the emulator does not have \`$2\`"
+    fi
+    sleep 0.2
+  done
+  say "$1"
+}
+
+# check_extension BOOTSTRAP: the extension of examples/lambda_extension beside that
+# function, as the head of this file says.
+check_extension() {
+  mkdir -p "$work/ext/opt"
+  "$work/baws" lambda package examples.lambda_extension.main --project "$ROOT" --arch "$host" \
+    --extension watcher --out "$work/ext/extension.zip"
+  listing=$(unzip -Z "$work/ext/extension.zip")
+  case "$listing" in
+    *"-rwxr-xr-x"*" extensions/watcher"*"1 file, "*) ;;
+    *)
+      printf '%s\n' "$listing" >&2
+      fail "the archive of the extension is not one program named extensions/watcher with the mode 0755"
+      ;;
+  esac
+  # As Lambda unpacks a layer: under /opt.
+  unzip -q "$work/ext/extension.zip" -d "$work/ext/opt"
+  [ -x "$work/ext/opt/extensions/watcher" ] || fail "the extension unpacked is not a program that may be run"
+
+  # The emulator reads /opt/extensions: this stands the directory above at /opt for the
+  # command it is given, and for nothing else on the machine.
+  printf '#!/bin/sh\nmount --bind "%s" /opt || exit 97\nexec "$@"\n' "$work/ext/opt" >"$work/ext/beside.sh"
+  chmod 755 "$work/ext/beside.sh"
+  PRIVATE=''
+  if command -v unshare >/dev/null 2>&1; then
+    for how in ${LAMBDA_CHECK_UNSHARE:+"$LAMBDA_CHECK_UNSHARE"} "unshare -m" "unshare -U -r -m" "sudo -n unshare -m"; do
+      # shellcheck disable=SC2086
+      if [ -z "$PRIVATE" ] && $how "$work/ext/beside.sh" test -x /opt/extensions/watcher 2>/dev/null; then
+        PRIVATE="$how $work/ext/beside.sh"
+        # What sudo started is root's, and sudo passes on the signal it is sent.
+        case "$how" in sudo*) KILL='sudo -n kill' ;; esac
+      fi
+    done
+  fi
+  if [ -z "$PRIVATE" ]; then
+    if [ "${LAMBDA_CHECK_EXTENSION:-}" = require ]; then
+      fail "the extension cannot be checked: no mount namespace can be made here (unshare -m, as root, as this user, or through sudo -n), and the emulator reads /opt/extensions alone"
+    fi
+    say "the extension was packaged and is not run here: no mount namespace can be made (unshare -m), and the emulator reads /opt/extensions alone"
+    return 0
+  fi
+
+  : >"$work/emulator.log"
+  start "$1" GREETING=hello
+  invoke "$(http_event /hello name=Ada '"queryStringParameters":{"name":"Ada"},')"
+  expect "extension: the function beside it is answered" '"statusCode":200' 'hello Ada'
+  logged "extension: it registered by its file name, and Lambda said which function it is beside" '[watcher] registered beside '
+  id=$(printf '%s' "$answer" | sed -n 's/.*\\"requestId\\":\\"\([0-9a-f-]*\)\\".*/\1/p')
+  [ -n "$id" ] || fail "extension: the answer of the function names no invocation: $answer"
+  logged "extension: it was told of the invocation, with its id" "[watcher] invocation 1: $id"
+  invoke "$(http_event / '' '')"
+  id=$(printf '%s' "$answer" | sed -n 's/.*\\"requestId\\":\\"\([0-9a-f-]*\)\\".*/\1/p')
+  logged "extension: and of the next one" "[watcher] invocation 2: $id"
+  # Ending the emulator ends the environment: the extension is told, and says how many it saw.
+  $KILL "$emulator" 2>/dev/null || :
+  logged "extension: it was told of the shutdown" '[watcher] shutdown ('
+  grep -qF ') after 2 invocations' "$work/emulator.log" || {
+    cat "$work/emulator.log" >&2
+    fail "extension: at the shutdown it had not counted two invocations"
+  }
+  stop_emulator
+
+  # An extension that cannot set up says so to Lambda, which fails the start of the function.
+  : >"$work/emulator.log"
+  start "$1" GREETING=hello WATCHER_MODE=broken
+  curl --silent --noproxy '*' --max-time 60 --output /dev/null --data "$(http_event / '' '')" \
+    "http://127.0.0.1:$PORT/2015-03-31/functions/function/invocations" || :
+  logged "extension: one that cannot start tells Lambda so" 'Extension.InitError'
+  stop_emulator
+  PRIVATE=''
+  KILL='kill'
+}
+
 package "$host"
 check_function "$host" "$work/$host/task/bootstrap"
+check_extension "$work/$host/task/bootstrap"
 
 if [ "$host" = x86_64 ]; then
   qemu=''

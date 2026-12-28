@@ -6,6 +6,11 @@
 /// for Linux on the processor the function runs on, and writes the archive itself
 /// (zip.blood). Nothing is sent anywhere: the archive is for `aws lambda create-function`,
 /// or whatever else deploys.
+///
+/// With `--extension NAME` (new in 1.5.0) the program is an external extension, written
+/// with `aws.lambda_runtime.ExtensionsApi`, and the archive is the content of a layer: the
+/// program as `extensions/NAME`, which is where Lambda looks for the extensions of a
+/// function and the name the extension registers by.
 namespace baws
 
 /// What `baws lambda package` was asked for.
@@ -18,6 +23,9 @@ priv struct PackagePlan {
     /// Built for this machine and its C library, instead of a program that needs none.
     priv dynamic: bool = false
     priv help: bool = false
+    /// New in 1.5.0. Not empty: the program is an external extension of this name, and the
+    /// archive holds it as `extensions/NAME`, for a layer.
+    priv extension: str = ""
 }
 
 /// The name Lambda starts in an archive.
@@ -40,6 +48,31 @@ priv fn is_entry(entry: str) -> bool {
     true
 }
 
+/// Where Lambda looks for the external extensions of a function, in a layer.
+priv const EXTENSIONS_DIR: str = "extensions"
+
+/// The archive written for an extension where `--out` names none.
+priv const EXTENSION_OUT: str = "extension.zip"
+
+/// Whether `name` is the file name of an extension: letters, digits, `.`, `_` and `-`, and
+/// not a name that starts with a `.`. It is a file name in an archive and the value of a
+/// header when the extension registers, so nothing else is taken.
+priv fn is_extension_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 127 || name.starts_with(".") { return false }
+    let i: u64 = 0
+    while i < name.len() {
+        let c = name.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-') { return false }
+        i += 1
+    }
+    true
+}
+
+/// The path of the program in the archive of `plan`.
+priv fn program_path(plan: PackagePlan) -> str {
+    if plan.extension.is_empty() { BOOTSTRAP } else { "${EXTENSIONS_DIR}/${plan.extension}" }
+}
+
 /// The processor of a function, for what `--arch` was given: Lambda's own two names, and
 /// the two others these processors go by.
 priv fn lambda_arch(raw: str) -> Option<str> {
@@ -57,6 +90,7 @@ priv fn musl_target(arch: str) -> str {
 
 priv fn plan_package(args: Vec<str>) -> PackagePlan fails { Halt } {
     let plan = PackagePlan {}
+    let out_given = false
     let i: u64 = 0
     while i < args.len() {
         let arg = args[i].clone()
@@ -71,7 +105,7 @@ priv fn plan_package(args: Vec<str>) -> PackagePlan fails { Halt } {
         }
         let name = ""
         let value: Option<str> = .None
-        for option in ["--arch", "--out", "--project"] {
+        for option in ["--arch", "--out", "--project", "--extension"] {
             if arg == option {
                 name = option.clone()
                 if i < args.len() {
@@ -97,11 +131,19 @@ priv fn plan_package(args: Vec<str>) -> PackagePlan fails { Halt } {
                 let .Some(arch) = lambda_arch(given) else { fail halt(2, "`--arch` is `x86_64` or `arm64`, the two processors of AWS Lambda; `${shown(given)}` was given") }
                 plan.arch = arch
             },
-            "--out" => plan.out = given,
+            "--out" => {
+                plan.out = given
+                out_given = true
+            },
+            "--extension" => {
+                if !is_extension_name(given) { fail halt(2, "`--extension` takes the name of the extension, which is its file name in `extensions/`: letters, digits, `.`, `_` and `-`; `${shown(given)}` was given") }
+                plan.extension = given
+            },
             _ => plan.project = given,
         }
     }
     if plan.entry.is_empty() { fail halt(2, "`lambda package` takes the entry point of the function: `baws lambda package app.main`") }
+    if !plan.extension.is_empty() && !out_given { plan.out = EXTENSION_OUT }
     plan
 }
 
@@ -147,14 +189,14 @@ priv fn package_in(plan: PackagePlan, work: str) -> Vec<str> needs { Tools, std.
     }
     if bytes.is_empty() { fail halt(1, "`blood build` left an empty program at `${program}`") }
     let plain = bytes.len()
-    let archive = zip_of([ZipEntry { name: BOOTSTRAP, bytes, mode: 0o755 }])?
+    let archive = zip_of([ZipEntry { name: program_path(plan), bytes, mode: 0o755 }])?
     let size = archive.len()
     try { std.sys.Fs.write_atomic(plan.out, archive)? } catch {
         std.sys.IoError { kind, .. } => fail halt(1, "cannot write `${plan.out}`: ${kind.message()}"),
     }
     let lines: Vec<str> = [
-        "${plan.out}: `${plan.entry}` as `bootstrap`, for Linux on ${plan.arch}, ${if plan.dynamic { "linked to the C library of this machine" } else { "needing no C library" }} (${plain} bytes, ${size} in the archive)",
-        "It is a function of the runtime `provided.al2023` with the architecture `${plan.arch}`; the handler can be any name.",
+        "${plan.out}: `${plan.entry}` as `${program_path(plan)}`, for Linux on ${plan.arch}, ${if plan.dynamic { "linked to the C library of this machine" } else { "needing no C library" }} (${plain} bytes, ${size} in the archive)",
+        if plan.extension.is_empty() { "It is a function of the runtime `provided.al2023` with the architecture `${plan.arch}`; the handler can be any name." } else { "It is the content of a layer for functions of the architecture `${plan.arch}`: AWS Lambda starts `${plan.extension}` beside a function the layer is added to, and the extension registers by that name." },
     ]
     if plan.dynamic { lines.push("The program asks for the C library of this machine, and starts on AWS Lambda only if Lambda's is not older: `provided.al2023` has glibc 2.34.") }
     if plain > LAMBDA_UNPACKED_MOST { lines.push("The program is more than the ${LAMBDA_UNPACKED_MOST} bytes AWS Lambda unpacks an archive to.") }

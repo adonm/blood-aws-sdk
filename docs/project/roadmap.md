@@ -60,8 +60,15 @@ and is not in it.
   [answers an `_upload` operation with](/guide/testing#upload-layer). The generated test
   layers still do not script those operations: a layer of the test's own over one answers
   them. It was planned for 1.4.0.
-- **The Lambda Extensions API.** `aws.lambda_runtime` is the runtime of a function, and
-  registers no extension. It was planned for 1.4.0 with the rest of Lambda.
+- **The Lambda Extensions API, and more typed events.** Done on the way to 1.5.0:
+  [`ExtensionsApi`](/guide/lambda#extensions) makes a Blood program an external extension, which
+  registers, is told of invocations and of the shutdown, and reports a failure;
+  `baws lambda package --extension` writes the layer. [Seven more
+  sources](/guide/lambda#more-events) have typed events: the triggers of a Cognito user pool,
+  CloudWatch Logs, Kafka, SES, a custom resource of CloudFormation, Data Firehose and a rotation
+  of Secrets Manager. The extension ran under AWS's emulator on x86-64, and **nothing of it has
+  run on AWS Lambda**. Left out: the Telemetry API and the Logs API, an internal extension, and
+  the other triggers of Cognito.
 - **A native arm64 leg in CI** for what a push runs for arm64 under QEMU today: the Lambda
   function under AWS's emulator ([`scripts/check-lambda.sh`](/reference/scripts#check-lambda)).
   It was planned for 1.4.0.

@@ -1,6 +1,6 @@
 ---
 title: A Lambda function
-description: Writing an AWS Lambda function in Blood with aws.lambda_runtime - the handler, the events of API Gateway, SQS, S3 and EventBridge, failures as Lambda reads them, calling AWS from the function, packaging it with baws, testing it without Lambda, and what has only been run under AWS's emulator.
+description: Writing an AWS Lambda function in Blood with aws.lambda_runtime - the handler, the events of API Gateway, SQS, S3 and EventBridge, failures as Lambda reads them, calling AWS from the function, packaging it with baws, testing it without Lambda, an external extension, and what has only been run under AWS's emulator.
 ---
 
 # A Lambda function
@@ -142,6 +142,13 @@ in `aws.lambda_runtime.events`, after the events AWS documents:
 | Amazon DynamoDB Streams. *New in 1.4.0* | `DynamoDbEvent` | `DynamoDbBatchResponse`, where the event source mapping reports failures by item; otherwise anything |
 | Amazon Kinesis Data Streams. *New in 1.4.0* | `KinesisEvent` | `KinesisBatchResponse`, the same way |
 | A job of Amazon S3 Batch Operations, schema versions 1.0 and 2.0. *New in 1.4.0* | `S3BatchJobEvent` | `S3BatchJobResponse` |
+| A trigger of an Amazon Cognito user pool. *New in 1.5.0* | `CognitoPreSignupEvent`, `CognitoPostConfirmationEvent`, `CognitoPreAuthenticationEvent`, `CognitoPostAuthenticationEvent`, `CognitoPreTokenGenerationEvent`, `CognitoPreTokenGenerationV2Event`, `CognitoCustomMessageEvent` | The event itself, with its `response` set |
+| A subscription filter of Amazon CloudWatch Logs. *New in 1.5.0* | `CloudWatchLogsEvent`; `awslogs.decode()` unpacks its log events | Not read |
+| Apache Kafka: Amazon MSK and a self-managed cluster. *New in 1.5.0* | `KafkaEvent` | Anything |
+| An e-mail Amazon SES received. *New in 1.5.0* | `SesEvent` | `SesDisposition` for a rule that invokes with `RequestResponse`; otherwise not read |
+| A custom resource of AWS CloudFormation. *New in 1.5.0* | `CloudFormationCustomResourceRequest` | Not read: the function sends a `CloudFormationCustomResourceResponse` [itself](#more-events) |
+| A transformation of Amazon Data Firehose. *New in 1.5.0* | `FirehoseEvent` | `FirehoseResponse` |
+| A rotation of AWS Secrets Manager. *New in 1.5.0* | `SecretsManagerRotationEvent` | Not read |
 
 A member AWS sends that a structure does not have is skipped, and one that is left out is read as
 empty, so an event that gained a member is still read. The time of an S3 record and of an
@@ -154,6 +161,45 @@ The attributes of an item in a DynamoDB record are `std.json.Value` too, in the 
 
 For any other source, and for an event of your own, the event type is a structure of yours with
 `@derive(std.Json)`, or `std.json.Value`.
+
+### The events of 1.5.0 {#more-events}
+
+*New in 1.5.0.* What is worth knowing of each before its fields:
+
+- **A trigger of a Cognito user pool is answered with its own event.** The handler takes the
+  event, sets what it decides in `response`, and returns the event: `run<CognitoPreSignupEvent,
+  CognitoPreSignupEvent>`. A trigger whose answer has no member (post confirmation, pre and post
+  authentication) is written with `"response":{}`. In an answer of the pre token generation
+  trigger, what is nothing is left out, and Cognito keeps what the user has. Versions 2 and 3 of
+  that trigger are one structure, `CognitoPreTokenGenerationV2Event`. The other triggers (the
+  three of a custom challenge, migrate user, the custom senders, inbound federation) are read as
+  `std.json.Value`.
+- **CloudWatch Logs packs its log events**: `awslogs.data` is base64 of the gzip of their JSON.
+  `e.awslogs.decode()` unpacks them into a `CloudWatchLogsData`, and fails with the code
+  `InvalidEvent` for a `data` that is none of that or unpacks to more than 64 MiB
+  (`decode_within` sets another bound).
+- **A record of Kafka holds bytes.** `key` and `value` are read from the base64 Lambda sends,
+  and are nothing for a record without one. The headers keep their order, and
+  `record.header("name")` gives the first of a name. The same `KafkaEvent` serves Amazon MSK and
+  a self-managed cluster, which sends no `eventSourceArn`.
+- **A custom resource of CloudFormation is not answered through Lambda.** CloudFormation waits
+  for a `CloudFormationCustomResourceResponse`, as JSON, in an HTTP PUT to the presigned URL of
+  Amazon S3 in `response_url`. `request.answer("SUCCESS", physical_id)` makes that answer, with
+  the three ids of the request in it. Sending it is for an HTTP client of the function: this
+  package talks to the Runtime API and to nothing else. A resource that is never answered holds
+  its stack for an hour.
+- **A notification of SNS that came through a queue of SQS** is the body of the SQS message:
+  `message.sns_message()` reads it, for a subscription without raw message delivery.
+- **A Lambda function URL** sends the event of an HTTP API: `ApiGatewayV2HttpRequest`, without a
+  route key or a stage. What it says of a caller who signed with IAM is in
+  `request_context.authorizer`, under `iam`.
+- **A schedule** sends an `EventBridgeEvent`, from a rule of EventBridge (`source` is
+  `aws.events`) and from EventBridge Scheduler with its default input (`aws.scheduler`). The
+  `detail` of the first is `{}`; Scheduler sends the text `"{}"`.
+
+These were held against the samples of aws-lambda-go, of aws-lambda-rust-runtime and of `sam
+local generate-event`, which are the tests of the package. No service of AWS has sent one to a
+function written with it.
 
 ### `null` in an event {#null}
 
@@ -295,7 +341,8 @@ baws lambda package examples.guide.lambda.main --dynamic          # linked to th
 ```
 
 `baws` runs `blood build` on the entry point, for Linux and the processor named, and writes the
-archive itself: one file, `bootstrap`, with the mode 0755. The same program gives the same
+archive itself: one file, `bootstrap`, with the mode 0755 (with `--extension NAME`, *new in
+1.5.0*, [`extensions/NAME`](#extensions) for a layer). The same program gives the same
 archive, byte for byte. Nothing is sent anywhere. [`baws lambda package`](/reference/baws#lambda)
 has the options and what each build needs on the machine: a musl, and for arm64 on another
 processor a musl for aarch64.
@@ -349,12 +396,65 @@ curl -d '{"rawPath":"/hello","queryStringParameters":{"name":"Ada"}}' \
 page, with an emulator it fetches and holds against a SHA-256, and holds each answer against what
 the function has to say.
 
+## An extension {#extensions}
+
+*New in 1.5.0.* An external extension is a program Lambda starts beside a function, from the
+directory `/opt/extensions` of a layer. It registers with Lambda by its file name, is told of
+every invocation of the function and of the end of the execution environment, and has until the
+deadline of each to do its work. `aws.lambda_runtime.ExtensionsApi` is the Lambda Extensions API
+(`2020-01-01`) as a service, in the shape of `RuntimeApi`: a layer that talks to Lambda,
+`ExtensionsApi.Live`, and one in memory for tests, `ExtensionsApi.Scripted`.
+
+<<< @/../examples/lambda_extension/extension.blood#extension{blood}
+
+`start_extension` registers, for the events named: `ExtensionEvents {}` is both, and an
+extension that only cleans up asks for `shutdown` alone. Its body is given what Lambda said of
+the function. A body that fails before the first event was asked for is told to Lambda as a
+failure to start (`/extension/init/error`), and one that fails later as a failure of the
+extension (`/extension/exit/error`); either way the failure is passed on, and the program ends
+with it.
+
+`run_extension` asks for one event after the other and hands each to the handler. Asking for
+the next event is how an extension says that it is done with the one before: Lambda does not
+freeze the environment, nor answer the caller of a function that does not stream, before every
+extension has asked. The loop returns after the handler returned from the `SHUTDOWN` event, and
+a failure of the handler ends it.
+
+`extension_name()` is the file name the program was started as, which is the name Lambda knows
+the extension by: an extension registered under another name is refused.
+
+```sh
+baws lambda package examples.lambda_extension.main --extension watcher   # extension.zip
+```
+
+That archive is the content of a layer: one program, `extensions/watcher`, with the mode 0755.
+As AWS documents it, and not run by this project, `aws lambda publish-layer-version` takes it,
+and the layer is added to a function with `--layers`.
+
+A test gives `ExtensionsApi.Scripted` the events, and reads what the extension told Lambda:
+
+<<< @/../examples/lambda_extension/extension_tests.blood#test{blood}
+
+::: warning Run under AWS's emulator, never on AWS Lambda
+[`scripts/check-lambda.sh`](/reference/scripts#check-lambda) packages this extension and has
+`aws-lambda-rie` start it beside the function of this page: it registers, is told of two
+invocations and of the shutdown, and, set not to start, tells the emulator so. The emulator
+reads `/opt/extensions` and nothing else, so the script runs it in a mount namespace of its own;
+where none can be made, that part is left out and said. That is x86-64, or arm64 on a machine of
+arm64: the extension is not run under QEMU. On AWS Lambda itself no extension written with this
+package has run.
+:::
+
 ## What is not there {#limits}
 
 - **A run on AWS Lambda.** See the top of this page.
-- **The Extensions API and the Telemetry API.** The package is the runtime of a function. It
-  registers no extension and subscribes to no telemetry, and a Blood program that is itself an
-  external extension is not what it is for.
+- **The Telemetry API and the Logs API.** An [extension](#extensions) written with this package
+  registers and is told of invocations and of the shutdown. It subscribes to no telemetry and to
+  no logs: an extension that receives them listens on a port for what Lambda sends, and the
+  package has no HTTP server.
+- **An internal extension.** `ExtensionsApi` is for an external extension, a program of its own.
+  Nothing here registers an extension from inside the process of a function, and that was not
+  tried.
 - **The invocation id of an answer.** AWS's runtime for Rust reads a
   `Lambda-Runtime-Invocation-Id` header off an invocation and sends it back with the answer, so
   that Lambda can refuse an answer that comes too late. This package neither reads nor sends it.

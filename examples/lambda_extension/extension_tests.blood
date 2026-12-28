@@ -1,0 +1,31 @@
+namespace examples.lambda_extension
+
+// #region test
+test "the extension registers, counts the invocations and says so at the shutdown" {
+    let said = aws.lambda_runtime.Registration { function_name: "greeter", function_version: "$$LATEST" }
+    let events: Vec<aws.lambda_runtime.ExtensionEvent> = [
+        aws.lambda_runtime.ExtensionEvent.invoke("r1"),
+        aws.lambda_runtime.ExtensionEvent.invoke("r2"),
+        aws.lambda_runtime.ExtensionEvent.shutdown("SPINDOWN"),
+    ]
+    provide { aws.lambda_runtime.ExtensionsApi.Scripted(said, events), std.sys.Env.Test, std.sys.Stdio.Capture } {
+        watch()?
+        let told = aws.lambda_runtime.ExtensionRecorded.told()
+        assert told.len() == 1 && told[0].what == "register" && told[0].body == "{\"events\":[\"INVOKE\",\"SHUTDOWN\"]}"
+        assert (std.sys.Stdio.CaptureControl.stdout_text() ?? "") == "[watcher] registered beside greeter ($$LATEST)\n[watcher] invocation 1: r1\n[watcher] invocation 2: r2\n[watcher] shutdown (SPINDOWN) after 2 invocations\n"
+        ()
+    }
+}
+// #endregion test
+
+test "an extension that cannot set up tells Lambda that it could not start" {
+    provide { aws.lambda_runtime.ExtensionsApi.Scripted(aws.lambda_runtime.Registration {}, []), std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("WATCHER_MODE", "broken")
+        let got = try watch()
+        assert got is .Err(_)
+        let told = aws.lambda_runtime.ExtensionRecorded.told()
+        assert told.len() == 2 && told[1].what == "init-error"
+        assert told[1].body == "{\"errorMessage\":\"config error BrokenMode: WATCHER_MODE is `broken`\",\"errorType\":\"BrokenMode\",\"stackTrace\":[]}"
+        ()
+    }
+}

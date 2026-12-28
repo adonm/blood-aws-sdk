@@ -183,6 +183,14 @@ request half written or an answer half read, is closed and another is opened, an
 `run_streaming` ends with the failure, as for a connection that broke: the request is not sent
 again. A `write` of a stream that fails so fails every `write` after it the same way.
 
+*From 1.5.0*, when the wait of a write runs out, the layer first looks at what the Runtime API
+has sent already, without waiting. An answer that refuses the request (a status of 400 or
+more, as the 413 for an answer that is too large) is then the answer to the request: the
+invocation fails with it, the connection is replaced, and the loop serves the next one. In
+1.4.0 a Runtime API that refused an answer early and then neither read the rest nor closed the
+connection ended the function as `RuntimeApiTimeout`. Lambda and its emulator close the
+connection in that case, which was read in 1.4.0 already.
+
 `LiveOptions {}` is 30 seconds, which is the value to start from. The Runtime API is a process on the same machine: it takes an answer
 of 6 MB in milliseconds, and answers at once. It reads a long stream no faster than it passes it
 on, which is why the bound is on a wait and not on a write. The deadline of the invocation
@@ -317,6 +325,119 @@ A job of Amazon S3 Batch Operations, in both of its schema versions: `1.0` names
 <<< @/.vitepress/excerpts/lambda-events-s3-batch.blood
 
 `SqsMessage.md5_of_message_attributes` is new in 1.4.0 as well.
+
+### The events of 1.5.0 {#events-1-5-0}
+
+*New in 1.5.0*, read as the structures of 1.4.0 are (the first row of the table above), and held
+against the same declarations and samples; a comment by a field says where those differ.
+[The guide](/guide/lambda#more-events) says what is particular to each.
+
+The triggers of an Amazon Cognito user pool. A trigger is answered with its own event: the
+handler sets `response` and returns the event. The three whose answer has no member are written
+with `"response":{}`:
+
+<<< @/.vitepress/excerpts/lambda-events-cognito.blood
+
+The pre token generation trigger: version 1, and versions 2 and 3 in one structure. In an
+answer, what is nothing is left out, which keeps what the user has:
+
+<<< @/.vitepress/excerpts/lambda-events-cognito-tokens.blood
+
+The triggers that are not here (define, create and verify auth challenge, migrate user, the
+custom e-mail and SMS senders, inbound federation) are read as `std.json.Value`.
+
+A subscription filter of Amazon CloudWatch Logs. `decode` fails as `InvalidEvent` for a `data`
+that is no base64 of a gzip of the JSON of log events, and for one that unpacks to more than
+its bound:
+
+<<< @/.vitepress/excerpts/lambda-events-logs.blood
+
+Apache Kafka, from Amazon MSK (`eventSource` is `aws:kafka`) and from a self-managed cluster
+(`SelfManagedKafka`). A key or a value that is no base64 is a record that is not read:
+
+<<< @/.vitepress/excerpts/lambda-events-kafka.blood
+
+An e-mail Amazon SES received:
+
+<<< @/.vitepress/excerpts/lambda-events-ses.blood
+
+A custom resource of AWS CloudFormation. The answer is not what the handler returns: the
+function sends it, as JSON, in an HTTP PUT to `response_url`, with an HTTP client of its own:
+
+<<< @/.vitepress/excerpts/lambda-events-cloudformation.blood
+
+A transformation of Amazon Data Firehose. `data` is the bytes of a record, read from base64
+and written as base64:
+
+<<< @/.vitepress/excerpts/lambda-events-firehose.blood
+
+A rotation of AWS Secrets Manager:
+
+<<< @/.vitepress/excerpts/lambda-events-secrets.blood
+
+A notification of Amazon SNS that came through a queue of Amazon SQS, for a subscription
+without raw message delivery. It fails as `InvalidEvent` for a body that is no JSON object:
+
+<<< @/.vitepress/excerpts/lambda-events-sqs-sns.blood
+
+Three sources have no structure of their own. A Lambda function URL sends an
+`ApiGatewayV2HttpRequest`, with no route key and no stage, and what it says of an IAM caller
+under `iam` in `request_context.authorizer`. A rule of EventBridge on a schedule and a schedule
+of EventBridge Scheduler with its default input send an `EventBridgeEvent`, whose `detail` is
+`{}` from the first and the text `"{}"` from the second. The samples of all three are among the
+tests.
+
+The triggers of Cognito other than these, Amazon MQ, Amazon DocumentDB, AWS IoT, Amazon Lex,
+AWS Config, CodeCommit, CodePipeline and the rest have no structure here.
+
+## Extensions {#extensions}
+
+*New in 1.5.0.* The Lambda Extensions API, version `2020-01-01`
+(`aws.lambda_runtime.EXTENSIONS_API_VERSION`), for an external extension: a program of its own
+that Lambda starts beside a function. [The guide](/guide/lambda#extensions) goes through one.
+
+<<< @/.vitepress/excerpts/lambda-extension-service.blood
+
+<<< @/.vitepress/excerpts/lambda-extension-functions.blood
+
+<<< @/.vitepress/excerpts/lambda-extension-types.blood
+
+<<< @/.vitepress/excerpts/lambda-extension-layers.blood
+
+| Operation | What `ExtensionsApi.Live` sends | Lambda's answer |
+|---|---|---|
+| `register` | `POST /2020-01-01/extension/register`, with `Lambda-Extension-Name` and `Lambda-Extension-Accept-Feature: accountId`, and `{"events":[...]}` | 200, with the id of the extension in `Lambda-Extension-Identifier`, and the name, the version and the handler of the function; the account, where Lambda gives it |
+| `next` | `GET /2020-01-01/extension/event/next`, with the id | 200, with the event, when there is one: the wait has no bound |
+| `init_failed` | `POST /2020-01-01/extension/init/error`, with the id, `Lambda-Extension-Function-Error-Type` and the failure as JSON | 202 |
+| `exit_failed` | `POST /2020-01-01/extension/exit/error`, the same way | 202 |
+
+`ExtensionsApi.Live(endpoint, name)` opens one connection when it is provided, to the address
+`aws.lambda_runtime.endpoint()` reads from `AWS_LAMBDA_RUNTIME_API`, and speaks HTTP/1.1 on it
+as the live layers of `RuntimeApi` do. `name` is the file name of the program in `extensions/`,
+which `extension_name()` gives: an empty one, and one with a `/` or a character a header cannot
+hold, is refused as `aws.error.INVALID_INPUT` before anything is sent. So are a second
+`register`, and a `next` or a failure before `register`. Nothing here is bounded in time: an
+extension waits for its next event for as long as the function is not invoked.
+
+| Failure | Kind | Code |
+|---|---|---|
+| Lambda refuses the registration (403 for a name it does not know, or for events it does not give), or any other request | `Service` | `RuntimeApiRefused`, with the status in `aws.Error.status` |
+| A registration that is answered without an id, or an event that is no JSON or has no `eventType` | `Serialization` | `aws.error.MALFORMED_RESPONSE` |
+| Nothing listens at the endpoint, or the connection breaks | `Transport` | `aws.error.CONNECTION_ERROR` |
+
+An event is read leniently: `deadlineMs` as a number or as a text, the trace header from
+`tracing.value`, and a member Lambda adds is skipped. `ExtensionEvent.event_type` is `INVOKE` or
+`SHUTDOWN`; `shutdown_reason` is `SPINDOWN`, `TIMEOUT` or `FAILURE`, as AWS documents them.
+
+`start_extension` tells Lambda of a failure of its body with both `init_failed` and
+`exit_failed`, and the layer sends the one that applies: the first before `next` was called, the
+second after. `ExtensionsApi.Scripted(registration, events)` answers `register` with
+`registration`, hands out `events` in order, then says there is no further event, and records
+what it was told: `Told.what` is `register`, with the events asked for as `body`, `init-error`
+or `exit-error`.
+
+What is not there: the Telemetry API and the Logs API, which an extension receives on a port of
+its own, and an internal extension, registered from inside the process of a function.
 
 ## The environment {#environment}
 

@@ -151,3 +151,32 @@ test "lambda package refuses before it builds: no blood, no project, a machine `
         ()
     }
 }
+
+test "with --extension the program is packaged as an external extension, for a layer" {
+    // The name is a file name and the value of a header; the archive is another by default.
+    let p = plan_package(["ext.main", "--extension", "watcher"])?
+    assert p.extension == "watcher" && p.out == "extension.zip" && program_path(p) == "extensions/watcher"
+    let named = plan_package(["--extension=log-shipper_2.1", "ext.main", "--out", "layer.zip", "--arch", "arm64"])?
+    assert named.extension == "log-shipper_2.1" && named.out == "layer.zip" && named.arch == "arm64"
+    assert program_path(PackagePlan { entry: "app.main" }) == "bootstrap"
+    assert package_plan_text(["ext.main", "--extension"]) == "2: `--extension` takes a value"
+    for wrong in ["extensions/watcher", "../watcher", ".watcher", "wat cher", "watcher\n", "w\u{e9}"] {
+        assert package_plan_text(["ext.main", "--extension", wrong.clone()]).starts_with("2: `--extension` takes the name of the extension, which is its file name in `extensions/`")
+    }
+    provide { std.sim.SimDisk(), std.sys.SimFs, FakeTools([answers("blood", "build", "")]) } {
+        std.sys.Fs.make_dir_all("/w")?
+        std.sys.Fs.make_dir_all("/p")?
+        // What blood builds is named as for a function; its name in the archive is the extension's.
+        std.sys.Fs.write_atomic("/w/bootstrap", sample(3000))?
+        let lines = package_in(PackagePlan { entry: "ext.main", out: "/p/extension.zip", project: "/p", extension: "watcher" }, "/w")?
+        assert ToolLog.calls() == ["blood build ext.main --release --target x86_64-unknown-linux-musl -o /w/bootstrap (in /p)"]
+        let archive = std.sys.Fs.read("/p/extension.zip")?
+        assert lines.len() == 2
+        assert lines[0] == "/p/extension.zip: `ext.main` as `extensions/watcher`, for Linux on x86_64, needing no C library (3000 bytes, ${archive.len()} in the archive)"
+        assert lines[1] == "It is the content of a layer for functions of the architecture `x86_64`: AWS Lambda starts `watcher` beside a function the layer is added to, and the extension registers by that name."
+        assert le16(archive, 26) == 18 && std.text.from_utf8_lossy(archive[30..48]) == "extensions/watcher" && first_file(archive)? == sample(3000)
+        let central = le32(archive, archive.len() - 6)
+        assert le32(archive, central + 38) == 0o100755 << 16
+        ()
+    }
+}

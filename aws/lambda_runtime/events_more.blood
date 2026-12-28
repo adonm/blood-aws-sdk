@@ -1,0 +1,931 @@
+/// More events, new in 1.5.0: the triggers of an Amazon Cognito user pool, a subscription
+/// filter of Amazon CloudWatch Logs, Apache Kafka (Amazon MSK and a self-managed cluster),
+/// Amazon SES, a custom resource of AWS CloudFormation, a transformation of Amazon Data
+/// Firehose and a rotation of AWS Secrets Manager.
+///
+/// They are read as the events of 1.4.0 are (`events_read.blood` has the rules): a member
+/// AWS sends that a structure does not have is skipped, and one that is left out, `null`, or
+/// of another type than expected is read as empty. They were held against the same
+/// declarations as those (the head of `events.blood` lists them), and a comment by a field
+/// says where they differ.
+///
+/// Three sources need no structure of their own:
+///   - a Lambda function URL sends the event of an HTTP API, payload format 2.0:
+///     `ApiGatewayV2HttpRequest`, answered with `ApiGatewayV2HttpResponse`. What it says of
+///     an IAM caller is in `request_context.authorizer`, under `iam`;
+///   - a rule of Amazon EventBridge on a schedule (`"detail-type":"Scheduled Event"`,
+///     `"source":"aws.events"`) and a schedule of EventBridge Scheduler (`"aws.scheduler"`)
+///     with its default input send an `EventBridgeEvent`. The `detail` of the first is `{}`;
+///     Scheduler sends it as the text `"{}"`;
+///   - a notification of Amazon SNS that came through a queue of Amazon SQS is the body of
+///     the message of SQS: `SqsMessage.sns_message` reads it.
+namespace aws.lambda_runtime.events
+
+
+// ---- Amazon Cognito user pools, the triggers of a pool
+//
+// A trigger is answered with its own event: the handler takes the event, sets what it has to
+// in `response`, and returns the event. `request` is what Cognito says; what a handler writes
+// there is not read.
+//
+// After aws-lambda-go (events/cognito.go, events/testdata/cognito-event-userpools-*.json),
+// aws-lambda-rust-runtime (lambda-events/src/event/cognito/, fixtures
+// example-cognito-event-userpools-*.json) and both Powertools (parser/models/cognito.py,
+// schemas/cognito.ts). The triggers that are not here (define, create and verify auth
+// challenge, migrate user, custom email and SMS sender, inbound federation): `std.json.Value`.
+
+/// Who called Cognito: `callerContext` of every trigger.
+@derive(Default)
+pub struct CognitoCallerContext {
+    /// The SDK the application called with.
+    /// In the event: `awsSdkVersion`.
+    pub aws_sdk_version: str = ""
+    /// The app client; empty where there is none (an administrator's call). A text in
+    /// aws-lambda-go, optional in the others.
+    /// In the event: `clientId`.
+    pub client_id: str = ""
+}
+
+/// What Cognito says of a sign-up before it takes it.
+@derive(Default)
+pub struct CognitoPreSignupRequest {
+    /// The attributes of the user, by name: `email`, `sub`, `custom:...`. A map of texts in
+    /// aws-lambda-go and aws-lambda-rust-runtime, of anything in both Powertools: a value that
+    /// is no text is read as its JSON.
+    /// In the event: `userAttributes`.
+    pub user_attributes: Map<str, str>
+    /// What the application gave for validation; nothing when it gave none.
+    /// In the event: `validationData`.
+    pub validation_data: Option<Map<str, str>> = .None
+    /// What the application gave with the request that started this; nothing when it gave none
+    /// (`null` in the event, or left out).
+    /// In the event: `clientMetadata`.
+    pub client_metadata: Option<Map<str, str>> = .None
+}
+
+/// What the function decides of a sign-up.
+@derive(Default)
+pub struct CognitoPreSignupResponse {
+    /// Confirm the user without a code.
+    /// In the event: `autoConfirmUser`.
+    pub auto_confirm_user: bool = false
+    /// Count the e-mail address as verified; only with `auto_confirm_user`.
+    /// In the event: `autoVerifyEmail`.
+    pub auto_verify_email: bool = false
+    /// Count the phone number as verified; only with `auto_confirm_user`.
+    /// In the event: `autoVerifyPhone`.
+    pub auto_verify_phone: bool = false
+}
+
+/// The pre sign-up trigger: `PreSignUp_SignUp`, `PreSignUp_AdminCreateUser`,
+/// `PreSignUp_ExternalProvider`. A failure of the handler refuses the sign-up.
+@derive(Default)
+pub struct CognitoPreSignupEvent {
+    /// The version of the event: `1`.
+    pub version: str = ""
+    /// What made Cognito invoke the function, as the list above has it.
+    /// In the event: `triggerSource`.
+    pub trigger_source: str = ""
+    /// In the event: `region`.
+    pub aws_region: str = ""
+    /// In the event: `userPoolId`.
+    pub user_pool_id: str = ""
+    /// The user name; empty where Cognito sends none. Optional in Powertools (Python), a text
+    /// in aws-lambda-go.
+    /// In the event: `userName`.
+    pub user_name: str = ""
+    /// In the event: `callerContext`.
+    pub caller_context: CognitoCallerContext
+    pub request: CognitoPreSignupRequest
+    pub response: CognitoPreSignupResponse
+}
+
+/// What Cognito says of a user it has confirmed.
+@derive(Default)
+pub struct CognitoPostConfirmationRequest {
+    /// The attributes of the user, by name: `email`, `sub`, `custom:...`. A map of texts in
+    /// aws-lambda-go and aws-lambda-rust-runtime, of anything in both Powertools: a value that
+    /// is no text is read as its JSON.
+    /// In the event: `userAttributes`.
+    pub user_attributes: Map<str, str>
+    /// What the application gave with the request that started this; nothing when it gave none
+    /// (`null` in the event, or left out).
+    /// In the event: `clientMetadata`.
+    pub client_metadata: Option<Map<str, str>> = .None
+}
+
+/// The post confirmation trigger: `PostConfirmation_ConfirmSignUp`,
+/// `PostConfirmation_ConfirmForgotPassword`. Its answer has no member: the event is written
+/// with `"response":{}`.
+@derive(Default)
+pub struct CognitoPostConfirmationEvent {
+    /// The version of the event: `1`.
+    pub version: str = ""
+    /// What made Cognito invoke the function, as the list above has it.
+    /// In the event: `triggerSource`.
+    pub trigger_source: str = ""
+    /// In the event: `region`.
+    pub aws_region: str = ""
+    /// In the event: `userPoolId`.
+    pub user_pool_id: str = ""
+    /// The user name; empty where Cognito sends none. Optional in Powertools (Python), a text
+    /// in aws-lambda-go.
+    /// In the event: `userName`.
+    pub user_name: str = ""
+    /// In the event: `callerContext`.
+    pub caller_context: CognitoCallerContext
+    pub request: CognitoPostConfirmationRequest
+}
+
+/// What Cognito says of a sign-in before it checks it.
+@derive(Default)
+pub struct CognitoPreAuthenticationRequest {
+    /// The attributes of the user, by name: `email`, `sub`, `custom:...`. A map of texts in
+    /// aws-lambda-go and aws-lambda-rust-runtime, of anything in both Powertools: a value that
+    /// is no text is read as its JSON.
+    /// In the event: `userAttributes`.
+    pub user_attributes: Map<str, str>
+    /// What the application gave for validation; nothing when it gave none.
+    /// In the event: `validationData`.
+    pub validation_data: Option<Map<str, str>> = .None
+    /// True when the app client hides that a user does not exist and this one does not. A flag
+    /// in aws-lambda-go, optional in Powertools: false when it is not there.
+    /// In the event: `userNotFound`.
+    pub user_not_found: bool = false
+}
+
+/// The pre authentication trigger: `PreAuthentication_Authentication`. A failure of the handler
+/// refuses the sign-in. Its answer has no member: the event is written with `"response":{}`.
+@derive(Default)
+pub struct CognitoPreAuthenticationEvent {
+    /// The version of the event: `1`.
+    pub version: str = ""
+    /// What made Cognito invoke the function, as the list above has it.
+    /// In the event: `triggerSource`.
+    pub trigger_source: str = ""
+    /// In the event: `region`.
+    pub aws_region: str = ""
+    /// In the event: `userPoolId`.
+    pub user_pool_id: str = ""
+    /// The user name; empty where Cognito sends none. Optional in Powertools (Python), a text
+    /// in aws-lambda-go.
+    /// In the event: `userName`.
+    pub user_name: str = ""
+    /// In the event: `callerContext`.
+    pub caller_context: CognitoCallerContext
+    pub request: CognitoPreAuthenticationRequest
+}
+
+/// What Cognito says of a sign-in that succeeded.
+@derive(Default)
+pub struct CognitoPostAuthenticationRequest {
+    /// Whether the user signed in from a device Cognito had not seen.
+    /// In the event: `newDeviceUsed`.
+    pub new_device_used: bool = false
+    /// The attributes of the user, by name: `email`, `sub`, `custom:...`. A map of texts in
+    /// aws-lambda-go and aws-lambda-rust-runtime, of anything in both Powertools: a value that
+    /// is no text is read as its JSON.
+    /// In the event: `userAttributes`.
+    pub user_attributes: Map<str, str>
+    /// What the application gave with the request that started this; nothing when it gave none
+    /// (`null` in the event, or left out).
+    /// In the event: `clientMetadata`.
+    pub client_metadata: Option<Map<str, str>> = .None
+}
+
+/// The post authentication trigger: `PostAuthentication_Authentication`. Its answer has no
+/// member: the event is written with `"response":{}`.
+@derive(Default)
+pub struct CognitoPostAuthenticationEvent {
+    /// The version of the event: `1`.
+    pub version: str = ""
+    /// What made Cognito invoke the function, as the list above has it.
+    /// In the event: `triggerSource`.
+    pub trigger_source: str = ""
+    /// In the event: `region`.
+    pub aws_region: str = ""
+    /// In the event: `userPoolId`.
+    pub user_pool_id: str = ""
+    /// The user name; empty where Cognito sends none. Optional in Powertools (Python), a text
+    /// in aws-lambda-go.
+    /// In the event: `userName`.
+    pub user_name: str = ""
+    /// In the event: `callerContext`.
+    pub caller_context: CognitoCallerContext
+    pub request: CognitoPostAuthenticationRequest
+}
+
+/// The groups of a user as a token is to say them: `groupConfiguration` of a request, and
+/// `groupOverrideDetails` of an answer.
+/// In an answer a member that is nothing is left out, which keeps what the user has;
+/// aws-lambda-go and aws-lambda-rust-runtime declare plain lists there.
+@derive(Default)
+pub struct CognitoGroupConfiguration {
+    /// In the event: `groupsToOverride`.
+    pub groups_to_override: Option<Vec<str>> = .None
+    /// In the event: `iamRolesToOverride`.
+    pub iam_roles_to_override: Option<Vec<str>> = .None
+    /// The role to prefer; `null`, and so nothing, where the groups name none.
+    /// In the event: `preferredRole`.
+    pub preferred_role: Option<str> = .None
+}
+
+/// What Cognito says before it makes the tokens of a user: version 1 of the trigger.
+@derive(Default)
+pub struct CognitoPreTokenGenerationRequest {
+    /// The attributes of the user, by name: `email`, `sub`, `custom:...`. A map of texts in
+    /// aws-lambda-go and aws-lambda-rust-runtime, of anything in both Powertools: a value that
+    /// is no text is read as its JSON.
+    /// In the event: `userAttributes`.
+    pub user_attributes: Map<str, str>
+    /// aws-lambda-rust-runtime takes `null` here, and has a sample of it; aws-lambda-go does
+    /// too, as an empty one.
+    /// In the event: `groupConfiguration`.
+    pub group_configuration: CognitoGroupConfiguration
+    /// What the application gave with the request that started this; nothing when it gave none
+    /// (`null` in the event, or left out).
+    /// In the event: `clientMetadata`.
+    pub client_metadata: Option<Map<str, str>> = .None
+}
+
+/// What the function changes in the ID token: version 1.
+@derive(Default)
+pub struct CognitoClaimsOverrideDetails {
+    /// Claims to add or replace, as texts.
+    /// In the event: `claimsToAddOrOverride`.
+    pub claims_to_add_or_override: Option<Map<str, str>> = .None
+    /// Claims to leave out.
+    /// In the event: `claimsToSuppress`.
+    pub claims_to_suppress: Option<Vec<str>> = .None
+    /// In the event: `groupOverrideDetails`.
+    pub group_override_details: Option<CognitoGroupConfiguration> = .None
+}
+
+/// The answer of version 1 of the pre token generation trigger.
+@derive(Default)
+pub struct CognitoPreTokenGenerationResponse {
+    /// Nothing changes nothing. Cognito sends `null` here; optional in aws-lambda-rust-runtime,
+    /// a plain structure in aws-lambda-go.
+    /// In the event: `claimsOverrideDetails`.
+    pub claims_override_details: Option<CognitoClaimsOverrideDetails> = .None
+}
+
+/// The pre token generation trigger, version 1 (`"version":"1"`): `TokenGeneration_HostedAuth`,
+/// `TokenGeneration_Authentication`, `TokenGeneration_NewPasswordChallenge`,
+/// `TokenGeneration_AuthenticateDevice`, `TokenGeneration_RefreshTokens`.
+@derive(Default)
+pub struct CognitoPreTokenGenerationEvent {
+    /// The version of the event: `1`.
+    pub version: str = ""
+    /// What made Cognito invoke the function, as the list above has it.
+    /// In the event: `triggerSource`.
+    pub trigger_source: str = ""
+    /// In the event: `region`.
+    pub aws_region: str = ""
+    /// In the event: `userPoolId`.
+    pub user_pool_id: str = ""
+    /// The user name; empty where Cognito sends none. Optional in Powertools (Python), a text
+    /// in aws-lambda-go.
+    /// In the event: `userName`.
+    pub user_name: str = ""
+    /// In the event: `callerContext`.
+    pub caller_context: CognitoCallerContext
+    pub request: CognitoPreTokenGenerationRequest
+    pub response: CognitoPreTokenGenerationResponse
+}
+
+/// What Cognito says before it makes the tokens of a user: versions 2 and 3 of the trigger.
+@derive(Default)
+pub struct CognitoPreTokenGenerationV2Request {
+    /// The attributes of the user, by name: `email`, `sub`, `custom:...`. A map of texts in
+    /// aws-lambda-go and aws-lambda-rust-runtime, of anything in both Powertools: a value that
+    /// is no text is read as its JSON.
+    /// In the event: `userAttributes`.
+    pub user_attributes: Map<str, str>
+    /// In the event: `groupConfiguration`.
+    pub group_configuration: CognitoGroupConfiguration
+    /// What the application gave with the request that started this; nothing when it gave none
+    /// (`null` in the event, or left out).
+    /// In the event: `clientMetadata`.
+    pub client_metadata: Option<Map<str, str>> = .None
+    /// The scopes of the access token. A list in aws-lambda-go and aws-lambda-rust-runtime,
+    /// optional in Powertools (Python): empty when it is not there.
+    pub scopes: Vec<str> = []
+}
+
+/// What the function changes in the ID token: versions 2 and 3.
+@derive(Default)
+pub struct CognitoIdTokenGeneration {
+    /// Claims to add or replace: any JSON. aws-lambda-go has a map of texts in one of its two
+    /// declarations of version 2 and a map of anything in the other, as aws-lambda-rust-runtime
+    /// has.
+    /// In the event: `claimsToAddOrOverride`.
+    pub claims_to_add_or_override: Option<Map<str, std.json.Value>> = .None
+    /// In the event: `claimsToSuppress`.
+    pub claims_to_suppress: Option<Vec<str>> = .None
+}
+
+/// What the function changes in the access token: versions 2 and 3.
+@derive(Default)
+pub struct CognitoAccessTokenGeneration {
+    /// In the event: `claimsToAddOrOverride`.
+    pub claims_to_add_or_override: Option<Map<str, std.json.Value>> = .None
+    /// In the event: `claimsToSuppress`.
+    pub claims_to_suppress: Option<Vec<str>> = .None
+    /// In the event: `scopesToAdd`.
+    pub scopes_to_add: Option<Vec<str>> = .None
+    /// In the event: `scopesToSuppress`.
+    pub scopes_to_suppress: Option<Vec<str>> = .None
+}
+
+/// What the function changes in the tokens: versions 2 and 3.
+@derive(Default)
+pub struct CognitoClaimsAndScopeOverrideDetails {
+    /// Optional in aws-lambda-rust-runtime, plain structures in aws-lambda-go; the same for
+    /// `accessTokenGeneration`.
+    /// In the event: `idTokenGeneration`.
+    pub id_token_generation: Option<CognitoIdTokenGeneration> = .None
+    /// In the event: `accessTokenGeneration`.
+    pub access_token_generation: Option<CognitoAccessTokenGeneration> = .None
+    /// In the event: `groupOverrideDetails`.
+    pub group_override_details: Option<CognitoGroupConfiguration> = .None
+}
+
+/// The answer of versions 2 and 3 of the pre token generation trigger.
+@derive(Default)
+pub struct CognitoPreTokenGenerationV2Response {
+    /// In the event: `claimsAndScopeOverrideDetails`.
+    pub claims_and_scope_override_details: Option<CognitoClaimsAndScopeOverrideDetails> = .None
+}
+
+/// The pre token generation trigger, versions 2 and 3 (`"version":"2"`, `"3"`), which can
+/// change the access token as well. Version 3 also invokes for the tokens of a client that is
+/// no user (`TokenGeneration_ClientCredentials`), with no user name and no attributes.
+@derive(Default)
+pub struct CognitoPreTokenGenerationV2Event {
+    /// The version of the event: `2` or `3`.
+    pub version: str = ""
+    /// What made Cognito invoke the function, as the list above has it.
+    /// In the event: `triggerSource`.
+    pub trigger_source: str = ""
+    /// In the event: `region`.
+    pub aws_region: str = ""
+    /// In the event: `userPoolId`.
+    pub user_pool_id: str = ""
+    /// The user name; empty where Cognito sends none. Optional in Powertools (Python), a text
+    /// in aws-lambda-go.
+    /// In the event: `userName`.
+    pub user_name: str = ""
+    /// In the event: `callerContext`.
+    pub caller_context: CognitoCallerContext
+    pub request: CognitoPreTokenGenerationV2Request
+    pub response: CognitoPreTokenGenerationV2Response
+}
+
+/// What Cognito says of a message it is about to send.
+@derive(Default)
+pub struct CognitoCustomMessageRequest {
+    /// The attributes of the user, by name: `email`, `sub`, `custom:...`. A map of texts in
+    /// aws-lambda-go and aws-lambda-rust-runtime, of anything in both Powertools: a value that
+    /// is no text is read as its JSON.
+    /// In the event: `userAttributes`.
+    pub user_attributes: Map<str, str>
+    /// What to put in the message where the code goes: `{####}`. Empty where Cognito sends
+    /// `null`.
+    /// In the event: `codeParameter`.
+    pub code_parameter: str = ""
+    /// What to put where the link goes: `{##Click Here##}`. In both Powertools and in what AWS
+    /// documents; aws-lambda-go and aws-lambda-rust-runtime do not declare it.
+    /// In the event: `linkParameter`.
+    pub link_parameter: Option<str> = .None
+    /// What to put where the user name goes (`{username}`), for the message an administrator's
+    /// invitation sends; `null`, and so nothing, for the others.
+    /// In the event: `usernameParameter`.
+    pub username_parameter: Option<str> = .None
+    /// What the application gave with the request that started this; nothing when it gave none
+    /// (`null` in the event, or left out).
+    /// In the event: `clientMetadata`.
+    pub client_metadata: Option<Map<str, str>> = .None
+}
+
+/// The message to send in place of Cognito's. A member that is nothing is left out, and Cognito
+/// keeps its own text for it.
+@derive(Default)
+pub struct CognitoCustomMessageResponse {
+    /// It has to hold `code_parameter`.
+    /// In the event: `smsMessage`.
+    pub sms_message: Option<str> = .None
+    /// It has to hold `code_parameter`, or `link_parameter` for a pool that verifies by link.
+    /// In the event: `emailMessage`.
+    pub email_message: Option<str> = .None
+    /// In the event: `emailSubject`.
+    pub email_subject: Option<str> = .None
+}
+
+/// The custom message trigger: `CustomMessage_SignUp`, `CustomMessage_AdminCreateUser`,
+/// `CustomMessage_ResendCode`, `CustomMessage_ForgotPassword`,
+/// `CustomMessage_UpdateUserAttribute`, `CustomMessage_VerifyUserAttribute`,
+/// `CustomMessage_Authentication`.
+@derive(Default)
+pub struct CognitoCustomMessageEvent {
+    /// The version of the event: `1`.
+    pub version: str = ""
+    /// What made Cognito invoke the function, as the list above has it.
+    /// In the event: `triggerSource`.
+    pub trigger_source: str = ""
+    /// In the event: `region`.
+    pub aws_region: str = ""
+    /// In the event: `userPoolId`.
+    pub user_pool_id: str = ""
+    /// The user name; empty where Cognito sends none. Optional in Powertools (Python), a text
+    /// in aws-lambda-go.
+    /// In the event: `userName`.
+    pub user_name: str = ""
+    /// In the event: `callerContext`.
+    pub caller_context: CognitoCallerContext
+    pub request: CognitoCustomMessageRequest
+    pub response: CognitoCustomMessageResponse
+}
+
+
+// ---- Amazon CloudWatch Logs, a subscription filter
+//
+// After aws-lambda-go (events/cloudwatch_logs.go, events/testdata/cloudwatch-logs-event.json),
+// aws-lambda-rust-runtime (lambda-events/src/event/cloudwatch_logs/) and both Powertools
+// (parser/models/cloudwatch.py, schemas/cloudwatch.ts).
+
+/// The log events as CloudWatch Logs sends them: packed. `decode` unpacks them.
+@derive(Default)
+pub struct CloudWatchLogsRawData {
+    /// The base64 of the gzip of the JSON of a `CloudWatchLogsData`.
+    pub data: str = ""
+}
+
+/// What a subscription filter of Amazon CloudWatch Logs invokes a function with.
+@derive(Default)
+pub struct CloudWatchLogsEvent {
+    pub awslogs: CloudWatchLogsRawData
+}
+
+/// One log event.
+@derive(Default)
+pub struct CloudWatchLogsLogEvent {
+    pub id: str = ""
+    /// When the event was logged, in milliseconds since the Unix epoch. A number in
+    /// aws-lambda-go and aws-lambda-rust-runtime, an instant in Powertools.
+    pub timestamp: i64 = 0
+    /// The line that was logged.
+    pub message: str = ""
+    /// What a filter pattern with fields took out of the message; nothing for a pattern
+    /// without. In both Powertools; aws-lambda-go and aws-lambda-rust-runtime do not declare
+    /// it.
+    /// In the event: `extractedFields`.
+    pub extracted_fields: Option<Map<str, str>> = .None
+}
+
+/// What `awslogs.data` holds once it is unpacked.
+@derive(Default)
+pub struct CloudWatchLogsData {
+    /// The account the log group belongs to.
+    pub owner: str = ""
+    /// In the event: `logGroup`.
+    pub log_group: str = ""
+    /// In the event: `logStream`.
+    pub log_stream: str = ""
+    /// The names of the filters that matched.
+    /// In the event: `subscriptionFilters`.
+    pub subscription_filters: Vec<str> = []
+    /// `DATA_MESSAGE`; `CONTROL_MESSAGE` for the message CloudWatch Logs sends to check that
+    /// the function can be reached, which has no log event to work on.
+    /// In the event: `messageType`.
+    pub message_type: str = ""
+    /// In the event: `logEvents`.
+    pub log_events: Vec<CloudWatchLogsLogEvent> = []
+    /// `ACCOUNT_LEVEL_POLICY` for a filter of the account. In Powertools (Python) only.
+    /// In the event: `policyLevel`.
+    pub policy_level: Option<str> = .None
+}
+
+
+// ---- Apache Kafka: Amazon MSK and a self-managed cluster
+//
+// The two send the same event: `eventSource` is `aws:kafka` for Amazon MSK, which also names
+// its cluster in `eventSourceArn`, and `SelfManagedKafka` for the other, which does not.
+//
+// After aws-lambda-go (events/kafka.go, events/testdata/kafka-event.json),
+// aws-lambda-rust-runtime (lambda-events/src/event/kafka/, example-kafka-event.json) and both
+// Powertools (parser/models/kafka.py, schemas/kafka.ts).
+
+/// What a schema registry said of a key or a value Lambda checked against it.
+@derive(Default)
+pub struct KafkaSchemaMetadata {
+    /// `AVRO`, `JSON`, `PROTOBUF`.
+    /// In the event: `dataFormat`.
+    pub data_format: str = ""
+    /// In the event: `schemaId`.
+    pub schema_id: str = ""
+}
+
+/// One record of a batch.
+@derive(Default)
+pub struct KafkaRecord {
+    pub topic: str = ""
+    pub partition: i64 = 0
+    pub offset: i64 = 0
+    /// In milliseconds since the Unix epoch. An instant in aws-lambda-go,
+    /// aws-lambda-rust-runtime and Powertools, which all read the number of milliseconds.
+    pub timestamp: i64 = 0
+    /// `CREATE_TIME` or `LOG_APPEND_TIME`.
+    /// In the event: `timestampType`.
+    pub timestamp_type: str = ""
+    /// The key of the record: the bytes, read from the base64 Lambda sends; nothing for a
+    /// record without a key. aws-lambda-go and aws-lambda-rust-runtime keep the base64 as a
+    /// text; Powertools decodes it, as here.
+    pub key: Option<aws.Blob> = .None
+    /// The value of the record: the bytes, read from the base64 Lambda sends; nothing for a
+    /// record without one (a tombstone).
+    pub value: Option<aws.Blob> = .None
+    /// The headers of the record, in their order. In the event each is an object of one member,
+    /// its value a list of numbers, one for each byte.
+    pub headers: Vec<KafkaHeader> = []
+    /// Only for an event source mapping with a schema registry. In both Powertools;
+    /// aws-lambda-go and aws-lambda-rust-runtime do not declare it. The same for
+    /// `valueSchemaMetadata`.
+    /// In the event: `keySchemaMetadata`.
+    pub key_schema_metadata: Option<KafkaSchemaMetadata> = .None
+    /// In the event: `valueSchemaMetadata`.
+    pub value_schema_metadata: Option<KafkaSchemaMetadata> = .None
+}
+
+/// A batch of records of Apache Kafka, from Amazon MSK or from a self-managed cluster.
+@derive(Default)
+pub struct KafkaEvent {
+    /// `aws:kafka` or `SelfManagedKafka`.
+    /// In the event: `eventSource`.
+    pub event_source: str = ""
+    /// The ARN of the cluster of Amazon MSK; empty for a self-managed cluster, which sends
+    /// none.
+    /// In the event: `eventSourceArn`.
+    pub event_source_arn: str = ""
+    /// The brokers, as Lambda sends them: one text, with a comma between two. A text in
+    /// aws-lambda-go and aws-lambda-rust-runtime; both Powertools cut it into a list.
+    /// In the event: `bootstrapServers`.
+    pub bootstrap_servers: str = ""
+    /// The records, by topic and partition: `mytopic-0`.
+    pub records: Map<str, Vec<KafkaRecord>>
+}
+
+
+// ---- Amazon SES, an e-mail that was received
+//
+// After aws-lambda-go (events/ses.go, events/testdata/ses-lambda-event.json),
+// aws-lambda-rust-runtime (lambda-events/src/event/ses/, example-ses-lambda-event.json) and
+// both Powertools (parser/models/ses.py, schemas/ses.ts).
+
+/// One header of the e-mail.
+@derive(Default)
+pub struct SesHeader {
+    pub name: str = ""
+    pub value: str = ""
+}
+
+/// The headers most e-mails have, read out of `headers`. A list that the e-mail does not have
+/// is empty: both Powertools make every member here optional, aws-lambda-go none.
+@derive(Default)
+pub struct SesCommonHeaders {
+    pub from: Vec<str> = []
+    pub to: Vec<str> = []
+    pub cc: Vec<str> = []
+    pub bcc: Vec<str> = []
+    pub sender: Vec<str> = []
+    /// In both Powertools; aws-lambda-go and aws-lambda-rust-runtime do not declare `bcc`,
+    /// `sender` nor this one, and the latter not `cc`.
+    /// In the event: `replyTo`.
+    pub reply_to: Vec<str> = []
+    /// In the event: `returnPath`.
+    pub return_path: str = ""
+    /// In the event: `messageId`.
+    pub message_id: str = ""
+    pub date: str = ""
+    pub subject: str = ""
+}
+
+/// The e-mail: `mail`.
+@derive(Default)
+pub struct SesMail {
+    /// When SES received it, as SES writes it: `1970-01-01T00:00:00.000Z`. aws-lambda-go and
+    /// aws-lambda-rust-runtime read it as an instant, and refuse the event when it is none: it
+    /// is kept as the text it is.
+    pub timestamp: str = ""
+    /// The envelope sender.
+    pub source: str = ""
+    /// In the event: `messageId`.
+    pub message_id: str = ""
+    /// Every recipient.
+    pub destination: Vec<str> = []
+    /// In the event: `headersTruncated`.
+    pub headers_truncated: bool = false
+    pub headers: Vec<SesHeader> = []
+    /// In the event: `commonHeaders`.
+    pub common_headers: SesCommonHeaders
+}
+
+/// What a check said.
+@derive(Default)
+pub struct SesVerdict {
+    /// `PASS`, `FAIL`, `GRAY`, `PROCESSING_FAILED`.
+    pub status: str = ""
+}
+
+/// The action of the receipt rule that made this event. For a function: `type` is `Lambda`,
+/// with `functionArn` and `invocationType`; the other members belong to the other actions,
+/// which reach a function through Amazon SNS.
+@derive(Default)
+pub struct SesReceiptAction {
+    /// `Lambda`, `S3`, `SNS`, `Bounce`, `Stop`, `WorkMail`.
+    /// In the event: `type`.
+    pub action_type: str = ""
+    /// In the event: `functionArn`.
+    pub function_arn: Option<str> = .None
+    /// `Event` or `RequestResponse`.
+    /// In the event: `invocationType`.
+    pub invocation_type: Option<str> = .None
+    /// In the event: `topicArn`.
+    pub topic_arn: Option<str> = .None
+    /// In the event: `bucketName`.
+    pub bucket_name: Option<str> = .None
+    /// In the event: `objectKey`.
+    pub object_key: Option<str> = .None
+    /// In the event: `smtpReplyCode`.
+    pub smtp_reply_code: Option<str> = .None
+    /// In the event: `statusCode`.
+    pub status_code: Option<str> = .None
+    pub message: Option<str> = .None
+    pub sender: Option<str> = .None
+    /// In the event: `organizationArn`.
+    pub organization_arn: Option<str> = .None
+}
+
+/// What SES says of how it received the e-mail: `receipt`.
+@derive(Default)
+pub struct SesReceipt {
+    pub timestamp: str = ""
+    /// In the event: `processingTimeMillis`.
+    pub processing_time_millis: i64 = 0
+    /// The recipients the receipt rule matched.
+    pub recipients: Vec<str> = []
+    /// In the event: `spamVerdict`.
+    pub spam_verdict: SesVerdict
+    /// In the event: `virusVerdict`.
+    pub virus_verdict: SesVerdict
+    /// In the event: `spfVerdict`.
+    pub spf_verdict: SesVerdict
+    /// Required in aws-lambda-go, optional in Powertools (Python): empty when it is not there.
+    /// In the event: `dkimVerdict`.
+    pub dkim_verdict: SesVerdict
+    /// In the event: `dmarcVerdict`.
+    pub dmarc_verdict: SesVerdict
+    /// `none`, `quarantine`, `reject`; empty where the domain publishes none.
+    /// In the event: `dmarcPolicy`.
+    pub dmarc_policy: str = ""
+    pub action: SesReceiptAction
+}
+
+/// The e-mail and its receipt: `ses` of a record.
+@derive(Default)
+pub struct SesMessage {
+    pub mail: SesMail
+    pub receipt: SesReceipt
+    /// The e-mail itself, where the action hands it over (through Amazon SNS); a function
+    /// invoked by SES is not given it. In aws-lambda-rust-runtime only.
+    pub content: Option<str> = .None
+}
+
+/// One e-mail of an event.
+@derive(Default)
+pub struct SesRecord {
+    /// In the event: `eventVersion`.
+    pub event_version: str = ""
+    /// `aws:ses`.
+    /// In the event: `eventSource`.
+    pub event_source: str = ""
+    pub ses: SesMessage
+}
+
+/// An e-mail Amazon SES received, as its Lambda action invokes a function: one record.
+@derive(Default)
+pub struct SesEvent {
+    /// In the event: `Records`.
+    pub records: Vec<SesRecord> = []
+}
+
+/// What a function invoked with `RequestResponse` answers, to say what SES does next.
+@derive(Default)
+pub struct SesDisposition {
+    /// `CONTINUE`, `STOP_RULE` or `STOP_RULE_SET`.
+    pub disposition: str = ""
+}
+
+
+// ---- AWS CloudFormation, a custom resource
+//
+// The function is invoked for the event and its answer to Lambda is not read: what
+// CloudFormation waits for is a `CloudFormationCustomResourceResponse`, as JSON, sent by an
+// HTTP PUT to `response_url` (a presigned URL of Amazon S3, over HTTPS, with an empty
+// `Content-Type`). This package sends nothing but to the Runtime API: the function sends it
+// with an HTTP client of its own. A resource that is never answered holds its stack for an
+// hour.
+//
+// After aws-lambda-go (cfn/event.go, cfn/response.go), aws-lambda-rust-runtime
+// (lambda-events/src/event/cloudformation/, example-cloudformation-custom-resource-*.json)
+// and both Powertools (parser/models/cloudformation_custom_resource.py,
+// schemas/cloudformation-custom-resource.ts).
+
+/// What AWS CloudFormation invokes the function of a custom resource with.
+@derive(Default)
+pub struct CloudFormationCustomResourceRequest {
+    /// `Create`, `Update` or `Delete`.
+    /// In the event: `RequestType`.
+    pub request_type: str = ""
+    /// The ARN of the function. Required in Powertools, optional in aws-lambda-rust-runtime,
+    /// not declared in aws-lambda-go: empty when it is not there.
+    /// In the event: `ServiceToken`.
+    pub service_token: str = ""
+    /// Where the answer goes.
+    /// In the event: `ResponseURL`.
+    pub response_url: str = ""
+    /// In the event: `StackId`.
+    pub stack_id: str = ""
+    /// In the event: `RequestId`.
+    pub request_id: str = ""
+    /// The name of the resource in the template.
+    /// In the event: `LogicalResourceId`.
+    pub logical_resource_id: str = ""
+    /// `Custom::Name`, or `AWS::CloudFormation::CustomResource`.
+    /// In the event: `ResourceType`.
+    pub resource_type: str = ""
+    /// What the function named the resource when it was created; nothing for `Create`.
+    /// In the event: `PhysicalResourceId`.
+    pub physical_resource_id: Option<str> = .None
+    /// The properties of the template, as the JSON they are. CloudFormation sends every value
+    /// of a template as a text: `"true"`, `"5"`.
+    /// In the event: `ResourceProperties`.
+    pub resource_properties: Option<std.json.Value> = .None
+    /// The properties before an `Update`; nothing for the other two.
+    /// In the event: `OldResourceProperties`.
+    pub old_resource_properties: Option<std.json.Value> = .None
+}
+
+/// What the function of a custom resource sends to `response_url`.
+/// `CloudFormationCustomResourceRequest.answer` makes one.
+@derive(Default)
+pub struct CloudFormationCustomResourceResponse {
+    /// `SUCCESS` or `FAILED`.
+    /// In the event: `Status`.
+    pub status: str = ""
+    /// Why; CloudFormation requires it with `FAILED`.
+    /// In the event: `Reason`.
+    pub reason: Option<str> = .None
+    /// The name of the resource. One that differs from the name an `Update` was given makes
+    /// CloudFormation delete the old resource.
+    /// In the event: `PhysicalResourceId`.
+    pub physical_resource_id: str = ""
+    /// In the event: `StackId`.
+    pub stack_id: str = ""
+    /// In the event: `RequestId`.
+    pub request_id: str = ""
+    /// In the event: `LogicalResourceId`.
+    pub logical_resource_id: str = ""
+    /// Whether `Fn::GetAtt` on the resource is masked in what CloudFormation shows.
+    /// In the event: `NoEcho`.
+    pub no_echo: bool = false
+    /// What `Fn::GetAtt` reads: an object of names and values. A map of anything in
+    /// aws-lambda-go, of texts in aws-lambda-rust-runtime.
+    /// In the event: `Data`.
+    pub data: Option<std.json.Value> = .None
+}
+
+
+// ---- Amazon Data Firehose, a transformation of records
+//
+// After aws-lambda-go (events/firehose.go, events/testdata/kinesis-firehose-event.json and
+// kinesis-firehose-response.json), aws-lambda-rust-runtime (lambda-events/src/event/firehose/)
+// and both Powertools (parser/models/kinesis_firehose.py, schemas/kinesis-firehose.ts).
+
+/// Where a record came from, for a stream that reads an Amazon Kinesis data stream.
+@derive(Default)
+pub struct FirehoseKinesisMetadata {
+    /// In the event: `shardId`.
+    pub shard_id: str = ""
+    /// In the event: `partitionKey`.
+    pub partition_key: str = ""
+    /// In the event: `sequenceNumber`.
+    pub sequence_number: str = ""
+    /// In the event: `subsequenceNumber`.
+    pub subsequence_number: i64 = 0
+    /// In milliseconds since the Unix epoch.
+    /// In the event: `approximateArrivalTimestamp`.
+    pub approximate_arrival_timestamp: i64 = 0
+}
+
+/// One record to transform.
+@derive(Default)
+pub struct FirehoseRecord {
+    /// What the answer names the record by.
+    /// In the event: `recordId`.
+    pub record_id: str = ""
+    /// In milliseconds since the Unix epoch. An instant in aws-lambda-go and
+    /// aws-lambda-rust-runtime, a number in Powertools.
+    /// In the event: `approximateArrivalTimestamp`.
+    pub approximate_arrival_timestamp: i64 = 0
+    /// What was put on the stream: the bytes, read from the base64 Firehose sends.
+    pub data: aws.Blob
+    /// Nothing for a stream that is written to directly. A plain structure in aws-lambda-go,
+    /// optional in the others.
+    /// In the event: `kinesisRecordMetadata`.
+    pub kinesis_record_metadata: Option<FirehoseKinesisMetadata> = .None
+}
+
+/// A batch of records Amazon Data Firehose hands a function to transform.
+@derive(Default)
+pub struct FirehoseEvent {
+    /// In the event: `invocationId`.
+    pub invocation_id: str = ""
+    /// In the event: `deliveryStreamArn`.
+    pub delivery_stream_arn: str = ""
+    /// Nothing for a stream that is written to directly.
+    /// In the event: `sourceKinesisStreamArn`.
+    pub source_kinesis_stream_arn: Option<str> = .None
+    /// In the event: `region`.
+    pub aws_region: str = ""
+    pub records: Vec<FirehoseRecord> = []
+}
+
+/// Where a record goes in a destination of Apache Iceberg tables.
+@derive(Default)
+pub struct FirehoseOtfMetadata {
+    /// In the event: `destinationDatabaseName`.
+    pub destination_database_name: str = ""
+    /// In the event: `destinationTableName`.
+    pub destination_table_name: str = ""
+    /// `insert`, `update` or `delete`.
+    pub operation: str = ""
+}
+
+/// What the function says of a record beside its data.
+@derive(Default)
+pub struct FirehoseResponseMetadata {
+    /// The keys of dynamic partitioning.
+    /// In the event: `partitionKeys`.
+    pub partition_keys: Option<Map<str, str>> = .None
+    /// In aws-lambda-go only. Left out when it is nothing; aws-lambda-go always writes it.
+    /// In the event: `otfMetadata`.
+    pub otf_metadata: Option<FirehoseOtfMetadata> = .None
+}
+
+/// What came of one record.
+@derive(Default)
+pub struct FirehoseResponseRecord {
+    /// The `record_id` of the record.
+    /// In the event: `recordId`.
+    pub record_id: str = ""
+    /// `Ok`, `Dropped` or `ProcessingFailed`.
+    pub result: str = ""
+    /// The record as transformed, written as base64; what it was for the two other results.
+    pub data: aws.Blob
+    /// Left out when it is nothing. A plain structure in aws-lambda-go and
+    /// aws-lambda-rust-runtime.
+    pub metadata: Option<FirehoseResponseMetadata> = .None
+}
+
+/// What a function answers a batch of Amazon Data Firehose with: one result for every record of
+/// the event, or Firehose counts the batch as failed.
+@derive(Default)
+pub struct FirehoseResponse {
+    pub records: Vec<FirehoseResponseRecord> = []
+}
+
+
+// ---- AWS Secrets Manager, the rotation of a secret
+//
+// After aws-lambda-go (events/secretsmanager.go,
+// events/testdata/secretsmanager-secret-rotation-event.json) and aws-lambda-rust-runtime
+// (lambda-events/src/event/secretsmanager/). Neither Powertools has a model of it.
+
+/// What AWS Secrets Manager invokes a rotation function with, once for each step of a rotation.
+@derive(Default)
+pub struct SecretsManagerRotationEvent {
+    /// `createSecret`, `setSecret`, `testSecret` or `finishSecret`.
+    /// In the event: `Step`.
+    pub step: str = ""
+    /// The ARN of the secret.
+    /// In the event: `SecretId`.
+    pub secret_id: str = ""
+    /// The version of the secret this rotation makes.
+    /// In the event: `ClientRequestToken`.
+    pub client_request_token: str = ""
+    /// Only for a rotation with a role in another account. In aws-lambda-go;
+    /// aws-lambda-rust-runtime does not declare it.
+    /// In the event: `RotationToken`.
+    pub rotation_token: Option<str> = .None
+}

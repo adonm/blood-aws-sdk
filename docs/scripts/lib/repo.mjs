@@ -184,8 +184,8 @@ export function repoFacts() {
   const metricsAll = exists('telemetry/metrics/package.blood') ? files('telemetry/metrics', isBlood) : []
   const codegenAll = files('codegen', isBlood)
   const conformanceAll = exists('conformance/package.blood') ? files('conformance', isBlood) : []
-  // The function for AWS Lambda is a package of its own under examples/, and is counted with them.
-  const examplesAll = [...files('examples', isBlood), ...files('examples/lambda_function', isBlood)]
+  // The function for AWS Lambda and the extension are packages of their own under examples/, and are counted with them.
+  const examplesAll = [...files('examples', isBlood), ...files('examples/lambda_function', isBlood), ...(exists('examples/lambda_extension/package.blood') ? files('examples/lambda_extension', isBlood) : [])]
   const bawsAll = exists('baws/package.blood') ? files('baws', isBlood) : []
   const runtime = awsAll.filter((p) => !isTest(p) && !p.endsWith('/package.blood'))
   const codegen = codegenAll.filter((p) => !isTest(p) && !p.endsWith('/package.blood'))

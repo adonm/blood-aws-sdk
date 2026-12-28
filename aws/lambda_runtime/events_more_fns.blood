@@ -1,0 +1,156 @@
+/// What the events of 1.5.0 (`events_more.blood`) have beside their members: the headers of
+/// a record of Kafka, the unpacking of the log events of CloudWatch Logs, a notification of
+/// SNS inside a message of SQS, and the answer to a custom resource of CloudFormation.
+namespace aws.lambda_runtime.events
+
+/// A list of texts, or nothing for `null`.
+priv fn opt_texts_at(bytes: [u8], mut at: u64, depth: u64) -> Option<Vec<str>> fails { std.json.Bad } {
+    if null_at(bytes, mut at) { return .None }
+    .Some(texts_at(bytes, mut at, depth)?)
+}
+
+// ---- Apache Kafka: the headers of a record
+
+/// One header of a record of Kafka. A record may have several of the same key.
+@derive(Default)
+pub struct KafkaHeader {
+    pub key: str
+    /// The value: the bytes themselves. Lambda sends them as a list of numbers.
+    pub value: aws.Blob
+}
+
+/// The bytes a list of numbers stands for. Lambda writes a byte above 127 as the negative
+/// number Java has for it, which is what aws-lambda-go and aws-lambda-rust-runtime read; a
+/// number from 128 to 255 is read as that byte too. Anything that is no list is no byte.
+priv fn byte_numbers_at(bytes: [u8], mut at: u64, depth: u64) -> Vec<u8> fails { std.json.Bad } {
+    let out: Vec<u8> = []
+    if !opens_at(bytes, mut at, depth, '[')? { return out }
+    aws.internal.json_open_list(bytes, mut at, depth)?
+    let first = true
+    while aws.internal.json_item(bytes, mut at, first)? {
+        first = false
+        let n = int_at(bytes, mut at, depth + 1)?
+        out.push((((n % 256) + 256) % 256).to_u8())
+    }
+    out
+}
+
+/// The headers of a record: a list of objects, each of them one header, or several.
+priv fn kafka_headers_at(bytes: [u8], mut at: u64, depth: u64) -> Vec<KafkaHeader> fails { std.json.Bad } {
+    let out: Vec<KafkaHeader> = []
+    if !opens_at(bytes, mut at, depth, '[')? { return out }
+    aws.internal.json_open_list(bytes, mut at, depth)?
+    let first = true
+    while aws.internal.json_item(bytes, mut at, first)? {
+        first = false
+        if opens_at(bytes, mut at, depth + 1, '{')? {
+            aws.internal.json_open(bytes, mut at, depth + 1)?
+            let first_key = true
+            loop {
+                let .Some(key) = aws.internal.json_key(bytes, mut at, mut first_key)? else { break }
+                out.push(KafkaHeader { key, value: aws.Blob { bytes: byte_numbers_at(bytes, mut at, depth + 2)? } })
+            }
+        }
+    }
+    out
+}
+
+/// Writes the headers as Lambda sends them: an object for each, its bytes as numbers from
+/// -128 to 127.
+priv fn kafka_headers_member(mut out: [u8], mut at: u64, mut more: bool, key: str, headers: Vec<KafkaHeader>) {
+    if more { std.json.put(mut out, mut at, ",") }
+    more = true
+    std.json.put_str(mut out, mut at, key)
+    std.json.put(mut out, mut at, ":[")
+    let i: u64 = 0
+    while i < headers.len() {
+        if i > 0 { std.json.put(mut out, mut at, ",") }
+        std.json.put(mut out, mut at, "{")
+        std.json.put_str(mut out, mut at, headers[i].key)
+        std.json.put(mut out, mut at, ":")
+        let numbers: Vec<i64> = []
+        for b in headers[i].value.bytes {
+            numbers.push(if b > 127 { b.to_i64() - 256 } else { b.to_i64() })
+        }
+        std.Json.to_json(numbers, mut out, mut at)
+        std.json.put(mut out, mut at, "}")
+        i += 1
+    }
+    std.json.put(mut out, mut at, "]")
+}
+
+/// The first header of `record` with the key `key`, or nothing.
+pub fn KafkaRecord.header(record: KafkaRecord, key: str) -> Option<aws.Blob> {
+    for h in record.headers {
+        if h.key == key { return .Some(aws.Blob { bytes: h.value.bytes.clone() }) }
+    }
+    .None
+}
+
+// ---- Amazon CloudWatch Logs: unpacking the log events
+
+/// The most `CloudWatchLogsRawData.decode` unpacks: 64 MiB. An event of Lambda is at most
+/// 6 MB, and so is what CloudWatch Logs packs into one.
+pub const CLOUDWATCH_LOGS_MAX_BYTES: u64 = 67_108_864
+
+priv fn packed_badly(what: str) -> aws.Error {
+    aws.Error { kind: .Serialization, code: aws.lambda_runtime.error.INVALID_EVENT, message: "`awslogs.data` of an event of CloudWatch Logs ${what}" }
+}
+
+/// The log events of `raw`, unpacked: `data` is base64 of the gzip of their JSON. It fails
+/// with the code `InvalidEvent` for a `data` that is none of that, and for one that unpacks
+/// to more than `CLOUDWATCH_LOGS_MAX_BYTES`.
+pub fn CloudWatchLogsRawData.decode(raw: CloudWatchLogsRawData) -> CloudWatchLogsData fails { aws.Error } {
+    raw.decode_within(CLOUDWATCH_LOGS_MAX_BYTES)?
+}
+
+/// `decode`, for a function that sets how many bytes it unpacks at most.
+pub fn CloudWatchLogsRawData.decode_within(raw: CloudWatchLogsRawData, max_bytes: u64) -> CloudWatchLogsData fails { aws.Error } {
+    let packed = try std.enc.base64_decode_vec(std.bytes.of_str(raw.data.trim()).view_of(), .Standard)
+    let .Ok(gzip) = packed else { fail packed_badly("is no base64") }
+    let unpacked = try std.compress.gzip.decompress(gzip.view_of(), max_bytes)
+    let json = match unpacked {
+        .Ok(json) => json,
+        .Err(.OutputTooLarge) => fail packed_badly("unpacks to more than ${max_bytes} bytes"),
+        .Err(_) => fail packed_badly("is no gzip that can be unpacked"),
+    }
+    let read = try std.json.decode_bytes<CloudWatchLogsData>(json.view_of())
+    match read {
+        .Ok(data) => data,
+        .Err(b) => fail packed_badly("unpacks to what is no JSON of log events: expected ${b.expected} at byte ${b.at}"),
+    }
+}
+
+// ---- Amazon SNS through Amazon SQS
+
+/// The notification of Amazon SNS that `message` carries: a queue subscribed to a topic
+/// without raw message delivery is sent the notification as JSON, and that is the body of
+/// the message. It fails with the code `InvalidEvent` for a body that is no JSON object;
+/// the body of a subscription with raw message delivery is what was published, and is read
+/// as it is, not with this.
+pub fn SqsMessage.sns_message(message: SqsMessage) -> SnsMessage fails { aws.Error } {
+    let read = try std.json.decode<SnsMessage>(message.body)
+    match read {
+        .Ok(notification) => notification,
+        .Err(b) => fail aws.Error {
+            kind: .Serialization,
+            code: aws.lambda_runtime.error.INVALID_EVENT,
+            message: "the body of the message ${message.message_id} of SQS is no notification of SNS: expected ${b.expected} at byte ${b.at}",
+        },
+    }
+}
+
+// ---- AWS CloudFormation: the answer to a custom resource
+
+/// The answer to `request` with the status `status` (`SUCCESS` or `FAILED`), for the
+/// resource the function names `physical_resource_id`: the three ids of the request, given
+/// back. `reason`, `no_echo` and `data` are for the caller to set.
+pub fn CloudFormationCustomResourceRequest.answer(request: CloudFormationCustomResourceRequest, status: str, physical_resource_id: str) -> CloudFormationCustomResourceResponse {
+    let out: CloudFormationCustomResourceResponse = std.Default.default()
+    out.status = status.clone()
+    out.physical_resource_id = physical_resource_id.clone()
+    out.stack_id = request.stack_id.clone()
+    out.request_id = request.request_id.clone()
+    out.logical_resource_id = request.logical_resource_id.clone()
+    out
+}

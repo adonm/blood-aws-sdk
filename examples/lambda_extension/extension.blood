@@ -1,0 +1,65 @@
+/// An external extension for AWS Lambda, written with `aws.lambda_runtime`: it runs beside
+/// a function, counts its invocations, and says so in the log when the environment ends.
+///
+///     baws lambda package examples.lambda_extension.main --extension watcher
+///
+/// That writes `extension.zip`, the content of a layer: one program, `extensions/watcher`.
+/// Lambda starts every program of that directory beside a function the layer is added to.
+/// The program is no command to run by hand: it registers with Lambda at the address in
+/// `AWS_LAMBDA_RUNTIME_API` and is told of each invocation there.
+/// `scripts/check-lambda.sh` runs it under the emulator AWS publishes; nothing here has run
+/// on AWS Lambda itself.
+namespace examples.lambda_extension
+
+// #region extension
+/// A line of the log of the extension: Lambda sends its standard output where it sends
+/// the function's.
+priv fn note(line: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("[watcher] ${line}\n") ?? ()
+}
+
+/// What the extension sets up once it is registered, before it says that it is ready.
+priv fn set_up() needs { std.sys.Env } fails { aws.Error } {
+    if (std.sys.Env.var("WATCHER_MODE") ?? "") == "broken" { fail aws.Error { kind: .Config, code: "BrokenMode", message: "WATCHER_MODE is `broken`" } }
+}
+
+/// The whole extension: it registers for the invocations and the shutdown, sets up, and
+/// serves its events until the shutdown. A failure is told to Lambda before it ends the
+/// program: as a failure to start where no event was asked for yet.
+priv fn watch() needs { aws.lambda_runtime.ExtensionsApi, std.sys.Env, std.sys.Stdio } fails { aws.Error } {
+    aws.lambda_runtime.start_extension(aws.lambda_runtime.ExtensionEvents {}, { said =>
+        try {
+            note("registered beside ${said.function_name} (${said.function_version})")
+            set_up()?
+            let invocations: u64 = 0
+            aws.lambda_runtime.run_extension({ event =>
+                if event.is_invoke() {
+                    invocations += 1
+                    note("invocation ${invocations}: ${event.request_id}")
+                } else {
+                    note("shutdown (${event.shutdown_reason}) after ${invocations} invocations")
+                }
+                .Ok(())
+            })?
+        }
+    })?
+}
+
+priv fn live() needs { std.sys.Env, std.sys.Net, std.sys.Stdio } fails { aws.Error } {
+    // The name Lambda knows the extension by is the file name of this program.
+    provide { aws.lambda_runtime.ExtensionsApi.Live(aws.lambda_runtime.endpoint()?, aws.lambda_runtime.extension_name()) } {
+        watch()?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Stdio } {
+    let watched = try live()
+    match watched {
+        .Ok(_) => 0,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("[watcher] ${e.describe()}")
+            1
+        },
+    }
+}
+// #endregion extension

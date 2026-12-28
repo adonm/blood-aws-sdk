@@ -52,9 +52,17 @@ long Lambda leaves a stream without a byte for a caller that reads slowly. It ha
 of the tests that stops reading or does not answer, on Linux, and the emulator, which does
 neither; Lambda's own Runtime API has never stalled in front of it.
 
-The Lambda Extensions API and the Telemetry API are not supported: `aws.lambda_runtime` is the
-runtime of a function, which registers no extension and subscribes to no telemetry stream, and
-nothing in it makes a Blood program an external extension.
+[An external extension](/guide/lambda#extensions), new in 1.5.0, has met the same emulator and
+no more: started from `/opt/extensions` beside a function, it registered, was told of two
+invocations and of the shutdown, and told the emulator of a failure to start, on x86-64. It has
+not run under QEMU for arm64, and never on AWS Lambda: that Lambda starts the program of a layer
+`baws lambda package --extension` writes, holds an invocation until the extension asks for its
+next event, and gives it the time AWS documents at a shutdown, no run has shown. The
+registration asks for the account id (`Lambda-Extension-Accept-Feature: accountId`), which the
+emulator does not give: `Registration.account_id` has only been read from a server of the
+tests. An internal extension, registered from inside the process of a function, was not tried.
+The Telemetry API and the Logs API are not supported: an extension receives those on a port it
+listens on, and the package has no HTTP server.
 
 [The events](/reference/lambda-runtime#events) are written by hand after the declarations and the
 samples of two of AWS's runtimes, of Powertools for AWS Lambda and of the AWS SAM CLI, which do
@@ -65,6 +73,16 @@ structures added in 1.4.0 read a member that is `null`, missing or of another ty
 member the one before stopped at ([what a handler may observe](/guide/lambda#null)): at most 64
 of them, so an event with more places of `null` its structure does not read is `InvalidEvent`. No event here was produced by AWS for this project: each test reads a sample that AWS
 publishes with a runtime or with the SAM CLI.
+
+[The events of 1.5.0](/guide/lambda#more-events) are read as those of 1.4.0 are, from samples of
+the same places. Three things in them rest on what AWS documents and on no sample of AWS's
+runtimes: `linkParameter` of the custom message trigger of Cognito and the event of version 3 of
+its pre token generation trigger; the schema metadata of a record of Kafka; and the `detail` of
+EventBridge Scheduler, the text `"{}"`. An answer of a Cognito trigger leaves out what is
+nothing, where aws-lambda-go writes `null` or an empty list: that Cognito reads a member that is
+not there as one that changes nothing is what AWS documents, and no user pool has been given
+such an answer. A custom resource of CloudFormation is read and its answer made, and nothing
+here sends that answer.
 
 [What is tested](/project/testing#emulator) lists what the emulator has answered, protocol by
 protocol, and [what it cannot serve](/project/testing#emulator-cannot): HTTP/2, bearer tokens,

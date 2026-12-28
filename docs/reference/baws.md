@@ -551,6 +551,7 @@ It has not been run on Windows by hand.
 
 ```text
 baws lambda package ENTRY [--arch x86_64|arm64] [--out FILE] [--dynamic] [--project DIR]
+                          [--extension NAME]
 ```
 
 Builds the entry point `ENTRY` of the project in `DIR`, or in the current directory, as a function
@@ -564,6 +565,7 @@ and no AWS account is read: the archive is for whatever deploys.
 | `--out FILE` | Where the archive is written. `function.zip` in the current directory when it is not given. A file that is there is replaced |
 | `--dynamic` | Build for the machine `baws` is on and its C library, for [a function that links the CRT](/guide/lambda#calling-aws). Refused, with status 2, on a machine that is not Linux with the processor of `--arch` |
 | `--project DIR` | The project `blood build` is run in |
+| `--extension NAME` | *New in 1.5.0.* The program is an [external extension](/guide/lambda#extensions), and the archive is the content of a layer: the program as `extensions/NAME`, where Lambda looks for the extensions of a function, in place of `bootstrap`. `NAME` is the name the extension registers by: letters, digits, `.`, `_` and `-`, not starting with a `.`; anything else is refused, with status 2. Without `--out` the archive is `extension.zip` |
 
 What it does:
 
@@ -603,7 +605,8 @@ which of Lambda's limits, as AWS documents them, each is beyond.
 The archive has been unpacked by `unzip` and its program started by the emulator of the Lambda
 Runtime API that AWS publishes, for both processors
 ([`scripts/check-lambda.sh`](/reference/scripts#check-lambda)). It has never been given to AWS
-Lambda.
+Lambda. The archive of an extension has been unpacked the same way and its program started by the
+same emulator, for the processor of the machine; it has never been published as a layer.
 
 ## `baws version` and `baws help` {#version}
 

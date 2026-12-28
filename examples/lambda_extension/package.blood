@@ -1,0 +1,22 @@
+/// An external extension for AWS Lambda written with `aws.lambda_runtime` (new in 1.5.0),
+/// as the archive of a layer:
+///
+///     baws lambda package examples.lambda_extension.main --extension watcher
+///
+/// It is a package of its own, beside `examples`, for the reason `examples.lambda_function`
+/// is one: it calls no service of AWS, and is built as a program that needs no C library.
+///
+/// It reads its environment and talks to Lambda over a socket, and writes its log to
+/// standard output. `.Clock`, `.Random` and `.Process` are what the two packages it depends
+/// on are granted wherever they are used; the extension itself starts no program and
+/// watches for no signal.
+Package {
+    name: "examples.lambda_extension"
+    version: "1.4.0"
+    entry: "examples.lambda_extension.main"
+    caps: [.Clock, .Env, .Random, .Net, .Process, .Stdio]
+    deps: [
+        Dep { name: "aws", caps: [.Clock, .Env, .Random] }
+        Dep { name: "aws.lambda_runtime", caps: [.Clock, .Env, .Random, .Net, .Process] }
+    ]
+}

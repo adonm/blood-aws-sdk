@@ -136,6 +136,8 @@ library.
 | `AWS_EMULATOR_CREDENTIALS_PORT` | `integration.sh` | The local port on which it serves credentials the way a container agent does, for the step that follows `session`. New in 1.0.0 | `9298` |
 | `AWS_LAMBDA_RIE` | `check-lambda.sh` | A copy of `aws-lambda-rie` on this machine, in place of fetching it. It is held against the same SHA-256. New in 1.3.0 | the emulator is fetched |
 | `LAMBDA_CHECK_PORT` | `check-lambda.sh` | The port the emulator takes events on; the Runtime API is on the next one | `9871` |
+| `LAMBDA_CHECK_EXTENSION` | `check-lambda.sh` | `require`: the extension has to run under the emulator, and the script fails where no mount namespace can be made. New in 1.5.0 | the extension is left out where none can be made |
+| `LAMBDA_CHECK_UNSHARE` | `check-lambda.sh` | The command that starts a program in a mount namespace of its own, tried before `unshare -m`, `unshare -U -r -m` and `sudo -n unshare -m`. New in 1.5.0 | those three, in that order |
 | `LAMBDA_CHECK_ARM64_SYSROOT` | `check-lambda.sh` | A directory with a musl for aarch64, given to the build of the function for arm64 as its `BLOOD_MUSL_SYSROOT` | none: that function is not checked |
 | `AWS_FUZZ_SEED`, `AWS_FUZZ_FROM`, `AWS_FUZZ_CASES` | `fuzz.sh`, and the fuzz tests it runs | The seed, the first case and the number of cases, to run a failure again. New in 1.0.0 | what the arguments say |
 | `AWS_FUZZ_INPUT` | `fuzz.sh` | One input, in hexadecimal, given to the target in place of generated cases | none |

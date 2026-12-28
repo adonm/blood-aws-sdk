@@ -90,10 +90,12 @@ const aws.error.UPLOAD_CUT: str = "UploadCut" stable
 const aws.error.WAITER_FAILED: str = "WaiterFailed" stable
 const aws.error.WAITER_TIMEOUT: str = "WaiterTimeout" stable
 const aws.lambda_runtime.API_VERSION: str = "2018-06-01"
+const aws.lambda_runtime.EXTENSIONS_API_VERSION: str = "2020-01-01"
 const aws.lambda_runtime.error.INVALID_EVENT: str = "InvalidEvent"
 const aws.lambda_runtime.error.NO_RUNTIME_API: str = "NoRuntimeApi"
 const aws.lambda_runtime.error.RUNTIME_API_REFUSED: str = "RuntimeApiRefused"
 const aws.lambda_runtime.error.RUNTIME_API_TIMEOUT: str = "RuntimeApiTimeout"
+const aws.lambda_runtime.events.CLOUDWATCH_LOGS_MAX_BYTES: u64 = 67_108_864
 const aws.metrics.CALL_ATTEMPTS: str = "aws_call_attempts_total"
 const aws.metrics.CALL_DURATION: str = "aws_call_duration_seconds"
 const aws.metrics.CALL_ERRORS: str = "aws_call_errors_total"
@@ -142,15 +144,56 @@ derive aws.lambda_runtime.events.ApiGatewayV2HttpResponse: Default
 derive aws.lambda_runtime.events.ApiGatewayV2HttpResponse: std.Json
 derive aws.lambda_runtime.events.BatchItemFailure: Default
 derive aws.lambda_runtime.events.BatchItemFailure: std.Json
+derive aws.lambda_runtime.events.CloudFormationCustomResourceRequest: Default
+derive aws.lambda_runtime.events.CloudFormationCustomResourceResponse: Default
+derive aws.lambda_runtime.events.CloudWatchLogsData: Default
+derive aws.lambda_runtime.events.CloudWatchLogsEvent: Default
+derive aws.lambda_runtime.events.CloudWatchLogsLogEvent: Default
+derive aws.lambda_runtime.events.CloudWatchLogsRawData: Default
+derive aws.lambda_runtime.events.CognitoAccessTokenGeneration: Default
+derive aws.lambda_runtime.events.CognitoCallerContext: Default
+derive aws.lambda_runtime.events.CognitoClaimsAndScopeOverrideDetails: Default
+derive aws.lambda_runtime.events.CognitoClaimsOverrideDetails: Default
+derive aws.lambda_runtime.events.CognitoCustomMessageEvent: Default
+derive aws.lambda_runtime.events.CognitoCustomMessageRequest: Default
+derive aws.lambda_runtime.events.CognitoCustomMessageResponse: Default
+derive aws.lambda_runtime.events.CognitoGroupConfiguration: Default
+derive aws.lambda_runtime.events.CognitoIdTokenGeneration: Default
+derive aws.lambda_runtime.events.CognitoPostAuthenticationEvent: Default
+derive aws.lambda_runtime.events.CognitoPostAuthenticationRequest: Default
+derive aws.lambda_runtime.events.CognitoPostConfirmationEvent: Default
+derive aws.lambda_runtime.events.CognitoPostConfirmationRequest: Default
+derive aws.lambda_runtime.events.CognitoPreAuthenticationEvent: Default
+derive aws.lambda_runtime.events.CognitoPreAuthenticationRequest: Default
+derive aws.lambda_runtime.events.CognitoPreSignupEvent: Default
+derive aws.lambda_runtime.events.CognitoPreSignupRequest: Default
+derive aws.lambda_runtime.events.CognitoPreSignupResponse: Default
+derive aws.lambda_runtime.events.CognitoPreTokenGenerationEvent: Default
+derive aws.lambda_runtime.events.CognitoPreTokenGenerationRequest: Default
+derive aws.lambda_runtime.events.CognitoPreTokenGenerationResponse: Default
+derive aws.lambda_runtime.events.CognitoPreTokenGenerationV2Event: Default
+derive aws.lambda_runtime.events.CognitoPreTokenGenerationV2Request: Default
+derive aws.lambda_runtime.events.CognitoPreTokenGenerationV2Response: Default
 derive aws.lambda_runtime.events.DynamoDbBatchResponse: Default
 derive aws.lambda_runtime.events.DynamoDbEvent: Default
 derive aws.lambda_runtime.events.DynamoDbIdentity: Default
 derive aws.lambda_runtime.events.DynamoDbRecord: Default
 derive aws.lambda_runtime.events.DynamoDbStreamRecord: Default
+derive aws.lambda_runtime.events.FirehoseEvent: Default
+derive aws.lambda_runtime.events.FirehoseKinesisMetadata: Default
+derive aws.lambda_runtime.events.FirehoseOtfMetadata: Default
+derive aws.lambda_runtime.events.FirehoseRecord: Default
+derive aws.lambda_runtime.events.FirehoseResponse: Default
+derive aws.lambda_runtime.events.FirehoseResponseMetadata: Default
+derive aws.lambda_runtime.events.FirehoseResponseRecord: Default
 derive aws.lambda_runtime.events.HttpDescription: Default
 derive aws.lambda_runtime.events.HttpDescription: std.Json
 derive aws.lambda_runtime.events.HttpRequestContext: Default
 derive aws.lambda_runtime.events.HttpRequestContext: std.Json
+derive aws.lambda_runtime.events.KafkaEvent: Default
+derive aws.lambda_runtime.events.KafkaHeader: Default
+derive aws.lambda_runtime.events.KafkaRecord: Default
+derive aws.lambda_runtime.events.KafkaSchemaMetadata: Default
 derive aws.lambda_runtime.events.KinesisBatchResponse: Default
 derive aws.lambda_runtime.events.KinesisEvent: Default
 derive aws.lambda_runtime.events.KinesisEventRecord: Default
@@ -172,6 +215,17 @@ derive aws.lambda_runtime.events.S3Object: Default
 derive aws.lambda_runtime.events.S3Object: std.Json
 derive aws.lambda_runtime.events.S3RequestParameters: Default
 derive aws.lambda_runtime.events.S3RequestParameters: std.Json
+derive aws.lambda_runtime.events.SecretsManagerRotationEvent: Default
+derive aws.lambda_runtime.events.SesCommonHeaders: Default
+derive aws.lambda_runtime.events.SesDisposition: Default
+derive aws.lambda_runtime.events.SesEvent: Default
+derive aws.lambda_runtime.events.SesHeader: Default
+derive aws.lambda_runtime.events.SesMail: Default
+derive aws.lambda_runtime.events.SesMessage: Default
+derive aws.lambda_runtime.events.SesReceipt: Default
+derive aws.lambda_runtime.events.SesReceiptAction: Default
+derive aws.lambda_runtime.events.SesRecord: Default
+derive aws.lambda_runtime.events.SesVerdict: Default
 derive aws.lambda_runtime.events.SnsEvent: Default
 derive aws.lambda_runtime.events.SnsMessage: Default
 derive aws.lambda_runtime.events.SnsMessageAttribute: Default
@@ -340,6 +394,14 @@ field aws.lambda_runtime.Context.invoked_function_arn: str = ""
 field aws.lambda_runtime.Context.request_id: str
 field aws.lambda_runtime.Context.tenant_id: str = ""
 field aws.lambda_runtime.Context.trace_id: str = ""
+field aws.lambda_runtime.ExtensionEvent.deadline: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+field aws.lambda_runtime.ExtensionEvent.event_type: str = ""
+field aws.lambda_runtime.ExtensionEvent.invoked_function_arn: str = ""
+field aws.lambda_runtime.ExtensionEvent.request_id: str = ""
+field aws.lambda_runtime.ExtensionEvent.shutdown_reason: str = ""
+field aws.lambda_runtime.ExtensionEvent.trace_id: str = ""
+field aws.lambda_runtime.ExtensionEvents.invoke: bool = true
+field aws.lambda_runtime.ExtensionEvents.shutdown: bool = true
 field aws.lambda_runtime.Failure.error_message: str
 field aws.lambda_runtime.Failure.error_type: str
 field aws.lambda_runtime.Failure.stack_trace: Vec<str>
@@ -353,6 +415,11 @@ field aws.lambda_runtime.Function.version: str = ""
 field aws.lambda_runtime.Invocation.context: Context
 field aws.lambda_runtime.Invocation.payload: Vec<u8> = []
 field aws.lambda_runtime.LiveOptions.stall_timeout_ms: u64 = 30_000
+field aws.lambda_runtime.Registration.account_id: str = ""
+field aws.lambda_runtime.Registration.extension_id: str = ""
+field aws.lambda_runtime.Registration.function_name: str = ""
+field aws.lambda_runtime.Registration.function_version: str = ""
+field aws.lambda_runtime.Registration.handler: str = ""
 field aws.lambda_runtime.StreamedHttpHead.cookies: Vec<str> = []
 field aws.lambda_runtime.StreamedHttpHead.headers: Option<Map<str, str>> = .None
 field aws.lambda_runtime.StreamedHttpHead.status_code: u16 = 200
@@ -443,6 +510,138 @@ field aws.lambda_runtime.events.ApiGatewayV2HttpResponse.headers: Option<Map<str
 field aws.lambda_runtime.events.ApiGatewayV2HttpResponse.is_base64_encoded: bool = false
 field aws.lambda_runtime.events.ApiGatewayV2HttpResponse.status_code: u16
 field aws.lambda_runtime.events.BatchItemFailure.item_identifier: str
+field aws.lambda_runtime.events.CloudFormationCustomResourceRequest.logical_resource_id: str = ""
+field aws.lambda_runtime.events.CloudFormationCustomResourceRequest.old_resource_properties: Option<std.json.Value> = .None
+field aws.lambda_runtime.events.CloudFormationCustomResourceRequest.physical_resource_id: Option<str> = .None
+field aws.lambda_runtime.events.CloudFormationCustomResourceRequest.request_id: str = ""
+field aws.lambda_runtime.events.CloudFormationCustomResourceRequest.request_type: str = ""
+field aws.lambda_runtime.events.CloudFormationCustomResourceRequest.resource_properties: Option<std.json.Value> = .None
+field aws.lambda_runtime.events.CloudFormationCustomResourceRequest.resource_type: str = ""
+field aws.lambda_runtime.events.CloudFormationCustomResourceRequest.response_url: str = ""
+field aws.lambda_runtime.events.CloudFormationCustomResourceRequest.service_token: str = ""
+field aws.lambda_runtime.events.CloudFormationCustomResourceRequest.stack_id: str = ""
+field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.data: Option<std.json.Value> = .None
+field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.logical_resource_id: str = ""
+field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.no_echo: bool = false
+field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.physical_resource_id: str = ""
+field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.reason: Option<str> = .None
+field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.request_id: str = ""
+field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.stack_id: str = ""
+field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.status: str = ""
+field aws.lambda_runtime.events.CloudWatchLogsData.log_events: Vec<CloudWatchLogsLogEvent> = []
+field aws.lambda_runtime.events.CloudWatchLogsData.log_group: str = ""
+field aws.lambda_runtime.events.CloudWatchLogsData.log_stream: str = ""
+field aws.lambda_runtime.events.CloudWatchLogsData.message_type: str = ""
+field aws.lambda_runtime.events.CloudWatchLogsData.owner: str = ""
+field aws.lambda_runtime.events.CloudWatchLogsData.policy_level: Option<str> = .None
+field aws.lambda_runtime.events.CloudWatchLogsData.subscription_filters: Vec<str> = []
+field aws.lambda_runtime.events.CloudWatchLogsEvent.awslogs: CloudWatchLogsRawData
+field aws.lambda_runtime.events.CloudWatchLogsLogEvent.extracted_fields: Option<Map<str, str>> = .None
+field aws.lambda_runtime.events.CloudWatchLogsLogEvent.id: str = ""
+field aws.lambda_runtime.events.CloudWatchLogsLogEvent.message: str = ""
+field aws.lambda_runtime.events.CloudWatchLogsLogEvent.timestamp: i64 = 0
+field aws.lambda_runtime.events.CloudWatchLogsRawData.data: str = ""
+field aws.lambda_runtime.events.CognitoAccessTokenGeneration.claims_to_add_or_override: Option<Map<str, std.json.Value>> = .None
+field aws.lambda_runtime.events.CognitoAccessTokenGeneration.claims_to_suppress: Option<Vec<str>> = .None
+field aws.lambda_runtime.events.CognitoAccessTokenGeneration.scopes_to_add: Option<Vec<str>> = .None
+field aws.lambda_runtime.events.CognitoAccessTokenGeneration.scopes_to_suppress: Option<Vec<str>> = .None
+field aws.lambda_runtime.events.CognitoCallerContext.aws_sdk_version: str = ""
+field aws.lambda_runtime.events.CognitoCallerContext.client_id: str = ""
+field aws.lambda_runtime.events.CognitoClaimsAndScopeOverrideDetails.access_token_generation: Option<CognitoAccessTokenGeneration> = .None
+field aws.lambda_runtime.events.CognitoClaimsAndScopeOverrideDetails.group_override_details: Option<CognitoGroupConfiguration> = .None
+field aws.lambda_runtime.events.CognitoClaimsAndScopeOverrideDetails.id_token_generation: Option<CognitoIdTokenGeneration> = .None
+field aws.lambda_runtime.events.CognitoClaimsOverrideDetails.claims_to_add_or_override: Option<Map<str, str>> = .None
+field aws.lambda_runtime.events.CognitoClaimsOverrideDetails.claims_to_suppress: Option<Vec<str>> = .None
+field aws.lambda_runtime.events.CognitoClaimsOverrideDetails.group_override_details: Option<CognitoGroupConfiguration> = .None
+field aws.lambda_runtime.events.CognitoCustomMessageEvent.aws_region: str = ""
+field aws.lambda_runtime.events.CognitoCustomMessageEvent.caller_context: CognitoCallerContext
+field aws.lambda_runtime.events.CognitoCustomMessageEvent.request: CognitoCustomMessageRequest
+field aws.lambda_runtime.events.CognitoCustomMessageEvent.response: CognitoCustomMessageResponse
+field aws.lambda_runtime.events.CognitoCustomMessageEvent.trigger_source: str = ""
+field aws.lambda_runtime.events.CognitoCustomMessageEvent.user_name: str = ""
+field aws.lambda_runtime.events.CognitoCustomMessageEvent.user_pool_id: str = ""
+field aws.lambda_runtime.events.CognitoCustomMessageEvent.version: str = ""
+field aws.lambda_runtime.events.CognitoCustomMessageRequest.client_metadata: Option<Map<str, str>> = .None
+field aws.lambda_runtime.events.CognitoCustomMessageRequest.code_parameter: str = ""
+field aws.lambda_runtime.events.CognitoCustomMessageRequest.link_parameter: Option<str> = .None
+field aws.lambda_runtime.events.CognitoCustomMessageRequest.user_attributes: Map<str, str>
+field aws.lambda_runtime.events.CognitoCustomMessageRequest.username_parameter: Option<str> = .None
+field aws.lambda_runtime.events.CognitoCustomMessageResponse.email_message: Option<str> = .None
+field aws.lambda_runtime.events.CognitoCustomMessageResponse.email_subject: Option<str> = .None
+field aws.lambda_runtime.events.CognitoCustomMessageResponse.sms_message: Option<str> = .None
+field aws.lambda_runtime.events.CognitoGroupConfiguration.groups_to_override: Option<Vec<str>> = .None
+field aws.lambda_runtime.events.CognitoGroupConfiguration.iam_roles_to_override: Option<Vec<str>> = .None
+field aws.lambda_runtime.events.CognitoGroupConfiguration.preferred_role: Option<str> = .None
+field aws.lambda_runtime.events.CognitoIdTokenGeneration.claims_to_add_or_override: Option<Map<str, std.json.Value>> = .None
+field aws.lambda_runtime.events.CognitoIdTokenGeneration.claims_to_suppress: Option<Vec<str>> = .None
+field aws.lambda_runtime.events.CognitoPostAuthenticationEvent.aws_region: str = ""
+field aws.lambda_runtime.events.CognitoPostAuthenticationEvent.caller_context: CognitoCallerContext
+field aws.lambda_runtime.events.CognitoPostAuthenticationEvent.request: CognitoPostAuthenticationRequest
+field aws.lambda_runtime.events.CognitoPostAuthenticationEvent.trigger_source: str = ""
+field aws.lambda_runtime.events.CognitoPostAuthenticationEvent.user_name: str = ""
+field aws.lambda_runtime.events.CognitoPostAuthenticationEvent.user_pool_id: str = ""
+field aws.lambda_runtime.events.CognitoPostAuthenticationEvent.version: str = ""
+field aws.lambda_runtime.events.CognitoPostAuthenticationRequest.client_metadata: Option<Map<str, str>> = .None
+field aws.lambda_runtime.events.CognitoPostAuthenticationRequest.new_device_used: bool = false
+field aws.lambda_runtime.events.CognitoPostAuthenticationRequest.user_attributes: Map<str, str>
+field aws.lambda_runtime.events.CognitoPostConfirmationEvent.aws_region: str = ""
+field aws.lambda_runtime.events.CognitoPostConfirmationEvent.caller_context: CognitoCallerContext
+field aws.lambda_runtime.events.CognitoPostConfirmationEvent.request: CognitoPostConfirmationRequest
+field aws.lambda_runtime.events.CognitoPostConfirmationEvent.trigger_source: str = ""
+field aws.lambda_runtime.events.CognitoPostConfirmationEvent.user_name: str = ""
+field aws.lambda_runtime.events.CognitoPostConfirmationEvent.user_pool_id: str = ""
+field aws.lambda_runtime.events.CognitoPostConfirmationEvent.version: str = ""
+field aws.lambda_runtime.events.CognitoPostConfirmationRequest.client_metadata: Option<Map<str, str>> = .None
+field aws.lambda_runtime.events.CognitoPostConfirmationRequest.user_attributes: Map<str, str>
+field aws.lambda_runtime.events.CognitoPreAuthenticationEvent.aws_region: str = ""
+field aws.lambda_runtime.events.CognitoPreAuthenticationEvent.caller_context: CognitoCallerContext
+field aws.lambda_runtime.events.CognitoPreAuthenticationEvent.request: CognitoPreAuthenticationRequest
+field aws.lambda_runtime.events.CognitoPreAuthenticationEvent.trigger_source: str = ""
+field aws.lambda_runtime.events.CognitoPreAuthenticationEvent.user_name: str = ""
+field aws.lambda_runtime.events.CognitoPreAuthenticationEvent.user_pool_id: str = ""
+field aws.lambda_runtime.events.CognitoPreAuthenticationEvent.version: str = ""
+field aws.lambda_runtime.events.CognitoPreAuthenticationRequest.user_attributes: Map<str, str>
+field aws.lambda_runtime.events.CognitoPreAuthenticationRequest.user_not_found: bool = false
+field aws.lambda_runtime.events.CognitoPreAuthenticationRequest.validation_data: Option<Map<str, str>> = .None
+field aws.lambda_runtime.events.CognitoPreSignupEvent.aws_region: str = ""
+field aws.lambda_runtime.events.CognitoPreSignupEvent.caller_context: CognitoCallerContext
+field aws.lambda_runtime.events.CognitoPreSignupEvent.request: CognitoPreSignupRequest
+field aws.lambda_runtime.events.CognitoPreSignupEvent.response: CognitoPreSignupResponse
+field aws.lambda_runtime.events.CognitoPreSignupEvent.trigger_source: str = ""
+field aws.lambda_runtime.events.CognitoPreSignupEvent.user_name: str = ""
+field aws.lambda_runtime.events.CognitoPreSignupEvent.user_pool_id: str = ""
+field aws.lambda_runtime.events.CognitoPreSignupEvent.version: str = ""
+field aws.lambda_runtime.events.CognitoPreSignupRequest.client_metadata: Option<Map<str, str>> = .None
+field aws.lambda_runtime.events.CognitoPreSignupRequest.user_attributes: Map<str, str>
+field aws.lambda_runtime.events.CognitoPreSignupRequest.validation_data: Option<Map<str, str>> = .None
+field aws.lambda_runtime.events.CognitoPreSignupResponse.auto_confirm_user: bool = false
+field aws.lambda_runtime.events.CognitoPreSignupResponse.auto_verify_email: bool = false
+field aws.lambda_runtime.events.CognitoPreSignupResponse.auto_verify_phone: bool = false
+field aws.lambda_runtime.events.CognitoPreTokenGenerationEvent.aws_region: str = ""
+field aws.lambda_runtime.events.CognitoPreTokenGenerationEvent.caller_context: CognitoCallerContext
+field aws.lambda_runtime.events.CognitoPreTokenGenerationEvent.request: CognitoPreTokenGenerationRequest
+field aws.lambda_runtime.events.CognitoPreTokenGenerationEvent.response: CognitoPreTokenGenerationResponse
+field aws.lambda_runtime.events.CognitoPreTokenGenerationEvent.trigger_source: str = ""
+field aws.lambda_runtime.events.CognitoPreTokenGenerationEvent.user_name: str = ""
+field aws.lambda_runtime.events.CognitoPreTokenGenerationEvent.user_pool_id: str = ""
+field aws.lambda_runtime.events.CognitoPreTokenGenerationEvent.version: str = ""
+field aws.lambda_runtime.events.CognitoPreTokenGenerationRequest.client_metadata: Option<Map<str, str>> = .None
+field aws.lambda_runtime.events.CognitoPreTokenGenerationRequest.group_configuration: CognitoGroupConfiguration
+field aws.lambda_runtime.events.CognitoPreTokenGenerationRequest.user_attributes: Map<str, str>
+field aws.lambda_runtime.events.CognitoPreTokenGenerationResponse.claims_override_details: Option<CognitoClaimsOverrideDetails> = .None
+field aws.lambda_runtime.events.CognitoPreTokenGenerationV2Event.aws_region: str = ""
+field aws.lambda_runtime.events.CognitoPreTokenGenerationV2Event.caller_context: CognitoCallerContext
+field aws.lambda_runtime.events.CognitoPreTokenGenerationV2Event.request: CognitoPreTokenGenerationV2Request
+field aws.lambda_runtime.events.CognitoPreTokenGenerationV2Event.response: CognitoPreTokenGenerationV2Response
+field aws.lambda_runtime.events.CognitoPreTokenGenerationV2Event.trigger_source: str = ""
+field aws.lambda_runtime.events.CognitoPreTokenGenerationV2Event.user_name: str = ""
+field aws.lambda_runtime.events.CognitoPreTokenGenerationV2Event.user_pool_id: str = ""
+field aws.lambda_runtime.events.CognitoPreTokenGenerationV2Event.version: str = ""
+field aws.lambda_runtime.events.CognitoPreTokenGenerationV2Request.client_metadata: Option<Map<str, str>> = .None
+field aws.lambda_runtime.events.CognitoPreTokenGenerationV2Request.group_configuration: CognitoGroupConfiguration
+field aws.lambda_runtime.events.CognitoPreTokenGenerationV2Request.scopes: Vec<str> = []
+field aws.lambda_runtime.events.CognitoPreTokenGenerationV2Request.user_attributes: Map<str, str>
+field aws.lambda_runtime.events.CognitoPreTokenGenerationV2Response.claims_and_scope_override_details: Option<CognitoClaimsAndScopeOverrideDetails> = .None
 field aws.lambda_runtime.events.DynamoDbBatchResponse.batch_item_failures: Vec<BatchItemFailure>
 field aws.lambda_runtime.events.DynamoDbEvent.records: Vec<DynamoDbRecord>
 field aws.lambda_runtime.events.DynamoDbIdentity.identity_type: str
@@ -473,6 +672,30 @@ field aws.lambda_runtime.events.EventBridgeEvent.resources: Vec<str>
 field aws.lambda_runtime.events.EventBridgeEvent.source: str
 field aws.lambda_runtime.events.EventBridgeEvent.time: std.time.Timestamp = std.time.Timestamp { ns: 0 }
 field aws.lambda_runtime.events.EventBridgeEvent.version: str
+field aws.lambda_runtime.events.FirehoseEvent.aws_region: str = ""
+field aws.lambda_runtime.events.FirehoseEvent.delivery_stream_arn: str = ""
+field aws.lambda_runtime.events.FirehoseEvent.invocation_id: str = ""
+field aws.lambda_runtime.events.FirehoseEvent.records: Vec<FirehoseRecord> = []
+field aws.lambda_runtime.events.FirehoseEvent.source_kinesis_stream_arn: Option<str> = .None
+field aws.lambda_runtime.events.FirehoseKinesisMetadata.approximate_arrival_timestamp: i64 = 0
+field aws.lambda_runtime.events.FirehoseKinesisMetadata.partition_key: str = ""
+field aws.lambda_runtime.events.FirehoseKinesisMetadata.sequence_number: str = ""
+field aws.lambda_runtime.events.FirehoseKinesisMetadata.shard_id: str = ""
+field aws.lambda_runtime.events.FirehoseKinesisMetadata.subsequence_number: i64 = 0
+field aws.lambda_runtime.events.FirehoseOtfMetadata.destination_database_name: str = ""
+field aws.lambda_runtime.events.FirehoseOtfMetadata.destination_table_name: str = ""
+field aws.lambda_runtime.events.FirehoseOtfMetadata.operation: str = ""
+field aws.lambda_runtime.events.FirehoseRecord.approximate_arrival_timestamp: i64 = 0
+field aws.lambda_runtime.events.FirehoseRecord.data: aws.Blob
+field aws.lambda_runtime.events.FirehoseRecord.kinesis_record_metadata: Option<FirehoseKinesisMetadata> = .None
+field aws.lambda_runtime.events.FirehoseRecord.record_id: str = ""
+field aws.lambda_runtime.events.FirehoseResponse.records: Vec<FirehoseResponseRecord> = []
+field aws.lambda_runtime.events.FirehoseResponseMetadata.otf_metadata: Option<FirehoseOtfMetadata> = .None
+field aws.lambda_runtime.events.FirehoseResponseMetadata.partition_keys: Option<Map<str, str>> = .None
+field aws.lambda_runtime.events.FirehoseResponseRecord.data: aws.Blob
+field aws.lambda_runtime.events.FirehoseResponseRecord.metadata: Option<FirehoseResponseMetadata> = .None
+field aws.lambda_runtime.events.FirehoseResponseRecord.record_id: str = ""
+field aws.lambda_runtime.events.FirehoseResponseRecord.result: str = ""
 field aws.lambda_runtime.events.HttpDescription.method: str
 field aws.lambda_runtime.events.HttpDescription.path: str
 field aws.lambda_runtime.events.HttpDescription.protocol: str
@@ -489,6 +712,24 @@ field aws.lambda_runtime.events.HttpRequestContext.route_key: str
 field aws.lambda_runtime.events.HttpRequestContext.stage: str
 field aws.lambda_runtime.events.HttpRequestContext.time: str
 field aws.lambda_runtime.events.HttpRequestContext.time_epoch: i64
+field aws.lambda_runtime.events.KafkaEvent.bootstrap_servers: str = ""
+field aws.lambda_runtime.events.KafkaEvent.event_source: str = ""
+field aws.lambda_runtime.events.KafkaEvent.event_source_arn: str = ""
+field aws.lambda_runtime.events.KafkaEvent.records: Map<str, Vec<KafkaRecord>>
+field aws.lambda_runtime.events.KafkaHeader.key: str
+field aws.lambda_runtime.events.KafkaHeader.value: aws.Blob
+field aws.lambda_runtime.events.KafkaRecord.headers: Vec<KafkaHeader> = []
+field aws.lambda_runtime.events.KafkaRecord.key: Option<aws.Blob> = .None
+field aws.lambda_runtime.events.KafkaRecord.key_schema_metadata: Option<KafkaSchemaMetadata> = .None
+field aws.lambda_runtime.events.KafkaRecord.offset: i64 = 0
+field aws.lambda_runtime.events.KafkaRecord.partition: i64 = 0
+field aws.lambda_runtime.events.KafkaRecord.timestamp: i64 = 0
+field aws.lambda_runtime.events.KafkaRecord.timestamp_type: str = ""
+field aws.lambda_runtime.events.KafkaRecord.topic: str = ""
+field aws.lambda_runtime.events.KafkaRecord.value: Option<aws.Blob> = .None
+field aws.lambda_runtime.events.KafkaRecord.value_schema_metadata: Option<KafkaSchemaMetadata> = .None
+field aws.lambda_runtime.events.KafkaSchemaMetadata.data_format: str = ""
+field aws.lambda_runtime.events.KafkaSchemaMetadata.schema_id: str = ""
 field aws.lambda_runtime.events.KinesisBatchResponse.batch_item_failures: Vec<BatchItemFailure>
 field aws.lambda_runtime.events.KinesisEvent.records: Vec<KinesisEventRecord>
 field aws.lambda_runtime.events.KinesisEventRecord.aws_region: str
@@ -547,6 +788,59 @@ field aws.lambda_runtime.events.S3Record.response_elements: Map<str, str>
 field aws.lambda_runtime.events.S3Record.s3: S3Entity
 field aws.lambda_runtime.events.S3Record.user_identity: S3Identity
 field aws.lambda_runtime.events.S3RequestParameters.source_ip_address: str
+field aws.lambda_runtime.events.SecretsManagerRotationEvent.client_request_token: str = ""
+field aws.lambda_runtime.events.SecretsManagerRotationEvent.rotation_token: Option<str> = .None
+field aws.lambda_runtime.events.SecretsManagerRotationEvent.secret_id: str = ""
+field aws.lambda_runtime.events.SecretsManagerRotationEvent.step: str = ""
+field aws.lambda_runtime.events.SesCommonHeaders.bcc: Vec<str> = []
+field aws.lambda_runtime.events.SesCommonHeaders.cc: Vec<str> = []
+field aws.lambda_runtime.events.SesCommonHeaders.date: str = ""
+field aws.lambda_runtime.events.SesCommonHeaders.from: Vec<str> = []
+field aws.lambda_runtime.events.SesCommonHeaders.message_id: str = ""
+field aws.lambda_runtime.events.SesCommonHeaders.reply_to: Vec<str> = []
+field aws.lambda_runtime.events.SesCommonHeaders.return_path: str = ""
+field aws.lambda_runtime.events.SesCommonHeaders.sender: Vec<str> = []
+field aws.lambda_runtime.events.SesCommonHeaders.subject: str = ""
+field aws.lambda_runtime.events.SesCommonHeaders.to: Vec<str> = []
+field aws.lambda_runtime.events.SesDisposition.disposition: str = ""
+field aws.lambda_runtime.events.SesEvent.records: Vec<SesRecord> = []
+field aws.lambda_runtime.events.SesHeader.name: str = ""
+field aws.lambda_runtime.events.SesHeader.value: str = ""
+field aws.lambda_runtime.events.SesMail.common_headers: SesCommonHeaders
+field aws.lambda_runtime.events.SesMail.destination: Vec<str> = []
+field aws.lambda_runtime.events.SesMail.headers: Vec<SesHeader> = []
+field aws.lambda_runtime.events.SesMail.headers_truncated: bool = false
+field aws.lambda_runtime.events.SesMail.message_id: str = ""
+field aws.lambda_runtime.events.SesMail.source: str = ""
+field aws.lambda_runtime.events.SesMail.timestamp: str = ""
+field aws.lambda_runtime.events.SesMessage.content: Option<str> = .None
+field aws.lambda_runtime.events.SesMessage.mail: SesMail
+field aws.lambda_runtime.events.SesMessage.receipt: SesReceipt
+field aws.lambda_runtime.events.SesReceipt.action: SesReceiptAction
+field aws.lambda_runtime.events.SesReceipt.dkim_verdict: SesVerdict
+field aws.lambda_runtime.events.SesReceipt.dmarc_policy: str = ""
+field aws.lambda_runtime.events.SesReceipt.dmarc_verdict: SesVerdict
+field aws.lambda_runtime.events.SesReceipt.processing_time_millis: i64 = 0
+field aws.lambda_runtime.events.SesReceipt.recipients: Vec<str> = []
+field aws.lambda_runtime.events.SesReceipt.spam_verdict: SesVerdict
+field aws.lambda_runtime.events.SesReceipt.spf_verdict: SesVerdict
+field aws.lambda_runtime.events.SesReceipt.timestamp: str = ""
+field aws.lambda_runtime.events.SesReceipt.virus_verdict: SesVerdict
+field aws.lambda_runtime.events.SesReceiptAction.action_type: str = ""
+field aws.lambda_runtime.events.SesReceiptAction.bucket_name: Option<str> = .None
+field aws.lambda_runtime.events.SesReceiptAction.function_arn: Option<str> = .None
+field aws.lambda_runtime.events.SesReceiptAction.invocation_type: Option<str> = .None
+field aws.lambda_runtime.events.SesReceiptAction.message: Option<str> = .None
+field aws.lambda_runtime.events.SesReceiptAction.object_key: Option<str> = .None
+field aws.lambda_runtime.events.SesReceiptAction.organization_arn: Option<str> = .None
+field aws.lambda_runtime.events.SesReceiptAction.sender: Option<str> = .None
+field aws.lambda_runtime.events.SesReceiptAction.smtp_reply_code: Option<str> = .None
+field aws.lambda_runtime.events.SesReceiptAction.status_code: Option<str> = .None
+field aws.lambda_runtime.events.SesReceiptAction.topic_arn: Option<str> = .None
+field aws.lambda_runtime.events.SesRecord.event_source: str = ""
+field aws.lambda_runtime.events.SesRecord.event_version: str = ""
+field aws.lambda_runtime.events.SesRecord.ses: SesMessage
+field aws.lambda_runtime.events.SesVerdict.status: str = ""
 field aws.lambda_runtime.events.SnsEvent.records: Vec<SnsRecord>
 field aws.lambda_runtime.events.SnsMessage.message: str
 field aws.lambda_runtime.events.SnsMessage.message_attributes: Option<Map<str, SnsMessageAttribute>> = .None
@@ -667,6 +961,12 @@ fn aws.is_far_future(t: std.time.Timestamp) -> bool
 fn aws.is_far_past(t: std.time.Timestamp) -> bool
 fn aws.lambda_runtime.Context.remaining(c: Context) -> std.time.Duration needs { std.sys.Clock }
 fn aws.lambda_runtime.Context.trace_parent(c: Context) -> Option<aws.TraceParent>
+fn aws.lambda_runtime.ExtensionEvent.invoke(request_id: str) -> ExtensionEvent
+fn aws.lambda_runtime.ExtensionEvent.is_invoke(e: ExtensionEvent) -> bool
+fn aws.lambda_runtime.ExtensionEvent.is_shutdown(e: ExtensionEvent) -> bool
+fn aws.lambda_runtime.ExtensionEvent.remaining(e: ExtensionEvent) -> std.time.Duration needs { std.sys.Clock }
+fn aws.lambda_runtime.ExtensionEvent.shutdown(reason: str) -> ExtensionEvent
+fn aws.lambda_runtime.ExtensionEvent.trace_parent(e: ExtensionEvent) -> Option<aws.TraceParent>
 fn aws.lambda_runtime.Failure.of(e: aws.Error) -> Failure
 fn aws.lambda_runtime.Function.from_env() -> Function needs { std.sys.Env }
 fn aws.lambda_runtime.Invocation.of(request_id: str, json: str) -> Invocation
@@ -676,11 +976,19 @@ fn aws.lambda_runtime.ResponseStream.write(mut s: ResponseStream, bytes: [u8]) n
 fn aws.lambda_runtime.ResponseStream.write_text(mut s: ResponseStream, text: str) needs { RuntimeApi } fails { aws.Error }
 fn aws.lambda_runtime.ResponseStream.written(s: ResponseStream) -> u64
 fn aws.lambda_runtime.endpoint() -> str needs { std.sys.Env } fails { aws.Error }
+fn aws.lambda_runtime.events.CloudFormationCustomResourceRequest.answer(request: CloudFormationCustomResourceRequest, status: str, physical_resource_id: str) -> CloudFormationCustomResourceResponse
+fn aws.lambda_runtime.events.CloudWatchLogsRawData.decode(raw: CloudWatchLogsRawData) -> CloudWatchLogsData fails { aws.Error }
+fn aws.lambda_runtime.events.CloudWatchLogsRawData.decode_within(raw: CloudWatchLogsRawData, max_bytes: u64) -> CloudWatchLogsData fails { aws.Error }
+fn aws.lambda_runtime.events.KafkaRecord.header(record: KafkaRecord, key: str) -> Option<aws.Blob>
+fn aws.lambda_runtime.events.SqsMessage.sns_message(message: SqsMessage) -> SnsMessage fails { aws.Error }
+fn aws.lambda_runtime.extension_name() -> str needs { std.sys.Env }
 fn aws.lambda_runtime.run<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws.Error>) needs { RuntimeApi } fails { aws.Error }
+fn aws.lambda_runtime.run_extension(handler: (ExtensionEvent) -> Result<(), aws.Error>) needs { ExtensionsApi } fails { aws.Error }
 fn aws.lambda_runtime.run_raw(handler: (Vec<u8>, Context) -> Result<Vec<u8>, aws.Error>) needs { RuntimeApi } fails { aws.Error }
 fn aws.lambda_runtime.run_streaming<E: std.Json>(handler: (E, Context, mut ResponseStream) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error }
 fn aws.lambda_runtime.run_streaming_raw(handler: (Vec<u8>, Context, mut ResponseStream) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error }
 fn aws.lambda_runtime.start(body: () -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error }
+fn aws.lambda_runtime.start_extension(events: ExtensionEvents, body: (Registration) -> Result<(), aws.Error>) needs { ExtensionsApi } fails { aws.Error }
 fn aws.metrics.Instruments.close(move i: Instruments)
 fn aws.metrics.Instruments.register(registry: metrics.Registry) -> Instruments fails { metrics.Error }
 fn aws.metrics.error_type(result: aws.TelemetryResult) -> str
@@ -709,12 +1017,52 @@ impl std.Json for aws.lambda_runtime.events.ApiGatewayIdentity
 impl std.Json for aws.lambda_runtime.events.ApiGatewayProxyRequest
 impl std.Json for aws.lambda_runtime.events.ApiGatewayProxyRequestContext
 impl std.Json for aws.lambda_runtime.events.ApiGatewayProxyResponse
+impl std.Json for aws.lambda_runtime.events.CloudFormationCustomResourceRequest
+impl std.Json for aws.lambda_runtime.events.CloudFormationCustomResourceResponse
+impl std.Json for aws.lambda_runtime.events.CloudWatchLogsData
+impl std.Json for aws.lambda_runtime.events.CloudWatchLogsEvent
+impl std.Json for aws.lambda_runtime.events.CloudWatchLogsLogEvent
+impl std.Json for aws.lambda_runtime.events.CloudWatchLogsRawData
+impl std.Json for aws.lambda_runtime.events.CognitoAccessTokenGeneration
+impl std.Json for aws.lambda_runtime.events.CognitoCallerContext
+impl std.Json for aws.lambda_runtime.events.CognitoClaimsAndScopeOverrideDetails
+impl std.Json for aws.lambda_runtime.events.CognitoClaimsOverrideDetails
+impl std.Json for aws.lambda_runtime.events.CognitoCustomMessageEvent
+impl std.Json for aws.lambda_runtime.events.CognitoCustomMessageRequest
+impl std.Json for aws.lambda_runtime.events.CognitoCustomMessageResponse
+impl std.Json for aws.lambda_runtime.events.CognitoGroupConfiguration
+impl std.Json for aws.lambda_runtime.events.CognitoIdTokenGeneration
+impl std.Json for aws.lambda_runtime.events.CognitoPostAuthenticationEvent
+impl std.Json for aws.lambda_runtime.events.CognitoPostAuthenticationRequest
+impl std.Json for aws.lambda_runtime.events.CognitoPostConfirmationEvent
+impl std.Json for aws.lambda_runtime.events.CognitoPostConfirmationRequest
+impl std.Json for aws.lambda_runtime.events.CognitoPreAuthenticationEvent
+impl std.Json for aws.lambda_runtime.events.CognitoPreAuthenticationRequest
+impl std.Json for aws.lambda_runtime.events.CognitoPreSignupEvent
+impl std.Json for aws.lambda_runtime.events.CognitoPreSignupRequest
+impl std.Json for aws.lambda_runtime.events.CognitoPreSignupResponse
+impl std.Json for aws.lambda_runtime.events.CognitoPreTokenGenerationEvent
+impl std.Json for aws.lambda_runtime.events.CognitoPreTokenGenerationRequest
+impl std.Json for aws.lambda_runtime.events.CognitoPreTokenGenerationResponse
+impl std.Json for aws.lambda_runtime.events.CognitoPreTokenGenerationV2Event
+impl std.Json for aws.lambda_runtime.events.CognitoPreTokenGenerationV2Request
+impl std.Json for aws.lambda_runtime.events.CognitoPreTokenGenerationV2Response
 impl std.Json for aws.lambda_runtime.events.DynamoDbBatchResponse
 impl std.Json for aws.lambda_runtime.events.DynamoDbEvent
 impl std.Json for aws.lambda_runtime.events.DynamoDbIdentity
 impl std.Json for aws.lambda_runtime.events.DynamoDbRecord
 impl std.Json for aws.lambda_runtime.events.DynamoDbStreamRecord
 impl std.Json for aws.lambda_runtime.events.EventBridgeEvent
+impl std.Json for aws.lambda_runtime.events.FirehoseEvent
+impl std.Json for aws.lambda_runtime.events.FirehoseKinesisMetadata
+impl std.Json for aws.lambda_runtime.events.FirehoseOtfMetadata
+impl std.Json for aws.lambda_runtime.events.FirehoseRecord
+impl std.Json for aws.lambda_runtime.events.FirehoseResponse
+impl std.Json for aws.lambda_runtime.events.FirehoseResponseMetadata
+impl std.Json for aws.lambda_runtime.events.FirehoseResponseRecord
+impl std.Json for aws.lambda_runtime.events.KafkaEvent
+impl std.Json for aws.lambda_runtime.events.KafkaRecord
+impl std.Json for aws.lambda_runtime.events.KafkaSchemaMetadata
 impl std.Json for aws.lambda_runtime.events.KinesisBatchResponse
 impl std.Json for aws.lambda_runtime.events.KinesisEvent
 impl std.Json for aws.lambda_runtime.events.KinesisEventRecord
@@ -725,6 +1073,17 @@ impl std.Json for aws.lambda_runtime.events.S3BatchJobResponse
 impl std.Json for aws.lambda_runtime.events.S3BatchJobResult
 impl std.Json for aws.lambda_runtime.events.S3BatchJobTask
 impl std.Json for aws.lambda_runtime.events.S3Record
+impl std.Json for aws.lambda_runtime.events.SecretsManagerRotationEvent
+impl std.Json for aws.lambda_runtime.events.SesCommonHeaders
+impl std.Json for aws.lambda_runtime.events.SesDisposition
+impl std.Json for aws.lambda_runtime.events.SesEvent
+impl std.Json for aws.lambda_runtime.events.SesHeader
+impl std.Json for aws.lambda_runtime.events.SesMail
+impl std.Json for aws.lambda_runtime.events.SesMessage
+impl std.Json for aws.lambda_runtime.events.SesReceipt
+impl std.Json for aws.lambda_runtime.events.SesReceiptAction
+impl std.Json for aws.lambda_runtime.events.SesRecord
+impl std.Json for aws.lambda_runtime.events.SesVerdict
 impl std.Json for aws.lambda_runtime.events.SnsEvent
 impl std.Json for aws.lambda_runtime.events.SnsMessage
 impl std.Json for aws.lambda_runtime.events.SnsMessageAttribute
@@ -750,6 +1109,8 @@ layer aws.TokenProvider.Static(fixed: str): TokenProvider
 layer aws.crt.CloudFrontKey(key_pair_id: str, private_key_pem: str): aws.cloudfront_signer.KeyPair needs { Native } fails { aws.Error }
 layer aws.crt.Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProvider, aws.TokenProvider needs { Native, std.sys.Clock, std.sys.Poll } fails { aws.Error }
 layer aws.crt.Live.WithProvider(options: Options): aws.Transport, aws.Signer needs { Native, aws.CredentialsProvider, std.sys.Clock, std.sys.Poll } fails { aws.Error }
+layer aws.lambda_runtime.ExtensionsApi.Live(endpoint: str, name: str): ExtensionsApi needs { std.sys.Net } fails { aws.Error }
+layer aws.lambda_runtime.ExtensionsApi.Scripted(registration: Registration, events: Vec<ExtensionEvent>): ExtensionsApi, ExtensionRecorded
 layer aws.lambda_runtime.RuntimeApi.Graceful(endpoint: str): RuntimeApi needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error }
 layer aws.lambda_runtime.RuntimeApi.Graceful.With(endpoint: str, options: LiveOptions): RuntimeApi needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error }
 layer aws.lambda_runtime.RuntimeApi.Live(endpoint: str): RuntimeApi needs { std.sys.Net } fails { aws.Error }
@@ -800,6 +1161,11 @@ op aws.Transport.uploads() -> bool { .. }
 op aws.Transport.write(upload: u64, piece: Vec<u8>) -> bool fails { Error } { .. }
 op aws.cloudfront_signer.KeyPair.id() -> str fails { aws.Error }
 op aws.cloudfront_signer.KeyPair.sign(message: Vec<u8>) -> Vec<u8> fails { aws.Error }
+op aws.lambda_runtime.ExtensionRecorded.told() -> Vec<Told>
+op aws.lambda_runtime.ExtensionsApi.exit_failed(failure: Failure) fails { aws.Error }
+op aws.lambda_runtime.ExtensionsApi.init_failed(failure: Failure) fails { aws.Error }
+op aws.lambda_runtime.ExtensionsApi.next() -> Option<ExtensionEvent> fails { aws.Error }
+op aws.lambda_runtime.ExtensionsApi.register(events: ExtensionEvents) -> Registration fails { aws.Error }
 op aws.lambda_runtime.Recorded.told() -> Vec<Told>
 op aws.lambda_runtime.RuntimeApi.init_failed(failure: Failure) fails { aws.Error }
 op aws.lambda_runtime.RuntimeApi.next() -> Option<Invocation> fails { aws.Error }
@@ -810,6 +1176,8 @@ private aws.Duplex: has private fields without a default, so no program writes a
 private aws.Events: has private fields without a default, so no program writes a literal of it
 private aws.Upload: has private fields without a default, so no program writes a literal of it
 private aws.lambda_runtime.ResponseStream: has private fields without a default, so no program writes a literal of it
+service aws.lambda_runtime.ExtensionRecorded
+service aws.lambda_runtime.ExtensionsApi
 service aws.lambda_runtime.Recorded
 service aws.lambda_runtime.RuntimeApi
 shareable extern service aws.crt.Native
@@ -846,10 +1214,13 @@ struct aws.WaitOptions
 struct aws.cloudfront_signer.Policy
 struct aws.crt.Options
 struct aws.lambda_runtime.Context
+struct aws.lambda_runtime.ExtensionEvent
+struct aws.lambda_runtime.ExtensionEvents
 struct aws.lambda_runtime.Failure
 struct aws.lambda_runtime.Function
 struct aws.lambda_runtime.Invocation
 struct aws.lambda_runtime.LiveOptions
+struct aws.lambda_runtime.Registration
 struct aws.lambda_runtime.ResponseStream
 struct aws.lambda_runtime.StreamedHttpHead
 struct aws.lambda_runtime.Told
@@ -864,14 +1235,55 @@ struct aws.lambda_runtime.events.ApiGatewayProxyResponse
 struct aws.lambda_runtime.events.ApiGatewayV2HttpRequest
 struct aws.lambda_runtime.events.ApiGatewayV2HttpResponse
 struct aws.lambda_runtime.events.BatchItemFailure
+struct aws.lambda_runtime.events.CloudFormationCustomResourceRequest
+struct aws.lambda_runtime.events.CloudFormationCustomResourceResponse
+struct aws.lambda_runtime.events.CloudWatchLogsData
+struct aws.lambda_runtime.events.CloudWatchLogsEvent
+struct aws.lambda_runtime.events.CloudWatchLogsLogEvent
+struct aws.lambda_runtime.events.CloudWatchLogsRawData
+struct aws.lambda_runtime.events.CognitoAccessTokenGeneration
+struct aws.lambda_runtime.events.CognitoCallerContext
+struct aws.lambda_runtime.events.CognitoClaimsAndScopeOverrideDetails
+struct aws.lambda_runtime.events.CognitoClaimsOverrideDetails
+struct aws.lambda_runtime.events.CognitoCustomMessageEvent
+struct aws.lambda_runtime.events.CognitoCustomMessageRequest
+struct aws.lambda_runtime.events.CognitoCustomMessageResponse
+struct aws.lambda_runtime.events.CognitoGroupConfiguration
+struct aws.lambda_runtime.events.CognitoIdTokenGeneration
+struct aws.lambda_runtime.events.CognitoPostAuthenticationEvent
+struct aws.lambda_runtime.events.CognitoPostAuthenticationRequest
+struct aws.lambda_runtime.events.CognitoPostConfirmationEvent
+struct aws.lambda_runtime.events.CognitoPostConfirmationRequest
+struct aws.lambda_runtime.events.CognitoPreAuthenticationEvent
+struct aws.lambda_runtime.events.CognitoPreAuthenticationRequest
+struct aws.lambda_runtime.events.CognitoPreSignupEvent
+struct aws.lambda_runtime.events.CognitoPreSignupRequest
+struct aws.lambda_runtime.events.CognitoPreSignupResponse
+struct aws.lambda_runtime.events.CognitoPreTokenGenerationEvent
+struct aws.lambda_runtime.events.CognitoPreTokenGenerationRequest
+struct aws.lambda_runtime.events.CognitoPreTokenGenerationResponse
+struct aws.lambda_runtime.events.CognitoPreTokenGenerationV2Event
+struct aws.lambda_runtime.events.CognitoPreTokenGenerationV2Request
+struct aws.lambda_runtime.events.CognitoPreTokenGenerationV2Response
 struct aws.lambda_runtime.events.DynamoDbBatchResponse
 struct aws.lambda_runtime.events.DynamoDbEvent
 struct aws.lambda_runtime.events.DynamoDbIdentity
 struct aws.lambda_runtime.events.DynamoDbRecord
 struct aws.lambda_runtime.events.DynamoDbStreamRecord
 struct aws.lambda_runtime.events.EventBridgeEvent
+struct aws.lambda_runtime.events.FirehoseEvent
+struct aws.lambda_runtime.events.FirehoseKinesisMetadata
+struct aws.lambda_runtime.events.FirehoseOtfMetadata
+struct aws.lambda_runtime.events.FirehoseRecord
+struct aws.lambda_runtime.events.FirehoseResponse
+struct aws.lambda_runtime.events.FirehoseResponseMetadata
+struct aws.lambda_runtime.events.FirehoseResponseRecord
 struct aws.lambda_runtime.events.HttpDescription
 struct aws.lambda_runtime.events.HttpRequestContext
+struct aws.lambda_runtime.events.KafkaEvent
+struct aws.lambda_runtime.events.KafkaHeader
+struct aws.lambda_runtime.events.KafkaRecord
+struct aws.lambda_runtime.events.KafkaSchemaMetadata
 struct aws.lambda_runtime.events.KinesisBatchResponse
 struct aws.lambda_runtime.events.KinesisEvent
 struct aws.lambda_runtime.events.KinesisEventRecord
@@ -888,6 +1300,17 @@ struct aws.lambda_runtime.events.S3Identity
 struct aws.lambda_runtime.events.S3Object
 struct aws.lambda_runtime.events.S3Record
 struct aws.lambda_runtime.events.S3RequestParameters
+struct aws.lambda_runtime.events.SecretsManagerRotationEvent
+struct aws.lambda_runtime.events.SesCommonHeaders
+struct aws.lambda_runtime.events.SesDisposition
+struct aws.lambda_runtime.events.SesEvent
+struct aws.lambda_runtime.events.SesHeader
+struct aws.lambda_runtime.events.SesMail
+struct aws.lambda_runtime.events.SesMessage
+struct aws.lambda_runtime.events.SesReceipt
+struct aws.lambda_runtime.events.SesReceiptAction
+struct aws.lambda_runtime.events.SesRecord
+struct aws.lambda_runtime.events.SesVerdict
 struct aws.lambda_runtime.events.SnsEvent
 struct aws.lambda_runtime.events.SnsMessage
 struct aws.lambda_runtime.events.SnsMessageAttribute

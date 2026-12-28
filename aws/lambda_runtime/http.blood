@@ -377,9 +377,21 @@ priv fn answered_early(doing: str, status: u16) -> aws.Error {
 /// read. The read does not wait (`read_pending`): a connection that takes no more bytes was
 /// closed or reset by the other side, and holds the answer by then or never will.
 ///
-/// `stall_ns` bounds the write as `send_within` says; 0 is no bound.
+/// `stall_ns` bounds the write as `send_within` says; 0 is no bound. A Runtime API that
+/// answered and then neither read on nor closed the connection takes no byte for that long:
+/// when the bound has run out, the answer it gave meanwhile is looked for the same way
+/// (new in 1.5.0), and a status from 400 on is given back in place of `RuntimeApiTimeout`.
 priv fn send_or_answer(conn: std.os.Fd, bytes: [u8], doing: str, stall_ns: u64) -> Option<Answer> needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
-    let .Some(e) = send_within(conn, bytes, doing, stall_ns)? else { return .None }
+    let sent = try send_within(conn, bytes, doing, stall_ns)
+    let e = match sent {
+        .Ok(.None) => return .None,
+        .Ok(.Some(e)) => e,
+        .Err(stall) => {
+            let said = try read_pending(conn, doing)
+            if said is .Ok(answer) && answer.status >= 400 { return .Some(answer) }
+            fail stall
+        },
+    }
     let early = try read_pending(conn, doing)
     match early {
         .Ok(answer) => {

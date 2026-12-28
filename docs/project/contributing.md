@@ -174,7 +174,7 @@ Depending on what you touched:
 | The runtime's protocols | `scripts/generate.sh --all MODELS_DIR OUT_DIR`, which type-checks every client |
 | An example, or anything they exercise | `scripts/integration.sh` |
 | A `package.blood`, or the C flags of `aws.crt` | `scripts/check-consumer.sh`, and for one under `telemetry/` also `scripts/check-consumer-telemetry.sh` |
-| The Lambda runtime, `aws/lambda_runtime/`, its example, or `baws lambda` | `scripts/check-lambda.sh`, which needs `musl-dev`, `curl` and `unzip`, and fetches AWS's emulator |
+| The Lambda runtime, `aws/lambda_runtime/`, its two examples, or `baws lambda` | `scripts/check-lambda.sh`, which needs `musl-dev`, `curl` and `unzip`, and fetches AWS's emulator |
 | The generator's `add` or `list`, the catalog, or `COMMIT` of `scripts/fetch-models.sh` | `scripts/check-add-client.sh MODELS_DIR` |
 | The release workflow, a workflow it calls, or a script they run | [A dry run](#rehearsal) of the release workflow on your branch, once it is pushed |
 | `scripts/watch-models.sh`, or the workflow that runs it | `scripts/watch-models.sh --self-test` |
@@ -253,7 +253,7 @@ every generated client in parallel shards, and one final job to require.
 | C shim under sanitizers | `scripts/check-shim.sh` |
 | Examples against AWS Emulator | `scripts/install-aws-emulator.sh`, then `scripts/integration.sh` |
 | Telemetry workspace (new in 1.4.0) | `scripts/check-telemetry.sh`: [the second workspace](#telemetry-workspace), `telemetry/`, is fetched, checked, linted and tested, and its program is built and run against a stand-in for Amazon SQS and one for an OpenTelemetry collector, and from 1.5.0 against the OpenTelemetry Collector, a pinned `otelcol` fetched from github.com. Then `scripts/check-consumer-telemetry.sh`, as `scripts/check-consumer.sh` is run: a program outside the repository gets `aws.otel` and `aws.metrics` with one `baws add otel metrics`, from a repository made out of the checkout, from the pushed commit, and for a pushed tag by its name |
-| A function under AWS's Lambda emulator (new in 1.3.0) | `scripts/check-lambda.sh --arm64`: a function written with `aws.lambda_runtime` is packaged by `baws` for x86-64 and for arm64, and started by `aws-lambda-rie`, the emulator of the Lambda Runtime API that AWS publishes, the second under QEMU. Nothing runs on AWS Lambda |
+| A function under AWS's Lambda emulator (new in 1.3.0) | `scripts/check-lambda.sh --arm64`: a function written with `aws.lambda_runtime` is packaged by `baws` for x86-64 and for arm64, and started by `aws-lambda-rie`, the emulator of the Lambda Runtime API that AWS publishes, the second under QEMU. From 1.5.0 an extension written with it is packaged and started beside the function for x86-64 (`LAMBDA_CHECK_EXTENSION=require`). Nothing runs on AWS Lambda |
 | Generate every client | The checked-in packages are what the generator writes from the pinned models; then all {{ $n($t.generated_services) }} services are generated, and [the models' endpoint tests](/project/testing#endpoints) are run on the models and on the generated packages. `scripts/check-generator-compat.sh --coverage` then checks that the 26 clients of the job above reach every name generated code uses of the runtime |
 | Type-check all clients (1 to {{ $facts.ci.shards }}) | <span class="capitalize">{{ $word($facts.ci.shards) }}</span> shards that type-check them |
 | CI | Succeeds when every job above did: the one check to require on a branch |

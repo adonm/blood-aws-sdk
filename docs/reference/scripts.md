@@ -23,7 +23,7 @@ its top. Run them from the root of the repository.
 | [`fetch-otelcol.sh`](#fetch-otelcol) | Fetches the pinned release of the OpenTelemetry Collector that `check-telemetry.sh` runs, held against a SHA-256. New in 1.5.0 |
 | [`check-consumer-telemetry.sh`](#check-consumer-telemetry) | `check-consumer.sh` for `aws.otel` and `aws.metrics`: from 1.5.0, with `baws add otel metrics`. New in 1.4.0 |
 | [`check-real-aws.sh`](#check-real-aws) | Sends one request to the real Amazon SQS, without an account |
-| [`check-lambda.sh`](#check-lambda) | Packages a function written with `aws.lambda_runtime` and runs it under AWS's emulator of the Lambda Runtime API. New in 1.3.0 |
+| [`check-lambda.sh`](#check-lambda) | Packages a function written with `aws.lambda_runtime`, and from 1.5.0 an extension, and runs them under AWS's emulator of the Lambda Runtime API. New in 1.3.0 |
 | [`fetch-models.sh`](#fetch-models) | Fetches AWS's Smithy models at the pinned commit |
 | [`generate.sh`](#generate) | Generates the checked-in clients, or every client |
 | [`check-clients.sh`](#check-clients) | Type-checks a workspace of generated clients, whole or in shards |
@@ -674,6 +674,27 @@ has to say:
 That it is one process, and the SIGTERM, need a `pgrep` to find the function with, and are left
 out without one. The SIGTERM is the script's, because the emulator sends none.
 
+*New in 1.5.0.* Then an [external extension](/guide/lambda#extensions),
+<SourceLink path="examples/lambda_extension" />, beside that function, for the processor of the
+machine. `baws lambda package --extension watcher` writes the content of a layer, which has to be
+one program named `extensions/watcher` with the mode 0755, and the script unpacks it as Lambda
+unpacks a layer:
+
+| What happens | What the log of the emulator has to have |
+|---|---|
+| An event is sent, and the emulator starts the extension and the function | The extension registered by its file name, and was told which function it is beside |
+| The function answers that event, and a second one | The extension was told of each invocation, with the id the function's answer has |
+| The emulator is ended | The extension was told of the shutdown, and had counted two invocations |
+| An event, with the extension set not to start (`WATCHER_MODE=broken`) | `Extension.InitError`: the extension told the emulator it could not start |
+
+The emulator looks for extensions in `/opt/extensions` and nowhere else. The script writes
+nothing there. It starts the emulator in a mount namespace of its own, in which a directory of
+the script stands at `/opt`: with `unshare -m` as root, as a user who may make such a namespace,
+or through `sudo -n`. Where none of the three works the extension is packaged and not run, and
+the script says so; with `LAMBDA_CHECK_EXTENSION=require`, as in CI, it has to run.
+`LAMBDA_CHECK_UNSHARE` names a command to try before those three. The extension for arm64 is
+not run under QEMU.
+
 **This is the emulator, not the service.** Nothing here runs on AWS Lambda. The emulator has no
 sandbox, freezes nothing between two invocations and has none of the limits of the service.
 
@@ -689,7 +710,7 @@ is left out, and the script says so; with `--arm64` it has to run. CI runs it wi
 the `musl-dev` package Ubuntu builds for arm64, unpacked and held against its SHA-256. On an arm64
 machine the script checks the function for arm64 alone; no job runs it there.
 
-It needs Linux, `blood`, `curl`, `unzip` and a musl to link with (`musl-dev` on Debian and
+It needs Linux, `blood`, `curl`, `unzip`, for the extension `unshare`, and a musl to link with (`musl-dev` on Debian and
 Ubuntu). `LAMBDA_CHECK_PORT`, 9871 when it is not set, and the port after it must be free on
 127.0.0.1. It does not need the CRT. The exit status is 0 when everything held, 1 when something
 did not, 2 for wrong arguments.
