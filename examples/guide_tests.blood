@@ -131,6 +131,88 @@ test "the password of the database is a token of fifteen minutes for one user" {
 }
 // #endregion tokens-rds
 
+// #region tokens-elasticache
+/// The password of a connection to the cache, for a program that signs in with IAM: the id of
+/// the replication group stands where a host does, and is not the address of the connection.
+priv fn cache_password(signing_region: str) -> str needs { aws.Signer } fails { aws.Error } {
+    aws.tokens.elasticache("sessions", "app", signing_region)?
+}
+
+test "the password of the cache is a token of fifteen minutes for one user" {
+    let keys = aws.Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "not-a-secret" }
+    provide { std.sys.Clock.Test, aws.CredentialsProvider.Static(keys), aws.Signer.SigV4 } {
+        let token = cache_password("eu-west-1")?
+        assert token.starts_with("sessions/?Action=connect&User=app&X-Amz-Algorithm=AWS4-HMAC-SHA256&")
+        assert token.contains("%2Feu-west-1%2Felasticache%2Faws4_request&") && token.contains("&X-Amz-Expires=900&")
+        // A serverless cache is told that it is one.
+        assert aws.tokens.elasticache_serverless("sessions", "app", "eu-west-1")?.starts_with("sessions/?Action=connect&User=app&ResourceType=ServerlessCache&")
+    }
+}
+// #endregion tokens-elasticache
+
+// ---------------------------------------------------------------------------------------
+// A signed URL of Amazon CloudFront
+// ---------------------------------------------------------------------------------------
+
+// #region cloudfront-url
+/// A link to one file of the distribution that is good for an hour: a signed URL with a
+/// canned policy. The key pair in scope signs it, and nothing is sent.
+priv fn download_link(path: str) -> str needs { aws.cloudfront_signer.KeyPair, std.sys.Clock } fails { aws.Error } {
+    let expires = aws.from_epoch_seconds(aws.epoch_seconds(std.sys.Clock.wall()) + 3600)
+    aws.cloudfront_signer.url("https://d111111abcdef8.cloudfront.net/${path}", expires)?
+}
+
+/// The cookies that let a signed-in viewer read everything under `/members/` until `expires`,
+/// from one range of addresses: a custom policy, since a canned one names one URL.
+priv fn member_cookies(expires: std.time.Timestamp) -> Vec<aws.Header> needs { aws.cloudfront_signer.KeyPair } fails { aws.Error } {
+    aws.cloudfront_signer.cookies_with_policy(aws.cloudfront_signer.Policy {
+        resource: "https://d111111abcdef8.cloudfront.net/members/*",
+        expires,
+        source_ip: "203.0.113.0/24",
+    })?
+}
+// #endregion cloudfront-url
+
+
+// #region cloudfront-test
+/// A key pair for a test: it signs nothing, and answers every message with the same bytes.
+priv layer TestKeyPair: aws.cloudfront_signer.KeyPair {
+    fn id() -> str fails { aws.Error } {
+        "K2JCJMDEHXQW5F"
+    }
+
+    fn sign(message: Vec<u8>) -> Vec<u8> fails { aws.Error } {
+        [1u8, 2u8, 3u8]
+    }
+}
+
+test "a link is the URL, the second it ends, a signature and the id of the key pair" {
+    provide { std.sys.Clock.Test, TestKeyPair } {
+        // The test clock starts at 1970-01-01T00:00:00Z, and the link is good for an hour.
+        assert download_link("reports/2026.pdf")? == "https://d111111abcdef8.cloudfront.net/reports/2026.pdf?Expires=3600&Signature=AQID&Key-Pair-Id=K2JCJMDEHXQW5F"
+
+        let cookies = member_cookies(aws.from_epoch_seconds(1_767_225_600))?
+        assert cookies.len() == 3
+        assert cookies[0].name == "CloudFront-Policy" && cookies[1].name == "CloudFront-Signature" && cookies[2].name == "CloudFront-Key-Pair-Id"
+        assert cookies[1].value == "AQID" && cookies[2].value == "K2JCJMDEHXQW5F"
+    }
+}
+// #endregion cloudfront-test
+
+// #region cloudfront-key
+test "a text that is no private key fails where the key pair is provided" {
+    // In a program this is the body of `main`, the id is the one CloudFront gave the public
+    // key, and the text is the private key as the program keeps it: a file, a secret.
+    let pem = "not a key"
+    let link: Result<str, aws.Error> = try {
+        provide { std.sys.Clock.Test, aws.crt.Native, aws.crt.CloudFrontKey("K2JCJMDEHXQW5F", pem) } {
+            download_link("reports/2026.pdf")?
+        }
+    }
+    assert link is .Err(e) && e.kind == .Signing && e.code == aws.error.INVALID_REQUEST
+}
+// #endregion cloudfront-key
+
 // ---------------------------------------------------------------------------------------
 // An upload from a browser
 // ---------------------------------------------------------------------------------------
@@ -748,6 +830,40 @@ test "the first line of an answer that was never on a wire" {
     }
 }
 // #endregion test-stream-layer
+
+// #region test-upload-layer
+/// What the code under test does: writes a report to S3 as its lines come.
+priv fn write_report(bucket: str, lines: Vec<str>) -> str needs { aws.s3.S3, aws.Call } fails { aws.Error } {
+    let upload = aws.s3.S3.put_object_upload(aws.s3.PutObjectRequest { bucket: bucket.clone(), key: "report.txt" }, aws.BodyOptions {})?
+    defer upload.close()
+    for line in lines {
+        upload.write(std.bytes.of_str("${line}\n"))?
+    }
+    let written = upload.written()
+    let stored = upload.finish()?
+    "${written} bytes, ETag ${stored.etag ?? "?"}"
+}
+
+/// Stands in for S3 where the code under test writes an object as it comes: the upload it
+/// answers with takes the bytes and keeps none, and ends with the output written here.
+priv layer AnyObject: aws.s3.S3 {
+    fn put_object_upload(input: aws.s3.PutObjectRequest, options: aws.BodyOptions) -> aws.Upload<aws.s3.PutObjectOutput> fails { aws.Error } {
+        if input.bucket != "reports" {
+            fail aws.Error { kind: .Service, code: aws.s3.error.NO_SUCH_BUCKET, message: "there is no ${input.bucket}", status: 404 }
+        }
+        aws.Upload.discarding(aws.s3.PutObjectOutput { etag: .Some("\"abc\"") }, options)
+    }
+}
+
+test "a report that is written as it comes, to a client that keeps nothing" {
+    // Writing to an upload needs an `aws.Call`, and one that discards asks it for nothing.
+    provide { aws.Call.Offline, AnyObject } {
+        assert write_report("reports", ["one", "two", "three"])? == "14 bytes, ETag \"abc\""
+        let missing = try write_report("elsewhere", ["one"])
+        assert missing is .Err(e) && e.is(aws.s3.error.NO_SUCH_BUCKET)
+    }
+}
+// #endregion test-upload-layer
 
 // #region test-events-call
 /// An answer in events: each message as the service frames it, one after the other.

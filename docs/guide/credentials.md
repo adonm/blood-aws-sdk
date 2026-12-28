@@ -331,7 +331,8 @@ No token from a real IAM Identity Center session has been sent to a service.
 ## A token for a database {#database-tokens}
 
 A database of Amazon RDS or Amazon Aurora that has IAM database authentication on takes a token
-in place of a password, and so does a cluster of Amazon Aurora DSQL. The token is a presigned
+in place of a password, and so do a cluster of Amazon Aurora DSQL and a cache of
+[Amazon ElastiCache](#elasticache-tokens). The token is a presigned
 request without its scheme: the `aws.Signer` in scope signs it with the credentials it has, and
 nothing is sent.
 
@@ -340,6 +341,8 @@ nothing is sent.
 | `aws.tokens.rds(host, port, user, signing_region)` | Amazon RDS and Aurora, for the database user `user` | 15 minutes |
 | `aws.tokens.dsql(host, signing_region, expires_s)` | Aurora DSQL, for a role other than `admin` (`DbConnect`) | `expires_s` seconds, 15 minutes unless said |
 | `aws.tokens.dsql_admin(host, signing_region, expires_s)` | Aurora DSQL, for the role `admin` (`DbConnectAdmin`) | The same |
+| `aws.tokens.elasticache(cache, user, signing_region)`. *New in 1.5.0* | Amazon ElastiCache, a replication group, for the user `user` | 15 minutes |
+| `aws.tokens.elasticache_serverless(cache, user, signing_region)`. *New in 1.5.0* | Amazon ElastiCache, a serverless cache | 15 minutes |
 
 <<< @/../examples/guide_tests.blood#tokens-rds{blood}
 
@@ -363,8 +366,40 @@ The tokens are the ones boto3 makes: the tests hold `rds` to the vector of botoc
 library has no database driver.
 
 A host that is more than a name (a scheme, a port, a path) fails as `InvalidRequest`, and so
-does a lifetime the signer does not take, before anything is signed. There is no token for
-Amazon ElastiCache or Amazon MemoryDB here: no AWS SDK has a function for them to hold one to.
+does a lifetime the signer does not take, before anything is signed.
+
+### Amazon ElastiCache {#elasticache-tokens}
+
+*New in 1.5.0.* A replication group or a serverless cache of Amazon ElastiCache, with Valkey or
+Redis OSS, takes a token as the password of a user whose authentication mode is IAM:
+
+<<< @/../examples/guide_tests.blood#tokens-elasticache{blood}
+
+Three things differ from a token for a database:
+
+- **`cache` is a name, not an address.** It is the id of the replication group, or the name of
+  the serverless cache, in small letters as ElastiCache writes it, and the program still
+  connects to the endpoint of the cache. The name is what is signed, in the place of a host.
+- **A serverless cache has a function of its own.** `elasticache_serverless` writes
+  `ResourceType=ServerlessCache` into the token, which AWS's sample code does for a serverless
+  cache and for no other.
+- **The user is one of ElastiCache**, with the same id and name, and the client gives that name
+  with the token (`AUTH user token`, or `HELLO 3 AUTH user token`).
+
+The token is good for 15 minutes, which is the most ElastiCache takes, and the connection has to
+use TLS. ElastiCache closes a connection that signed in with IAM after 12 hours unless it signs
+in again before that, with a new token: so make one for each new connection and for each
+renewal, and keep none, as [above](#database-tokens).
+
+No AWS SDK has a function for this token, so there is no test of another SDK to hold it to. It
+is the request AWS's sample code signs, `GET /?Action=connect&User=..` for the service
+`elasticache` with a lifetime of 900 seconds
+([aws-samples/elasticache-iam-auth-demo-app](https://github.com/aws-samples/elasticache-iam-auth-demo-app),
+the documentation of redis-py, and Valkey GLIDE), and the tests hold it to what botocore's own
+presigner gives for that request (<SourceLink path="aws/tokens_tests.blood" />). No token has
+been given to a cache: this library has no client for Valkey or Redis.
+
+There is no token for Amazon MemoryDB here.
 
 ## Against an emulator
 

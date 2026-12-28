@@ -16,6 +16,9 @@ priv fn bad(message: str) -> aws.Error {
 /// the most the service takes.
 priv const RDS_EXPIRES_S: u64 = 900
 
+/// How long a token of Amazon ElastiCache is good for, in seconds: the most the service takes.
+priv const ELASTICACHE_EXPIRES_S: u64 = 900
+
 /// The port of `https`, which a presigned URL does not name and a token does.
 priv const HTTPS_PORT: u16 = 443
 
@@ -64,6 +67,18 @@ pub fn dsql_request(host: str, action: str) -> aws.HttpRequest fails { aws.Error
     aws.HttpRequest { method: "GET", url: "https://${host}/?Action=${action}", headers: [aws.Header { name: "host", value: host.clone() }] }
 }
 
+/// Support. The request a token of Amazon ElastiCache is the presigned form of: `elasticache`
+/// and `elasticache_serverless` are the functions to call. `cache` stands where a host does,
+/// and is no host: it is the name of the replication group or of the serverless cache.
+pub fn elasticache_request(cache: str, user: str, serverless: bool) -> aws.HttpRequest fails { aws.Error } {
+    check_host(cache)?
+    if user.is_empty() { fail bad("a token is for one user of the cache, and none was named") }
+    let url = "https://${cache}/?Action=connect&User="
+    std.url.encode_component(mut url, user)
+    if serverless { url.push("&ResourceType=ServerlessCache") }
+    aws.HttpRequest { method: "GET", url, headers: [aws.Header { name: "host", value: cache.clone() }] }
+}
+
 /// Support. The token a presigned request is: its URL without the scheme.
 pub fn of_presigned(presigned: aws.Presigned) -> str {
     without_scheme(presigned.url)
@@ -94,4 +109,25 @@ pub fn dsql(host: str, signing_region: str, expires_s: u64 = 900) -> str needs {
 /// `generate_db_connect_admin_auth_token` of boto3 gives.
 pub fn dsql_admin(host: str, signing_region: str, expires_s: u64 = 900) -> str needs { aws.Signer } fails { aws.Error } {
     of_presigned(aws.Signer.presign(dsql_request(host, "DbConnectAdmin")?, signing_region, "dsql", expires_s)?)
+}
+
+/// The token a program signs in with to a replication group of Amazon ElastiCache (Valkey or
+/// Redis OSS), in place of a password, as the user `user`: IAM authentication. `cache` is the
+/// id of the replication group, not the address the program connects to, and `signing_region`
+/// is the region it is in. The user is one of ElastiCache whose authentication mode is IAM,
+/// and whose id and name are the same. The token is good for 15 minutes; a connection that is
+/// open is kept for 12 hours at most, or signs in again with a new token before that.
+///
+/// It is the token the sample code of AWS and the documentation of redis-py make with their
+/// SDK: the presigned `GET /?Action=connect&User=..` for the service `elasticache`, without
+/// its scheme. Fails as `InvalidRequest` for a name that is more than a name and for no user,
+/// and as the signer fails.
+pub fn elasticache(cache: str, user: str, signing_region: str) -> str needs { aws.Signer } fails { aws.Error } {
+    of_presigned(aws.Signer.presign(elasticache_request(cache, user, false)?, signing_region, "elasticache", ELASTICACHE_EXPIRES_S)?)
+}
+
+/// `elasticache` for a serverless cache, by its name: the token says
+/// `ResourceType=ServerlessCache`, without which a serverless cache refuses it.
+pub fn elasticache_serverless(cache: str, user: str, signing_region: str) -> str needs { aws.Signer } fails { aws.Error } {
+    of_presigned(aws.Signer.presign(elasticache_request(cache, user, true)?, signing_region, "elasticache", ELASTICACHE_EXPIRES_S)?)
 }

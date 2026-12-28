@@ -565,7 +565,8 @@ memory; a fake of the client answers with `aws.Streamed.new` or `aws.Events.from
 [Testing your code](/guide/testing#streams) shows each.
 
 Nor does it for code that writes a body piece by piece: a fake that gives `send` alone is sent the
-body whole, in one request. See [Testing your code](/guide/testing#uploads).
+body whole, in one request, and a fake of the client answers with `aws.Upload.discarding`, new
+in 1.5.0. See [Testing your code](/guide/testing#uploads).
 
 A call that goes both ways is the exception: a fake of the client answers it with
 `aws.Duplex.from_events`, and a fake `aws.Call` that gives `send` alone cannot carry it. See

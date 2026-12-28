@@ -1,0 +1,280 @@
+namespace aws.crt
+
+// `aws.crt.CloudFrontKey`: the signed URLs and cookies of Amazon CloudFront under a key that was
+// made for these tests, against what botocore gives for the same key, and what is no such key.
+//
+// Where the expected values are from. `CloudFrontSigner` of botocore 1.45.8, with the RSA
+// signer the boto3 documentation writes for it (`cryptography` 51.0.1, `key.sign(message,
+// padding.PKCS1v15(), hashes.SHA1())`), made each URL on 2026-12-28, for the key pair id
+// `K2JCJMDEHXQW5F`, the end 1767225600 (2026-01-01T00:00:00Z) and the start 1767139200. Each
+// signature in them was made a second time with `openssl dgst -sha1 -sign` (OpenSSL 3.0.13)
+// over the same policy statement, and the two were the same bytes. The cookies have no
+// counterpart in botocore: their values are the `Expires`, `Policy` and `Signature` of those
+// URLs. Nothing here was shown to CloudFront.
+
+/// A key of RSA of 2048 bits made for these tests with `openssl genrsa -traditional`, and the
+/// key of nothing: PKCS#1. `aws/crt/shim_check.c` holds the same key.
+priv fn test_key_pkcs1() -> str {
+    let out = ""
+    out.push("-----BEGIN RSA PRIVATE KEY-----\n")
+    out.push("MIIEpAIBAAKCAQEAsG+5NF8+7Xez4m6ikTClLznvPOzFuEnq9nQRVz+MVUxdL374\n")
+    out.push("KiX/TzXUTBab08iXOyflF2GYJTrH2HRsMPo37eaZ8NBQREh6fRc2bIO6WSY9VXg2\n")
+    out.push("IIXWQ/u48lFDmnzNtJuDijnGcesHpQnMbTxt0xsCrj/V6BBTYNe62SE9m/P0kGSj\n")
+    out.push("DG+H9jK8a2PhICpQ8C78ToIGr1iJsbgwWe76FkfaDxfanprfSviv28jCr4UxL3EJ\n")
+    out.push("SG6n4Y5VmjPdpawsv/bBRYyxgfI1H5NgzgRk5l7IrZGa88qoOzdvTyTPYI0R7i0e\n")
+    out.push("ByBYooQGG4vRqS3fbzKDUic54108FuM+CfNEjwIDAQABAoIBAAkPe7XOTFd6hbDT\n")
+    out.push("mKKXGmx976SzzgWEOj40wK031LeOp9xoC0tyzxUcwQ21PYRXMTj2+ANG3j7PMXMS\n")
+    out.push("q3mqZ9PeOzqMIAsZo7ynxAI3k4q/dXfdp/3skY/FLf63oJ6e2Rt0vwEKrX+tH6Pg\n")
+    out.push("iHB1oXgtU2pqWcxEhlubSHudAuJuw2QjRfZRRvvpF0XMrwWeODr9PLcW9AcwF/0H\n")
+    out.push("+CnLerzzbbarfxbOGM0swoUYZGHzF7WHwo+96GKVwlGizoiD0ty107xspQTKm3Lg\n")
+    out.push("9ZVJ9ScXmVw+5QmDGFAczaEeGcpbl8AxhZE8PGeB4hiAMk3fwTfuJmRFaXoHv9kB\n")
+    out.push("g6swuYECgYEA2CHbTUwGf591ZeRA6C7wOOgzr0bdwXvl/rFS02kJmCk7Tq926JYw\n")
+    out.push("xKEqg8Q8tFFcxseofsEBSWZic+44AdzrP8o6w382CILy+UufFmFDwdCrPLjeKN76\n")
+    out.push("ixPiHYDQTGjpFB8tv0rYuSZ2FLu97y8r752Bpf6XKnCrIa61zWbXDA8CgYEA0Ptc\n")
+    out.push("LqWULVSkX9qyyekbhuGlmNe+zvIY9j68NzEy7eSEVfe+oSbdX7+hsmW/5ZIJaB0z\n")
+    out.push("+jGW0LuWnADdJy3bLX/RVPcbGtVq2UkaU5wjc4Bw1yisMqY9s0EI5JTOh0SqkBmF\n")
+    out.push("fhfXEqFEUns0K5IT9Rd0EDh1zHnxXH0k6EX5v4ECgYEAodlwtUiqUSXjLyMnq/eC\n")
+    out.push("cssH8UjbRUn36Kt3f9NXmPe/buQc4n2eFZEvGi942ftXw4++UPVNdl7SeUg57sM1\n")
+    out.push("87YIHWAE4YjWVPNZNdQuflQ59yXlT6vy6PVBzaAp3B5v9F6IzohJFRWFNW+GAzhK\n")
+    out.push("6YwEi37ESsbGkFmZ0TAi9+cCgYEAh1MdgD9MUoZK4p81wzWl05PuraiXMF7o9xvs\n")
+    out.push("uTisqAuf/iMtWCFYnJX02Ra2SqxkVv0CGXNfG889WcvdaW9yTGZGYWSaMqgcRpPl\n")
+    out.push("7lpfQn3blBgMWcf4kEj+vzX0/vbiE+nS3bIGXVP8cATD5ar0LXOAfrhw33Xfa2rG\n")
+    out.push("KXqWnQECgYAfXSQ7Tb61vO24bfHtyyJWwMeYQRnWEvxfwZTw1WxyCJIH4LQDO+8S\n")
+    out.push("pT7uV26JrocZfwLqke2el6nqqyl0gC8Vnnf2MaunQEkq4M7SVYG3c2iIwH/oQeT0\n")
+    out.push("HzEHMjUA11l8slWXYoIB7ZiijFKjMZPtGQbnEFejtUoUu6rya15PzA==\n")
+    out.push("-----END RSA PRIVATE KEY-----\n")
+    out
+}
+
+/// The same key in PKCS#8, as `openssl pkcs8 -topk8 -nocrypt` writes it.
+priv fn test_key_pkcs8() -> str {
+    let out = ""
+    out.push("-----BEGIN PRIVATE KEY-----\n")
+    out.push("MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQCwb7k0Xz7td7Pi\n")
+    out.push("bqKRMKUvOe887MW4Ser2dBFXP4xVTF0vfvgqJf9PNdRMFpvTyJc7J+UXYZglOsfY\n")
+    out.push("dGww+jft5pnw0FBESHp9FzZsg7pZJj1VeDYghdZD+7jyUUOafM20m4OKOcZx6wel\n")
+    out.push("CcxtPG3TGwKuP9XoEFNg17rZIT2b8/SQZKMMb4f2MrxrY+EgKlDwLvxOggavWImx\n")
+    out.push("uDBZ7voWR9oPF9qemt9K+K/byMKvhTEvcQlIbqfhjlWaM92lrCy/9sFFjLGB8jUf\n")
+    out.push("k2DOBGTmXsitkZrzyqg7N29PJM9gjRHuLR4HIFiihAYbi9GpLd9vMoNSJznjXTwW\n")
+    out.push("4z4J80SPAgMBAAECggEACQ97tc5MV3qFsNOYopcabH3vpLPOBYQ6PjTArTfUt46n\n")
+    out.push("3GgLS3LPFRzBDbU9hFcxOPb4A0bePs8xcxKreapn0947OowgCxmjvKfEAjeTir91\n")
+    out.push("d92n/eyRj8Ut/regnp7ZG3S/AQqtf60fo+CIcHWheC1TampZzESGW5tIe50C4m7D\n")
+    out.push("ZCNF9lFG++kXRcyvBZ44Ov08txb0BzAX/Qf4Kct6vPNttqt/Fs4YzSzChRhkYfMX\n")
+    out.push("tYfCj73oYpXCUaLOiIPS3LXTvGylBMqbcuD1lUn1JxeZXD7lCYMYUBzNoR4ZyluX\n")
+    out.push("wDGFkTw8Z4HiGIAyTd/BN+4mZEVpege/2QGDqzC5gQKBgQDYIdtNTAZ/n3Vl5EDo\n")
+    out.push("LvA46DOvRt3Be+X+sVLTaQmYKTtOr3boljDEoSqDxDy0UVzGx6h+wQFJZmJz7jgB\n")
+    out.push("3Os/yjrDfzYIgvL5S58WYUPB0Ks8uN4o3vqLE+IdgNBMaOkUHy2/Sti5JnYUu73v\n")
+    out.push("LyvvnYGl/pcqcKshrrXNZtcMDwKBgQDQ+1wupZQtVKRf2rLJ6RuG4aWY177O8hj2\n")
+    out.push("Prw3MTLt5IRV976hJt1fv6GyZb/lkgloHTP6MZbQu5acAN0nLdstf9FU9xsa1WrZ\n")
+    out.push("SRpTnCNzgHDXKKwypj2zQQjklM6HRKqQGYV+F9cSoURSezQrkhP1F3QQOHXMefFc\n")
+    out.push("fSToRfm/gQKBgQCh2XC1SKpRJeMvIyer94JyywfxSNtFSffoq3d/01eY979u5Bzi\n")
+    out.push("fZ4VkS8aL3jZ+1fDj75Q9U12XtJ5SDnuwzXztggdYAThiNZU81k11C5+VDn3JeVP\n")
+    out.push("q/Lo9UHNoCncHm/0XojOiEkVFYU1b4YDOErpjASLfsRKxsaQWZnRMCL35wKBgQCH\n")
+    out.push("Ux2AP0xShkrinzXDNaXTk+6tqJcwXuj3G+y5OKyoC5/+Iy1YIViclfTZFrZKrGRW\n")
+    out.push("/QIZc18bzz1Zy91pb3JMZkZhZJoyqBxGk+XuWl9CfduUGAxZx/iQSP6/NfT+9uIT\n")
+    out.push("6dLdsgZdU/xwBMPlqvQtc4B+uHDfdd9rasYpepadAQKBgB9dJDtNvrW87bht8e3L\n")
+    out.push("IlbAx5hBGdYS/F/BlPDVbHIIkgfgtAM77xKlPu5Xbomuhxl/AuqR7Z6XqeqrKXSA\n")
+    out.push("LxWed/Yxq6dASSrgztJVgbdzaIjAf+hB5PQfMQcyNQDXWXyyVZdiggHtmKKMUqMx\n")
+    out.push("k+0ZBucQV6O1ShS7qvJrXk/M\n")
+    out.push("-----END PRIVATE KEY-----\n")
+    out
+}
+
+/// A key of ECDSA on P-256 made for these tests with `openssl ecparam -genkey`: SEC 1.
+priv fn test_key_ec() -> str {
+    let out = ""
+    out.push("-----BEGIN EC PRIVATE KEY-----\n")
+    out.push("MHcCAQEEIAdT46viPqJQ/58LTeCClJy0Jf2eSIHx6S0jwcLv3iPxoAoGCCqGSM49\n")
+    out.push("AwEHoUQDQgAE7CepSrB4LPONMi4MK7AKKsZOh53XRzLXasQNj/LBiypDT0pa7Qoe\n")
+    out.push("akC8rCGrty5xz0hyF5MTxz/TUJnDFUYZyw==\n")
+    out.push("-----END EC PRIVATE KEY-----\n")
+    out
+}
+
+/// The same key of ECDSA in PKCS#8: the label of an RSA key, around a key that is none.
+priv fn test_key_ec_pkcs8() -> str {
+    let out = ""
+    out.push("-----BEGIN PRIVATE KEY-----\n")
+    out.push("MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgB1Pjq+I+olD/nwtN\n")
+    out.push("4IKUnLQl/Z5IgfHpLSPBwu/eI/GhRANCAATsJ6lKsHgs840yLgwrsAoqxk6HnddH\n")
+    out.push("MtdqxA2P8sGLKkNPSlrtCh5qQLysIau3LnHPSHIXkxPHP9NQmcMVRhnL\n")
+    out.push("-----END PRIVATE KEY-----\n")
+    out
+}
+
+priv const KEY_PAIR_ID: str = "K2JCJMDEHXQW5F"
+
+priv fn ends() -> std.time.Timestamp {
+    aws.from_epoch_seconds(1_767_225_600)
+}
+
+priv fn starts() -> std.time.Timestamp {
+    aws.from_epoch_seconds(1_767_139_200)
+}
+
+priv const CANNED_SIGNATURE: str = "S9wGX5N-6wcMOazqB1LZl0bGdCYpzW3Um9IlKUpHPo63PHDBEyQ~s-AdeEhR6DO3XEKbAiDdOdy04j2~s7FZNBFZqDQjY4mrluK6UsQLD2y9n-2pLzIZZG0-uf7n6A3Tpl5cGMQMJ4ilX6l3JZzpiRotKjJuf-2STAWA94CMSLIbH6yr6AH~HomEnGdYW3QbViTkPgusu~IAE6nwmpUsTkv4lZqDP15Ock-fsQRenzOPCBjU9eRhg43hv57m00PamnitQZ8YoCXiBb0By3SrtiN2qbopwcNAimiGiKZrVxDqkg22DVex2IDuSoazUENV5-a6ycG224QFXJ5FUJN2GQ__"
+priv const CANNED_QUERY_SIGNATURE: str = "Ng1LX~j1-G1oIiB-IMuaSQibX8XwSd6PhiChvtDsZs1aLFL1Zie4TJw~w-dTR9nv1JWjw9TG-mvOHUymiqH4KLsDfeVYio8iwy28dWB2wnG1lgfwwrCkzjMo59amqRv0w1YcXUV1W3ykBJkmOtjiYFLLaEnVlkVJV-UOy7FaZJdhxLyAloLIfp-XFne~FIHMLCiV9NEq9FdXTeuNUzWDTZm4Pgs0049m~vRG1RI59Sd2Bdlx7XIIgdoWjxZrawlwdH9J3hUCnzXZePq467HP-60y6AP9mGalZiUxSAin1fVWL42g7JAYV-jt7pVhg3ZSQW-zRrIwtbIrsyvRgOvhdQ__"
+priv const CUSTOM_POLICY: str = "eyJTdGF0ZW1lbnQiOlt7IlJlc291cmNlIjoiaHR0cHM6Ly9kMTExMTExYWJjZGVmOC5jbG91ZGZyb250Lm5ldC9pbWFnZXMvKiIsIkNvbmRpdGlvbiI6eyJEYXRlTGVzc1RoYW4iOnsiQVdTOkVwb2NoVGltZSI6MTc2NzIyNTYwMH0sIklwQWRkcmVzcyI6eyJBV1M6U291cmNlSXAiOiIyMDMuMC4xMTMuMC8yNCJ9LCJEYXRlR3JlYXRlclRoYW4iOnsiQVdTOkVwb2NoVGltZSI6MTc2NzEzOTIwMH19fV19"
+priv const CUSTOM_SIGNATURE: str = "RnCrvRkLQWKcnGbFxyohSz43ngs~lVDrSbe~kCW29JkwdGfnwL88gXJaE32PKDQqh~OeJTfhgOMvcOuqheNDzLyMicVTtzCvsZdHUkHykcm3HqlyXMFSpRYUCKm9T3uGUmnu8MM~89W8McbjZWx3MNxHaY6lSHFElCm5tIgXkPTWp9qlYH-ooEqq338FD2mA-pd8Te4wN06wbfVtuRT91mc5TF8m1WsNHFLLSo82hvUtqUut7TEIp4BA8scQvBKZj19r5qPP6kMbvkM7LiZ~h06ZBYG2~l8WqxHS8Kp5QmJ3RfODD9n2XB59afXFMPyZ9Df57r4CWN7-A0cqFwO9ig__"
+priv const CUSTOM_PLAIN_POLICY: str = "eyJTdGF0ZW1lbnQiOlt7IlJlc291cmNlIjoiaHR0cHM6Ly9kMTExMTExYWJjZGVmOC5jbG91ZGZyb250Lm5ldC9pbWFnZXMvKiIsIkNvbmRpdGlvbiI6eyJEYXRlTGVzc1RoYW4iOnsiQVdTOkVwb2NoVGltZSI6MTc2NzIyNTYwMH19fV19"
+priv const CUSTOM_PLAIN_SIGNATURE: str = "PJiV52vlcOr5CZxizoj488lGwI4h9lMc46Ul600hYLX59sByOBfYIZAkblQQsk35-Xa6a0cKvSIPCj6904ai9Bj9ZpTWyJM6Ta64ncwbCEmr9VSw2hy-hcf6a7HWmZz6H~v~kzlBxS4DBma0cMGu2Ee6q5WlKhxuT8Nk1zcFezVL7xhz3vfjvHwT9tx8-AffFir8xI9jJgZslObIxzHuyJZKhQF9ubrmxwgdpMQFGpie5L5nXRKS6eJo5GKTFHiv1tH3UPPC4uZemwF8BhTm56JUZ7Q-UEVJRfHJCddFAe8EUEePlw1dB4yPqrOb90ZCMzRRn14bEs-SkQl76CmGXg__"
+priv const CUSTOM_IP_POLICY: str = "eyJTdGF0ZW1lbnQiOlt7IlJlc291cmNlIjoiaHR0cHM6Ly9kMTExMTExYWJjZGVmOC5jbG91ZGZyb250Lm5ldC8qIiwiQ29uZGl0aW9uIjp7IkRhdGVMZXNzVGhhbiI6eyJBV1M6RXBvY2hUaW1lIjoxNzY3MjI1NjAwfSwiSXBBZGRyZXNzIjp7IkFXUzpTb3VyY2VJcCI6IjIwMy4wLjExMy43LzMyIn19fV19"
+priv const CUSTOM_IP_SIGNATURE: str = "g8VA3s6jfKX4HZsmsb0VMeIF3HQXyBLYiAEqOKDx~s93xNEl-X9PvdyFzBzQJB0N5Y~CrKXPF41fHuvCRnmMlr8cNPGCoAyKwYtV4ypEqRj-rkcrZPNfqhodaSllwuuq5KR3eN2fM8TIRcLqsBX-E460q6GJebUGK2Or61iHUdB-GHyCU1yejnT3qmTuPpxSbskylYS2SyEpILbit~cjB77xGet2ftkLB6IDORWnrXMZ4yEroaaqSf5Vo5DD6IDgzSimdkYsAKrClhlMR3rAOP5rPMI9CXMVIcWjR~37gX-Ff-nST5hCxD8H8eShjiEp46dr2mc-zSMspGWVUmDS9A__"
+
+/// What the key pair in scope makes of the five URLs botocore signed.
+priv fn five_urls() -> Vec<str> needs { aws.cloudfront_signer.KeyPair } fails { aws.Error } {
+    let images = "https://d111111abcdef8.cloudfront.net/images/*"
+    [
+        aws.cloudfront_signer.url("https://d111111abcdef8.cloudfront.net/images/a.jpg", ends())?,
+        aws.cloudfront_signer.url("https://d111111abcdef8.cloudfront.net/images/a.jpg?size=large&v=2", ends())?,
+        aws.cloudfront_signer.url_with_policy(
+            "https://d111111abcdef8.cloudfront.net/images/a.jpg?size=large",
+            aws.cloudfront_signer.Policy { resource: images.clone(), expires: ends(), starts: .Some(starts()), source_ip: "203.0.113.0/24" },
+        )?,
+        aws.cloudfront_signer.url_with_policy(
+            "https://d111111abcdef8.cloudfront.net/images/a.jpg",
+            aws.cloudfront_signer.Policy { resource: images.clone(), expires: ends() },
+        )?,
+        aws.cloudfront_signer.url_with_policy(
+            "https://d111111abcdef8.cloudfront.net/a",
+            aws.cloudfront_signer.Policy { resource: "https://d111111abcdef8.cloudfront.net/*", expires: ends(), source_ip: "203.0.113.7" },
+        )?,
+    ]
+}
+
+priv fn expected_urls() -> Vec<str> {
+    let tail = "&Key-Pair-Id=${KEY_PAIR_ID}"
+    [
+        "https://d111111abcdef8.cloudfront.net/images/a.jpg?Expires=1767225600&Signature=${CANNED_SIGNATURE}${tail}",
+        "https://d111111abcdef8.cloudfront.net/images/a.jpg?size=large&v=2&Expires=1767225600&Signature=${CANNED_QUERY_SIGNATURE}${tail}",
+        "https://d111111abcdef8.cloudfront.net/images/a.jpg?size=large&Policy=${CUSTOM_POLICY}&Signature=${CUSTOM_SIGNATURE}${tail}",
+        "https://d111111abcdef8.cloudfront.net/images/a.jpg?Policy=${CUSTOM_PLAIN_POLICY}&Signature=${CUSTOM_PLAIN_SIGNATURE}${tail}",
+        "https://d111111abcdef8.cloudfront.net/a?Policy=${CUSTOM_IP_POLICY}&Signature=${CUSTOM_IP_SIGNATURE}${tail}",
+    ]
+}
+
+test "the signed URLs of CloudFront are the ones botocore gives, from a key in PKCS#1 and in PKCS#8" {
+    let expected = expected_urls()
+    provide { Native, CloudFrontKey(KEY_PAIR_ID, test_key_pkcs1()) } {
+        let made = five_urls()?
+        for i in 0..expected.len() {
+            assert made[i] == expected[i]
+        }
+        assert made.len() == 5
+    }
+    provide { Native, CloudFrontKey(KEY_PAIR_ID, test_key_pkcs8()) } {
+        let made = five_urls()?
+        for i in 0..expected.len() {
+            assert made[i] == expected[i]
+        }
+        // The same URL again is the same text: nothing in such a signature is random.
+        assert five_urls()? == made
+    }
+}
+
+test "the signed cookies of CloudFront hold what the signed URLs hold" {
+    provide { Native, CloudFrontKey(KEY_PAIR_ID, test_key_pkcs8()) } {
+        let canned = aws.cloudfront_signer.cookies("https://d111111abcdef8.cloudfront.net/images/a.jpg", ends())?
+        assert canned == [
+            aws.Header { name: "CloudFront-Expires", value: "1767225600" },
+            aws.Header { name: "CloudFront-Signature", value: CANNED_SIGNATURE },
+            aws.Header { name: "CloudFront-Key-Pair-Id", value: KEY_PAIR_ID },
+        ]
+        let custom = aws.cloudfront_signer.cookies_with_policy(aws.cloudfront_signer.Policy {
+            resource: "https://d111111abcdef8.cloudfront.net/images/*",
+            expires: ends(),
+            starts: .Some(starts()),
+            source_ip: "203.0.113.0/24",
+        })?
+        assert custom == [
+            aws.Header { name: "CloudFront-Policy", value: CUSTOM_POLICY },
+            aws.Header { name: "CloudFront-Signature", value: CUSTOM_SIGNATURE },
+            aws.Header { name: "CloudFront-Key-Pair-Id", value: KEY_PAIR_ID },
+        ]
+    }
+}
+
+// The signature of "blood-aws" that `openssl dgst -sha1 -sign` and `cryptography` both gave
+// for the test key: the one `aws/crt/shim_check.c` expects of the shim.
+test "the key pair signs with RSA and SHA-1, PKCS#1 v1.5" {
+    let expected = "81f4b318486a77e5b7db25cc2571a27f994644e08e186bd8469d32b4ff1b24a4f79abee22a1a962a785fac637ab7e25a9eb9794394e07c9b4e03f04e787bff04c5da73f851a3176b0489e391df40c47b050c714fac67ea89855f4b9a88df28f449e781125bbd002d980d224768727a943d9c0b9f789569d3478afca4e6c81b6864c378ddbf57395c446105d52af6f68a1f2e50c3277a85dde98a4abe9f11e20ff1712406b9bc586d554efa00564a6df72380ffd0cddcb89e84949c1acedb42f4b9208f14605cc3b94a0630ba252d5474710d970a77c5cfad7c8856b9a820c09c0df9e5945342f8d487c6dcaf0eeec17e0801c4e35f82cc6c2daac83ed9ba6acf"
+    provide { Native, CloudFrontKey(KEY_PAIR_ID, test_key_pkcs1()) } {
+        assert aws.cloudfront_signer.KeyPair.id()? == KEY_PAIR_ID
+        let signature = aws.cloudfront_signer.KeyPair.sign(std.bytes.of_str("blood-aws"))?
+        assert signature.len() == 256
+        assert std.enc.hex_str(signature) == expected
+        // Another message, another signature.
+        assert std.enc.hex_str(aws.cloudfront_signer.KeyPair.sign(std.bytes.of_str("blood-aws."))?) != expected
+    }
+}
+
+test "a PEM text with other line ends, and with lines around its block, is read" {
+    let dos = std.text.replace(test_key_pkcs1(), "\n", "\r\n")
+    let wrapped = "Bag Attributes\n    friendlyName: test\n\n${test_key_pkcs8()}\ntrailing text\n"
+    let expected = expected_urls()
+    for pem in [dos, wrapped] {
+        provide { Native, CloudFrontKey(KEY_PAIR_ID, pem) } {
+            assert aws.cloudfront_signer.url("https://d111111abcdef8.cloudfront.net/images/a.jpg", ends())? == expected[0]
+        }
+    }
+}
+
+/// What providing the layer with `pem` fails as: the message, or nothing when it did not fail.
+priv fn refusal(pem: str) -> str needs { Native } {
+    let tried: Result<str, aws.Error> = try signed_with(pem)
+    match tried {
+        .Ok(_) => "",
+        .Err(e) => {
+            if e.kind != .Signing || e.code != aws.error.INVALID_REQUEST { return "another failure: ${e.code}: ${e.message}" }
+            e.message.clone()
+        },
+    }
+}
+
+priv fn signed_with(pem: str) -> str needs { Native } fails { aws.Error } {
+    provide { CloudFrontKey(KEY_PAIR_ID, pem) } {
+        aws.cloudfront_signer.url("https://d111111abcdef8.cloudfront.net/a", ends())?
+    }
+}
+
+test "what is no RSA private key is refused where the layer is provided, and no failure quotes it" {
+    provide { Native } {
+        // Encrypted with a passphrase, in the two forms OpenSSL writes.
+        let legacy = "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,9A6E1A3B2C4D5E6F708192A3B4C5D6E7\n\nc2VjcmV0c2VjcmV0c2VjcmV0\n-----END RSA PRIVATE KEY-----\n"
+        assert refusal(legacy).contains("encrypted with a passphrase")
+        let sealed = "-----BEGIN ENCRYPTED PRIVATE KEY-----\nc2VjcmV0c2VjcmV0c2VjcmV0\n-----END ENCRYPTED PRIVATE KEY-----\n"
+        assert refusal(sealed).contains("encrypted with a passphrase")
+        // A key of ECDSA: by its label, and inside the label of an RSA key by the CRT.
+        assert refusal(test_key_ec()).contains("ECDSA")
+        assert refusal(test_key_ec_pkcs8()).contains("no RSA key in PKCS#8")
+        // The other form's label around a key.
+        let relabelled = std.text.replace(test_key_pkcs8(), "PRIVATE KEY-----", "RSA PRIVATE KEY-----")
+        assert refusal(relabelled).contains("no RSA key in PKCS#1")
+        // Something else.
+        assert refusal("-----BEGIN PUBLIC KEY-----\nc2VjcmV0\n-----END PUBLIC KEY-----\n").contains("is `PUBLIC KEY`")
+        assert refusal("-----BEGIN CERTIFICATE-----\nc2VjcmV0\n-----END CERTIFICATE-----\n${test_key_pkcs1()}").contains("is `CERTIFICATE`")
+        assert refusal("-----BEGIN OPENSSH PRIVATE KEY-----\nc2VjcmV0\n-----END OPENSSH PRIVATE KEY-----\n").contains("is `OPENSSH PRIVATE KEY`")
+        // No PEM at all.
+        assert refusal("").contains("no line of it begins a block")
+        assert refusal("c2VjcmV0c2VjcmV0").contains("no line of it begins a block")
+        assert refusal("-----BEGIN RSA PRIVATE KEY-----\nc2VjcmV0\n").contains("does not end")
+        assert refusal("-----BEGIN RSA PRIVATE KEY-----\nc2VjcmV0\n-----END PRIVATE KEY-----\n").contains("ends as another")
+        assert refusal("-----BEGIN RSA PRIVATE KEY-----\nnot base64!\n-----END RSA PRIVATE KEY-----\n").contains("is not Base64")
+        assert refusal("-----BEGIN RSA PRIVATE KEY-----\n-----END RSA PRIVATE KEY-----\n").contains("is empty")
+        // A key cut short, and one with a line missing.
+        let pem = test_key_pkcs1()
+        let lines = std.text.lines(pem)
+        let short = "${lines[0]}\n${lines[1]}\n${lines[2]}\n${lines[lines.len() - 1]}\n"
+        assert refusal(short).contains("no RSA key in PKCS#1")
+
+        // None of these messages holds a line of the key it was about.
+        for text in [test_key_ec(), test_key_ec_pkcs8(), relabelled, short] {
+            let message = refusal(text)
+            assert !message.is_empty() && !message.starts_with("another failure")
+            for line in std.text.lines(text) {
+                if !line.starts_with("-----") { assert !message.contains(line) }
+            }
+        }
+        assert !refusal(legacy).contains("c2VjcmV0") && !refusal(sealed).contains("c2VjcmV0")
+    }
+}

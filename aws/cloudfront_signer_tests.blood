@@ -1,0 +1,139 @@
+namespace aws.cloudfront_signer
+
+// The policy statements, the encoding and the URLs of `aws.cloudfront_signer`, under a key pair
+// this file plays. The signatures of a real key are in `aws/crt/cloudfront_tests.blood`.
+
+/// A key pair that signs nothing: its signature is the bytes it was given to answer with, and
+/// it keeps the last message it was asked to sign.
+priv shareable service Asked {
+    fn message() -> str
+}
+
+priv fn new_asked() -> std.sync.Mutex<str> {
+    std.sync.Mutex.new("")
+}
+
+priv layer Fixed(key_id: str, signature: Vec<u8>): KeyPair, Asked {
+    let asked: std.sync.Mutex<str> = new_asked()
+
+    fn id() -> str fails { aws.Error } {
+        key_id.clone()
+    }
+
+    fn sign(message: Vec<u8>) -> Vec<u8> fails { aws.Error } {
+        let text = std.text.from_utf8_lossy(message)
+        asked.with { mut m => std.mem.swap(mut m, mut text) }
+        signature.clone()
+    }
+
+    fn message() -> str {
+        asked.with { mut m => m.clone() }
+    }
+}
+
+priv fn ends() -> std.time.Timestamp {
+    aws.from_epoch_seconds(1_767_225_600)
+}
+
+// The statements are those `CloudFrontSigner.build_policy` of botocore 1.45.8 gave on
+// 2026-12-28 for the same resource, times and address, and for a canned policy the text its
+// `generate_presigned_url` signs.
+test "the policy statements are the ones botocore writes" {
+    assert canned_policy("https://d111111abcdef8.cloudfront.net/images/a.jpg?size=large&v=2", ends())? == "{\"Statement\":[{\"Resource\":\"https://d111111abcdef8.cloudfront.net/images/a.jpg?size=large&v=2\",\"Condition\":{\"DateLessThan\":{\"AWS:EpochTime\":1767225600}}}]}"
+    let images = "https://d111111abcdef8.cloudfront.net/images/*"
+    let whole = Policy { resource: images.clone(), expires: ends(), starts: .Some(aws.from_epoch_seconds(1_767_139_200)), source_ip: "203.0.113.0/24" }
+    assert whole.statement()? == "{\"Statement\":[{\"Resource\":\"https://d111111abcdef8.cloudfront.net/images/*\",\"Condition\":{\"DateLessThan\":{\"AWS:EpochTime\":1767225600},\"IpAddress\":{\"AWS:SourceIp\":\"203.0.113.0/24\"},\"DateGreaterThan\":{\"AWS:EpochTime\":1767139200}}}]}"
+    assert Policy { resource: images.clone(), expires: ends() }.statement()? == "{\"Statement\":[{\"Resource\":\"https://d111111abcdef8.cloudfront.net/images/*\",\"Condition\":{\"DateLessThan\":{\"AWS:EpochTime\":1767225600}}}]}"
+    // An address without a length is that one address.
+    assert Policy { resource: "https://d111111abcdef8.cloudfront.net/*", expires: ends(), source_ip: "203.0.113.7" }.statement()? == "{\"Statement\":[{\"Resource\":\"https://d111111abcdef8.cloudfront.net/*\",\"Condition\":{\"DateLessThan\":{\"AWS:EpochTime\":1767225600},\"IpAddress\":{\"AWS:SourceIp\":\"203.0.113.7/32\"}}}]}"
+    // A time is the second it is in.
+    let later = std.time.Timestamp { ns: 1_767_225_600_999_999_999 }
+    assert canned_policy("https://example.com/a", later)? == canned_policy("https://example.com/a", ends())?
+}
+
+test "CloudFront's Base64 has three characters of its own" {
+    // 0xfb 0xff 0xfe is `+//+` in the standard alphabet, and one byte is padded with two `=`.
+    assert encode([0xfbu8, 0xffu8, 0xfeu8]) == "-~~-"
+    assert encode([0xfbu8]) == "-w__"
+    assert encode([0xffu8, 0xfeu8]) == "~~4_"
+    assert encode([]) == ""
+    assert encode(std.bytes.of_str("{\"Statement\":[]}")) == "eyJTdGF0ZW1lbnQiOltdfQ__"
+}
+
+test "a signed URL is the URL, what its policy says, the signature and the key pair, in that order" {
+    provide { Fixed("K2JCJMDEHXQW5F", [0xfbu8, 0xffu8, 0xfeu8]) } {
+        assert url("https://example.com/a.jpg", ends())? == "https://example.com/a.jpg?Expires=1767225600&Signature=-~~-&Key-Pair-Id=K2JCJMDEHXQW5F"
+        // What was signed is the canned statement of that URL.
+        assert Asked.message() == "{\"Statement\":[{\"Resource\":\"https://example.com/a.jpg\",\"Condition\":{\"DateLessThan\":{\"AWS:EpochTime\":1767225600}}}]}"
+        // A URL with a query string keeps it, and is signed with it.
+        assert url("https://example.com/a.jpg?v=2", ends())? == "https://example.com/a.jpg?v=2&Expires=1767225600&Signature=-~~-&Key-Pair-Id=K2JCJMDEHXQW5F"
+        assert Asked.message().contains("\"Resource\":\"https://example.com/a.jpg?v=2\"")
+
+        let policy = Policy { resource: "https://example.com/*", expires: ends() }
+        let statement = policy.statement()?
+        assert url_with_policy("https://example.com/a.jpg", policy)? == "https://example.com/a.jpg?Policy=${encode(std.bytes.of_str(statement))}&Signature=-~~-&Key-Pair-Id=K2JCJMDEHXQW5F"
+        assert Asked.message() == statement
+
+        let canned = cookies("https://example.com/a.jpg", ends())?
+        assert canned.len() == 3
+        assert canned[0].name == "CloudFront-Expires" && canned[0].value == "1767225600"
+        assert canned[1].name == "CloudFront-Signature" && canned[1].value == "-~~-"
+        assert canned[2].name == "CloudFront-Key-Pair-Id" && canned[2].value == "K2JCJMDEHXQW5F"
+        let custom = cookies_with_policy(policy)?
+        assert custom.len() == 3
+        assert custom[0].name == "CloudFront-Policy" && custom[0].value == encode(std.bytes.of_str(statement))
+        assert custom[1].name == "CloudFront-Signature" && custom[2].name == "CloudFront-Key-Pair-Id"
+    }
+}
+
+priv fn refused(tried: Result<str, aws.Error>, part: str) -> bool {
+    match tried {
+        .Ok(_) => false,
+        .Err(e) => e.kind == .Signing && e.code == aws.error.INVALID_REQUEST && e.message.contains(part),
+    }
+}
+
+test "what cannot stand in a statement or a URL is refused before anything is signed" {
+    provide { Fixed("K2JCJMDEHXQW5F", [1u8]) } {
+        for odd in ["", "https://example.com/a b", "https://example.com/\"a", "https://example.com/a\\b", "https://example.com/a\n", "https://example.com/\u{e9}"] {
+            let canned: Result<str, aws.Error> = try url(odd, ends())
+            assert canned is .Err(e) && e.kind == .Signing && e.code == aws.error.INVALID_REQUEST
+            let held: Result<Vec<aws.Header>, aws.Error> = try cookies(odd, ends())
+            assert held is .Err(e) && e.code == aws.error.INVALID_REQUEST
+            let custom: Result<str, aws.Error> = try url_with_policy("https://example.com/a", Policy { resource: odd.clone(), expires: ends() })
+            assert custom is .Err(e) && e.code == aws.error.INVALID_REQUEST
+            let other: Result<str, aws.Error> = try url_with_policy(odd, Policy { resource: "https://example.com/*", expires: ends() })
+            assert other is .Err(e) && e.code == aws.error.INVALID_REQUEST
+        }
+        assert refused(try url("https://example.com/a#top", ends()), "has a fragment")
+        // A time that was never set, and a start that is not before the end.
+        assert refused(try url("https://example.com/a", std.time.Timestamp { ns: 0 }), "the end of access is not a time after 1970")
+        assert refused(try url("https://example.com/a", aws.from_epoch_seconds(-5)), "the end of access")
+        let backwards = Policy { resource: "https://example.com/*", expires: ends(), starts: .Some(ends()) }
+        assert refused(try backwards.statement(), "no request is ever in between")
+        let unset = Policy { resource: "https://example.com/*", expires: ends(), starts: .Some(std.time.Timestamp { ns: 0 }) }
+        assert refused(try unset.statement(), "the start of access")
+        // What is no address of IP version 4, or no range of them.
+        for ip in ["203.0.113", "203.0.113.256", "203.0.113.0/33", "203.0.113.0/", "/24", "2001:db8::/32", "203.0.113.0/24/8", "a.b.c.d", "203.0.113.0 ", "1.2.3.4.5", "1..2.3", "0001.2.3.4"] {
+            assert refused(try Policy { resource: "https://example.com/*", expires: ends(), source_ip: ip.clone() }.statement(), "the source address of a policy")
+        }
+        assert Policy { resource: "*", expires: ends(), source_ip: "0.0.0.0/0" }.statement()?.contains("\"AWS:SourceIp\":\"0.0.0.0/0\"")
+        // Nothing of all that reached the key pair.
+        assert Asked.message() == ""
+    }
+}
+
+test "a key pair without an id, or with one a URL cannot hold, signs nothing" {
+    for id in ["", "K2 JCJ", "K2&x=1", "K2/..", "k\u{e9}y"] {
+        provide { Fixed(id, [1u8]) } {
+            assert refused(try url("https://example.com/a", ends()), "the id of a key pair")
+            let held: Result<Vec<aws.Header>, aws.Error> = try cookies_with_policy(Policy { resource: "https://example.com/*", expires: ends() })
+            assert held is .Err(e) && e.code == aws.error.INVALID_REQUEST
+        }
+    }
+    // A key pair that answers with no signature is a failure, not a URL without one.
+    provide { Fixed("K2JCJMDEHXQW5F", []) } {
+        let empty: Result<str, aws.Error> = try url("https://example.com/a", ends())
+        assert empty is .Err(e) && e.kind == .Signing && e.code == aws.error.SIGNING_FAILED
+    }
+}

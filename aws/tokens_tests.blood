@@ -42,6 +42,51 @@ test "the tokens of Aurora DSQL are the ones botocore's own tests expect" {
     assert admin == "test.dsql.us-east-1.on.aws/?Action=DbConnectAdmin&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=ACCESS_KEY%2F20241107%2Fus-east-1%2Fdsql%2Faws4_request&X-Amz-Date=20241107T173933Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Security-Token=SESSION_TOKEN&X-Amz-Signature=5ac084bc7cabccc19a52a5d1b5c24b50d3ce143f43b659bd484c91aaf555e190"
 }
 
+priv fn elasticache_at(cache: str, user: str, serverless: bool, creds: aws.Credentials, signing_region: str) -> str fails { aws.Error } {
+    of_presigned(aws.sigv4.presign(elasticache_request(cache, user, serverless)?, creds, signing_region, "elasticache", at(1_478_540_373), 900)?)
+}
+
+// What botocore 1.45.8 gives, computed with botocore itself on 2026-12-28, for the token the
+// documentation of redis-py makes (docs/examples/connection_examples.ipynb,
+// `ElastiCacheIAMProvider`): `RequestSigner(ServiceId("elasticache"), region, "elasticache",
+// "v4", ..).generate_presigned_url` of `GET https://my-cache/?Action=connect&User=..` with
+// `expires_in=900`, without its scheme, at 2016-11-07T17:39:33Z. The serverless ones have the
+// `ResourceType=ServerlessCache` that AWS's sample adds for a serverless cache
+// (aws-samples/elasticache-iam-auth-demo-app, `IAMAuthTokenRequest.java` of its pull request 10).
+test "the tokens of Amazon ElastiCache are the ones botocore signs" {
+    let plain = aws.Credentials { access_key_id: "akid", secret_access_key: "skid" }
+    let head = "&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20161107%2Fus-east-1%2Felasticache%2Faws4_request&X-Amz-Date=20161107T173933Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature="
+    assert elasticache_at("my-cache", "someusername", false, plain, "us-east-1")? == "my-cache/?Action=connect&User=someusername${head}fe47bbe8450eb94a9d0764b3cb8c206f4756ae1327a0456b2b2a78beaa7985e6"
+    assert elasticache_at("my-cache", "someusername", true, plain, "us-east-1")? == "my-cache/?Action=connect&User=someusername&ResourceType=ServerlessCache${head}1fdcbcd320ed3d15677c9856a995bfc50fa91cdea875b721e404c52f2876d660"
+    // A user with a space in its name, session credentials, another region.
+    let session = aws.Credentials { access_key_id: "akid", secret_access_key: "skid", session_token: "tok/en" }
+    assert elasticache_at("my-cache", "app user", true, session, "eu-west-1")? == "my-cache/?Action=connect&User=app%20user&ResourceType=ServerlessCache&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20161107%2Feu-west-1%2Felasticache%2Faws4_request&X-Amz-Date=20161107T173933Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Security-Token=tok%2Fen&X-Amz-Signature=b720a68bab0d71dee8541f367a676138ea23f7adf440414c9db0f33e9f76ee16"
+}
+
+test "a token of Amazon ElastiCache is signed by the signer in scope, for 15 minutes" {
+    let keys = aws.Credentials { access_key_id: "akid", secret_access_key: "skid" }
+    provide { std.sys.Clock.Test, aws.CredentialsProvider.Static(keys), aws.Signer.SigV4 } {
+        let token = elasticache("orders", "app", "eu-west-1")?
+        assert token.starts_with("orders/?Action=connect&User=app&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F19700101%2Feu-west-1%2Felasticache%2Faws4_request&X-Amz-Date=19700101T000000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature=")
+        assert token.len() == token.find("X-Amz-Signature=")? + 16 + 64
+        assert elasticache("orders", "app", "eu-west-1")? == token
+        let serverless = elasticache_serverless("orders", "app", "eu-west-1")?
+        assert serverless.starts_with("orders/?Action=connect&User=app&ResourceType=ServerlessCache&X-Amz-Algorithm=") && serverless.contains("&X-Amz-Expires=900&")
+        // The two are different tokens: what a serverless cache is told is signed.
+        assert serverless[serverless.find("X-Amz-Signature=")?..] != token[token.find("X-Amz-Signature=")?..]
+
+        for cache in ["", "https://orders", "orders:6379", "orders/0", "app@orders", "orders?x=1", "my cache"] {
+            let refused = try elasticache(cache, "app", "eu-west-1")
+            assert refused is .Err(e) && e.kind == .Signing && e.code == aws.error.INVALID_REQUEST
+            let other = try elasticache_serverless(cache, "app", "eu-west-1")
+            assert other is .Err(e) && e.code == aws.error.INVALID_REQUEST
+        }
+        let nobody = try elasticache("orders", "", "eu-west-1")
+        assert nobody is .Err(e) && e.code == aws.error.INVALID_REQUEST && e.message.contains("none was named")
+        ()
+    }
+}
+
 test "a token is signed by the signer in scope, for the region and the user it is asked for" {
     let keys = aws.Credentials { access_key_id: "akid", secret_access_key: "skid", session_token: "tok/en" }
     provide { std.sys.Clock.Test, aws.CredentialsProvider.Static(keys), aws.Signer.SigV4 } {

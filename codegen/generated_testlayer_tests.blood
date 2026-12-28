@@ -198,3 +198,29 @@ test "a test layer answers a call that goes both ways with the events a test scr
         ()
     }
 }
+
+/// A layer of a test's own over the test layer of S3: it answers the one operation that
+/// takes its body as it comes, and `..` passes every other one on to the script.
+priv layer TakesUploads: aws.s3.S3 needs { aws.s3.S3 } {
+    fn put_object_upload(input: aws.s3.PutObjectRequest, options: aws.BodyOptions) -> aws.Upload<aws.s3.PutObjectOutput> fails { aws.Error } {
+        aws.Upload.discarding(aws.s3.PutObjectOutput { etag: .Some("\"${input.key}\"") }, options)
+    }
+    ..
+}
+
+test "a layer over the test layer answers an upload with one that discards, and the script the rest" {
+    let script = aws.s3.S3Script {}
+    script.head_bucket.always_returns(aws.s3.HeadBucketOutput {})
+    provide { aws.Call.Offline, aws.s3.S3.Test(script), TakesUploads } {
+        let upload = aws.s3.S3.put_object_upload(aws.s3.PutObjectRequest { bucket: "b", key: "k" }, aws.BodyOptions { length: .Some(5) })?
+        defer upload.close()
+        upload.write("he")?
+        upload.write("llo")?
+        assert upload.written() == 5
+        assert upload.finish()?.etag == .Some("\"k\"")
+        // Every other operation still goes to the script.
+        let _ = aws.s3.S3.head_bucket(aws.s3.HeadBucketRequest { bucket: "b" })?
+        assert aws.s3.S3Test.script().head_bucket.requests.len() == 1
+        ()
+    }
+}

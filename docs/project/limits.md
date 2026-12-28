@@ -498,8 +498,22 @@ is left of it:
   Multi-Region Access Point are refused.
 - **The database tokens have met no database.** [`aws.tokens`](/guide/credentials#database-tokens)
   makes the tokens of Amazon RDS, Aurora and Aurora DSQL, which are the ones of botocore's own
-  tests. There is none for Amazon ElastiCache or MemoryDB, and no signed URL or cookie of Amazon
-  CloudFront, which is signed with a key of RSA or ECDSA and not with Signature Version 4.
+  tests.
+- **The tokens of Amazon ElastiCache have met no cache, and no SDK has a function to hold them
+  to.** [`aws.tokens.elasticache` and `elasticache_serverless`](/guide/credentials#elasticache-tokens),
+  new in 1.5.0, presign the request AWS's sample code and the documentation of redis-py presign,
+  and the tests hold the result to what botocore's presigner gives for that request. That the
+  request is the right one rests on those sources, and that a serverless cache wants
+  `ResourceType=ServerlessCache` on AWS's sample alone: AWS's own documentation could not be
+  read from where this was written, and the project has no AWS account, so no cache has been
+  given a token. There is none for Amazon MemoryDB.
+- **The signed URLs and cookies of Amazon CloudFront have met no distribution.**
+  [`aws.cloudfront_signer`](/guide/cloudfront), new in 1.5.0, signs with a key of RSA, and its
+  URLs are byte for byte those of botocore's `CloudFrontSigner` for the same key. The cookies
+  have no reference in another SDK that was run: their values are the parts of those URLs. A
+  key of ECDSA is not signed with, nor a key behind a passphrase. The signature is made by
+  aws-c-cal, which uses another library on each system: the tests have run with AWS-LC on
+  Linux x86-64, and with the libraries of macOS and Windows only where CI runs them.
 
 The tests send S3 calls to [access points on Outposts](/guide/s3#outposts)
 through a scripted transport, and [`aws.s3control`](/guide/endpoints#s3-control) sends the ARN of

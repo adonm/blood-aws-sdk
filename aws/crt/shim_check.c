@@ -182,6 +182,8 @@ int32_t blood_aws_sso_look_in(
     uint64_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t);
 uint64_t blood_aws_sso_asked_again(uint64_t);
 size_t blood_aws_error_text(int32_t, uint8_t *, size_t);
+int32_t blood_aws_rsa_sign_sha1(
+    const uint8_t *, size_t, uint32_t, const uint8_t *, size_t, uint8_t *, size_t, size_t *, uint8_t *, size_t, size_t *);
 
 static int s_failures = 0;
 
@@ -2104,6 +2106,217 @@ static void s_check_s3express(uint64_t rt) {
 
 /* What a signature leaves out, and the URLs it is given. Each case signs the request of
  * get-vanilla with something added that must not change its signature. */
+/*
+ * A key of RSA of 2048 bits that was made for this check and for the tests of aws.crt, with
+ * `openssl genrsa`, and is the key of nothing: RSAPrivateKey (PKCS#1) in hex. The same key as
+ * PrivateKeyInfo (PKCS#8) is these bytes behind RSA_TEST_PKCS8_HEAD.
+ */
+static const char RSA_TEST_PKCS1[] =
+    "308204a40201000282010100b06fb9345f3eed77b3e26ea29130a52f39ef3cecc5b849eaf67411573f8c554c5d2f7ef82a25"
+    "ff4f35d44c169bd3c8973b27e5176198253ac7d8746c30fa37ede699f0d05044487a7d17366c83ba59263d5578362085d643"
+    "fbb8f251439a7ccdb49b838a39c671eb07a509cc6d3c6dd31b02ae3fd5e8105360d7bad9213d9bf3f49064a30c6f87f632bc"
+    "6b63e1202a50f02efc4e8206af5889b1b83059eefa1647da0f17da9e9adf4af8afdbc8c2af85312f7109486ea7e18e559a33"
+    "dda5ac2cbff6c1458cb181f2351f9360ce0464e65ec8ad919af3caa83b376f4f24cf608d11ee2d1e072058a284061b8bd1a9"
+    "2ddf6f3283522739e35d3c16e33e09f3448f020301000102820100090f7bb5ce4c577a85b0d398a2971a6c7defa4b3ce0584"
+    "3a3e34c0ad37d4b78ea7dc680b4b72cf151cc10db53d84573138f6f80346de3ecf317312ab79aa67d3de3b3a8c200b19a3bc"
+    "a7c40237938abf7577dda7fdec918fc52dfeb7a09e9ed91b74bf010aad7fad1fa3e0887075a1782d536a6a59cc44865b9b48"
+    "7b9d02e26ec3642345f65146fbe91745ccaf059e383afd3cb716f4073017fd07f829cb7abcf36db6ab7f16ce18cd2cc28518"
+    "6461f317b587c28fbde86295c251a2ce8883d2dcb5d3bc6ca504ca9b72e0f59549f52717995c3ee5098318501ccda11e19ca"
+    "5b97c03185913c3c6781e21880324ddfc137ee266445697a07bfd90183ab30b98102818100d821db4d4c067f9f7565e440e8"
+    "2ef038e833af46ddc17be5feb152d3690998293b4eaf76e89630c4a12a83c43cb4515cc6c7a87ec10149666273ee3801dceb"
+    "3fca3ac37f360882f2f94b9f166143c1d0ab3cb8de28defa8b13e21d80d04c68e9141f2dbf4ad8b9267614bbbdef2f2bef9d"
+    "81a5fe972a70ab21aeb5cd66d70c0f02818100d0fb5c2ea5942d54a45fdab2c9e91b86e1a598d7becef218f63ebc373132ed"
+    "e48455f7bea126dd5fbfa1b265bfe59209681d33fa3196d0bb969c00dd272ddb2d7fd154f71b1ad56ad9491a539c23738070"
+    "d728ac32a63db34108e494ce8744aa9019857e17d712a144527b342b9213f51774103875cc79f15c7d24e845f9bf81028181"
+    "00a1d970b548aa5125e32f2327abf78272cb07f148db4549f7e8ab777fd35798f7bf6ee41ce27d9e15912f1a2f78d9fb57c3"
+    "8fbe50f54d765ed2794839eec335f3b6081d6004e188d654f35935d42e7e5439f725e54fabf2e8f541cda029dc1e6ff45e88"
+    "ce8849151585356f8603384ae98c048b7ec44ac6c6905999d13022f7e70281810087531d803f4c52864ae29f35c335a5d393"
+    "eeada897305ee8f71becb938aca80b9ffe232d5821589c95f4d916b64aac6456fd0219735f1bcf3d59cbdd696f724c664661"
+    "649a32a81c4693e5ee5a5f427ddb94180c59c7f89048febf35f4fef6e213e9d2ddb2065d53fc7004c3e5aaf42d73807eb870"
+    "df75df6b6ac6297a969d010281801f5d243b4dbeb5bcedb86df1edcb2256c0c7984119d612fc5fc194f0d56c72089207e0b4"
+    "033bef12a53eee576e89ae87197f02ea91ed9e97a9eaab2974802f159e77f631aba740492ae0ced25581b7736888c07fe841"
+    "e4f41f3107323500d7597cb25597628201ed98a28c52a33193ed1906e71057a3b54a14bbaaf26b5e4fcc";
+static const char RSA_TEST_PKCS8_HEAD[] = "308204be020100300d06092a864886f70d0101010500048204a8";
+/* A key of ECDSA on P-256 as PrivateKeyInfo, made the same way: no key of RSA. */
+static const char EC_TEST_PKCS8[] =
+    "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b02010104200753e3abe23ea250ff9f0b4de082"
+    "949cb425fd9e4881f1e92d23c1c2efde23f1a14403420004ec27a94ab0782cf38d322e0c2bb00a2ac64e879dd74732d76ac4"
+    "0d8ff2c18b2a434f4a5aed0a1e6a40bcac21abb72e71cf4872179313c73fd35099c3154619cb";
+/*
+ * RSASSA-PKCS1-v1_5 with SHA-1 of "blood-aws" and of no bytes under that key, as
+ * `openssl dgst -sha1 -sign` (OpenSSL 3.0.13) and the `cryptography` package of Python (51.0.1)
+ * both gave them on 2026-12-28. Such a signature holds nothing random.
+ */
+static const char RSA_TEST_SIGNATURE[] =
+    "81f4b318486a77e5b7db25cc2571a27f994644e08e186bd8469d32b4ff1b24a4f79abee22a1a962a785fac637ab7e25a9eb9"
+    "794394e07c9b4e03f04e787bff04c5da73f851a3176b0489e391df40c47b050c714fac67ea89855f4b9a88df28f449e78112"
+    "5bbd002d980d224768727a943d9c0b9f789569d3478afca4e6c81b6864c378ddbf57395c446105d52af6f68a1f2e50c3277a"
+    "85dde98a4abe9f11e20ff1712406b9bc586d554efa00564a6df72380ffd0cddcb89e84949c1acedb42f4b9208f14605cc3b9"
+    "4a0630ba252d5474710d970a77c5cfad7c8856b9a820c09c0df9e5945342f8d487c6dcaf0eeec17e0801c4e35f82cc6c2daa"
+    "c83ed9ba6acf";
+static const char RSA_TEST_SIGNATURE_OF_NOTHING[] =
+    "03edc870deb3066fae5ba31d7b402cdcddaf6ab7fa89cf4e63ae9aa3ed8b7c09da4e209fdb54ea84c939e0d731964795ed69"
+    "c327f9377ecef2daff33e8b308102d5c77818209ff045c8ad398756e444fde5b55c05c40f21979cc6b30d731d674f12646f0"
+    "a23817ba7da3a5a21bda4820da53e157a05d14bab26c00701c0ac68aeb326904e4f7a17c3f6e10f98fb926c5d014bfe1fb20"
+    "671a0d909693999a8f187bb6e86453901294ecfb9b222e2f9c6405a1e21db9df664245cf11aa419650a5fef79bc0b0d63d8d"
+    "1900f92d02aea39622d6e2497370a066612775d1377a03a163b055847f33d12dddf4aa04517db268a32c431e509bbffcfb45"
+    "4ef51791d37a";
+
+static size_t s_unhex(const char *hex, uint8_t *out, size_t out_cap) {
+    size_t n = strlen(hex) / 2;
+    if (n > out_cap) {
+        return 0;
+    }
+    for (size_t i = 0; i < n; ++i) {
+        unsigned byte = 0;
+        sscanf(hex + 2 * i, "%2x", &byte);
+        out[i] = (uint8_t)byte;
+    }
+    return n;
+}
+
+struct rsa_test_keys {
+    uint8_t pkcs1[2048];
+    size_t pkcs1_len;
+    uint8_t pkcs8[2048];
+    size_t pkcs8_len;
+    uint8_t expected[512];
+    size_t expected_len;
+};
+
+static struct rsa_test_keys s_rsa_test_keys;
+
+static void *s_rsa_sign_many(void *arg) {
+    (void)arg;
+    const struct rsa_test_keys *k = &s_rsa_test_keys;
+    for (int i = 0; i < 20; ++i) {
+        uint8_t out[256];
+        size_t out_len = 0;
+        uint8_t err[256];
+        size_t err_len = 0;
+        int32_t code = i % 2 == 0
+            ? blood_aws_rsa_sign_sha1(k->pkcs1, k->pkcs1_len, 1, B("blood-aws"), out, sizeof(out), &out_len, err, sizeof(err), &err_len)
+            : blood_aws_rsa_sign_sha1(k->pkcs8, k->pkcs8_len, 8, B("blood-aws"), out, sizeof(out), &out_len, err, sizeof(err), &err_len);
+        CHECK(
+            code == 0 && out_len == k->expected_len && memcmp(out, k->expected, out_len) == 0,
+            "rsa from a thread, round %d: code %d: %.*s", i, code, (int)err_len, err);
+    }
+    return NULL;
+}
+
+/*
+ * blood_aws_rsa_sign_sha1: the signatures two other programs gave for the same key and message,
+ * from both forms of the key, with no runtime open; what it refuses, and that a refusal says
+ * nothing of the key; and many threads at once.
+ */
+static void s_check_rsa(void) {
+    struct rsa_test_keys *k = &s_rsa_test_keys;
+    k->pkcs1_len = s_unhex(RSA_TEST_PKCS1, k->pkcs1, sizeof(k->pkcs1));
+    k->pkcs8_len = s_unhex(RSA_TEST_PKCS8_HEAD, k->pkcs8, sizeof(k->pkcs8));
+    memcpy(k->pkcs8 + k->pkcs8_len, k->pkcs1, k->pkcs1_len);
+    k->pkcs8_len += k->pkcs1_len;
+    k->expected_len = s_unhex(RSA_TEST_SIGNATURE, k->expected, sizeof(k->expected));
+    uint8_t of_nothing[512];
+    size_t of_nothing_len = s_unhex(RSA_TEST_SIGNATURE_OF_NOTHING, of_nothing, sizeof(of_nothing));
+    CHECK(k->pkcs1_len == 1192 && k->pkcs8_len == 1218 && k->expected_len == 256 && of_nothing_len == 256, "the test key");
+
+    uint8_t out[512];
+    size_t out_len = 99;
+    uint8_t err[256];
+    size_t err_len = 99;
+    int32_t code;
+
+    const struct {
+        const uint8_t *key;
+        size_t key_len;
+        uint32_t format;
+    } forms[] = {{k->pkcs1, k->pkcs1_len, 1}, {k->pkcs8, k->pkcs8_len, 8}};
+    for (size_t i = 0; i < 2; ++i) {
+        memset(out, 0xee, sizeof(out));
+        code = blood_aws_rsa_sign_sha1(
+            forms[i].key, forms[i].key_len, forms[i].format, B("blood-aws"), out, sizeof(out), &out_len, err, sizeof(err),
+            &err_len);
+        CHECK(code == 0 && err_len == 0, "rsa, format %u: code %d: %.*s", forms[i].format, code, (int)err_len, err);
+        CHECK(out_len == 256 && memcmp(out, k->expected, 256) == 0, "rsa, format %u: another signature", forms[i].format);
+        CHECK(out[256] == 0xee, "rsa, format %u: written behind the signature", forms[i].format);
+        /* A message of no bytes, as a null pointer and as an empty slice; room for exactly the signature. */
+        code = blood_aws_rsa_sign_sha1(
+            forms[i].key, forms[i].key_len, forms[i].format, NULL, 0, out, 256, &out_len, err, sizeof(err), &err_len);
+        CHECK(code == 0 && out_len == 256 && memcmp(out, of_nothing, 256) == 0, "rsa of nothing, format %u: code %d", forms[i].format, code);
+        code = blood_aws_rsa_sign_sha1(
+            forms[i].key, forms[i].key_len, forms[i].format, B(""), out, 256, &out_len, err, sizeof(err), &err_len);
+        CHECK(code == 0 && out_len == 256 && memcmp(out, of_nothing, 256) == 0, "rsa of an empty slice, format %u: code %d", forms[i].format, code);
+        /* One byte too little room: refused, and nothing is written. */
+        memset(out, 0xee, sizeof(out));
+        code = blood_aws_rsa_sign_sha1(
+            forms[i].key, forms[i].key_len, forms[i].format, B("blood-aws"), out, 255, &out_len, err, sizeof(err), &err_len);
+        CHECK(code == -1 && out_len == 0 && err_len > 0 && out[0] == 0xee, "rsa without room, format %u: code %d", forms[i].format, code);
+        /* No room for a message: the code alone. */
+        code = blood_aws_rsa_sign_sha1(forms[i].key, forms[i].key_len, forms[i].format, B("blood-aws"), out, 255, &out_len, NULL, 0, NULL);
+        CHECK(code == -1 && out_len == 0, "rsa without room for a message, format %u: code %d", forms[i].format, code);
+    }
+
+    /* What is no such key. Each is refused with -1 and a message, and writes no signature. */
+    uint8_t ec[256];
+    size_t ec_len = s_unhex(EC_TEST_PKCS8, ec, sizeof(ec));
+    uint8_t bent[2048];
+    memcpy(bent, k->pkcs1, k->pkcs1_len);
+    bent[0] ^= 0x01;
+    const struct {
+        const char *name;
+        const uint8_t *key;
+        size_t key_len;
+        uint32_t format;
+    } refused[] = {
+        {"PKCS#1 read as PKCS#8", k->pkcs1, k->pkcs1_len, 8},
+        {"PKCS#8 read as PKCS#1", k->pkcs8, k->pkcs8_len, 1},
+        {"no bytes as PKCS#1", NULL, 0, 1},
+        {"no bytes as PKCS#8", NULL, 0, 8},
+        {"half a key as PKCS#1", k->pkcs1, k->pkcs1_len / 2, 1},
+        {"half a key as PKCS#8", k->pkcs8, k->pkcs8_len / 2, 8},
+        {"a key less its last byte", k->pkcs1, k->pkcs1_len - 1, 1},
+        {"a key with another first byte", bent, k->pkcs1_len, 1},
+        {"a key of ECDSA as PKCS#8", ec, ec_len, 8},
+        {"a key of ECDSA as PKCS#1", ec, ec_len, 1},
+        {"bytes that are no DER", (const uint8_t *)"\xff\xfe\xfd\xfc\xfb\xfa\xf9\xf8", 8, 1},
+        {"a format that is none", k->pkcs1, k->pkcs1_len, 2},
+        {"the format 0", k->pkcs1, k->pkcs1_len, 0},
+    };
+    for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); ++i) {
+        out_len = 99;
+        err_len = 0;
+        memset(out, 0xee, sizeof(out));
+        code = blood_aws_rsa_sign_sha1(
+            refused[i].key, refused[i].key_len, refused[i].format, B("blood-aws"), out, sizeof(out), &out_len, err,
+            sizeof(err), &err_len);
+        CHECK(code == -1 && out_len == 0 && err_len > 0 && out[0] == 0xee, "rsa with %s: code %d, %zu bytes", refused[i].name, code, out_len);
+        /* A refusal names the format and the CRT's reason, and holds no run of the key's bytes. */
+        for (size_t at = 0; at + 4 <= refused[i].key_len && err_len >= 4; ++at) {
+            bool found = false;
+            for (size_t e = 0; e + 4 <= err_len; ++e) {
+                if (memcmp(err + e, refused[i].key + at, 4) == 0) {
+                    found = true;
+                }
+            }
+            if (found) {
+                CHECK(false, "rsa with %s: the message holds bytes of the key: %.*s", refused[i].name, (int)err_len, err);
+                break;
+            }
+        }
+    }
+    /* Nowhere to say how long the signature is. */
+    code = blood_aws_rsa_sign_sha1(k->pkcs1, k->pkcs1_len, 1, B("blood-aws"), out, sizeof(out), NULL, err, sizeof(err), &err_len);
+    CHECK(code == -1, "rsa with no length to write: code %d", code);
+
+    pthread_t threads[8];
+    for (size_t i = 0; i < 8; ++i) {
+        CHECK(pthread_create(&threads[i], NULL, s_rsa_sign_many, NULL) == 0, "a thread that signs");
+    }
+    for (size_t i = 0; i < 8; ++i) {
+        pthread_join(threads[i], NULL);
+    }
+}
+
 static void s_check_signed_parts(uint64_t rt) {
     const char *url = "https://example.amazonaws.com/";
     char value[512];
@@ -6833,6 +7046,9 @@ int main(void) {
     uint8_t text[128];
     size_t n = blood_aws_error_text(0, text, sizeof(text));
     CHECK(n == 27 && memcmp(text, "AWS_ERROR_SUCCESS: Success.", 27) == 0, "error text: %.*s", (int)n, text);
+
+    /* Before any runtime: a signature with a key of RSA needs none. */
+    s_check_rsa();
 
     int descriptors = s_open_descriptors();
 

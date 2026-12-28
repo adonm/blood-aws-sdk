@@ -340,3 +340,86 @@ test "both signers take what a request says of its body" {
     let bad = try aws.sigv4.sign(HttpRequest { method: "PUT", url: "https://example.amazonaws.com/a", payload: "ABC" }, creds, "us-east-1", "service", now)
     assert bad is .Err(e) && e.kind == .Signing
 }
+
+/// What code under test does with an upload it was handed: writes `pieces` and gives the answer.
+priv fn write_all(move upload: Upload<Stored>, pieces: Vec<str>) -> str needs { Call } fails { Error } {
+    defer upload.close()
+    for piece in pieces {
+        upload.write(std.bytes.of_str(piece))?
+    }
+    let written = upload.written()
+    let stored = upload.finish()?
+    "${stored.stored ?? "?"} after ${written} bytes"
+}
+
+test "an upload that discards takes what is written and answers with the output it was given" {
+    // `Call.Offline` fails every call: nothing is asked of it.
+    provide { Call.Offline } {
+        let made = Upload.discarding(Stored { stored: .Some("kept") })
+        assert write_all(move made, ["hello", "", "world"])? == "kept after 10 bytes"
+
+        // A body of any size passes, since none of it is kept: twice what an upload keeps of
+        // a body it sends whole.
+        let large = Upload.discarding(Stored {})
+        defer large.close()
+        let piece = std.Vec.zeroed_u8(1_048_576)
+        for _ in 0..(2 * MOST_KEPT / 1_048_576) {
+            large.write(piece)?
+        }
+        assert large.written() == 2 * MOST_KEPT
+        assert large.finish()?.stored is .None
+    }
+}
+
+test "an upload that discards holds a body to the length it said, and answers once" {
+    provide { Call.Offline } {
+        let exact = Upload.discarding(Stored { stored: .Some("kept") }, BodyOptions { length: .Some(5) })
+        assert write_all(move exact, ["he", "llo"])? == "kept after 5 bytes"
+
+        let long = Upload.discarding(Stored {}, BodyOptions { length: .Some(3) })
+        let too_long = try write_all(move long, ["ab", "cd"])
+        assert too_long is .Err(e) && e.kind == .Config && e.code == "InvalidRequest" && std.text.contains(e.message, "longer than the 3 bytes")
+        assert too_long is .Err(e) && e.message.starts_with("an upload that discards what is written: ")
+
+        let short = Upload.discarding(Stored {}, BodyOptions { length: .Some(5) })
+        let too_short = try write_all(move short, ["ab"])
+        assert too_short is .Err(e) && e.code == "InvalidRequest" && std.text.contains(e.message, "ends after 2 bytes, and it said 5")
+
+        let upload = Upload.discarding(Stored { stored: .Some("kept") })
+        defer upload.close()
+        upload.write("abc")?
+        assert upload.finish()?.stored == .Some("kept")
+        let again = try upload.finish()
+        assert again is .Err(e) && std.text.contains(e.message, "an upload answers once")
+        let late = try upload.write("d")
+        assert late is .Err(e) && std.text.contains(e.message, "nothing is written behind the end")
+        assert upload.written() == 3
+    }
+}
+
+/// A stand-in for a client whose operation takes its body as it comes.
+priv service Depot {
+    fn store_upload(ask: StoreAsk, options: BodyOptions) -> Upload<Stored> fails { Error }
+}
+
+priv layer DepotFake: Depot {
+    fn store_upload(ask: StoreAsk, options: BodyOptions) -> Upload<Stored> fails { Error } {
+        if ask.bucket == "closed" { fail Error.of_service("AccessDenied", 403) }
+        Upload.discarding(Stored { stored: .Some("${ask.bucket}/${ask.key}") }, options)
+    }
+}
+
+test "a layer that stands in for a client answers an upload operation with one that discards" {
+    provide { DepotFake, Call.Offline } {
+        let upload = Depot.store_upload(StoreAsk { bucket: "logs", key: "a.txt" }, BodyOptions { length: .Some(10) })?
+        assert write_all(move upload, ["hello", "world"])? == "logs/a.txt after 10 bytes"
+        let refused = try Depot.store_upload(StoreAsk { bucket: "closed", key: "a.txt" }, BodyOptions {})
+        match refused {
+            .Ok(open) => {
+                open.close()
+                assert false
+            },
+            .Err(e) => assert e.code == "AccessDenied",
+        }
+    }
+}

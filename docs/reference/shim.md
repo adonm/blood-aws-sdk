@@ -50,6 +50,7 @@ Blood binds the shim's symbols in one `extern service`, <SourceLink path="aws/cr
 | `clock_ns` | The clock the shim's deadlines are read from, with which the binding bounds each wait for more of a body |
 | `sign` | Sign one request with Signature Version 4, with the default chain's credentials or with the ones it is given. It is bound to `blood_aws_sign_how`, which takes one argument more than `blood_aws_sign_as`, how to sign: Signature Version 4 for one region, Signature Version 4A for the regions it is given in place of one, or Signature Version 4 with the credentials of an S3 Express session, which it has to be given and whose token it writes in `X-Amz-S3session-Token`. Any other number is refused. It also takes `STREAMING-UNSIGNED-PAYLOAD-TRAILER` for a body that ends with a checksum of itself. It takes what the signature says of the body where the body is not at hand: its SHA-256 in 64 lowercase hex digits, or `UNSIGNED-PAYLOAD`, or `STREAMING-AWS4-HMAC-SHA256-EVENTS` for a body that is a stream of events. With none of them, it hashes the body it is given. It signs requests only: [the events of such a body](#events) are signed in Blood |
 | `sigv4a_verify` | Whether a Signature Version 4A signature is one of a string to sign, under a public key. The tests of the package check what `sign` made with it. No call path uses it |
+| `rsa_sign_sha1` | New in 1.5.0. The signature of a message under an RSA private key: RSASSA-PKCS1-v1_5 with SHA-1, which is what a [signed URL or cookie of Amazon CloudFront](/guide/cloudfront) carries. The key is handed over as a DER document, PKCS#1 or PKCS#8, and a number says which; the binding reads it out of PEM. aws-c-cal signs, with AWS-LC on Linux and with the system's library on macOS and Windows. It takes no runtime, waits for nothing, and keeps nothing of the key behind the call. It is what [`aws.crt.CloudFrontKey`](/reference/api/crt#aws-crt-CloudFrontKey) asks |
 | `sso_token_get` | The bearer token of the IAM Identity Center session the selected profile names, renewed first when it has expired or is about to, and the second it expires at. It is what `aws.crt.Live` answers as an [`aws.TokenProvider`](/guide/credentials#token-provider) |
 | `sso_look_in` | For the tests: another configuration file, profile, cache directory and SSO OIDC address than the environment's. The address is taken only when it is one of this machine, since a client secret and a refresh token are sent there |
 | `credentials_get` | Resolve credentials from the default chain. It also gives the account the chain names for them, from `aws_credentials_get_account_id`, which is empty when the chain names none: `blood_aws_credentials_get` takes a buffer, its size and a length for it, before those of the error. An account that does not fit the buffer reads as empty: a cut one would name another account |
@@ -559,6 +560,11 @@ answer of Secrets Manager passes. The binding wipes the buffers it copies keys t
 what the two of them own: not what the CRT keeps inside its providers and its connections, and not the
 values a program holds.
 
+The private key of [a CloudFront key pair](/guide/cloudfront#key) goes the other way: the program
+has it, and hands it to `aws.crt.CloudFrontKey` as text. The layer keeps it as a DER document for
+as long as its block runs, and gives it to the shim for each signature; the shim keeps no copy
+behind a call. Nobody wipes that document when the layer ends, nor the text it came from.
+
 ## Threads
 
 One runtime serves every worker of a program: requests can be sent from several threads at once, which
@@ -599,6 +605,11 @@ It covers:
   and closing waits for a lookup of credentials that is under way on another thread;
 - the first request of a process that cannot open one more descriptor: an error, not the end of the
   process;
+- a signature with a key of RSA: the bytes that OpenSSL and Python's `cryptography` give for the
+  same key and message, from both forms of the key and with no runtime open; a key that is cut,
+  bent, of ECDSA or in the other form, a format that is none and a buffer one byte too small,
+  each refused without a byte written and with a message that holds nothing of the key; and
+  eight threads that sign at once;
 - signing: AWS's published test vectors and signed examples of the Amazon S3 API reference, bad input,
   signing again, the headers a caller writes by hand, and a host that is an address of IP version 6;
 - requests to a local server from many threads at once;

@@ -95,7 +95,7 @@ The other kinds of operation are scripted too:
 | `aws.Streamed<O>`, the `_stream` form | `aws.ScriptedBody { output, body }` | `output`, and `body` as a payload that arrives |
 | `aws.Events<O, E>` | `aws.ScriptedEvents { output, events }` | `output`, then the events in order |
 | `aws.Duplex<I, O, E>` | `aws.ScriptedEvents { output, events }` | The same; what the program sends goes nowhere |
-| `aws.Upload<O>`, the `_upload` form | Not scripted | Fails as `aws.error.NOT_PROVIDED` |
+| `aws.Upload<O>`, the `_upload` form | Not scripted | Fails as `aws.error.NOT_PROVIDED`. A layer of your own over the test layer [answers it](#upload-layer) |
 
 Reading a scripted payload or scripted events still `needs { aws.Call }`:
 [`aws.Call.Offline`](#streams) is the one to provide. Paginators and waiters run over the test
@@ -254,12 +254,33 @@ refused after four bytes, and a success that came before the body was whole.
 `aws.Transport`, which is why a fake without them compiles. One that gives `begin` gives all four:
 `begin` is not called while `uploads` says no.
 
-### In place of the client
+### In place of the client {#upload-layer}
 
-There is no counterpart of `aws.Streamed.new` here. An `aws.Upload` is made by `aws.Upload.begin`,
-on the `aws.Call` in scope, and by nothing else, so a layer that stands in for the client has no
-upload of its own to answer `put_object_upload` with. Test code that writes an upload under the
-real client, over a fake `aws.Call`.
+*New in 1.5.0.* A layer that stands in for the client answers an `_upload` operation with
+`aws.Upload.discarding(output, options)`: an upload on no wire, which takes the bytes that are
+written to it and keeps none, and whose `finish` gives `output`. It is to `aws.Upload` what
+`aws.Streamed.new` is to a payload that arrives:
+
+<<< @/../examples/guide_tests.blood#test-upload-layer{blood}
+
+What it does and does not:
+
+- **It checks what an upload checks.** With a length in `options`, a body that is longer fails
+  at `write` and one that is shorter at `finish`, as `InvalidRequest`; so do a `write` after
+  `finish` and a second `finish`. Pass the `options` of the operation on, as the layer above
+  does, and the test sees a length the code got wrong.
+- **It keeps nothing.** A body of any size passes, and `written()` says how many bytes came.
+  To assert the bytes themselves, test under the real client with
+  [a fake that only sends](#a-fake-that-only-sends).
+- **A failure of the service is the layer's to make**, as the `NoSuchBucket` above: the
+  operation fails, and no upload is handed out. An upload that fails half way is
+  [a fake that takes the pieces](#a-fake-that-takes-the-pieces).
+- **Writing still `needs { aws.Call }`**, of which it asks nothing: `aws.Call.Offline` is the
+  one to provide.
+
+The same operation in a layer over a generated test layer, ended with `..`, answers the upload
+while [the script](#test-layer) answers every other call. The test layer itself does not script
+an `_upload` operation, and fails it as `aws.error.NOT_PROVIDED`.
 
 ## Code that makes a call that goes both ways {#duplex}
 

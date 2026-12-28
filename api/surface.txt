@@ -323,6 +323,10 @@ field aws.UnknownMember.name: str = ""
 field aws.WaitOptions.max_delay_s: Option<u64> = .None
 field aws.WaitOptions.max_wait_s: u64
 field aws.WaitOptions.min_delay_s: Option<u64> = .None
+field aws.cloudfront_signer.Policy.expires: std.time.Timestamp
+field aws.cloudfront_signer.Policy.resource: str
+field aws.cloudfront_signer.Policy.source_ip: str = ""
+field aws.cloudfront_signer.Policy.starts: Option<std.time.Timestamp> = .None
 field aws.crt.Options.ca_file: str = ""
 field aws.crt.Options.connect_timeout_ms: u32 = 10_000
 field aws.crt.Options.credentials_timeout_ms: u64 = 30_000
@@ -644,10 +648,17 @@ fn aws.TraceParent.from_xray(header: str) -> Option<TraceParent>
 fn aws.TraceParent.xray_header(t: TraceParent) -> str
 fn aws.UnknownMember.is_unset(m: UnknownMember) -> bool
 fn aws.Upload.close<O>(move u: Upload<O>) needs { Call }
+fn aws.Upload.discarding<O>(move output: O, options: BodyOptions = BodyOptions {}) -> Upload<O>
 fn aws.Upload.finish<O: RestOutput>(mut u: Upload<O>) -> O needs { Call } fails { Error }
 fn aws.Upload.write<O>(mut u: Upload<O>, piece: [u8]) needs { Call } fails { Error }
 fn aws.Upload.written<O>(u: Upload<O>) -> u64
 fn aws.bearer_token_from_env(signing_name: str) -> str needs { std.sys.Env } fails { Error }
+fn aws.cloudfront_signer.Policy.statement(p: Policy) -> str fails { aws.Error }
+fn aws.cloudfront_signer.canned_policy(url: str, expires: std.time.Timestamp) -> str fails { aws.Error }
+fn aws.cloudfront_signer.cookies(url: str, expires: std.time.Timestamp) -> Vec<aws.Header> needs { KeyPair } fails { aws.Error }
+fn aws.cloudfront_signer.cookies_with_policy(policy: Policy) -> Vec<aws.Header> needs { KeyPair } fails { aws.Error }
+fn aws.cloudfront_signer.url(url: str, expires: std.time.Timestamp) -> str needs { KeyPair } fails { aws.Error }
+fn aws.cloudfront_signer.url_with_policy(url: str, policy: Policy) -> str needs { KeyPair } fails { aws.Error }
 fn aws.crt.Options.from_env() -> Options needs { std.sys.Env }
 fn aws.epoch_seconds(t: std.time.Timestamp) -> i64
 fn aws.find_header(headers: Vec<Header>, name: str) -> Option<str>
@@ -684,6 +695,8 @@ fn aws.s3transfer.upload_bytes(input: aws.s3.PutObjectRequest, options: UploadOp
 fn aws.s3transfer.upload_file(input: aws.s3.PutObjectRequest, options: UploadOptions, path: str) -> Uploaded needs { aws.s3.S3, std.tasks.Tasks, std.sys.Fs } fails { aws.Error }
 fn aws.tokens.dsql(host: str, signing_region: str, expires_s: u64 = 900) -> str needs { aws.Signer } fails { aws.Error }
 fn aws.tokens.dsql_admin(host: str, signing_region: str, expires_s: u64 = 900) -> str needs { aws.Signer } fails { aws.Error }
+fn aws.tokens.elasticache(cache: str, user: str, signing_region: str) -> str needs { aws.Signer } fails { aws.Error }
+fn aws.tokens.elasticache_serverless(cache: str, user: str, signing_region: str) -> str needs { aws.Signer } fails { aws.Error }
 fn aws.tokens.rds(host: str, port: u16, user: str, signing_region: str) -> str needs { aws.Signer } fails { aws.Error }
 impl std.Default for aws.lambda_runtime.events.EventBridgeEvent
 impl std.Default for aws.lambda_runtime.events.S3Record
@@ -734,6 +747,7 @@ layer aws.CredentialsProvider.Static(fixed: Credentials): CredentialsProvider
 layer aws.Signer.SigV4: Signer needs { CredentialsProvider, std.sys.Clock }
 layer aws.Telemetry.Off: Telemetry
 layer aws.TokenProvider.Static(fixed: str): TokenProvider
+layer aws.crt.CloudFrontKey(key_pair_id: str, private_key_pem: str): aws.cloudfront_signer.KeyPair needs { Native } fails { aws.Error }
 layer aws.crt.Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProvider, aws.TokenProvider needs { Native, std.sys.Clock, std.sys.Poll } fails { aws.Error }
 layer aws.crt.Live.WithProvider(options: Options): aws.Transport, aws.Signer needs { Native, aws.CredentialsProvider, std.sys.Clock, std.sys.Poll } fails { aws.Error }
 layer aws.lambda_runtime.RuntimeApi.Graceful(endpoint: str): RuntimeApi needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error }
@@ -784,6 +798,8 @@ op aws.Transport.send(req: HttpRequest) -> HttpResponse fails { Error }
 op aws.Transport.streams() -> bool { .. }
 op aws.Transport.uploads() -> bool { .. }
 op aws.Transport.write(upload: u64, piece: Vec<u8>) -> bool fails { Error } { .. }
+op aws.cloudfront_signer.KeyPair.id() -> str fails { aws.Error }
+op aws.cloudfront_signer.KeyPair.sign(message: Vec<u8>) -> Vec<u8> fails { aws.Error }
 op aws.lambda_runtime.Recorded.told() -> Vec<Told>
 op aws.lambda_runtime.RuntimeApi.init_failed(failure: Failure) fails { aws.Error }
 op aws.lambda_runtime.RuntimeApi.next() -> Option<Invocation> fails { aws.Error }
@@ -803,6 +819,7 @@ shareable service aws.Signer
 shareable service aws.Telemetry
 shareable service aws.TokenProvider
 shareable service aws.Transport
+shareable service aws.cloudfront_signer.KeyPair
 struct aws.Api
 struct aws.Blob
 struct aws.BodyOptions
@@ -826,6 +843,7 @@ struct aws.TelemetryResult
 struct aws.TraceParent
 struct aws.UnknownMember
 struct aws.WaitOptions
+struct aws.cloudfront_signer.Policy
 struct aws.crt.Options
 struct aws.lambda_runtime.Context
 struct aws.lambda_runtime.Failure

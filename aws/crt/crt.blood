@@ -30,6 +30,10 @@
 /// for on the same descriptor. The CRT reads no further ahead than 256 KiB of a body that nobody
 /// takes, so a slow reader slows the service down instead of filling memory.
 ///
+/// One layer has nothing to do with requests: `CloudFrontKey` is the key pair that signed URLs
+/// and signed cookies of Amazon CloudFront are made with (`aws.cloudfront_signer`), whose RSA
+/// signatures aws-c-cal makes.
+///
 /// The tasks that use a layer of this package end inside its `provide` block. One that is still
 /// running afterwards finds the runtime closed: its calls fail as `RuntimeClosed`.
 namespace aws.crt
@@ -204,6 +208,16 @@ pub shareable extern service Native {
         pub_x: [u8],
         pub_y: [u8],
     ) -> i32 = "blood_aws_sigv4a_verify"
+
+    priv fn rsa_sign_sha1(
+        key: [u8],
+        format: u32,
+        message: [u8],
+        mut out: [u8],
+        mut out_len: std.ffi.CSize,
+        mut err_buf: [u8],
+        mut err_len: std.ffi.CSize,
+    ) -> i32 = "blood_aws_rsa_sign_sha1"
 
     priv fn credentials_get(
         runtime: u64,
@@ -1318,5 +1332,139 @@ pub layer Live.WithProvider(options: Options): aws.Transport, aws.Signer needs {
     fn presign_post(conditions: Vec<aws.PostCondition>, signing_region: str, signing_name: str, expires_s: u64) -> Vec<aws.Header> fails { aws.Error } {
         let creds = aws.CredentialsProvider.credentials()?
         aws.sigv4.post_fields(creds, signing_region, signing_name, std.sys.Clock.wall(), expires_s, conditions)?
+    }
+}
+
+// The key pair of Amazon CloudFront: a private key of RSA read from PEM in Blood, and its
+// signatures made by aws-c-cal through `shim.c`.
+
+/// How `Native.rsa_sign_sha1` is handed a key: the numbers of `shim.c`.
+priv const RSA_PKCS1: u32 = 1
+priv const RSA_PKCS8: u32 = 8
+
+/// Room for the signature of the longest key aws-c-cal takes, 4096 bits.
+priv const RSA_SIGNATURE_CAP: u64 = 512
+
+/// A private key of RSA as it crosses to C: a DER document, and which of the two it is.
+priv struct RsaKey {
+    format: u32
+    der: Vec<u8>
+}
+
+priv fn bad_key(message: str) -> aws.Error {
+    aws.Error { kind: .Signing, code: aws.error.INVALID_REQUEST, message: message.clone() }
+}
+
+/// The private key a PEM text holds: the first block of the text, which has to be an RSA key
+/// in PKCS#1 (`BEGIN RSA PRIVATE KEY`) or in PKCS#8 (`BEGIN PRIVATE KEY`) that no passphrase
+/// encrypts. Whether the document in the block is such a key is the CRT's to say. No failure
+/// says a byte of the text behind its first line.
+priv fn rsa_key_of_pem(pem: str) -> RsaKey fails { aws.Error } {
+    let label = ""
+    let body = ""
+    let begun = false
+    let ended = false
+    for raw in std.text.lines(pem) {
+        // What comes behind the first block is not read.
+        if ended { continue }
+        let line = std.text.trim(raw)
+        if !begun {
+            if !line.starts_with("-----BEGIN ") { continue }
+            if !line.ends_with("-----") || line.len() < 17 { fail bad_key("the private key is no PEM text: its first line begins a block and does not end as one") }
+            label = line[11..line.len() - 5].clone()
+            begun = true
+            continue
+        }
+        if line.starts_with("-----END ") {
+            if line != "-----END ${label}-----" { fail bad_key("the private key is no PEM text: the block that begins as `${label}` ends as another") }
+            ended = true
+            continue
+        }
+        // A header of a block, as the `Proc-Type: 4,ENCRYPTED` of a key OpenSSL encrypted.
+        if line.contains(":") {
+            fail bad_key("the private key is encrypted with a passphrase (its PEM block has headers), and this signer asks for none: decrypt it first, as `openssl rsa -in key.pem -out plain.pem` does")
+        }
+        body.push(line)
+    }
+    if !begun { fail bad_key("the private key is no PEM text: no line of it begins a block (`-----BEGIN RSA PRIVATE KEY-----` or `-----BEGIN PRIVATE KEY-----`)") }
+    if !ended { fail bad_key("the private key is no PEM text: the block that begins as `${label}` does not end") }
+    let format = match label {
+        "RSA PRIVATE KEY" => RSA_PKCS1,
+        "PRIVATE KEY" => RSA_PKCS8,
+        "ENCRYPTED PRIVATE KEY" => fail bad_key("the private key is encrypted with a passphrase (`ENCRYPTED PRIVATE KEY`), and this signer asks for none: decrypt it first, as `openssl pkcs8 -in key.pem -out plain.pem` does"),
+        "EC PRIVATE KEY" => fail bad_key("the private key is one of ECDSA (`EC PRIVATE KEY`), and this signer signs with a key of RSA only"),
+        _ => fail bad_key("the first PEM block of the private key is `${label}`: an RSA private key is `RSA PRIVATE KEY` (PKCS#1) or `PRIVATE KEY` (PKCS#8)"),
+    }
+    let decoded: Result<Vec<u8>, std.Malformed> = try std.enc.base64_decode_vec(std.bytes.of_str(body), .Standard)
+    let .Ok(der) = decoded else { fail bad_key("the private key is no PEM text: what its `${label}` block holds is not Base64") }
+    if der.is_empty() { fail bad_key("the private key is no PEM text: its `${label}` block is empty") }
+    RsaKey { format, der }
+}
+
+/// RSASSA-PKCS1-v1_5 with SHA-1 of `message` under `key`.
+priv fn rsa_sign_sha1(key: RsaKey, message: [u8]) -> Vec<u8> needs { Native } fails { aws.Error } {
+    let out = std.Vec.zeroed_u8(RSA_SIGNATURE_CAP)
+    let out_len = std.ffi.CSize.from_u64(0)
+    let err_buf = std.Vec.zeroed_u8(ERR_CAP)
+    let err_len = std.ffi.CSize.from_u64(0)
+    let code = Native.rsa_sign_sha1(
+        key.der,
+        key.format,
+        message,
+        mut out.slice_mut(0, RSA_SIGNATURE_CAP),
+        mut out_len,
+        mut err_buf.slice_mut(0, ERR_CAP),
+        mut err_len,
+    )
+    if code == ERR_INVALID_ARG {
+        fail bad_key(err_text(err_buf, err_len.to_u64(), "the private key is no RSA key the CRT reads"))
+    }
+    if code != 0 {
+        fail aws.Error { kind: .Signing, code: aws.error.SIGNING_FAILED, message: err_text(err_buf, err_len.to_u64(), "the CRT did not sign with the RSA key") }
+    }
+    out[0..out_len.to_u64()].to_vec()
+}
+
+/// The key a layer signs with: `pem` read, and tried once, so that a text that holds no RSA
+/// private key fails where the layer is provided and not at the first URL.
+priv fn cloudfront_key(pem: str) -> RsaKey needs { Native } fails { aws.Error } {
+    let key = rsa_key_of_pem(pem)?
+    let _ = rsa_sign_sha1(key, [])?
+    key
+}
+
+/// The key pair signed URLs and signed cookies of Amazon CloudFront are made with
+/// (`aws.cloudfront_signer`): `key_pair_id` is the id of the public key in CloudFront, and
+/// `private_key_pem` the private key of the pair, as PEM text.
+///
+/// ```blood
+/// provide { aws.crt.Native, aws.crt.CloudFrontKey("K2JCJMDEHXQW5F", pem) } {
+///     let url = aws.cloudfront_signer.url("https://d111111abcdef8.cloudfront.net/a.jpg", expires)?
+/// }
+/// ```
+///
+/// The key is one of RSA, in PKCS#1 (`-----BEGIN RSA PRIVATE KEY-----`, what `openssl genrsa
+/// -traditional` writes) or in PKCS#8 (`-----BEGIN PRIVATE
+/// KEY-----`, what `openssl genrsa` of OpenSSL 3 writes), of 1024 to 4096 bits; CloudFront
+/// takes a public key of 2048 bits. The text may hold lines before its first block. Refused,
+/// as `InvalidRequest` of the kind `Signing`, where the layer is provided: a key that a
+/// passphrase encrypts, a key of ECDSA, a first block that is something else (a certificate,
+/// a public key, a key in OpenSSH's own format), and a block the CRT does not read as an RSA
+/// private key. No failure quotes the key.
+///
+/// aws-c-cal signs: with AWS-LC on Linux, with the system's own library on macOS and on
+/// Windows. A signature is one C call that waits for nothing and needs no runtime, so the
+/// layer works beside `aws.crt.Live` or without it. The key stays in the memory of the
+/// program for as long as the layer does, as the text it was read from stays with whoever
+/// holds it.
+pub layer CloudFrontKey(key_pair_id: str, private_key_pem: str): aws.cloudfront_signer.KeyPair needs { Native } fails { aws.Error } {
+    let key: RsaKey = cloudfront_key(private_key_pem)?
+
+    fn id() -> str fails { aws.Error } {
+        key_pair_id.clone()
+    }
+
+    fn sign(message: Vec<u8>) -> Vec<u8> fails { aws.Error } {
+        rsa_sign_sha1(key, message)?
     }
 }

@@ -1,0 +1,228 @@
+/// Signed URLs and signed cookies of Amazon CloudFront: what a distribution that restricts
+/// viewer access takes as proof that a viewer may read a file. They are not signed with
+/// Signature Version 4 and not with the credentials of an account: the signature is
+/// RSASSA-PKCS1-v1_5 with SHA-1 over a policy statement, under the private key of a key pair
+/// whose public key CloudFront holds, in a key group or as a key pair of the account.
+///
+///     let url = aws.cloudfront_signer.url("https://d111111abcdef8.cloudfront.net/a.jpg", expires)?
+///
+/// Nothing is sent to make one. The `KeyPair` in scope signs: `aws.crt.CloudFrontKey` is the
+/// one over the AWS Common Runtime, from a private key in PEM. A URL or a set of cookies is
+/// made with a canned policy, which says one URL and when access ends, or with a custom
+/// policy (`Policy`), which may say a pattern of URLs, when access starts and from which
+/// addresses.
+///
+/// What is written is what `CloudFrontSigner` of botocore writes, byte for byte: the policy
+/// statements, CloudFront's own form of Base64, and the parameters `Expires` or `Policy`,
+/// `Signature` and `Key-Pair-Id`. A key of ECDSA is not signed with.
+namespace aws.cloudfront_signer
+
+/// The key pair signed URLs and signed cookies are made with: the id CloudFront knows its
+/// public key by, and signatures under its private key. `aws.crt.CloudFrontKey` provides it. A
+/// test provides one of its own, which is two operations.
+pub shareable service KeyPair {
+    /// The id of the public key in CloudFront, as `K2JCJMDEHXQW5F`: what `Key-Pair-Id` says.
+    fn id() -> str fails { aws.Error }
+
+    /// The signature of `message`: RSASSA-PKCS1-v1_5 with SHA-1, as many bytes as the modulus
+    /// of the key has. The same message gives the same signature.
+    fn sign(message: Vec<u8>) -> Vec<u8> fails { aws.Error }
+}
+
+/// A custom policy: what a signed URL or signed cookies allow, where a canned policy does not
+/// say enough.
+pub struct Policy {
+    /// The URL that may be read, or a pattern of URLs: `*` stands for any run of characters
+    /// and `?` for one, as in `https://d111111abcdef8.cloudfront.net/images/*`. It is
+    /// compared with the URL of the request, its query string included.
+    pub resource: str
+    /// When access ends: `DateLessThan`, in whole seconds.
+    pub expires: std.time.Timestamp
+    /// When access starts, where that is not at once: `DateGreaterThan`.
+    pub starts: Option<std.time.Timestamp> = .None
+    /// The addresses a request may come from, where that is not any: `IpAddress`, one address
+    /// of IP version 4 or a range in CIDR form, as `203.0.113.0/24`. An address without a
+    /// length is that one address (`/32`).
+    pub source_ip: str = ""
+}
+
+priv fn bad(message: str) -> aws.Error {
+    aws.Error { kind: .Signing, code: aws.error.INVALID_REQUEST, message: message.clone() }
+}
+
+/// Fails unless `text` can stand in a policy statement and in a URL as it is: visible ASCII
+/// without a quotation mark or a backslash. CloudFront compares the resource of a statement
+/// with the URL a viewer asks for, which holds none of those unencoded, and a statement is
+/// written without escapes, so one of them would end the string it is in.
+priv fn check_plain(what: str, text: str) fails { aws.Error } {
+    if text.is_empty() { fail bad("${what} is empty") }
+    for b in std.bytes.of_str(text) {
+        if b <= 0x20 || b >= 0x7f || b == 0x22 || b == 0x5c {
+            fail bad("${what} holds a space, a quotation mark, a backslash or a character that is not visible ASCII: percent-encode it, as the viewer's request will")
+        }
+    }
+}
+
+/// The second a time is in, as CloudFront counts: seconds since 1970. Fails for a time before
+/// 1970-01-01T00:00:01Z, which is a `Timestamp` that was never set.
+priv fn seconds(what: str, t: std.time.Timestamp) -> i64 fails { aws.Error } {
+    let s = aws.epoch_seconds(t)
+    if s <= 0 { fail bad("${what} is not a time after 1970-01-01T00:00:00Z") }
+    s
+}
+
+/// `ip` as a policy states it: with the length of its range. Fails for what is no address of
+/// IP version 4, alone or with a length from 0 to 32.
+priv fn cidr(ip: str) -> str fails { aws.Error } {
+    let refused = bad("the source address of a policy is one address of IP version 4 or a range in CIDR form, as `203.0.113.0/24`, and `${ip}` is neither")
+    let address = ip.clone()
+    let length = "32"
+    let slash: Option<u64> = try ip.find("/")
+    if slash is .Some(at) {
+        address = ip[0..at].clone()
+        length = ip[at + 1..].clone()
+    }
+    if !digits_up_to(length, 32) { fail refused }
+    let parts = std.text.split(address, ".")
+    if parts.len() != 4 { fail refused }
+    for part in parts {
+        if !digits_up_to(part, 255) { fail refused }
+    }
+    "${address}/${length}"
+}
+
+/// Whether `text` is one to three digits that say a number of `most` at most.
+priv fn digits_up_to(text: str, most: u64) -> bool {
+    if text.is_empty() || text.len() > 3 { return false }
+    let n: u64 = 0
+    for b in std.bytes.of_str(text) {
+        if b < 0x30 || b > 0x39 { return false }
+        n = n * 10 + (b - 0x30).to_u64()
+    }
+    n <= most
+}
+
+/// The statement of a canned policy for `url`, as CloudFront writes it again from the request
+/// to check the signature: the URL and the second access ends. `url` and `cookies` sign it.
+pub fn canned_policy(url: str, expires: std.time.Timestamp) -> str fails { aws.Error } {
+    check_plain("the URL", url)?
+    let until = seconds("the end of access", expires)?
+    "{\"Statement\":[{\"Resource\":\"${url}\",\"Condition\":{\"DateLessThan\":{\"AWS:EpochTime\":${until}}}}]}"
+}
+
+/// The statement of the policy, as it is signed and sent: JSON without a space, its members
+/// in the order botocore writes them. Fails as `InvalidRequest` for a resource that is empty
+/// or holds what a URL holds only encoded, for a time that is not after 1970, for a start
+/// that is not before the end, and for a source address that is none.
+pub fn Policy.statement(p: Policy) -> str fails { aws.Error } {
+    check_plain("the resource of the policy", p.resource)?
+    let until = seconds("the end of access", p.expires)?
+    let out = "{\"Statement\":[{\"Resource\":\"${p.resource}\",\"Condition\":{\"DateLessThan\":{\"AWS:EpochTime\":${until}}"
+    if !p.source_ip.is_empty() {
+        out.push(",\"IpAddress\":{\"AWS:SourceIp\":\"${cidr(p.source_ip)?}\"}")
+    }
+    if p.starts is .Some(t) {
+        let from = seconds("the start of access", t)?
+        if from >= until { fail bad("the policy lets access start at second ${from} and end at second ${until}: no request is ever in between") }
+        out.push(",\"DateGreaterThan\":{\"AWS:EpochTime\":${from}}")
+    }
+    out.push("}}]}")
+    out
+}
+
+/// Support. Base64 as CloudFront writes it into a URL or a cookie: the standard alphabet and
+/// padding, with `-` for `+`, `_` for `=` and `~` for `/`.
+pub fn encode(bytes: [u8]) -> str {
+    let standard = std.enc.base64_str(bytes, .Standard)
+    std.text.replace(std.text.replace(std.text.replace(standard, "+", "-"), "=", "_"), "/", "~")
+}
+
+/// The id of the key pair in scope, which is written into a URL as it is.
+priv fn key_pair_id() -> str needs { KeyPair } fails { aws.Error } {
+    let id = KeyPair.id()?
+    let odd = id.is_empty()
+    for b in std.bytes.of_str(id) {
+        let letter = (b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a)
+        let digit = b >= 0x30 && b <= 0x39
+        if !letter && !digit && b != 0x2d && b != 0x5f { odd = true }
+    }
+    if odd { fail bad("the id of a key pair of CloudFront is letters and digits, as `K2JCJMDEHXQW5F`, and the one given is not") }
+    id
+}
+
+/// The signature of `statement` under the key pair in scope, as it is written.
+priv fn signature(statement: str) -> str needs { KeyPair } fails { aws.Error } {
+    let raw = KeyPair.sign(std.bytes.of_str(statement))?
+    if raw.is_empty() {
+        fail aws.Error { kind: .Signing, code: aws.error.SIGNING_FAILED, message: "the key pair in scope gave a signature of no bytes" }
+    }
+    encode(raw)
+}
+
+/// Fails unless parameters can be written behind `url`.
+priv fn check_url(url: str) fails { aws.Error } {
+    check_plain("the URL", url)?
+    if url.contains("#") { fail bad("the URL has a fragment, and the parameters of a signed URL would be written into it") }
+}
+
+/// `url` with `parameters` behind it, as its query string or as more of the one it has.
+priv fn with_parameters(url: str, parameters: str) -> str {
+    let joint = if url.contains("?") { "&" } else { "?" }
+    "${url}${joint}${parameters}"
+}
+
+/// `url`, signed with a canned policy: it can be read until `expires`, by anyone who has it.
+/// `url` is the whole URL a viewer asks for, its query string included, and the result is
+/// that URL with `Expires`, `Signature` and `Key-Pair-Id` behind it.
+///
+/// It is what `CloudFrontSigner.generate_presigned_url(url, date_less_than=..)` of botocore
+/// gives. Fails as `InvalidRequest` for a URL that is empty, has a fragment or holds a
+/// character a URL holds only encoded, and for a time that is not after 1970; and as the key
+/// pair fails.
+pub fn url(url: str, expires: std.time.Timestamp) -> str needs { KeyPair } fails { aws.Error } {
+    check_url(url)?
+    let statement = canned_policy(url, expires)?
+    let id = key_pair_id()?
+    with_parameters(url, "Expires=${aws.epoch_seconds(expires)}&Signature=${signature(statement)?}&Key-Pair-Id=${id}")
+}
+
+/// `url`, signed with the custom policy `policy`: the result is that URL with `Policy`,
+/// `Signature` and `Key-Pair-Id` behind it. Whether the policy allows this URL is not looked
+/// at: CloudFront refuses a request its policy does not cover.
+///
+/// It is what `generate_presigned_url(url, policy=build_policy(..))` of botocore gives. Fails
+/// as `url` does, and as `Policy.statement` does.
+pub fn url_with_policy(url: str, policy: Policy) -> str needs { KeyPair } fails { aws.Error } {
+    check_url(url)?
+    let statement = policy.statement()?
+    let id = key_pair_id()?
+    with_parameters(url, "Policy=${encode(std.bytes.of_str(statement))}&Signature=${signature(statement)?}&Key-Pair-Id=${id}")
+}
+
+/// The three cookies that let a viewer read `url` until `expires`, with a canned policy:
+/// `CloudFront-Expires`, `CloudFront-Signature` and `CloudFront-Key-Pair-Id`, each as a name
+/// and a value. The program sends each in a `Set-Cookie` header of its own, with the
+/// attributes it chooses (`Domain`, `Path`, `Secure`, `HttpOnly`): those are not signed.
+pub fn cookies(url: str, expires: std.time.Timestamp) -> Vec<aws.Header> needs { KeyPair } fails { aws.Error } {
+    let statement = canned_policy(url, expires)?
+    let id = key_pair_id()?
+    [
+        aws.Header { name: "CloudFront-Expires", value: "${aws.epoch_seconds(expires)}" },
+        aws.Header { name: "CloudFront-Signature", value: signature(statement)? },
+        aws.Header { name: "CloudFront-Key-Pair-Id", value: id },
+    ]
+}
+
+/// The three cookies that let a viewer read what `policy` allows: `CloudFront-Policy`,
+/// `CloudFront-Signature` and `CloudFront-Key-Pair-Id`, each as a name and a value, to be
+/// sent as those of `cookies` are. This is the usual form: one set of cookies for every file
+/// under a path.
+pub fn cookies_with_policy(policy: Policy) -> Vec<aws.Header> needs { KeyPair } fails { aws.Error } {
+    let statement = policy.statement()?
+    let id = key_pair_id()?
+    [
+        aws.Header { name: "CloudFront-Policy", value: encode(std.bytes.of_str(statement)) },
+        aws.Header { name: "CloudFront-Signature", value: signature(statement)? },
+        aws.Header { name: "CloudFront-Key-Pair-Id", value: id },
+    ]
+}

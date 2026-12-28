@@ -121,6 +121,7 @@ const guide = [
       { text: 'Pagination and parallel calls', link: '/guide/pagination-concurrency' },
       { text: 'Idempotency tokens', link: '/guide/idempotency' },
       { text: 'Amazon S3', link: '/guide/s3' },
+      { text: 'Amazon CloudFront: signed URLs', link: '/guide/cloudfront' },
       { text: 'Streams', link: '/guide/streams' },
       { text: 'A Lambda function', link: '/guide/lambda' },
       { text: 'Testing your code', link: '/guide/testing' },

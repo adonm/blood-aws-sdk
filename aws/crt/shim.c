@@ -44,6 +44,7 @@
 #include <aws/auth/signing_result.h>
 #include <aws/cal/ecc.h>
 #include <aws/cal/hash.h>
+#include <aws/cal/rsa.h>
 #include <aws/common/atomics.h>
 #include <aws/common/byte_buf.h>
 #include <aws/common/clock.h>
@@ -6353,6 +6354,97 @@ int32_t blood_aws_sigv4a_verify(
         alloc, key, s_cur(string_to_sign, string_to_sign_len), s_cur(signature, signature_len));
     aws_ecc_key_pair_release(key);
     return verified == AWS_OP_SUCCESS ? BA_OK : BA_ERR_SIGNING;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* A signature with a key of RSA                                                                */
+/* ------------------------------------------------------------------------------------------ */
+
+/* How blood_aws_rsa_sign_sha1 is handed its key. */
+#define BA_RSA_PKCS1 1u /* RSAPrivateKey of RFC 8017, the body of "BEGIN RSA PRIVATE KEY" */
+#define BA_RSA_PKCS8 8u /* PrivateKeyInfo of RFC 5208, the body of "BEGIN PRIVATE KEY" */
+
+/*
+ * Signs `message` with the RSA private key `key`, a DER document of the kind `format` names:
+ * RSASSA-PKCS1-v1_5 over the SHA-1 of the message, which is what Amazon CloudFront takes for a
+ * signed URL or cookie. Such a signature holds no random number: the same key and message give
+ * the same bytes. The signature is as long as the modulus of the key, and `out` has to hold it.
+ *
+ * aws-c-cal does it, with AWS-LC on Linux and with the system's own library on macOS and
+ * Windows; it takes a key of 1024 to 4096 bits. Nothing here needs a runtime, and nothing
+ * waits: the call takes as long as the arithmetic. The key is read where it is and no copy of
+ * it is kept behind the call. No message ever holds a byte of it.
+ *
+ * BA_OK with the signature in `out` / `*out_len`; BA_ERR_INVALID_ARG for a format that is none
+ * of the two, a key that does not parse as that format, or an `out` that is too small;
+ * BA_ERR_SIGNING when the key was read and the signing failed.
+ */
+int32_t blood_aws_rsa_sign_sha1(
+    const uint8_t *key,
+    size_t key_len,
+    uint32_t format,
+    const uint8_t *message,
+    size_t message_len,
+    uint8_t *out,
+    size_t out_cap,
+    size_t *out_len,
+    uint8_t *err_buf,
+    size_t err_cap,
+    size_t *err_len) {
+
+    if (out_len != NULL) {
+        *out_len = 0;
+    }
+    if (err_len != NULL) {
+        *err_len = 0;
+    }
+    if (out_len == NULL || (out == NULL && out_cap != 0)) {
+        s_set_err(err_buf, err_cap, err_len, "nowhere to write the signature");
+        return BA_ERR_INVALID_ARG;
+    }
+    if (format != BA_RSA_PKCS1 && format != BA_RSA_PKCS8) {
+        s_set_err(err_buf, err_cap, err_len, "a private key is handed over as PKCS#1 (1) or as PKCS#8 (8), not as %u", format);
+        return BA_ERR_INVALID_ARG;
+    }
+    struct aws_allocator *alloc = aws_default_allocator();
+    aws_mutex_lock(&s_init_lock);
+    s_init_locked(alloc);
+    aws_mutex_unlock(&s_init_lock);
+
+    struct aws_rsa_key_pair *pair = format == BA_RSA_PKCS1
+        ? aws_rsa_key_pair_new_from_private_key_pkcs1(alloc, s_cur(key, key_len))
+        : aws_rsa_key_pair_new_from_private_key_pkcs8(alloc, s_cur(key, key_len));
+    if (pair == NULL) {
+        int error = aws_last_error();
+        s_set_err(
+            err_buf, err_cap, err_len, "the private key is no RSA key in %s that the CRT reads: %s",
+            format == BA_RSA_PKCS1 ? "PKCS#1" : "PKCS#8", aws_error_str(error));
+        return BA_ERR_INVALID_ARG;
+    }
+
+    int32_t code = BA_OK;
+    uint8_t digest_bytes[AWS_SHA1_LEN];
+    struct aws_byte_buf digest = aws_byte_buf_from_empty_array(digest_bytes, sizeof(digest_bytes));
+    struct aws_byte_cursor text = s_cur(message, message_len);
+    size_t needed = aws_rsa_key_pair_signature_length(pair);
+    if (needed > out_cap) {
+        s_set_err(err_buf, err_cap, err_len, "the signature of this key is %zu bytes, and there is room for %zu", needed, out_cap);
+        code = BA_ERR_INVALID_ARG;
+    } else if (aws_sha1_compute(alloc, &text, &digest, 0) != AWS_OP_SUCCESS) {
+        s_set_err(err_buf, err_cap, err_len, "SHA-1 of the message: %s", aws_error_str(aws_last_error()));
+        code = BA_ERR_SIGNING;
+    } else {
+        struct aws_byte_buf signature = aws_byte_buf_from_empty_array(out, out_cap);
+        if (aws_rsa_key_pair_sign_message(
+                pair, AWS_CAL_RSA_SIGNATURE_PKCS1_5_SHA1, aws_byte_cursor_from_buf(&digest), &signature) != AWS_OP_SUCCESS) {
+            s_set_err(err_buf, err_cap, err_len, "signing with the RSA key: %s", aws_error_str(aws_last_error()));
+            code = BA_ERR_SIGNING;
+        } else {
+            *out_len = signature.len;
+        }
+    }
+    aws_rsa_key_pair_release(pair);
+    return code;
 }
 
 /* ------------------------------------------------------------------------------------------ */
