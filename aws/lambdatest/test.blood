@@ -513,6 +513,10 @@ priv fn test_uploads(move seen: LambdaScript, tape: view std.sync.Shared<std.syn
     seen
 }
 
+priv fn test_uploads_end(move tape: std.sync.Shared<std.sync.Mutex<aws.internal.UploadTape>>) {
+    std.sync.Shared.release_mutex(move tape)
+}
+
 /// `Lambda` for a test: nothing is sent. Each operation keeps its input and gives the next answer
 /// `script` has for it, and one that has none left fails as `aws.error.NOT_PROVIDED`, with a
 /// message that names it. `LambdaTest.script()` says what was asked. The layer is `shareable`:
@@ -530,6 +534,7 @@ pub layer Lambda.Test(script: LambdaScript): Lambda, LambdaTest {
     let part_5: std.sync.Mutex<LambdaScriptPart5> = test_part_5(script)
     let part_6: std.sync.Mutex<LambdaScriptPart6> = test_part_6(script)
     let upload_tape: std.sync.Shared<std.sync.Mutex<aws.internal.UploadTape>> = aws.internal.upload_tape()
+    defer test_uploads_end(move upload_tape)
 
     fn add_layer_version_permission(input: AddLayerVersionPermissionRequest) -> AddLayerVersionPermissionResponse fails { aws.Error } {
         aws.internal.scripted(part_0.with { mut s => s.add_layer_version_permission.next("aws.lambda.Lambda.add_layer_version_permission", input) })?

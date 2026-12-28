@@ -522,7 +522,7 @@ address of the machine.
 |---|---|---|
 | `subscribe` | `PUT /2022-07-01/telemetry`, with the id of the extension and `{"schemaVersion":...,"types":[...],"buffering":{...},"destination":{"protocol":"HTTP","URI":"http://sandbox.localdomain:PORT"}}` | 200 and `OK`: `delivers` is true. 202 from a local testing environment, as [AWS documents](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api-reference.html) it: `delivers` is false |
 | `subscribe_logs` | `PUT /2020-08-15/logs`, the same way, with the schema `2021-03-18` where none is named | The same |
-| `receive(wait_ms)` | Takes the deliveries that wait on the listener; with `wait_ms` above 0 and none waiting, waits that long at most for one. Gives the events taken since the last call | |
+| `receive(wait_ms)` | Takes the deliveries that wait on the listener; with `wait_ms` above 0, waits that long at most for one that is taken, and after one, for as long as another follows within a tenth of a second. A connection that brings no delivery does not end the wait. Gives the events taken since the last call, and empties the queue | |
 | `ExtensionsApi.next` | `GET /2020-01-01/extension/event/next`, and takes the deliveries that come while Lambda has no event | 200, with the event |
 
 A member of `TelemetryBuffering` that is 0 is left out, and Lambda uses its default; the ranges
@@ -532,15 +532,52 @@ type fails as `aws.error.INVALID_INPUT` before anything is sent, as does one bef
 Lambda's refusal (400 for a subscription it does not accept) is `RuntimeApiRefused`, with the
 status in `aws.Error.status` and what Lambda said in the message.
 
+`options.port` is 0 for a port the system chooses, or a port of yours; 9001 is refused, since
+[Lambda reserves it](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html). Beside the network and
+the poller the layer reads the monotonic clock (`std.sys.Clock`), for the times below.
+
 A delivery is an HTTP `POST` with a JSON list, with a `Content-Length` or in chunks. Each is
-answered on a connection that is then closed (`Connection: close`):
+answered on a connection that is then closed (`Connection: close`). One request is read from a
+connection: a second one written behind it is not read and not answered.
 
 | A delivery | The answer | What becomes of it |
 |---|---|---|
 | A JSON list of events | 200 | Its events are kept for `receive`, in order |
 | A body that is one object, or no JSON | 200 | Kept: one event, with no type and the text as its record where it is no JSON |
-| Any, when 100,000 events wait for `receive` | 503 | Not kept: Lambda holds it, and sends it again as AWS documents for a subscriber that does not take a batch |
-| No `POST`, a head that is no HTTP, more than 8 MiB, or no byte for 5 seconds | 400 | Dropped |
+| Any, when the queue has no room for it | 503 | Not kept |
+| One that is not whole 5 seconds after its connection was taken, head and body together | 408 | Not kept |
+| A method other than `POST` and `PUT`, a head that is no HTTP or whose lines end with a line feed alone, two `Content-Length` that differ, a body of more than 8 MiB, or one that alone is more than the queue holds | 400 | Not kept |
+
+**What Lambda does after an answer that is not 200 is Lambda's.** [AWS
+documents](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html) that "Lambda retries to send telemetry
+(with backoff) in the absence of a listener, or if the POST request encounters an error", and
+not which answers count as an error. So a batch answered 503 or 408 is expected to come again;
+this package has not seen Lambda do it, since [no delivery of Lambda has reached
+it](/guide/lambda#telemetry). A body that is too long is not read before it is answered: a
+sender that is still writing it may see its connection closed and not the 400.
+
+**The queue is bounded by memory, not by a number of events.** It holds 16 MiB, counted as the
+bytes of the deliveries kept and 96 bytes more for each value in them (an event, a member of a
+record, an element of a list), and the room is asked for before a body is read as JSON. That is
+sixteen times the largest `maxBytes` a subscription can ask for, and an eighth of the 128 MB that
+are [the least memory of a function](https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html). A
+megabyte of log lines of a kilobyte each counts as about 1.4 MiB, so the queue holds some ten
+such deliveries; a megabyte of nothing but small numbers counts as more than the whole queue,
+and is refused with 400.
+
+**`receive` is what empties the queue.** An extension that registers for `SHUTDOWN` alone waits
+in `next` for as long as the environment lives: it takes deliveries all that time and hands
+none over, its queue fills, and what comes after that is answered 503. An extension that takes
+telemetry registers for `INVOKE` as well (`ExtensionEvents {}` does), so that it has an event
+after which to call `receive`.
+
+**No connection holds an event back.** While `next` waits, a connection that says nothing has
+its 5 seconds, and the deliveries behind it wait with it. Once the event of the Extensions API
+is there, the connections that wait have a tenth of a second together, which is ample for what
+Lambda sent whole, and what is not whole by then is answered 408; `receive(0)` gives them the
+same. Sixteen connections at most are served before the Extensions API is looked at again. A
+listener that fails to hand over a connection, as in a process that has no file descriptor
+left, is left alone for a tenth of a second and asked again.
 
 <<< @/.vitepress/excerpts/lambda-telemetry-event.blood
 

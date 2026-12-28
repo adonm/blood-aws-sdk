@@ -164,6 +164,51 @@ test "an hour after the rules were last fetched the default decides again" {
     }
 }
 
+test "a sampler whose rules are too old to report on still says when to come back" {
+    let script = aws.xray.XRayScript {}
+    script.get_sampling_rules.returns(aws.xray.GetSamplingRulesResult { sampling_rule_records: .Some([record(rule("checkout", 10))]) })
+    script.get_sampling_targets.always_returns(answer([], 0))
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, aws.xray.XRay.Test(script), Sampler.Live(Options { client_id: CLIENT_ID }) } {
+        assert Sampler.refresh().fetched_rules
+        // Past the hour the rules hold for, with X-Ray answering no fetch since.
+        std.sys.Clock.Test.advance(std.time.seconds(3700))
+        let stale = Sampler.refresh()
+        assert !stale.reported && stale.failure is .Some(_)
+        assert stale.wait_ms == 10_000
+        // A loop that sleeps what it is told asks X-Ray once in ten seconds, and not without end.
+        let asked = aws.xray.XRayTest.script().get_sampling_rules.requests.len()
+        for _i in 0..5 { assert Sampler.refresh().wait_ms == 10_000 }
+        assert aws.xray.XRayTest.script().get_sampling_rules.requests.len() == asked
+        std.sys.Clock.Test.advance(std.time.seconds(4))
+        assert Sampler.refresh().wait_ms == 6000
+        std.sys.Clock.Test.advance(std.time.seconds(6))
+        assert Sampler.refresh().wait_ms == 10_000
+        assert aws.xray.XRayTest.script().get_sampling_rules.requests.len() == asked + 1
+    }
+}
+
+test "an account without a rule the sampler reads has nothing to report, and the sampler waits all the same" {
+    let script = aws.xray.XRayScript {}
+    // One rule of a version this sampler leaves out: none to decide by, none to report on.
+    let other = rule("later", 10)
+    other.version = 2
+    script.get_sampling_rules.always_returns(aws.xray.GetSamplingRulesResult { sampling_rule_records: .Some([record(other)]) })
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, aws.xray.XRay.Test(script), Sampler.Live(Options { client_id: CLIENT_ID }) } {
+        let first = Sampler.refresh()
+        assert first.fetched_rules && first.rules == 0 && first.wait_ms == 10_000
+        std.sys.Clock.Test.advance(std.time.seconds(10))
+        let due = Sampler.refresh()
+        assert !due.reported && due.failure is .None && due.wait_ms == 10_000
+        assert Sampler.refresh().wait_ms == 10_000
+        std.sys.Clock.Test.advance(std.time.seconds(9))
+        assert Sampler.refresh().wait_ms == 1000
+        // Never less than a second, whatever is due.
+        std.sys.Clock.Test.advance(std.time.millis(900))
+        assert Sampler.refresh().wait_ms == 1000
+        assert aws.xray.XRayTest.script().get_sampling_targets.requests.is_empty()
+    }
+}
+
 test "more rules than one call takes are reported in several, under a name drawn at random" {
     let script = aws.xray.XRayScript {}
     let records: Vec<aws.xray.SamplingRuleRecord> = []

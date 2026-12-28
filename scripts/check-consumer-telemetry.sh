@@ -38,11 +38,16 @@
 #     kind, and `aws.xray_sampler` with the client of X-Ray, to the project that has the
 #     runtime, with no further grant; and a program that makes an exporter of metrics from
 #     the environment and provides the sampler type-checks, builds and runs: with no
-#     network, the sampler decides by the default and records the first request;
+#     network, the sampler decides by the default and records the first request; the
+#     program calls `export`, which sends nothing for a registry without a series;
 #   - with the binding to the CRT and one generated client added the usual way, a program
 #     that calls a service builds against an installed CRT and runs: against a local port
 #     nothing listens on, it makes one span of its call, counts the call as failed, and ends
-#     with a ConnectionError.
+#     with a ConnectionError;
+#   - `baws add otlp`, alone, takes a second new project to one that has the grants, Blood's
+#     `otel` and `metrics`, and `aws.otlp`, and no runtime, on which `aws.otlp` does not
+#     depend; a program that counts and calls `export` checks, builds and runs there: its
+#     one request goes to a local port nothing listens on, and it says that it failed.
 #
 # It pins the Blood that this checkout's workspace.blood pins.
 set -eu
@@ -241,12 +246,16 @@ pub fn main() -> u8 needs { std.sys.Host } {
     defer registry.close()
     let .Ok(config) = (try aws.otlp.config_from_env()) else { return 1 }
     let exporter = aws.otlp.Exporter.new(config, otel.Resource.with_service_name("consumer"), otel.Scope.new("consumer", "1.0.0"))
-    let none = aws.otlp.metrics_with_points(registry.gather().view_of())
+    // A registry without a series: `export` sends nothing, and says so.
+    let sent = provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true }) } {
+        try exporter.export(registry)
+    }
+    let .Ok(exported) = sent else { return 1 }
     // No client of X-Ray answers offline: the sampler has no rules, and decides by the default.
     provide { aws.Call.Offline, aws.xray.XRay.Live, aws.xray_sampler.Sampler.Live(aws.xray_sampler.Options {}) } {
         let refreshed = aws.xray_sampler.Sampler.refresh()
         let said = aws.xray_sampler.Sampler.decide(aws.xray_sampler.Request { service_name: "consumer" })
-        std.sys.Stdio.write_out("metrics go to ${exporter.config.endpoint}, ${none} now; ${refreshed.rules} rules, the first request recorded: ${said.sampled}\n") ?? ()
+        std.sys.Stdio.write_out("metrics go to ${exporter.config.endpoint}, ${exported.metrics} now; ${refreshed.rules} rules, the first request recorded: ${said.sampled}\n") ?? ()
     }
     0
 }
@@ -352,4 +361,63 @@ if ! printf '%s\n' "$out" | grep -q '^aws_call_errors_total{service="SQS",operat
   echo "check-consumer-telemetry.sh: aws.metrics.Recorded did not count the call that failed" >&2
   exit 1
 fi
+say "baws add otlp, alone, in a second new project: Blood's otel and metrics, aws.otlp, and no runtime"
+(cd "$work" && blood new gauges >/dev/null)
+cd "$work/gauges"
+blood toolchain use "$version" >/dev/null
+"$work/baws" add otlp --repository "$source" "$@"
+if [ "$(grep -cF -f "$work/grants" package.blood)" -ne 4 ]; then
+  echo "check-consumer-telemetry.sh: baws add otlp did not write the four grants of the guide:" >&2
+  cat package.blood >&2
+  exit 1
+fi
+for name in otel metrics aws.otlp; do
+  if ! grep -q "Dep { name: \"$name\"," package.blood; then
+    echo "check-consumer-telemetry.sh: baws add otlp did not make the project depend on $name" >&2
+    exit 1
+  fi
+done
+# `aws.otlp` does not depend on the runtime, and a project that asked for it alone gets none.
+if grep -q 'Dep { name: "aws",' package.blood || grep -q '"aws"' package.lock; then
+  echo "check-consumer-telemetry.sh: baws add otlp added the runtime, which aws.otlp does not depend on:" >&2
+  cat package.blood >&2
+  exit 1
+fi
+cat >main.blood <<'BLOOD'
+namespace gauges
+
+priv fn counts(registry: metrics.Registry) fails { metrics.Error } {
+    let served = registry.counter_vec("gauges_served_total", "What was served.", ["kind"])?
+    defer served.close()
+    served.add(["page"], 3)?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let registry = metrics.Registry.new()
+    defer registry.close()
+    if (try counts(registry)) is .Err(_) { return 1 }
+    let .Ok(config) = (try aws.otlp.config_from_env()) else { return 1 }
+    // One try: nothing listens where the metrics are sent.
+    config.max_retries = 0
+    let exporter = aws.otlp.Exporter.new(config, otel.Resource.with_service_name("gauges"), otel.Scope.new("gauges", "1.0.0"))
+    let sent = provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        try exporter.export(registry)
+    }
+    match sent {
+        .Ok(exported) => std.sys.Stdio.write_out("${exported.metrics} metrics were taken at ${exporter.config.endpoint}\n") ?? (),
+        .Err(otel.Error.Http { retryable, .. }) => std.sys.Stdio.write_out("1 metric did not reach ${exporter.config.endpoint}; to be tried again: ${retryable}\n") ?? (),
+        .Err(_) => return 1,
+    }
+    0
+}
+BLOOD
+blood check
+blood build gauges.main -o "$work/third"
+third=$(OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:1 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 "$work/third")
+printf '%s\n' "$third"
+if [ "$third" != "1 metric did not reach http://127.0.0.1:1/v1/metrics; to be tried again: true" ]; then
+  echo "check-consumer-telemetry.sh: the program with aws.otlp alone did not export as it should" >&2
+  exit 1
+fi
+
 say "ok: a program outside the repository gets aws.otel, aws.metrics, aws.otlp and aws.xray_sampler with baws add, checks, builds and runs"

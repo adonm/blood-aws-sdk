@@ -1,6 +1,7 @@
 /// The sampler as a service: `Sampler.decide` says for a request whether its trace is
 /// recorded, and `Sampler.refresh` does what is due against AWS X-Ray. `Sampler.Live` is the
-/// one that talks to X-Ray, and `Sampler.Scripted` the one of a test. New in 1.6.0.
+/// one that talks to X-Ray, and `Sampler.Scripted` the one of a test. New in 1.6.0, and
+/// experimental: outside the compatibility promise until it has met AWS X-Ray.
 namespace aws.xray_sampler
 
 /// How `Sampler.Live` is set.
@@ -22,7 +23,7 @@ pub struct Refreshed {
     /// How many rules the sampler has now.
     pub rules: u64 = 0
     /// In how many milliseconds something is due again: how long the task that calls
-    /// `refresh` may sleep.
+    /// `refresh` may sleep. `Sampler.Live` never says less than a second, whatever is due.
     pub wait_ms: u64 = 0
     /// What a call of X-Ray failed with. The sampler goes on with what it has: the rules of
     /// the last fetch for an hour, and the default after that, or before a first fetch.
@@ -47,8 +48,9 @@ pub shareable service Sampler {
     /// rules, the first time and every `Options.rules_interval_s` after it, or earlier when
     /// X-Ray says one has changed; and every ten seconds, or the interval X-Ray names,
     /// tells X-Ray of the decisions and takes its quotas. A program calls it from a task of
-    /// its own, in a loop that sleeps `Refreshed.wait_ms` between two calls. It does not
-    /// fail: what went wrong is `Refreshed.failure`, and the sampler goes on.
+    /// its own, in a loop that sleeps `Refreshed.wait_ms` between two calls, which is a
+    /// second at least. It does not fail: what went wrong is `Refreshed.failure`, and the
+    /// sampler goes on.
     fn refresh() -> Refreshed
 }
 
@@ -67,6 +69,21 @@ priv fn new_live(options: Options) -> std.sync.Mutex<LiveState> {
         rules: Rules.new(options.client_id, 0),
         rules_interval_ns: std.num.max<u64>(options.rules_interval_s, 1).saturating_mul(1_000_000_000),
     })
+}
+
+/// The least `Sampler.Live` says in `Refreshed.wait_ms`: a loop that sleeps that long does
+/// not spin, whatever the sampler holds.
+priv const MIN_WAIT_MS: u64 = 1000
+
+/// The statistics that are due at `now_ns`: none before the rules were fetched a first
+/// time, and none before the interval is over. When a report is due and there is nothing
+/// to report on, because the rules are older than `RULES_TTL_S` or the account has no rule
+/// this sampler reads, the report is skipped and the next is due an interval on.
+priv fn due_documents(mut l: LiveState, now_ns: u64) -> Vec<aws.xray.SamplingStatisticsDocument> {
+    if l.targets_due_ns == 0 || now_ns < l.targets_due_ns { return [] }
+    let documents: Vec<aws.xray.SamplingStatisticsDocument> = if l.rules.stale(now_ns) { [] } else { l.rules.report(now_ns) }
+    if documents.is_empty() { l.targets_due_ns = now_ns.saturating_add(l.targets_interval_ns) }
+    documents
 }
 
 priv fn wall_ns() -> u64 needs { std.sys.Clock } {
@@ -149,7 +166,7 @@ priv fn report(live: std.sync.Mutex<LiveState>, documents: Vec<aws.xray.Sampling
                 out.reported = true
             },
             .Err(e) => {
-                // What was not told is counted again, and goes with the next report.
+                // What was not told goes with the next report, once (`Rules.unreport`).
                 let left: Vec<aws.xray.SamplingStatisticsDocument> = documents.slice(at, documents.len())
                 live.with { mut l => l.rules.unreport(left) }
                 out.failure = .Some(e)
@@ -179,7 +196,12 @@ priv fn report(live: std.sync.Mutex<LiveState>, documents: Vec<aws.xray.Sampling
 /// five percent of the others. With rules, the first that matches a request decides, in
 /// ascending order of priority: a rule with a reservoir gives one request a second until
 /// X-Ray assigns this program a quota, then that quota for as long as X-Ray says, and the
-/// fixed rate of the rule decides for the requests the reservoir did not take.
+/// fixed rate of the rule decides for the requests the reservoir did not take. Once a quota
+/// has ended the reservoir gives nothing until the next, and does not go back to one
+/// request a second.
+///
+/// A report that does not reach X-Ray goes with the next one, once: what two reports in a
+/// row could not tell is dropped.
 ///
 /// It calls `GetSamplingRules` and `GetSamplingTargets`, which the credentials of the
 /// program have to be allowed (`xray:GetSamplingRules`, `xray:GetSamplingTargets`). It reads
@@ -206,9 +228,7 @@ pub layer Sampler.Live(options: Options): Sampler needs { aws.xray.XRay, std.sys
             take_rules(live, mut out, now_ns)
         }
         // A report is due only once there are rules to report on.
-        let documents: Vec<aws.xray.SamplingStatisticsDocument> = live.with { mut l =>
-            if l.targets_due_ns != 0 && now_ns >= l.targets_due_ns && !l.rules.stale(now_ns) { l.rules.report(now_ns) } else { [] }
-        }
+        let documents: Vec<aws.xray.SamplingStatisticsDocument> = live.with { mut l => due_documents(mut l, now_ns) }
         if !documents.is_empty() {
             let changed = report(live, documents, mut out, now_ns)
             // A rule changed since the rules were fetched: they are fetched again now.
@@ -217,7 +237,7 @@ pub layer Sampler.Live(options: Options): Sampler needs { aws.xray.XRay, std.sys
         live.with { mut l =>
             out.rules = l.rules.applied.len()
             let next = if l.targets_due_ns == 0 { l.rules_due_ns } else { std.num.min<u64>(l.rules_due_ns, l.targets_due_ns) }
-            out.wait_ms = next.saturating_sub(now_ns) / 1_000_000
+            out.wait_ms = std.num.max<u64>(next.saturating_sub(now_ns) / 1_000_000, MIN_WAIT_MS)
         }
         out
     }

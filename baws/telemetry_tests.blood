@@ -75,7 +75,7 @@ test "add otel and add metrics read their options, and refuse those of a client"
     assert telemetry_plan_text(["metrics", "otel", "--project=/p", "--dry-run", "--no-check"]) == "project=/p otel=true metrics=true dry=true check=false from= tag= rev="
     assert telemetry_plan_text(["otel", "--repository", "github:me/fork", "--rev", COMMIT]) == "project=. otel=true metrics=false dry=false check=true from=github:me/fork tag= rev=${COMMIT}"
     assert telemetry_plan_text(["otel", "--tag", "v1.4.0"]) == "project=. otel=true metrics=false dry=false check=true from= tag=v1.4.0 rev="
-    assert telemetry_plan_text(["otel", "kinesis"]).starts_with("2: `otel` and `metrics` are packages of this library, and `kinesis` is neither")
+    assert telemetry_plan_text(["otel", "kinesis"]).starts_with("2: `otel`, `metrics`, `otlp` and `xray_sampler` are packages of this library, and `kinesis` is none of them: the client of a service is added by a command of its own, `baws add kinesis`")
     assert telemetry_plan_text(["otel", "--test"]) == "2: `--test` is for the client of a service: `add otel` and `add metrics` generate nothing"
     assert telemetry_plan_text(["otel", "--out", "x"]).starts_with("2: `--out` is for the client of a service")
     assert telemetry_plan_text(["otel", "--build-generator"]).starts_with("2: `--build-generator` is for the client of a service")
@@ -543,10 +543,10 @@ test "no service of the catalog is called otlp or xray_sampler, so add can take 
     assert !asks_telemetry(["xray"]) && !asks_telemetry(["kinesis", "--namespace", "otlp"])
     let plan = try plan_telemetry(["otlp", "xray_sampler", "--project=/p"])
     assert plan is .Ok(p) && p.otlp && p.xray_sampler && !p.otel && !p.metrics && p.project == "/p"
-    assert telemetry_plan_text(["otlp", "xray"]).starts_with("2: `otel` and `metrics` are packages of this library, and `xray` is neither")
+    assert telemetry_plan_text(["otlp", "xray"]).starts_with("2: `otel`, `metrics`, `otlp` and `xray_sampler` are packages of this library, and `xray` is none of them")
 }
 
-test "add otlp takes a new project from nothing: the grants of otel, Blood's otel and metrics, the runtime, then aws.otlp" {
+test "add otlp takes a new project from nothing: the grants of otel, Blood's otel and metrics, then aws.otlp, and no runtime" {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(asking(APPROVAL)) } {
         lay_out("")?
         let got = run_captured(["add", "otlp", "--project", "/p"])
@@ -555,13 +555,14 @@ test "add otlp takes a new project from nothing: the grants of otel, Blood's ote
         assert std.sys.Fs.read_text("/p/package.blood")? == "Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.25\"\n${FOUR_GRANTS}}\n"
         let from = "github:guizmaii-opensource/blood-aws --tag v${aws.VERSION}"
         let calls = ToolLog.calls()
-        assert calls.len() == 6
+        // `aws.otlp` depends on Blood's packages and not on `aws`: no step adds the runtime.
+        assert calls.len() == 5
         assert calls[0] == "${OTEL_ADD} --dry-run (in /p)"
         assert calls[1] == "${OTEL_ADD} (in /p)"
         assert calls[2] == "blood pkg add metrics (in /p)"
-        assert calls[3] == "blood pkg add ${from} --path aws --caps Clock,Env,Random (in /p)"
-        assert calls[4] == "blood pkg add ${from} --path telemetry/otlp --name aws.otlp --caps Clock,Env,Fs,Net,Process,Random,Scheduler (in /p)"
-        assert calls[5] == "blood check (in /p) (shown)"
+        assert calls[3] == "blood pkg add ${from} --path telemetry/otlp --name aws.otlp --caps Clock,Env,Fs,Net,Process,Random,Scheduler (in /p)"
+        assert calls[4] == "blood check (in /p) (shown)"
+        for call in calls { assert !std.text.contains(call, "--path aws ") }
         assert std.text.contains(got.out, "\nadded: aws.otlp, from github:guizmaii-opensource/blood-aws at the tag v${aws.VERSION}\n")
         assert got.out.ends_with("sends the metrics to a collector: ${TELEMETRY_GUIDE}#otlp-metrics\n")
         ()

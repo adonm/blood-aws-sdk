@@ -33,7 +33,6 @@ program written for 0.7.0 has to change.
 | The Lambda runtime, package `aws.lambda_runtime`, new in 1.3.0 | All of it: the service `RuntimeApi` and its three layers, `run`, `run_raw` and `start`, the structures a handler is given, the events of `aws.lambda_runtime.events`, and the values of its three error codes. [What that does not say](#lambda) |
 | Telemetry, packages `aws.otel` and `aws.metrics`, new in 1.4.0 | Their declarations: the layers `aws.otel.Tracing` and `aws.metrics.Recorded`, their settings and the names of the three metrics. Not covered: the types of Blood's `otel` and `metrics` packages they take, which are Blood's to keep, and the names of the attributes and of the event of a span, which follow OpenTelemetry's conventions where those are still in development, and with them the values of `aws.otel.SEMCONV_VERSION` and `aws.otel.SCHEMA_URL`, which say which version that is: [Limits](/project/limits#telemetry) |
 | Metrics over OTLP, package `aws.otlp`, new in 1.6.0 | Its declarations: the exporter, its settings from the environment, and the two encoders. Not covered: the types of Blood's `otel` and `metrics` it takes and gives, and the bytes of a request beyond what [the guide](/guide/telemetry#otlp-metrics) says a metric becomes |
-| The sampler of AWS X-Ray, package `aws.xray_sampler`, new in 1.6.0 | Its declarations: the service `Sampler` and its two layers, `Rules`, `Request`, `Decision`, and the values of its constants. Not covered: which requests a given set of rules records where AWS's documentation leaves it open, which may move to what AWS X-Ray is found to do once the sampler has met it: [Limits](/project/limits#telemetry). `aws.otel.start_decided` is covered with `aws.otel` |
 | The {{ $word($facts.clients.length) }} checked-in clients | Every public declaration, under [the rules for generated code](#generated) |
 | A client you generate into your project | The runtime keeps compiling it: [A client in your project](#generated-yours) |
 | Errors | `aws.Error`, its kinds, and [the codes marked stable](#errors) |
@@ -545,6 +544,13 @@ That is what one maintainer can keep.
   and `scripts/install-baws.ps1`, and `scripts/brew-formula.sh` with the Homebrew formula it
   writes. They may change in a minor release. The scripts `baws` stands beside are not affected:
   `add-client.sh` and `install-crt.sh` are [covered](#covered) as before, and stay through 1.x.
+- **The sampler of AWS X-Ray, package `aws.xray_sampler`.** <a id="xray-sampler"></a>*New in
+  1.6.0, and experimental.* Nothing is promised for it until it has met AWS X-Ray: its
+  declarations, the values of its constants and which requests a set of rules records may all
+  change in a minor release, and the release notes say so. It is documented, tested and added
+  with `baws add xray_sampler` like the covered packages, and its declarations are not in
+  `api/surface.txt`. Why: [Limits](/project/limits#telemetry). `aws.otel.start_decided`, which
+  starts a span by a decision, takes no type of the sampler and is covered with `aws.otel`.
 - **That a function runs on AWS Lambda.** <a id="lambda"></a>The promise for `aws.lambda_runtime`
   is the one for any package: a program that uses it keeps compiling, and what its reference says
   a declaration does, it still does. It has been run under the emulator of the Lambda Runtime API
@@ -567,7 +573,7 @@ That is what one maintainer can keep.
 
 | Check | Runs | What it holds |
 |---|---|---|
-| [`scripts/check-surface.sh`](/reference/scripts#check-surface) | In CI, on every push | The covered declarations of `aws`, `aws.crt`, `aws.s3transfer`, `aws.lambda_runtime`, `aws.xray_sampler`, `aws.otel`, `aws.metrics` and `aws.otlp` are those in `api/surface.txt`, with their modifiers, derived traits, implementations, defaults and the values of constants. A change to one fails the build until the file is changed with it, and the script says which kind of release the change needs. It also fails when a covered signature names a type that is not covered |
+| [`scripts/check-surface.sh`](/reference/scripts#check-surface) | In CI, on every push | The covered declarations of `aws`, `aws.crt`, `aws.s3transfer`, `aws.lambda_runtime`, `aws.otel`, `aws.metrics` and `aws.otlp` are those in `api/surface.txt`, with their modifiers, derived traits, implementations, defaults and the values of constants. A change to one fails the build until the file is changed with it, and the script says which kind of release the change needs. It also fails when a covered signature names a type that is not covered |
 | [`scripts/check-generator-compat.sh`](/reference/scripts#check-generator-compat) | In CI, on every push | Clients written by the generator of the commit under test, and by those of the releases in `api/generator-compat.txt`, type-check against the runtime: 26 clients that reach every name generated code uses. And the clients checked in at each listed release differ from today's only as a release of that kind may. The list holds `v1.0.0`, `v1.1.0` and `v1.2.0`; the tag of each later minor is added in the change that follows its release |
 | [`scripts/check-models-update.sh`](/reference/scripts#check-models-update) | By hand, when the pinned models move. In CI through the check above, and its own test on every push | Whether the update only adds, and so whether it may go in a patch |
 | The test of the names | In `blood test` | The rules that name generated code give the names they gave |

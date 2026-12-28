@@ -645,7 +645,12 @@ with a `baws` the script builds from the checkout and tells the repository (`--r
 its four grants four. A program that makes an exporter of metrics from the environment and
 provides `aws.xray_sampler.Sampler.Live` over `aws.Call.Offline` is then checked, built and
 run: it has to name the address of the collector with `/v1/metrics` added, and, with no rules
-to be had, to record its first request by the default. A file git does not track is not in
+to be had, to record its first request by the default; it also calls `export`, which sends
+nothing for a registry without a series. And after step 5: `baws add otlp`, alone, in a second
+new project has to write the four grants and add Blood's `otel` and `metrics` and `aws.otlp`,
+and no runtime, on which `aws.otlp` does not depend; a program that counts something and calls
+`export` there is checked, built and run against a local port nothing listens on, and has to
+say that its one metric did not arrive. A file git does not track is not in
 the scratch repository, so a package that is new has to be added to the index (`git add`)
 before this check sees it.
 
@@ -1225,7 +1230,7 @@ are those written down in <SourceLink path="api/surface.txt" />, and that none o
 that is not covered. CI runs it on every push, and its `--self-test` too.
 
 The surface is every `pub` declaration of the hand-written packages, `aws`, `aws.crt`,
-`aws.s3transfer`, `aws.lambda_runtime`, from 1.6.0 `aws.xray_sampler`, and those of the
+`aws.s3transfer`, `aws.lambda_runtime`, and those of the
 telemetry workspace, `aws.otel` and `aws.metrics` (`telemetry/otel`, `telemetry/metrics`) and
 from 1.6.0 `aws.otlp` (`telemetry/otlp`), one fact a line, sorted. A type of Blood's `otel`,
 `metrics` or, from 1.6.0, `http` package in a signature is no finding: like a type of std, it

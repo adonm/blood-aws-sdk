@@ -11,7 +11,8 @@
 ///
 /// From 1.6.0 it takes two more names the same way. `baws add otlp` is `aws.otlp`, the
 /// metrics over OTLP, which depends on Blood's `otel` and `metrics` both and so gets both,
-/// with the grants of `otel`:
+/// with the grants of `otel`. It does not depend on the runtime, so `baws add otlp` alone
+/// adds no `aws` to a project that has none:
 ///
 ///     blood pkg add <repository> --tag <tag> --path telemetry/otlp --name aws.otlp --caps ...
 ///
@@ -146,7 +147,7 @@ priv fn plan_telemetry(args: Vec<str>) -> TelemetryPlan fails { Halt } {
             } else if arg == "xray_sampler" {
                 plan.xray_sampler = true
             } else {
-                fail halt(EXIT_USAGE, "`otel` and `metrics` are packages of this library, and `${shown(arg)}` is neither: the client of a service is added by a command of its own, `baws add ${shown(arg)}`")
+                fail halt(EXIT_USAGE, "`otel`, `metrics`, `otlp` and `xray_sampler` are packages of this library, and `${shown(arg)}` is none of them: the client of a service is added by a command of its own, `baws add ${shown(arg)}`")
             }
             continue
         }
@@ -503,14 +504,16 @@ priv fn library_args(source: TelemetrySource, path: str, name: str, caps: str) -
 }
 
 /// The steps after the grants, in the order Blood takes them: its own packages, then the
-/// runtime where the project has none, then the packages of this library, which depend on
-/// both. Blood answers a step that is done already with "unchanged".
+/// runtime where the project has none and a package that is asked for depends on it, then
+/// the packages of this library. `aws.otlp` depends on Blood's packages alone: asked for by
+/// itself, it brings no runtime. Blood answers a step that is done already with "unchanged".
 priv fn telemetry_steps(plan: TelemetryPlan, source: TelemetrySource) -> Vec<TelemetryStep> {
     let steps: Vec<TelemetryStep> = []
     let from = "${source.address} at ${if source.by == "--tag" { "the tag" } else { "the commit" }} ${source.revision}"
     if plan.otel || plan.otlp { steps.push(TelemetryStep { args: otel_args(), done: "otel, Blood's package" }) }
     if plan.metrics || plan.otlp { steps.push(TelemetryStep { args: ["pkg", "add", "metrics"], done: "metrics, Blood's package" }) }
-    if !source.has_runtime { steps.push(TelemetryStep { args: library_args(source, "aws", "", CAPS), done: "aws, the runtime, from ${from}" }) }
+    let on_runtime = plan.otel || plan.metrics || plan.xray_sampler
+    if !source.has_runtime && on_runtime { steps.push(TelemetryStep { args: library_args(source, "aws", "", CAPS), done: "aws, the runtime, from ${from}" }) }
     if plan.otel { steps.push(TelemetryStep { args: library_args(source, "telemetry/otel", "aws.otel", OTEL_CAPS), done: "aws.otel, from ${from}" }) }
     if plan.metrics { steps.push(TelemetryStep { args: library_args(source, "telemetry/metrics", "aws.metrics", CAPS), done: "aws.metrics, from ${from}" }) }
     if plan.otlp { steps.push(TelemetryStep { args: library_args(source, "telemetry/otlp", "aws.otlp", OTEL_CAPS), done: "aws.otlp, from ${from}" }) }

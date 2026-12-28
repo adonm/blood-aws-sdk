@@ -517,6 +517,12 @@ deliveries are taken while it waits for its next event. Two things follow:
 - **The last batch comes after the `SHUTDOWN` event.** `run_telemetry_extension` waits for it
   as long as its first argument says, in milliseconds. [AWS documents](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html)
   2 seconds at most for an extension to take what Lambda still holds.
+- **The telemetry is kept until the next event, in a queue of 16 MiB.** A delivery that finds
+  no room is answered 503 and not kept. So an extension that takes telemetry registers for
+  `INVOKE` as well as `SHUTDOWN`, as `ExtensionEvents {}` does: one that hears of the shutdown
+  only has no event before it at which the queue is emptied.
+  [The reference](/reference/lambda-runtime#telemetry) has how the queue is counted and what
+  each answer of the listener means.
 
 A `TelemetryEvent` has the time, the type as Lambda wrote it, and the record as
 `std.json.Value`. A function for each type AWS documents reads the record: `e.report()` gives a

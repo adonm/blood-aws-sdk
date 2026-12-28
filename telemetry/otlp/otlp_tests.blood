@@ -155,10 +155,32 @@ test "the address of the metrics signal is the address of the collector with /v1
     assert metrics_endpoint("http://collector:4318") == "http://collector:4318/v1/metrics"
     assert metrics_endpoint("http://collector:4318/") == "http://collector:4318/v1/metrics"
     assert metrics_endpoint("  https://collector/otlp  ") == "https://collector/otlp/v1/metrics"
-    assert metrics_endpoint("http://collector:4318/v1/metrics") == "http://collector:4318/v1/metrics"
+    // opentelemetry.io/docs/specs/otel/protocol/exporter, "Endpoint URLs for OTLP/HTTP": the
+    // path of the signal is added to the base, so a base that ends with it gets it once
+    // more; an address to be used as it is belongs in OTEL_EXPORTER_OTLP_METRICS_ENDPOINT.
+    assert metrics_endpoint("http://collector:4318/v1/metrics") == "http://collector:4318/v1/metrics/v1/metrics"
+    assert metrics_endpoint("http://collector:4318/mycollector/") == "http://collector:4318/mycollector/v1/metrics"
     assert metrics_endpoint("http://collector:4318?tenant=a") == "http://collector:4318/v1/metrics?tenant=a"
     assert metrics_endpoint("") == DEFAULT_METRICS_ENDPOINT
     assert metrics_endpoint("   ") == DEFAULT_METRICS_ENDPOINT
+}
+
+test "the pause before another try has jitter: between half of the backoff and all of it" {
+    assert jittered(1000, 0) == 500
+    assert jittered(1000, 500) == 1000
+    assert jittered(1000, 501) == 500
+    assert jittered(1, 7) <= 1
+    assert jittered(0, 7) == 0
+    let least: u64 = 5000
+    let most: u64 = 0
+    for draw in 0..2000 {
+        let wait = jittered(5000, draw * 7919)
+        assert wait >= 2500 && wait <= 5000
+        if wait < least { least = wait }
+        if wait > most { most = wait }
+    }
+    // The draws spread over the range, and do not all give one pause.
+    assert least < 2600 && most > 4900
 }
 
 test "without a variable the metrics go to the collector of this machine as protobuf" {

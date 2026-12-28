@@ -9,12 +9,13 @@
 #   scripts/check-surface.sh --self-test  # reads a small tree with every form of declaration,
 #                                         # then changes it one way after another
 #
-# The surface is every `pub` declaration of the hand-written packages (`aws`, `aws.crt`,
-# `aws.s3transfer`, `aws.lambda_runtime`, `aws.xray_sampler`, and the three of the telemetry
+# The surface is every `pub` declaration of the hand-written packages the promise covers
+# (`aws`, `aws.crt`, `aws.s3transfer`, `aws.lambda_runtime`, and the three of the telemetry
 # workspace, `aws.otel`, `aws.metrics` and `aws.otlp`: the files aws/*.blood,
 # aws/crt/*.blood, aws/s3transfer/*.blood, aws/lambda_runtime/*.blood,
-# aws/xray_sampler/*.blood, telemetry/otel/*.blood, telemetry/metrics/*.blood and
-# telemetry/otlp/*.blood that are not tests), one fact a line, sorted by code point, except
+# telemetry/otel/*.blood, telemetry/metrics/*.blood and telemetry/otlp/*.blood that are not
+# tests), one fact a line, sorted by code point. `aws.xray_sampler` (aws/xray_sampler) is
+# experimental and outside the promise, and is not read. Left out of the surface is also
 # what is "support":
 #
 #   - a declaration whose doc comment starts with `Support.`;

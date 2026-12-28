@@ -83,7 +83,8 @@ is in the repository and not released; the others are not written yet.
   `aws.xray`, and decides by them; `aws.otel.start_decided` starts a span by its decision:
   [Sampling by the rules of AWS X-Ray](/guide/telemetry#xray-sampling). It is held against the
   OpenTelemetry sampler for X-Ray, test by test, and **has not met X-Ray**: that needs the
-  account of the first item. No sampling boost.
+  account of the first item. Until then the package is experimental, [outside the
+  compatibility promise](/project/compatibility#xray-sampler). No sampling boost.
 - **`scripts/check-tools-port.sh` goes.** *Written: it is gone*, with its step in CI. It held
   the four [tools written in Blood](/reference/scripts#tools) against the Python and the
   shell of 1.4.0 for one release, and 1.5.0 was that release.

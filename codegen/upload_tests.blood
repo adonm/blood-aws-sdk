@@ -69,9 +69,10 @@ test "the test layer scripts the upload form of an operation, and keeps what it 
     assert layer.contains("    pub put_crate: aws.Script<PutCrateRequest, ()> = aws.Script { queued: [], always: [], requests: [] }\n")
     assert layer.contains("    pub put_crate_upload: aws.UploadScript<PutCrateRequest, aws.NoOutput> = aws.UploadScript { queued: [], always: [], requests: [], uploads: [] }\n")
     assert layer.contains("\n    put_crate_upload: aws.UploadScript<PutCrateRequest, aws.NoOutput>\n")
-    // The layer has a tape, hands each upload a share of it, and puts what it holds in the
-    // script it gives back.
-    assert layer.contains("    let upload_tape: std.sync.Shared<std.sync.Mutex<aws.internal.UploadTape>> = aws.internal.upload_tape()\n")
+    // The layer has a tape, hands each upload a share of it, puts what it holds in the
+    // script it gives back, and gives its own share back when it ends.
+    assert layer.contains("    let upload_tape: std.sync.Shared<std.sync.Mutex<aws.internal.UploadTape>> = aws.internal.upload_tape()\n    defer test_uploads_end(move upload_tape)\n")
+    assert layer.contains("priv fn test_uploads_end(move tape: std.sync.Shared<std.sync.Mutex<aws.internal.UploadTape>>) {\n    std.sync.Shared.release_mutex(move tape)\n}\n")
     assert layer.contains("    fn put_crate_upload(input: PutCrateRequest, options: aws.BodyOptions) -> aws.Upload<aws.NoOutput> fails { aws.Error } {\n        aws.internal.scripted_upload(upload_tape, \"aws.depot.Depot.put_crate_upload\", options, part_0.with { mut s => s.put_crate_upload.next(\"aws.depot.Depot.put_crate_upload\", input) })?\n    }\n")
     assert layer.contains("priv fn test_uploads(move seen: DepotScript, tape: view std.sync.Shared<std.sync.Mutex<aws.internal.UploadTape>>) -> DepotScript {\n    seen.put_crate_upload.uploads = aws.internal.uploads_seen(tape, \"aws.depot.Depot.put_crate_upload\", seen.put_crate_upload.requests.len())\n    seen\n}\n")
     assert layer.contains("    fn script() -> DepotScript {\n        test_uploads(test_script(test_seen_0(part_0)), upload_tape)\n    }\n")

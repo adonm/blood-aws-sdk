@@ -167,7 +167,7 @@ Depending on what you touched:
 | You changed | Also run |
 |---|---|
 | The telemetry of the runtime (`aws/telemetry.blood`, the retry layers), or anything under `telemetry/` | `scripts/check-telemetry.sh`: [the telemetry workspace](#telemetry-workspace) |
-| A public declaration of `aws`, `aws.crt`, `aws.s3transfer`, `aws.lambda_runtime`, `aws.xray_sampler`, `aws.otel`, `aws.metrics` or `aws.otlp` | `scripts/check-surface.sh`. It fails when the declarations differ from `api/surface.txt`: read [Compatibility](/project/compatibility#rules) before you run it with `--update` |
+| A public declaration of `aws`, `aws.crt`, `aws.s3transfer`, `aws.lambda_runtime`, `aws.otel`, `aws.metrics` or `aws.otlp` | `scripts/check-surface.sh`. It fails when the declarations differ from `api/surface.txt`: read [Compatibility](/project/compatibility#rules) before you run it with `--update` |
 | Something that reads bytes a service sends | `scripts/fuzz.sh TARGET 90s`, for the targets that reach it |
 | The C shim, `aws/crt/shim.c` | `scripts/check-shim.sh` |
 | The generator, `codegen/` | `scripts/generate.sh MODELS_DIR`, and commit what it writes |

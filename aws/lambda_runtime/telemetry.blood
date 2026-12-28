@@ -534,9 +534,10 @@ pub service TelemetryApi {
 
     /// The events Lambda has sent since the last call, in the order they came; none where
     /// it sent none. With `wait_ms` above 0 it first waits that long at most for one more
-    /// delivery, unless one is there to take at the call. That is for the end: after a
-    /// `SHUTDOWN` event Lambda still sends what it holds, and AWS documents 2 seconds at
-    /// most for the extension to take it.
+    /// delivery, and after one came, for as long as another follows within a tenth of a
+    /// second, never past `wait_ms`; a connection that brings no delivery does not end the
+    /// wait. That is for the end: after a `SHUTDOWN` event Lambda still sends what it
+    /// holds, and AWS documents 2 seconds at most for the extension to take it.
     fn receive(wait_ms: u64) -> Vec<TelemetryEvent> fails { aws.Error }
 }
 

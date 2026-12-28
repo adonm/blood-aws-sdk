@@ -272,7 +272,7 @@ priv fn play_lambda(listener: std.os.Fd, script: Script) -> Played needs { std.s
     out
 }
 
-priv fn listens(endpoint: str, logs: bool, last_wait_ms: u64) -> Heard needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+priv fn listens(endpoint: str, logs: bool, last_wait_ms: u64) -> Heard needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { aws.Error } {
     let heard = new_heard()
     let ended: Result<(), aws.Error> = try {
         // On Lambda the host is `sandbox.localdomain`; the server of the test is reached here.
@@ -286,7 +286,7 @@ priv fn listens(endpoint: str, logs: bool, last_wait_ms: u64) -> Heard needs { s
 }
 
 test "the live Telemetry API subscribes, and takes what Lambda sends while the extension waits for its events" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
@@ -339,7 +339,7 @@ test "the live Telemetry API subscribes, and takes what Lambda sends while the e
 }
 
 test "the live Logs API subscribes under its own path, and an emulator that takes the request and sends nothing is told apart" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
@@ -361,7 +361,7 @@ test "the live Logs API subscribes under its own path, and an emulator that take
 }
 
 /// An extension that registers where `register` says so, subscribes, and gives how that failed.
-priv fn subscribes_only(endpoint: str, register: bool, subscription: TelemetrySubscription) -> Option<aws.Error> needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+priv fn subscribes_only(endpoint: str, register: bool, subscription: TelemetrySubscription) -> Option<aws.Error> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { aws.Error } {
     provide { TelemetryApi.Live(endpoint, "watcher", TelemetryOptions {}) } {
         if register { let _ = ExtensionsApi.register(ExtensionEvents {})? }
         (try TelemetryApi.subscribe(subscription)).err()
@@ -369,7 +369,7 @@ priv fn subscribes_only(endpoint: str, register: bool, subscription: TelemetrySu
 }
 
 test "a subscription Lambda refuses, one before the registration and one that asks for nothing are failures that say so" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"

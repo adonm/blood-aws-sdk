@@ -4,29 +4,64 @@ namespace aws.lambda_runtime
 /// the name of the extension: where it listens for what Lambda sends.
 pub struct TelemetryOptions {
     /// The port it listens on. 0 lets the system choose a free one, which is then the port
-    /// the subscription names. Lambda keeps port 9001 for itself.
+    /// the subscription names. 9001 is refused: "Lambda reserves port 9001"
+    /// (https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html).
     pub port: u16 = 0
     /// The host the subscription names in its destination. On Lambda that is
     /// `sandbox.localdomain`, the one name AWS documents for an extension that listens.
     pub host: str = "sandbox.localdomain"
 }
 
-/// How long a delivery of Lambda may send no byte before it is given up, in nanoseconds.
-/// Lambda is on the same machine and sends a batch at once; this is so that a connection
-/// that says nothing does not hold the extension.
-priv const DELIVERY_STALL_NS: u64 = 5_000_000_000
+/// The port Lambda keeps for itself.
+priv const RESERVED_PORT: u16 = 9001
+
+/// How long one delivery may take from the moment its connection is taken until its last
+/// byte is read, head and body together, in nanoseconds. Lambda is on the same machine and
+/// sends a batch at once; this is so that a connection that says nothing, or a byte now and
+/// then, does not hold the extension.
+priv const DELIVERY_NS: u64 = 5_000_000_000
+
+/// How long the deliveries that wait may take together once the event of the Extensions API
+/// is there, and in a `receive` that was asked not to wait, in nanoseconds: what Lambda has
+/// sent whole is read in far less, and what is not whole by then does not hold the event.
+priv const HURRY_NS: u64 = 100_000_000
+
+/// How long `receive` waits for one more delivery after it took one, in nanoseconds.
+priv const QUIET_NS: u64 = 100_000_000
+
+/// How long the listener is left alone after it failed to hand over a connection, in
+/// nanoseconds.
+priv const ACCEPT_BACKOFF_NS: u64 = 100_000_000
+
+/// The most connections that are served before the Extensions API is looked at again.
+priv const MAX_PER_WAKE: u64 = 16
 
 /// The most bytes one delivery may have. AWS documents a delivery of twice `maxBytes` and
-/// some more, and `maxBytes` is 1,048,576 at most.
+/// some more, and `maxBytes` is 1,048,576 at most
+/// (https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html#telemetry-api-buffering).
 priv const MAX_DELIVERY: u64 = 8_388_608
 
-/// The most events that are kept for `receive`. A delivery that comes when that many wait
-/// is answered 503, so that Lambda keeps it and sends it again, as AWS documents for a
-/// subscriber that does not take a batch.
-priv const MAX_QUEUED: u64 = 100_000
+/// What one value of a delivery is counted as beside its bytes: an event, a member of a
+/// record, an element of a list. A delivery of many small values takes far more memory
+/// than it has bytes, and this is what bounds it.
+priv const VALUE_COST: u64 = 96
 
-priv fn new_telemetry_queue() -> std.sync.Mutex<Vec<TelemetryEvent>> {
-    std.sync.Mutex.new([])
+/// The most that is kept for `receive`, counted as `delivery_cost` counts it: the bytes of
+/// the deliveries and `VALUE_COST` for each value in them. It is sixteen times the largest
+/// `maxBytes` a subscription can ask for, and an eighth of the 128 MB that are the least
+/// memory of a function
+/// (https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html). A delivery
+/// that would cross it is answered 503 and not kept.
+priv const MAX_KEPT: u64 = 16_777_216
+
+/// The events that wait for `receive`, and what they are counted as.
+priv struct TelemetryQueue {
+    priv events: Vec<TelemetryEvent> = []
+    priv cost: u64 = 0
+}
+
+priv fn new_telemetry_queue() -> std.sync.Mutex<TelemetryQueue> {
+    std.sync.Mutex.new(TelemetryQueue {})
 }
 
 priv fn no_listener(port: u16, e: std.sys.IoError) -> aws.Error {
@@ -35,6 +70,10 @@ priv fn no_listener(port: u16, e: std.sys.IoError) -> aws.Error {
 
 priv fn bad_telemetry_host(host: str) -> aws.Error {
     aws.Error { kind: .Config, code: aws.error.INVALID_INPUT, message: "`${host}` is no host to send telemetry to: `TelemetryOptions.host` is a name or an address, `sandbox.localdomain` on Lambda" }
+}
+
+priv fn reserved_port() -> aws.Error {
+    aws.Error { kind: .Config, code: aws.error.INVALID_INPUT, message: "`TelemetryOptions.port` is ${RESERVED_PORT}, which Lambda reserves for itself: name another port, or 0 for one the system chooses" }
 }
 
 priv fn host_ok(host: str) -> bool {
@@ -52,6 +91,7 @@ priv fn host_ok(host: str) -> bool {
 /// one.
 priv fn open_listener(options: TelemetryOptions) -> std.sync.Mutex<Option<std.os.Fd>> needs { std.sys.Net } fails { aws.Error } {
     if !host_ok(options.host) { fail bad_telemetry_host(options.host) }
+    if options.port == RESERVED_PORT { fail reserved_port() }
     let got = try std.sys.Net.listen(std.sys.SocketAddr.unspecified(options.port), std.sys.ListenOptions {})
     match got {
         .Ok(fd) => {
@@ -80,6 +120,19 @@ priv fn bad_delivery(why: str) -> aws.Error {
     aws.Error { kind: .Serialization, code: aws.error.MALFORMED_RESPONSE, message: "a delivery of telemetry is no HTTP/1.1 request this reads: ${why}" }
 }
 
+/// A delivery was not whole in the time it has.
+priv fn late_delivery(read: u64) -> aws.Error {
+    aws.Error { kind: .Transport, code: aws.lambda_runtime.error.RUNTIME_API_TIMEOUT, message: "a delivery of telemetry was not whole in the time one has: ${read} bytes of it were read" }
+}
+
+/// What reading the chunks of a delivery failed with, in the words of a delivery: the
+/// reader of chunks is the one of the answers of the Runtime API, and says so.
+priv fn delivery_fault(e: aws.Error) -> aws.Error {
+    let mark = "this runtime reads: "
+    let .Ok(at) = (try e.message.find(mark)) else { return e.clone() }
+    bad_delivery(e.message[at + mark.len()..e.message.len()])
+}
+
 /// What the head of a delivery says of its body.
 priv struct DeliveryHead {
     priv length: u64 = 0
@@ -89,6 +142,7 @@ priv struct DeliveryHead {
 /// Reads the head of a delivery: `text` is what stands before the empty line.
 priv fn delivery_head(text: str) -> DeliveryHead fails { aws.Error } {
     let out = DeliveryHead {}
+    let has_length = false
     let first = true
     for line in text.split("\r\n") {
         if first {
@@ -106,7 +160,10 @@ priv fn delivery_head(text: str) -> DeliveryHead fails { aws.Error } {
             out.chunked = true
         }
         if std.text.eq_ignore_ascii_case(name, "content-length") {
-            out.length = (try std.num.parse_u64(value)).ok() ?? fail bad_delivery("its `Content-Length` is no number")
+            let length = (try std.num.parse_u64(value)).ok() ?? fail bad_delivery("its `Content-Length` is no number")
+            if has_length && length != out.length { fail bad_delivery("it has two `Content-Length` that differ") }
+            has_length = true
+            out.length = length
             if out.length > MAX_DELIVERY { fail bad_delivery("its body is ${out.length} bytes, and ${MAX_DELIVERY} is the most that is read") }
         }
     }
@@ -114,13 +171,75 @@ priv fn delivery_head(text: str) -> DeliveryHead fails { aws.Error } {
     out
 }
 
-priv fn delivery_more(conn: std.os.Fd, mut seen: std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+/// True where `seen`, the head of a delivery as far as it came, has a line that ends with a
+/// line feed alone. HTTP ends a line with a carriage return and a line feed, and a head
+/// written otherwise would never show its empty line: it is refused when it is seen.
+priv fn bare_line_feed(seen: [u8]) -> bool {
+    let at = std.bytes.find(seen, 0, seen.len(), "\n")
+    at < seen.len() && (at == 0 || seen[at - 1] != '\r')
+}
+
+/// What the deliveries of one wake-up share: until when they may take together, and
+/// whether the event of the Extensions API came while one of them was read.
+priv struct Sweep {
+    /// The connection to the Extensions API, while its answer is waited for and has not
+    /// come: a delivery that is waited for is given up early once it has.
+    priv watch: Option<std.os.BorrowedFd> = .None
+    /// By when, on the monotonic clock, the deliveries are to be done; 0 for no such time.
+    priv until_ns: u64 = 0
+    /// The answer of the Extensions API came during this sweep.
+    priv event: bool = false
+}
+
+priv enum Woke {
+    /// The delivery has bytes to read, or its connection ended.
+    Ready
+    /// The time passed.
+    Late
+    /// The Extensions API has its answer.
+    Event
+}
+
+/// Waits `wait_ns` at most for `conn` to have bytes, and for `watch` where there is one.
+priv fn delivery_ready(conn: std.os.Fd, watch: Option<std.os.BorrowedFd>, wait_ns: u64) -> Woke needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register_fd(mut poller, conn.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    if watch is .Some(w) { std.sys.Poll.register_fd(mut poller, w, std.sys.Token { raw: 2 }, std.sys.Interest.of(.Readable))? }
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        events.clear()
+        if std.sys.Poll.wait(mut poller, mut events, .Some(wait_ns))? > 0 {
+            for e in events {
+                if e.token.raw == 1 { return .Ready }
+            }
+            return .Event
+        }
+        // A signal ended the wait, and not the time: it is taken again.
+        if !poller.was_interrupted() { return .Late }
+    }
+}
+
+/// Reads more of a delivery into `seen`, which has until `until_ns` to be whole, and until
+/// the time of the sweep where that is earlier.
+priv fn delivery_more(conn: std.os.Fd, mut seen: std.bytes.Bytes, mut sweep: Sweep, until_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { aws.Error } {
     if seen.len() > MAX_DELIVERY + MAX_HEAD { fail bad_delivery("it is longer than ${MAX_DELIVERY} bytes") }
-    let ready = try ready_within(conn, .Readable, DELIVERY_STALL_NS)
-    match ready {
-        .Ok(true) => {},
-        .Ok(false) => fail bad_delivery("no byte of it came for ${DELIVERY_STALL_NS / 1_000_000} ms"),
-        .Err(e) => fail broken(e, "reading a delivery of telemetry"),
+    loop {
+        let now = std.sys.Clock.now()
+        let until = if sweep.until_ns != 0 && sweep.until_ns < until_ns { sweep.until_ns } else { until_ns }
+        if now >= until { fail late_delivery(seen.len()) }
+        let woke = try delivery_ready(conn, sweep.watch, until - now)
+        match woke {
+            .Ok(.Ready) => break,
+            .Ok(.Late) => fail late_delivery(seen.len()),
+            .Ok(.Event) => {
+                // The event is there: this delivery and those behind it have a moment more.
+                sweep.watch = .None
+                sweep.event = true
+                sweep.until_ns = std.sys.Clock.now().saturating_add(HURRY_NS)
+            },
+            .Err(e) => fail broken(e, "reading a delivery of telemetry"),
+        }
     }
     let got = try std.sys.Net.recv_upto(conn, mut seen, 65_536)
     match got {
@@ -131,80 +250,169 @@ priv fn delivery_more(conn: std.os.Fd, mut seen: std.bytes.Bytes) needs { std.sy
     }
 }
 
-/// Reads one delivery off `conn`, whole: its body.
-priv fn read_delivery(conn: std.os.Fd) -> Vec<u8> needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+/// Reads one delivery off `conn`, whole: its body. It has until `until_ns` on the
+/// monotonic clock, however its bytes come.
+priv fn read_delivery(conn: std.os.Fd, mut sweep: Sweep, until_ns: u64) -> Vec<u8> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { aws.Error } {
     let seen = std.bytes.Bytes.new()
     let end: u64 = loop {
-        if head_end(seen.view_of()) is .Some(at) { break at }
+        if head_end(seen.view_of()) is .Some(at) {
+            if bare_line_feed(seen.view_range(0, at)) { fail bad_delivery("a line of its head ends with a line feed alone") }
+            break at
+        }
+        if bare_line_feed(seen.view_of()) { fail bad_delivery("a line of its head ends with a line feed alone") }
         if seen.len() > MAX_HEAD { fail bad_delivery("its headers are longer than ${MAX_HEAD} bytes") }
-        delivery_more(conn, mut seen)?
+        delivery_more(conn, mut seen, mut sweep, until_ns)?
     }
     let head = delivery_head(std.text.from_utf8_lossy(seen.view_range(0, end)))?
     let from = end + 4
     if head.chunked {
         let chunks = Chunks { at: from }
-        while !read_chunks(mut chunks, seen.view_of())? {
-            delivery_more(conn, mut seen)?
+        loop {
+            let whole = try read_chunks(mut chunks, seen.view_of())
+            match whole {
+                .Ok(true) => break,
+                .Ok(false) => {},
+                .Err(e) => fail delivery_fault(e),
+            }
+            delivery_more(conn, mut seen, mut sweep, until_ns)?
         }
+        if chunks.body.len() > MAX_DELIVERY { fail bad_delivery("its body is ${chunks.body.len()} bytes, and ${MAX_DELIVERY} is the most that is read") }
         return chunks.body
     }
     while seen.len() < from + head.length {
-        delivery_more(conn, mut seen)?
+        delivery_more(conn, mut seen, mut sweep, until_ns)?
     }
     let body: Vec<u8> = []
     body.push_bytes(seen.view_range(from, from + head.length))
     body
 }
 
-/// Takes the events of `body` into the queue; false where the queue is full.
-priv fn keep_delivery(queue: std.sync.Mutex<Vec<TelemetryEvent>>, body: [u8]) -> bool {
-    let events = telemetry_events_of(body)
-    queue.with { mut q =>
-        if q.len() >= MAX_QUEUED {
+/// What the body of a delivery is counted as in the queue: its bytes, and `VALUE_COST` for
+/// each value it can hold. The values are counted without reading the JSON: one for the
+/// body, one for each `[`, `{` and `,` outside a text. For a body that is JSON that is at
+/// least as many as it has values, and for any other it is a number no larger than its
+/// bytes allow.
+priv fn delivery_cost(body: [u8]) -> u64 {
+    let values: u64 = 1
+    let in_text = false
+    let i: u64 = 0
+    while i < body.len() {
+        let c = body[i]
+        if in_text {
+            if c == '\\' {
+                i += 1
+            } else if c == '"' {
+                in_text = false
+            }
+        } else if c == '"' {
+            in_text = true
+        } else if c == ',' || c == '[' || c == '{' {
+            values += 1
+        }
+        i += 1
+    }
+    body.len().saturating_add(values.saturating_mul(VALUE_COST))
+}
+
+/// What became of a delivery that was read whole.
+priv enum Kept {
+    /// Its events wait for `receive`.
+    Taken
+    /// The queue has no room for it now, and has once `receive` was called.
+    Full
+    /// It is more than the queue holds when it is empty.
+    TooMuch
+}
+
+/// Takes the events of `body` into the queue, where it has room for them. The room is
+/// asked for before the body is read as JSON.
+priv fn keep_delivery(queue: std.sync.Mutex<TelemetryQueue>, body: [u8]) -> Kept {
+    let cost = delivery_cost(body)
+    if cost > MAX_KEPT { return .TooMuch }
+    let room = queue.with { mut q =>
+        if q.cost + cost > MAX_KEPT {
             false
         } else {
-            for e in events { q.push(e.clone()) }
+            q.cost += cost
             true
         }
     }
+    if !room { return .Full }
+    let events = telemetry_events_of(body)
+    queue.with { mut q =>
+        for e in events { q.events.push(e.clone()) }
+    }
+    .Taken
 }
 
 /// Reads the delivery on `conn` and answers it: 200 for one that was taken, 503 where the
-/// queue is full, 400 for what is no delivery. The connection is closed after the answer,
-/// and says so (`Connection: close`): Lambda opens another for its next batch.
-priv fn serve_delivery(conn: std.os.Fd, queue: std.sync.Mutex<Vec<TelemetryEvent>>) needs { std.sys.Net, std.sys.Poll } {
-    // The listener does not block; the connection of one delivery does, bounded by its wait.
+/// queue has no room for it, 408 for one that was not whole in its time, 400 for what is no
+/// delivery or is more than the queue ever holds. The connection is closed after the
+/// answer, and says so (`Connection: close`): Lambda opens another for its next batch, and
+/// a second request written behind the first on one connection is not read. True for the
+/// 200.
+priv fn serve_delivery(conn: std.os.Fd, queue: std.sync.Mutex<TelemetryQueue>, mut sweep: Sweep) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    // The listener does not block; the connection of one delivery does, and is read only
+    // when it has bytes.
     std.sys.Net.set_nonblocking(conn, false) ?? ()
-    let got = try read_delivery(conn)
+    let until_ns = std.sys.Clock.now().saturating_add(DELIVERY_NS)
+    let got = try read_delivery(conn, mut sweep, until_ns)
     let status = match got {
-        .Ok(body) => if keep_delivery(queue, body.view_of()) { "200 OK" } else { "503 Service Unavailable" },
-        .Err(_) => "400 Bad Request",
+        .Ok(body) => match keep_delivery(queue, body.view_of()) {
+            .Taken => "200 OK",
+            .Full => "503 Service Unavailable",
+            .TooMuch => "400 Bad Request",
+        },
+        .Err(e) => if is_stalled(e) { "408 Request Timeout" } else { "400 Bad Request" },
     }
-    // An answer Lambda does not take is Lambda's to notice: it sends the batch again.
+    // An answer Lambda does not take is Lambda's to notice.
     std.sys.Net.send(conn, "HTTP/1.1 ${status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") ?? ()
+    status == "200 OK"
 }
 
-/// Takes every delivery that waits on the listener, and returns when none does: how many
-/// it took.
-priv fn take_deliveries(listener: std.os.Fd, queue: std.sync.Mutex<Vec<TelemetryEvent>>) -> u64 needs { std.sys.Net, std.sys.Poll } {
-    let taken: u64 = 0
-    loop {
+/// What one pass over the listener did.
+priv struct Swept {
+    /// How many connections were served.
+    priv served: u64 = 0
+    /// How many of them brought a delivery that was taken.
+    priv taken: u64 = 0
+    /// What the listener failed with, where it did: not that no connection waits.
+    priv fault: bool = false
+}
+
+/// Serves the connections that wait on the listener, `MAX_PER_WAKE` at most, and returns
+/// when none waits, or when the time of the sweep has passed: what is left waits for the
+/// next pass.
+priv fn take_deliveries(listener: std.os.Fd, queue: std.sync.Mutex<TelemetryQueue>, mut sweep: Sweep) -> Swept needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let out = Swept {}
+    while out.served < MAX_PER_WAKE {
+        if sweep.until_ns != 0 && std.sys.Clock.now() >= sweep.until_ns { break }
         let got = try std.sys.Net.accept_nonblocking(listener)
         match got {
             .Ok(conn) => {
-                serve_delivery(conn, queue)
+                if serve_delivery(conn, queue, mut sweep) { out.taken += 1 }
                 std.sys.Net.close(move conn) ?? ()
-                taken += 1
+                out.served += 1
             },
-            // None waits, or the listener failed: either way there is none to take now.
-            .Err(_) => return taken,
+            .Err(e) => {
+                // That none waits is the end of the pass. Anything else is the listener or
+                // the system failing, as when no file descriptor is left: the caller leaves
+                // the listener alone for a while, where asking again at once would spin.
+                if !(e.kind is .WouldBlock) { out.fault = true }
+                break
+            },
         }
     }
+    out
 }
 
 /// Waits until `conn` has the answer of the Extensions API to read, and takes the deliveries
 /// of Lambda that come in the meantime. One task and one poller: the extension has no other.
-priv fn answer_or_deliveries(conn: std.os.Fd, listener: std.os.Fd, queue: std.sync.Mutex<Vec<TelemetryEvent>>) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+///
+/// The answer is not kept waiting by a delivery. Once it is there, the connections that
+/// wait are given `HURRY_NS` together, which is ample for what Lambda sent before the event
+/// and belongs with it, and whatever is not whole by then is answered 408.
+priv fn answer_or_deliveries(conn: std.os.Fd, listener: std.os.Fd, queue: std.sync.Mutex<TelemetryQueue>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let poller = std.sys.Poll.open()?
     defer { let _ = try std.sys.Poll.close(mut poller) }
     std.sys.Poll.register_fd(mut poller, conn.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
@@ -217,33 +425,60 @@ priv fn answer_or_deliveries(conn: std.os.Fd, listener: std.os.Fd, queue: std.sy
         for e in events {
             if e.token.raw == 1 { answered = true }
         }
-        // The deliveries first, also when the answer is there: what Lambda sent before the
-        // event belongs with it.
-        let _ = take_deliveries(listener, queue)
-        if answered { return }
+        if answered {
+            let last = Sweep { until_ns: std.sys.Clock.now().saturating_add(HURRY_NS) }
+            let _ = take_deliveries(listener, queue, mut last)
+            return
+        }
+        let sweep = Sweep { watch: .Some(conn.borrow()) }
+        let swept = take_deliveries(listener, queue, mut sweep)
+        if sweep.event { return }
+        // The listener failed: until it is asked again, only the answer is waited for.
+        if swept.fault && ready_within(conn, .Readable, ACCEPT_BACKOFF_NS)? { return }
     }
 }
 
-/// Takes the deliveries that wait on the listener, and where none does, waits `wait_ns` at
-/// most for one. The wait is for a delivery, whatever was taken before this call: at the
-/// end of an extension it is for the last batch, and the batches before it are there already.
-priv fn deliveries_within(listener: std.os.Fd, queue: std.sync.Mutex<Vec<TelemetryEvent>>, wait_ns: u64) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
-    if take_deliveries(listener, queue) > 0 || wait_ns == 0 { return }
-    if ready_within(listener, .Readable, wait_ns)? {
-        let _ = take_deliveries(listener, queue)
+/// Takes the deliveries that wait on the listener, and waits `wait_ns` at most for one
+/// that is taken, whatever was taken before this call: at the end of an extension the wait
+/// is for the last batches, and the ones before them are there already. A connection that
+/// brings no delivery does not end the wait. After a delivery was taken it goes on for as
+/// long as another comes within `QUIET_NS`, and never past `wait_ns`.
+priv fn deliveries_within(listener: std.os.Fd, queue: std.sync.Mutex<TelemetryQueue>, wait_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let start = std.sys.Clock.now()
+    let until = start.saturating_add(wait_ns)
+    // What waits at the end of the time is still read, as in a call that does not wait.
+    let sweep = Sweep { until_ns: start.saturating_add(if wait_ns > HURRY_NS { wait_ns } else { HURRY_NS }) }
+    let taken = false
+    loop {
+        let swept = take_deliveries(listener, queue, mut sweep)
+        if swept.taken > 0 { taken = true }
+        let now = std.sys.Clock.now()
+        if now >= until { return }
+        // More may wait than one pass serves.
+        if swept.served == MAX_PER_WAKE { continue }
+        let left = until - now
+        if swept.fault {
+            std.sys.Clock.sleep(std.time.Duration { ns: (if left < ACCEPT_BACKOFF_NS { left } else { ACCEPT_BACKOFF_NS }).to_i64() })
+            continue
+        }
+        let wait = if taken && left > QUIET_NS { QUIET_NS } else { left }
+        if !ready_within(listener, .Readable, wait)? { return }
     }
 }
 
-priv fn live_receive(listener: std.sync.Mutex<Option<std.os.Fd>>, queue: std.sync.Mutex<Vec<TelemetryEvent>>, wait_ms: u64) -> Vec<TelemetryEvent> needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+priv fn live_receive(listener: std.sync.Mutex<Option<std.os.Fd>>, queue: std.sync.Mutex<TelemetryQueue>, wait_ms: u64) -> Vec<TelemetryEvent> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { aws.Error } {
     let wait_ns = (if wait_ms > MAX_STALL_MS { MAX_STALL_MS } else { wait_ms }) * 1_000_000
     let waited: Result<(), std.sys.IoError> = listener.with { mut l =>
         if l is .Some(fd) { try deliveries_within(fd, queue, wait_ns) } else { .Ok(()) }
     }
     if waited is .Err(e) { fail broken(e, "waiting for a delivery of telemetry") }
-    queue.with { mut q => std.mem.take(mut q) }
+    queue.with { mut q =>
+        q.cost = 0
+        std.mem.take(mut q.events)
+    }
 }
 
-priv fn next_or_deliveries(conn: std.os.Fd, listener: std.sync.Mutex<Option<std.os.Fd>>, queue: std.sync.Mutex<Vec<TelemetryEvent>>, endpoint: str, extension_id: str) -> Answer needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+priv fn next_or_deliveries(conn: std.os.Fd, listener: std.sync.Mutex<Option<std.os.Fd>>, queue: std.sync.Mutex<TelemetryQueue>, endpoint: str, extension_id: str) -> Answer needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { aws.Error } {
     let path = extension_path("event/next")
     let doing = "GET ${path}"
     write_request(conn, endpoint, "GET", path, [aws.Header { name: EXTENSION_ID_HEADER, value: extension_id.clone() }], [])?
@@ -255,7 +490,7 @@ priv fn next_or_deliveries(conn: std.os.Fd, listener: std.sync.Mutex<Option<std.
     read_answer(conn, doing, 0)?
 }
 
-priv fn telemetry_next_on(mut l: Option<std.os.Fd>, listener: std.sync.Mutex<Option<std.os.Fd>>, queue: std.sync.Mutex<Vec<TelemetryEvent>>, endpoint: str, extension_id: str) -> ExtensionEvent needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+priv fn telemetry_next_on(mut l: Option<std.os.Fd>, listener: std.sync.Mutex<Option<std.os.Fd>>, queue: std.sync.Mutex<TelemetryQueue>, endpoint: str, extension_id: str) -> ExtensionEvent needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { aws.Error } {
     let got: Result<Answer, aws.Error> = if l is .Some(conn) { try next_or_deliveries(conn, listener, queue, endpoint, extension_id) } else { .Err(no_link()) }
     let answer = got?
     if says_close(answer) { renew(mut l, endpoint) }
@@ -264,7 +499,7 @@ priv fn telemetry_next_on(mut l: Option<std.os.Fd>, listener: std.sync.Mutex<Opt
 
 /// `ExtensionsApi.next` of an extension that listens: the next event, and while there is
 /// none, the deliveries of Lambda.
-priv fn telemetry_next(link: std.sync.Mutex<Option<std.os.Fd>>, listener: std.sync.Mutex<Option<std.os.Fd>>, queue: std.sync.Mutex<Vec<TelemetryEvent>>, endpoint: str, id: std.sync.Mutex<str>, asked: std.sync.Mutex<bool>) -> Option<ExtensionEvent> needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+priv fn telemetry_next(link: std.sync.Mutex<Option<std.os.Fd>>, listener: std.sync.Mutex<Option<std.os.Fd>>, queue: std.sync.Mutex<TelemetryQueue>, endpoint: str, id: std.sync.Mutex<str>, asked: std.sync.Mutex<bool>) -> Option<ExtensionEvent> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { aws.Error } {
     let extension_id = extension_id_of(id)
     if extension_id.is_empty() { fail not_registered("asked for an event") }
     mark_asked(asked)
@@ -302,22 +537,56 @@ priv fn live_subscribe(link: std.sync.Mutex<Option<std.os.Fd>>, listener: std.sy
 /// The extension has one task, so the deliveries are taken where it waits: while `next`
 /// waits for an event, and in `receive`. Lambda sends while the environment runs, which
 /// is while the extension waits in `next`, and the events are kept for the `receive` that
-/// follows: 100,000 of them at most, after which a delivery is answered 503 and Lambda
-/// keeps it. Each delivery is answered 200 on a connection that is then closed
-/// (`Connection: close`). One that sends no byte for 5 seconds, that is longer than 8 MB or
-/// that is no HTTP request is answered 400 and dropped; a body that is no JSON list is
-/// kept, as `TelemetryEvent.batch` says.
+/// follows. Each delivery is answered on a connection that is then closed
+/// (`Connection: close`), and one request is read from a connection: a second one written
+/// behind it is not read and not answered. The answers:
+///
+/// - 200 for a delivery that was taken. A body that is no JSON list is kept, as
+///   `TelemetryEvent.batch` says.
+/// - 503 where the queue has no room for it. The queue holds 16 MiB, counted as the bytes
+///   of the deliveries and 96 bytes more for each value in them (an event, a member of a
+///   record), so that many small events take no more memory than a few large ones; the
+///   room is asked for before a body is read as JSON. `receive` empties it.
+/// - 408 for a delivery that is not whole 5 seconds after its connection was taken, head
+///   and body together, however its bytes come.
+/// - 400 for what is no HTTP request with a body (`POST` or `PUT`), for a head whose lines
+///   end with a line feed alone, for a body of more than 8 MiB, and for one that alone is
+///   more than the queue holds. A body that is too long is not read: a sender that is still
+///   writing it may see its connection closed and not the answer.
+///
+/// What Lambda does with a batch that was not answered 200 is Lambda's: AWS documents
+/// that it "retries to send telemetry (with backoff) in the absence of a listener, or if the
+/// POST request encounters an error"
+/// (https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html), and not which answers
+/// count as an error. So a batch answered 503 or 408 is expected to come again, and this
+/// package has not seen Lambda do it.
+///
+/// The queue is emptied by `receive` only. An extension that registers for `SHUTDOWN`
+/// alone waits in `next` for as long as the environment lives, takes deliveries all that
+/// time and hands none over: its queue fills, and what comes after that is answered 503.
+/// Such an extension registers for `INVOKE` as well, so that it has an event after which
+/// to call `receive`.
+///
+/// No connection holds the event of the Extensions API back. A connection that says
+/// nothing has its 5 seconds while `next` waits, and the deliveries behind it wait with
+/// it; once the event is there, the connections that wait have a tenth of a second
+/// together, and what is not whole by then is answered 408. Sixteen connections at most
+/// are served before the Extensions API is looked at again. When the listener fails to hand
+/// over a connection, as when the process has no file descriptor left, it is left alone
+/// for a tenth of a second and asked again.
 ///
 /// Nothing bounds `next`, as in `ExtensionsApi.Live`. A subscription before the
-/// registration fails as `InvalidInput`, and nothing is sent for it.
-pub layer TelemetryApi.Live(endpoint: str, name: str, options: TelemetryOptions): ExtensionsApi, TelemetryApi needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+/// registration fails as `InvalidInput`, and nothing is sent for it; so does a port of 9001
+/// when the layer is provided. Beside the network it reads the monotonic clock
+/// (`std.sys.Clock`), for the times above.
+pub layer TelemetryApi.Live(endpoint: str, name: str, options: TelemetryOptions): ExtensionsApi, TelemetryApi needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { aws.Error } {
     let link: std.sync.Mutex<Option<std.os.Fd>> = open_link(endpoint)?
     defer close_link(move link)
     let listener: std.sync.Mutex<Option<std.os.Fd>> = open_listener(options)?
     defer close_link(move listener)
     let id: std.sync.Mutex<str> = new_extension_id()
     let asked: std.sync.Mutex<bool> = new_flag()
-    let queue: std.sync.Mutex<Vec<TelemetryEvent>> = new_telemetry_queue()
+    let queue: std.sync.Mutex<TelemetryQueue> = new_telemetry_queue()
 
     fn register(events: ExtensionEvents) -> Registration fails { aws.Error } {
         live_extension_register(link, endpoint, name, id, events)?

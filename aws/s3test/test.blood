@@ -619,6 +619,10 @@ priv fn test_uploads(move seen: S3Script, tape: view std.sync.Shared<std.sync.Mu
     seen
 }
 
+priv fn test_uploads_end(move tape: std.sync.Shared<std.sync.Mutex<aws.internal.UploadTape>>) {
+    std.sync.Shared.release_mutex(move tape)
+}
+
 /// `S3` for a test: nothing is sent. Each operation keeps its input and gives the next answer
 /// `script` has for it, and one that has none left fails as `aws.error.NOT_PROVIDED`, with a
 /// message that names it. `S3Test.script()` says what was asked. The layer is `shareable`: tasks
@@ -637,6 +641,7 @@ pub layer S3.Test(script: S3Script): S3, S3Test {
     let part_6: std.sync.Mutex<S3ScriptPart6> = test_part_6(script)
     let part_7: std.sync.Mutex<S3ScriptPart7> = test_part_7(script)
     let upload_tape: std.sync.Shared<std.sync.Mutex<aws.internal.UploadTape>> = aws.internal.upload_tape()
+    defer test_uploads_end(move upload_tape)
 
     fn abort_multipart_upload(input: AbortMultipartUploadRequest) -> AbortMultipartUploadOutput fails { aws.Error } {
         aws.internal.scripted(part_0.with { mut s => s.abort_multipart_upload.next("aws.s3.S3.abort_multipart_upload", input) })?

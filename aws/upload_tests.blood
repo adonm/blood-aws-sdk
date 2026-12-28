@@ -255,6 +255,25 @@ test "what an upload may not be asked" {
     }
 }
 
+test "a misuse of an upload whose request names no service is not put down to a test" {
+    provide { std.sys.Random.Fixed, Taker(true, 200, "", 0), std.sys.Clock.Test, Call.Live(here()) } {
+        // A request as a program may write one by hand: an operation, and no id of a service.
+        let api = Api { sdk_id: "", endpoint_prefix: "store", signing_name: "store", version: "", protocol: "" }
+        let request = Request { api, operation: "PutThing", method: "PUT", path: "/thing", headers: [], body: std.bytes.of_str("abc") }
+        let begun: Result<Upload<Stored>, Error> = try Upload.begin<Stored>(request, BodyOptions {}, false)
+        match begun {
+            .Ok(upload) => {
+                upload.close()
+                assert false
+            },
+            .Err(e) => {
+                assert e.code == "InvalidRequest" && e.message.starts_with("`PutThing`: the input holds 3 bytes of body")
+                assert !std.text.contains(e.message, "the test scripted")
+            },
+        }
+    }
+}
+
 test "an upload that the service refuses fails with what the service said" {
     let denied = "<Error><Code>AccessDenied</Code><Message>not yours</Message></Error>"
     // At the end.

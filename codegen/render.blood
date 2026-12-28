@@ -1678,6 +1678,11 @@ priv fn render_test_layer(p: Plan) -> str {
         }
         out.push("    seen\n")
         out.push("}\n\n")
+        // The layer's own share of the tape, given back when the layer ends. The uploads it
+        // handed out hold shares of their own, and the tape goes with the last of them.
+        out.push("priv fn test_uploads_end(move tape: ${tape}) {\n")
+        out.push("    std.sync.Shared.release_mutex(move tape)\n")
+        out.push("}\n\n")
     }
     let layer_uploads = if uploads.is_empty() { "" } else { " An operation that takes its body as it comes (`aws.Upload`) hands out an upload on no wire, which takes what the program writes and whose `finish` gives the scripted answer: `uploads` of its script says afterwards what each was written, the first `aws.UPLOAD_SEEN_MOST` bytes of a body and the count of all of them. Writing to it `needs { aws.Call }`, of which it asks nothing." }
     out.push(doc_lines("`${p.service}` for a test: nothing is sent. Each operation keeps its input and gives the next answer `script` has for it, and one that has none left fails as `aws.error.NOT_PROVIDED`, with a message that names it. `${p.service}Test.${readback}()` says what was asked. The layer is `shareable`: tasks that run side by side call it, and each call takes its answer under a lock.${layer_uploads}", ""))
@@ -1685,7 +1690,10 @@ priv fn render_test_layer(p: Plan) -> str {
     for k in 0..parts {
         out.push("    let part_${k}: std.sync.Mutex<${script}Part${k}> = test_part_${k}(script)\n")
     }
-    if !uploads.is_empty() { out.push("    let upload_tape: ${tape} = aws.internal.upload_tape()\n") }
+    if !uploads.is_empty() {
+        out.push("    let upload_tape: ${tape} = aws.internal.upload_tape()\n")
+        out.push("    defer test_uploads_end(move upload_tape)\n")
+    }
     let at: u64 = 0
     for op in p.ops {
         if !op.skipped.is_empty() { continue }

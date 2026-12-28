@@ -18,15 +18,20 @@ pub const TEMPORALITY_CUMULATIVE: i32 = 2
 
 /// What `base`, the address of a collector, is with the path of the metrics signal, as the
 /// specification of the OTLP exporters derives it from `OTEL_EXPORTER_OTLP_ENDPOINT`:
-/// `/v1/metrics` is put after the path, and a query stays where it is. Without an address,
-/// `DEFAULT_METRICS_ENDPOINT`.
+/// `v1/metrics` is put after the path, also behind a path that ends so already
+/// (`http://collector:4318/v1/metrics` becomes `http://collector:4318/v1/metrics/v1/metrics`).
+/// The specification says of `OTEL_EXPORTER_OTLP_ENDPOINT` that it "is used as a base URL and
+/// the signals are sent to these paths relative to that", and only of the variable of a
+/// signal, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, that it "MUST be used as-is without any
+/// modification"
+/// (https://opentelemetry.io/docs/specs/otel/protocol/exporter/#endpoint-urls-for-otlphttp).
+/// A query stays where it is. Without an address, `DEFAULT_METRICS_ENDPOINT`.
 pub fn metrics_endpoint(base: str) -> str {
     let trimmed = base.trim()
     if trimmed.is_empty() { return DEFAULT_METRICS_ENDPOINT }
     let query = (try trimmed.find("?")).ok() ?? trimmed.len()
     let path = trimmed[0..query].clone()
     let rest = trimmed[query..trimmed.len()].clone()
-    if path.ends_with("/v1/metrics") { return trimmed }
     if path.ends_with("/") { return "${path}v1/metrics${rest}" }
     "${path}/v1/metrics${rest}"
 }
@@ -54,8 +59,8 @@ priv fn same(a: str, b: str) -> bool {
 /// the OTLP exporters names, the ones `otel.OtlpHttpConfig.from_env` reads for the spans:
 ///
 /// - `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, taken as it is, or `OTEL_EXPORTER_OTLP_ENDPOINT`,
-///   to which `/v1/metrics` is added (`metrics_endpoint`); without either,
-///   `DEFAULT_METRICS_ENDPOINT`;
+///   to which `/v1/metrics` is added, whatever its path ends with (`metrics_endpoint`);
+///   without either, `DEFAULT_METRICS_ENDPOINT`;
 /// - `OTEL_EXPORTER_OTLP_METRICS_PROTOCOL` or `OTEL_EXPORTER_OTLP_PROTOCOL`: `http/protobuf`,
 ///   which is the default, or `http/json`. `grpc` is refused: this exporter speaks HTTP;
 /// - `OTEL_EXPORTER_OTLP_METRICS_COMPRESSION` or `OTEL_EXPORTER_OTLP_COMPRESSION`: `gzip` or
@@ -677,10 +682,28 @@ priv fn pause(ms: u64) needs { std.sys.Clock } {
     if ms > 0 { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
 }
 
+/// The pause before another try, with jitter: between half of `backoff_ms` and all of it,
+/// by `draw`. The specification of the OTLP exporters asks for it: "This retry strategy MUST
+/// implement an exponential back-off with jitter"
+/// (https://opentelemetry.io/docs/specs/otel/protocol/exporter/#retry), so that the programs
+/// a collector turned away together do not all come back together.
+priv fn jittered(backoff_ms: u64, draw: u64) -> u64 {
+    let half = backoff_ms / 2
+    half + draw % (backoff_ms - half + 1)
+}
+
+/// A number that differs from one program to the next and from one try to the next: the
+/// nanoseconds of the monotonic clock. It is no secret and needs to be none, and it asks
+/// the program for no capability an export does not have already.
+priv fn jitter_draw() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now()
+}
+
 /// Sends `body` and reads the answer. A status the OTLP specification calls retryable (429,
 /// 502, 503, 504) and a failure of the connection are tried again, `config.max_retries`
 /// times at most, after the pause `Retry-After` names or one that doubles from
-/// `initial_backoff_ms` up to `max_backoff_ms`. Any other status fails at once.
+/// `initial_backoff_ms` up to `max_backoff_ms`, with jitter: between half of it and all of
+/// it. Any other status fails at once.
 priv fn post(config: otel.OtlpHttpConfig, body: Vec<u8>) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error } {
     let tries: u32 = 0
     let backoff = std.num.min<u64>(config.initial_backoff_ms, config.max_backoff_ms)
@@ -697,7 +720,8 @@ priv fn post(config: otel.OtlpHttpConfig, body: Vec<u8>) -> Exported needs { htt
                     fail otel.Error.Http { detail: "the collector answered an export of metrics with the status ${response.status}", status: response.status, retryable }
                 }
                 let asked: Option<u64> = if response.headers.get("Retry-After") is .Some(after) { http.parse_retry_after_secs(after) } else { .None }
-                let wait = if asked is .Some(seconds) { std.num.min<u64>(seconds.saturating_mul(1000), config.max_backoff_ms) } else { backoff }
+                // What the collector asked for is waited whole; a pause of this exporter's own has jitter.
+                let wait = if asked is .Some(seconds) { std.num.min<u64>(seconds.saturating_mul(1000), config.max_backoff_ms) } else { jittered(backoff, jitter_draw()) }
                 pause(wait)
             },
             .Err(e) => {
@@ -705,7 +729,7 @@ priv fn post(config: otel.OtlpHttpConfig, body: Vec<u8>) -> Exported needs { htt
                 if !retryable || tries >= config.max_retries {
                     fail otel.Error.Http { detail: "the export of metrics did not reach the collector", status: e.status() ?? 0, retryable }
                 }
-                pause(backoff)
+                pause(jittered(backoff, jitter_draw()))
             },
         }
         backoff = std.num.min<u64>(backoff.saturating_mul(2), config.max_backoff_ms)

@@ -109,9 +109,7 @@ test "a missing text matches only *, and an empty pattern only an empty text" {
 }
 
 // Of this package: what the pattern syntax does not have, the documented two apart.
-test "a pattern has no other special character, and case counts" {
-    assert !wildcard_match("hello*", "HelloWorld")
-    assert !wildcard_match("GET", "get")
+test "a pattern has no other special character" {
     assert wildcard_match("a.c", "a.c")
     assert !wildcard_match("a.c", "abc")
     assert !wildcard_match("[a-c]", "b")
@@ -123,6 +121,38 @@ test "a pattern has no other special character, and case counts" {
     assert !wildcard_match("?", "")
     // One character, not one byte.
     assert wildcard_match("caf?", "café")
+}
+
+// Not as the reference has it, which compares by case (`_Matcher.wild_card_match` is
+// `re.fullmatch` without a flag). As the AWS X-Ray SDKs have it:
+// `SearchPattern.wildcardMatch(pattern, text)` of aws-xray-sdk-java
+// (aws-xray-recorder-sdk-core, `com.amazonaws.xray.entities`) calls its three-argument form
+// with `caseInsensitive` true, which lowers both; `wildcard_match(pattern, text,
+// case_insensitive=True)` of aws-xray-sdk-python (`aws_xray_sdk/core/utils/search_pattern.py`)
+// and `WildcardMatchCaseInsensitive` of aws-xray-sdk-go (`pattern/search_pattern.go`) do the
+// same. `SamplingRuleApplier` of opentelemetry-java-contrib compares a pattern without a
+// wildcard with `equalsIgnoreCase`, and one with a wildcard by case. The cases with `Foo`
+// are of `SearchPatternTest` of aws-xray-sdk-java.
+test "a pattern matches without regard to case, as the AWS X-Ray SDKs match" {
+    assert wildcard_match("GET", "get")
+    assert wildcard_match("get", "GET")
+    assert wildcard_match("hello*", "HelloWorld")
+    assert wildcard_match("*WORLD", "HelloWorld")
+    assert wildcard_match("H?LLOworld", "helloWORLD")
+    assert wildcard_match("Foo", "FOO")
+    assert wildcard_match("Fo*", "FOO")
+    assert wildcard_match("Fo?", "FOo")
+    assert !wildcard_match("Fo?", "FO")
+    assert wildcard_match("CAFÉ", "café")
+    // A rule that names a method in lower case matches the request that has it in upper case.
+    let reads = rule("reads", 20)
+    reads.http_method = "get"
+    reads.service_name = "Orders"
+    assert rule_matches(reads, Request { service_name: "orders", http_method: "GET", url_path: "/orders" })
+    assert !rule_matches(reads, Request { service_name: "orders", http_method: "POST", url_path: "/orders" })
+    // The names of the attributes are not patterns, and are compared as they are.
+    assert attributes_match(map_of([("tier", "GOLD")]), map_of([("tier", "gold")]))
+    assert !attributes_match(map_of([("Tier", "gold")]), map_of([("tier", "gold")]))
 }
 
 // test_matcher.py: test_attribute_matching, test_attribute_matching_without_rule_attributes,
@@ -223,12 +253,37 @@ test "a rule with a path matches the path of the request, and not a request with
     prefix.url_path = "/hello*"
     assert rule_matches(prefix, Request.from_attributes(resource, map_of([("url.path", "/helloworld")])))
     assert rule_matches(prefix, Request.from_attributes(resource, map_of([("http.target", "/helloworld")])))
-    // Of this package: a request without a path is matched as `/`.
+    // _sampling_rule_applier.py: "When missing, the URL Path is assumed to be /".
     let root = rule("test", 20)
     root.url_path = "/"
     assert rule_matches(root, Request.from_attributes(resource, Map.new()))
+    assert Request.from_attributes(resource, Map.new()).url_path == "/"
     assert Request.from_attributes(resource, map_of([("url.full", "https://example.com/a/b?c=d#e")])).url_path == "/a/b"
     assert Request.from_attributes(resource, map_of([("url.full", "https://example.com")])).url_path == "/"
+}
+
+// _sampling_rule_applier.py, `matches`: "Per spec, url.full is always populated with
+// scheme://. If scheme is not present, assume it's bad instrumentation and ignore." The path
+// stays missing there, and a missing text matches only `*` (`_Matcher.wild_card_match`).
+// `SamplingRuleApplier.matches` of opentelemetry-java-contrib leaves `httpTarget` null the
+// same way.
+test "a URL without a scheme gives no path, and such a request matches only a rule whose path is *" {
+    let resource = map_of([("service.name", "myServiceName")])
+    let bare = Request.from_attributes(resource, map_of([("url.full", "example.com/helloworld")]))
+    assert bare.url_path == ""
+    let root = rule("root", 20)
+    root.url_path = "/"
+    assert !rule_matches(root, bare)
+    let named = rule("named", 20)
+    named.url_path = "/helloworld"
+    assert !rule_matches(named, bare)
+    let some = rule("some", 20)
+    some.url_path = "?*"
+    assert !rule_matches(some, bare)
+    assert rule_matches(rule("any", 20), bare)
+    // A request a program wrote without a path is the same: no path, as with every field.
+    assert !rule_matches(root, Request { service_name: "myServiceName" })
+    assert rule_matches(rule("any", 20), Request { service_name: "myServiceName" })
 }
 
 // test_sampling_rule_applier.py: test_applier_matches_with_span_attributes and
@@ -625,4 +680,39 @@ test "the first rule that matches decides, and the default when none does" {
     let report = rules.report(T0)
     assert report[0].rule_name == "health" && report[0].request_count == 1
     assert report[1].rule_name == "orders" && report[1].request_count == 1
+}
+
+// Of this package. The reference drops the statistics of a report that failed
+// (`_RuleCache.get_all_statistics` has counted from zero by then, and nothing puts them back),
+// and so does `XrayRulesSampler` of opentelemetry-java-contrib.
+test "what a failed report had counted goes with the next report once, and no further" {
+    let rules = Rules.new(CLIENT_ID, T0)
+    rules.update([rule("checkout", 10)], T0)
+    let pay = Request { service_name: "shop", http_method: "POST", url_path: "/checkout" }
+    for _i in 0..3 { let _ = rules.decide(pay, NEVER, T0) }
+    let first = rules.report(T0 + 10 * SECOND)
+    assert first[0].request_count == 3 && first[0].sampled_count == 1 && first[0].borrow_count == .Some(1)
+    rules.unreport(first)
+
+    for _i in 0..2 { let _ = rules.decide(pay, NEVER, T0 + 10 * SECOND) }
+    let second = rules.report(T0 + 20 * SECOND)
+    assert second[0].request_count == 5 && second[0].sampled_count == 2 && second[0].borrow_count == .Some(2)
+    // That one fails too: the three of the first interval were sent twice, and are let go.
+    rules.unreport(second)
+
+    let _ = rules.decide(pay, NEVER, T0 + 20 * SECOND)
+    let third = rules.report(T0 + 30 * SECOND)
+    assert third[0].request_count == 3 && third[0].sampled_count == 2 && third[0].borrow_count == .Some(2)
+    rules.unreport(third)
+    // However many reports fail, one holds what two intervals counted and no more.
+    for _round in 0..50 {
+        for _i in 0..4 { let _ = rules.decide(pay, NEVER, T0 + 30 * SECOND) }
+        let report = rules.report(T0 + 40 * SECOND)
+        assert report[0].request_count <= 8
+        rules.unreport(report)
+    }
+    // A report that reaches X-Ray leaves nothing behind.
+    let told = rules.report(T0 + 50 * SECOND)
+    assert told[0].request_count == 4
+    assert rules.report(T0 + 60 * SECOND)[0].request_count == 0
 }

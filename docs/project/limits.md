@@ -76,7 +76,7 @@ API](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-logs-api.html), which
 of event is held against. What no run has shown: that Lambda reaches the listener under the name
 `sandbox.localdomain` when it is bound to every address of the machine, on a port the system
 chose; that Lambda takes an answer with `Connection: close` for each batch without complaint;
-that it sends a batch again after a 503; what it sends after a `SHUTDOWN` event, and when; and
+that it sends a batch again after a 503 or a 408; what it sends after a `SHUTDOWN` event, and when; and
 the schema `2025-01-29`, which the subscription asks for by default and of which AWS's page
 shows fewer examples than of the two before it. The subscription asks for the protocol `HTTP`;
 there is nothing for `TCP`. The record of `platform.report` on [AWS's page of the Telemetry
@@ -275,8 +275,10 @@ X-Ray has met a stand-in and no X-Ray:
   which is tested the same way; and anything of load. There are no deltas
   (`OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` is refused), no exemplars, no
   exponential histograms, and no gRPC. The values are doubles, as Blood's `metrics` gives them.
-- **The sampler has never met AWS X-Ray.** *New in 1.6.0.*
-  [`aws.xray_sampler`](/guide/telemetry#xray-sampling) is tested with the test layer of the
+- **The sampler has never met AWS X-Ray, and is experimental until it has.** *New in 1.6.0.*
+  `aws.xray_sampler` is [outside the compatibility promise](/project/compatibility#xray-sampler):
+  its declarations and what it decides may change in a minor release.
+  [It](/guide/telemetry#xray-sampling) is tested with the test layer of the
   generated client, which scripts the answers of `GetSamplingRules` and `GetSamplingTargets`,
   and its matching and its reservoirs with the cases and the numbers of the tests of the
   OpenTelemetry sampler for X-Ray
@@ -288,8 +290,11 @@ X-Ray has met a stand-in and no X-Ray:
   a rule that matched nothing), that the quotas it then assigns are read as it means them, or
   what a real account's rules look like beyond the documented fields. Where it knowingly
   differs from the OpenTelemetry sampler is [on the page of the
-  guide](/guide/telemetry#xray-sampling-rules): the first request is recorded, the fixed rate
-  is a random draw and not a function of the trace id, and a report that failed is sent again.
+  guide](/guide/telemetry#xray-sampling-differs): the first request is recorded, the fixed rate
+  is a random draw and not a function of the trace id, a pattern matches without regard to
+  case as in the AWS X-Ray SDKs, and a report that failed goes with the next one, once. As in
+  that sampler, and not as in the AWS X-Ray SDKs, a quota that has ended does not turn back
+  into borrowing.
 - **No sampling boost.** A rule's `SamplingRateBoost`, with which X-Ray raises a rate while
   it sees anomalies
   ([Configuring sampling rules](https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html)),

@@ -484,7 +484,7 @@ goes before the one of every signal:
 | Variable | What it sets |
 |---|---|
 | `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | The whole address, taken as it is |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | The address of the collector, to which `/v1/metrics` is added. Without either: `http://localhost:4318/v1/metrics` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | The address of the collector, to which `/v1/metrics` is added, whatever its path ends with: an address that is to be used as it is goes in the variable above, as [the specification](https://opentelemetry.io/docs/specs/otel/protocol/exporter/#endpoint-urls-for-otlphttp) has it. Without either: `http://localhost:4318/v1/metrics` |
 | `OTEL_EXPORTER_OTLP_METRICS_PROTOCOL`, `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf`, the default, or `http/json`. `grpc` is refused |
 | `OTEL_EXPORTER_OTLP_METRICS_COMPRESSION`, `OTEL_EXPORTER_OTLP_COMPRESSION` | `gzip` or `none` |
 | `OTEL_EXPORTER_OTLP_METRICS_HEADERS`, `OTEL_EXPORTER_OTLP_HEADERS` | `key=value` pairs between commas, sent with every export |
@@ -493,7 +493,8 @@ goes before the one of every signal:
 
 An export that the collector answers with 429, 502, 503 or 504, or that does not reach it, is
 tried again, as often as `otel.OtlpHttpConfig.max_retries` says, after the pause the answer
-names in `Retry-After` or the one of the settings. A collector that took the request and
+names in `Retry-After` or the one of the settings, which doubles from one try to the next and
+has jitter: each pause is between half of it and all of it. A collector that took the request and
 rejected some of its points says so in its answer, which is `Exported.rejected` and
 `Exported.message`.
 
@@ -516,12 +517,16 @@ client of X-Ray, `aws.xray`, and depends on nothing of Blood's own and on no tra
 it answers with a decision, and [`aws.otel.start_decided`](#xray-sampling-span) starts a span
 by one.
 
-::: warning It has never met AWS X-Ray
+::: warning Experimental: it has never met AWS X-Ray
 The project has no AWS account. The sampler is tested with the test layer of the generated
 client, which scripts X-Ray's answers; and [the program of this page](#example) fetches its
 rules from a stand-in on every push, over HTTP, signed. No request of it has reached X-Ray:
 that the service takes the report as this sampler writes it is not shown
 ([Not verified](/project/limits#telemetry)).
+
+So `aws.xray_sampler` ships as **experimental**, [outside the compatibility
+promise](/project/compatibility#xray-sampler), until it has met X-Ray: its declarations and
+what it decides may change in a minor release, and the release notes say when they do.
 :::
 
 [`baws add xray_sampler`](/reference/baws#add-telemetry) adds the client of X-Ray and then the
@@ -563,9 +568,9 @@ and
 |---|---|---|
 | Which rule decides | The rules are tried in ascending order of priority, two of one priority by name, and the first that matches decides | "Evaluate rules against incoming requests in ascending order of priority" ([API page](https://docs.aws.amazon.com/xray/latest/devguide/xray-api-sampling.html)). The order by name is the OpenTelemetry sampler's |
 | What a rule matches on | The name and the type of the service, the host, the HTTP method, the path of the URL, the ARN of the resource, and attributes, each against a pattern | [Sampling rule options](https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html#xray-console-sampling-options), and the fields of [`SamplingRule`](https://docs.aws.amazon.com/xray/latest/api/API_SamplingRule.html) |
-| Patterns | `*` is any run of characters, an empty one too; `?` is one character; anything else is itself, and case counts | "String values can use wildcards to match a single character (?) or zero or more characters (*)" ([same page](https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html#xray-console-sampling-options)) |
+| Patterns | `*` is any run of characters, an empty one too; `?` is one character; anything else is itself. Upper and lower case do not differ: `get` matches `GET` | "String values can use wildcards to match a single character (?) or zero or more characters (*)" ([same page](https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html#xray-console-sampling-options)). AWS's page does not say whether case counts; the AWS X-Ray SDKs match without regard to it, [below](#xray-sampling-differs) |
 | The reservoir, before a quota | A rule with a reservoir records the first request of each second, and its fixed rate decides for the others | "borrow one trace per second from the reservoir until X-Ray assigns a quota. Before receiving a quota, record the first request each second, and apply the fixed rate to decide whether to record additional requests" ([API page](https://docs.aws.amazon.com/xray/latest/devguide/xray-api-sampling.html)) |
-| The quota | So many requests a second, until the time the quota holds to. Then the reservoir gives nothing, and the fixed rate decides alone, until the next quota | "ReservoirQuota", "ReservoirQuotaTTL" of [`SamplingTargetDocument`](https://docs.aws.amazon.com/xray/latest/api/API_SamplingTargetDocument.html) |
+| The quota | So many requests a second, until the time the quota holds to. Then the reservoir gives nothing, and the fixed rate decides alone, until the next quota: a rule that had a quota does not go back to borrowing | "ReservoirQuota", "ReservoirQuotaTTL" of [`SamplingTargetDocument`](https://docs.aws.amazon.com/xray/latest/api/API_SamplingTargetDocument.html) |
 | The report | Every 10 seconds, or the interval X-Ray names: for each rule, how many requests matched, how many were recorded, and how many of those were borrowed | [`GetSamplingTargets`](https://docs.aws.amazon.com/xray/latest/api/API_GetSamplingTargets.html), [`SamplingStatisticsDocument`](https://docs.aws.amazon.com/xray/latest/api/API_SamplingStatisticsDocument.html): "Results are for the last 10 seconds unless the service has been assigned a longer reporting interval" |
 | When the rules are fetched again | Every 5 minutes, and at once when an answer to a report says a rule changed since (`LastRuleModification`) | "If the sampling rule configuration changed since the service last retrieved it, the service should call GetSamplingRules" ([`GetSamplingTargets`](https://docs.aws.amazon.com/xray/latest/api/API_GetSamplingTargets.html)). The 5 minutes are the OpenTelemetry sampler's |
 | The default | The first request of each second, and 5% of the others: before the rules were fetched, when they cannot be, an hour after they last were, and for a request no rule matches | "By default, the SDK records the first request each second, and five percent of any additional requests" ([Configuring sampling rules](https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html)). The hour is the OpenTelemetry sampler's |
@@ -577,7 +582,7 @@ at the commit of that link). Its tests of matching, of the reservoir, of the ord
 targets are in <SourceLink path="aws/xray_sampler/rules_tests.blood" />, each under the name
 of the file and the test it was taken from, with the numbers of the original.
 
-It differs from that sampler in four things:
+<a id="xray-sampling-differs"></a>It differs from that sampler in five things:
 
 - **The first request is recorded.** A reservoir that is borrowed from, and the one of the
   default, start with their second saved up, so a program records the first request it
@@ -587,12 +592,33 @@ It differs from that sampler in four things:
   span, and so before its trace id, exists. Two services that each decide for the same trace
   by a fixed rate would not agree; X-Ray has only the first service of a trace decide, and
   so does [`start_decided`](#xray-sampling-span).
-- **A rule that changed starts over, one that did not keeps its reservoir**, as in that
-  sampler; and a report that did not reach X-Ray is counted again and goes with the next,
-  where that sampler drops it.
+- **A pattern matches without regard to case.** A rule whose method is `get` matches a `GET`
+  request. That is what AWS's own X-Ray SDKs do: `SearchPattern.wildcardMatch` of
+  [`aws-xray-sdk-java`](https://github.com/aws/aws-xray-sdk-java/blob/master/aws-xray-recorder-sdk-core/src/main/java/com/amazonaws/xray/entities/SearchPattern.java)
+  lowers the pattern and the text before it compares them, and the SDKs for Python and Go do
+  the same. The OpenTelemetry sampler for Python compares by case; the one for Java
+  ([`SamplingRuleApplier`](https://github.com/open-telemetry/opentelemetry-java-contrib/blob/main/aws-xray/src/main/java/io/opentelemetry/contrib/awsxray/SamplingRuleApplier.java))
+  ignores case for a pattern without a wildcard and not for one with. The names of
+  attributes are compared as they are.
+- **A report that did not reach X-Ray goes with the next one, once.** That sampler drops the
+  statistics of a report that failed. Here they are added to the next report; if that fails
+  too, they are dropped, so a report never holds more than the decisions of two intervals,
+  however long X-Ray cannot be reached. A rule that changed starts over and one that did not
+  keeps its reservoir, as in that sampler.
 - **No sampling boost.** A rule's `SamplingRateBoost`, which has X-Ray raise the rate of a
   rule while it sees anomalies, is read and not acted on: the sampler reports no boost
   statistics and takes no boost from the targets.
+
+And in one thing it is as both OpenTelemetry samplers are, and not as the AWS X-Ray SDKs:
+**a quota that has ended does not turn back into borrowing.** After `ReservoirQuotaTTL`, and
+until X-Ray assigns the next quota, the reservoir of the rule gives nothing and its fixed
+rate decides alone. The AWS X-Ray SDK for Java borrows one request a second again in that
+time (`CentralizedRule`). With a report every ten seconds the gap is short unless X-Ray
+cannot be reached; then a rule with a fixed rate of 0 records nothing until, an hour after
+the last fetch, the default takes over.
+
+`Sampler.refresh` says in `wait_ms` when something is due again, and never less than a
+second: a loop that sleeps what it is told does not spin, whatever state the sampler is in.
 
 A request is what the program knows when a trace starts:
 
@@ -602,7 +628,7 @@ A request is what the program knows when a trace starts:
 | `service_type` | `ServiceType` | `cloud.platform` of the resource: `aws_ec2` is `AWS::EC2::Instance`, `aws_ecs` `AWS::ECS::Container`, `aws_eks` `AWS::EKS::Container`, `aws_elastic_beanstalk` `AWS::ElasticBeanstalk::Environment`, `aws_lambda` `AWS::Lambda::Function` |
 | `host` | `Host` | `server.address`, or `http.host` |
 | `http_method` | `HTTPMethod` | `http.request.method`, or `http.method` |
-| `url_path` | `URLPath`. A request without a path is matched as `/` | `url.path`, or `http.target`, or the path of `url.full` or `http.url` |
+| `url_path` | `URLPath` | `url.path`, or `http.target`, or the path of `url.full` or `http.url`. `/` for a span that names none of them, as in both OpenTelemetry samplers; empty for a URL without a scheme, which they take for a fault of the instrumentation |
 | `resource_arn` | `ResourceARN` | `aws.ecs.container.arn` of the resource; on AWS Lambda `cloud.resource_id`, or `faas.id` |
 | `attributes` | `Attributes`: every attribute the rule names has to be there, with a value its pattern matches | The attributes of the span |
 

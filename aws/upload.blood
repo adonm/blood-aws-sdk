@@ -101,14 +101,20 @@ pub linear struct Upload<O> {
     priv refusal: Option<Error> = .None
 }
 
-priv fn upload_misuse(request: Request, message: str) -> Error {
+/// What an upload was asked that it cannot do. `scripted` says that a test layer handed the
+/// upload out (`Upload.scripted`): that is told by the tape such an upload has, and not by
+/// what its request says of a service, which a request written by hand may leave empty too.
+priv fn upload_misuse(request: Request, scripted: bool, message: str) -> Error {
+    if scripted {
+        return Error { kind: .Config, code: aws.error.INVALID_REQUEST, message: "`${request.operation}`, an upload the test scripted: ${message}" }
+    }
     // An upload that discards is of no operation: `Upload.discarding` knows none.
     if request.operation.is_empty() {
         return Error { kind: .Config, code: aws.error.INVALID_REQUEST, message: "an upload that discards what is written: ${message}" }
     }
-    // One a test layer handed out is of an operation, and of no service that was asked.
+    // A request that names no service, as one written by hand may: the operation alone.
     if request.api.sdk_id.is_empty() {
-        return Error { kind: .Config, code: aws.error.INVALID_REQUEST, message: "`${request.operation}`, an upload the test scripted: ${message}" }
+        return Error { kind: .Config, code: aws.error.INVALID_REQUEST, message: "`${request.operation}`: ${message}" }
     }
     Error { kind: .Config, code: aws.error.INVALID_REQUEST, message: "${request.api.sdk_id} ${request.operation}: ${message}" }
 }
@@ -121,7 +127,7 @@ priv fn upload_misuse(request: Request, message: str) -> Error {
 pub fn Upload.begin<O>(request: Request, options: BodyOptions, unsigned: bool) -> Upload<O> needs { Call } fails { Error } {
     let req = request.clone()
     if !req.body.is_empty() {
-        fail upload_misuse(req, "the input holds ${req.body.len()} bytes of body, and the body of an upload is what is written to it: leave that member unset")
+        fail upload_misuse(req, false, "the input holds ${req.body.len()} bytes of body, and the body of an upload is what is written to it: leave that member unset")
     }
     // How long the body is: said in the options, by a header of the input, or not at all.
     let length = options.length
@@ -132,9 +138,9 @@ pub fn Upload.begin<O>(request: Request, options: BodyOptions, unsigned: bool) -
             continue
         }
         let said: Option<u64> = try std.text.parse_u64(h.value)
-        let .Some(n) = said else { fail upload_misuse(req, "its `content-length` is `${h.value}`, which is no number") }
+        let .Some(n) = said else { fail upload_misuse(req, false, "its `content-length` is `${h.value}`, which is no number") }
         if length is .Some(other) && other != n {
-            fail upload_misuse(req, "the input says a length of ${n} bytes and the options one of ${other}")
+            fail upload_misuse(req, false, "the input says a length of ${n} bytes and the options one of ${other}")
         }
         length = .Some(n)
     }
@@ -238,9 +244,9 @@ priv fn ended_early(request: Request, id: u64) -> Error needs { Call } {
 /// long as the transport waits; and as `InvalidRequest` for bytes past the length that was
 /// said, or after `finish`. After a failure the upload is over: `close` is what is left.
 pub fn Upload.write<O>(mut u: Upload<O>, piece: [u8]) needs { Call } fails { Error } {
-    if u.finished { fail upload_misuse(u.request, "its body was finished: nothing is written behind the end") }
+    if u.finished { fail upload_misuse(u.request, u.tape.is_some(), "its body was finished: nothing is written behind the end") }
     if u.length is .Some(n) && u.written + piece.len() > n {
-        fail upload_misuse(u.request, "its body is longer than the ${n} bytes it said")
+        fail upload_misuse(u.request, u.tape.is_some(), "its body is longer than the ${n} bytes it said")
     }
     if u.discards {
         if u.tape is .Some(tape) { aws.internal.upload_tape_wrote(tape, u.tape_at, piece) }
@@ -249,7 +255,7 @@ pub fn Upload.write<O>(mut u: Upload<O>, piece: [u8]) needs { Call } fails { Err
     }
     if u.id == 0 {
         if u.kept.len() + piece.len() > MOST_KEPT {
-            fail upload_misuse(u.request, "its body is more than the ${MOST_KEPT} bytes that are kept in memory at once, and the transport in scope takes a body whole")
+            fail upload_misuse(u.request, u.tape.is_some(), "its body is more than the ${MOST_KEPT} bytes that are kept in memory at once, and the transport in scope takes a body whole")
         }
         u.kept.push_bytes(piece)
         u.written += piece.len()
@@ -270,10 +276,10 @@ pub fn Upload.write<O>(mut u: Upload<O>, piece: [u8]) needs { Call } fails { Err
 /// The response of a finished upload: of the exchange, or of the whole request that takes its
 /// place where the transport takes a body whole. An error response is the failure.
 priv fn upload_answer<O>(mut u: Upload<O>) -> HttpResponse needs { Call } fails { Error } {
-    if u.finished { fail upload_misuse(u.request, "its body was finished before: an upload answers once") }
+    if u.finished { fail upload_misuse(u.request, u.tape.is_some(), "its body was finished before: an upload answers once") }
     let said = u.length ?? u.written
     if u.written != said {
-        fail upload_misuse(u.request, "its body ends after ${u.written} bytes, and it said ${said}")
+        fail upload_misuse(u.request, u.tape.is_some(), "its body ends after ${u.written} bytes, and it said ${said}")
     }
     u.finished = true
     if u.discards {

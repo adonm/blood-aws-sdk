@@ -208,7 +208,8 @@ baws add otel|metrics|otlp|xray_sampler [--project DIR] [--dry-run] [--no-check]
 section says of the two holds for the four. `baws add otlp` makes the project depend on
 [`aws.otlp`](/guide/telemetry#otlp-metrics), the metrics over OTLP (`--path telemetry/otlp`):
 it adds Blood's `otel` and `metrics` first, with the grants of `otel`, since `aws.otlp` depends
-on both. `baws add xray_sampler` makes it depend on
+on both. It does not depend on the runtime, so `baws add otlp` by itself adds no `aws` to a
+project that has none. `baws add xray_sampler` makes it depend on
 [`aws.xray_sampler`](/guide/telemetry#xray-sampling) (`--path aws/xray_sampler`), after the
 client of AWS X-Ray it asks through, `aws.xray` (`--path aws/xray`): in that order, since
 Blood asks for a grant for a package whose dependency the project does not have. A project
@@ -234,7 +235,8 @@ does, in this order:
    list is made where there is none, and lines are added to one that is there; everything else
    in the file stays byte for byte, in the indentation and with the line ends the file has.
 3. **Runs `blood pkg add`** for Blood's `otel` and `metrics`, then for the runtime, `aws`, where
-   the project's `package.blood` does not name it, then for `aws.otel` (`--path telemetry/otel`)
+   the project's `package.blood` does not name it and a package that is asked for depends on
+   it (all but `otlp`), then for `aws.otel` (`--path telemetry/otel`)
    and `aws.metrics` (`--path telemetry/metrics`).
 4. **Runs `blood check`** in the project, unless `--no-check` is given.
 

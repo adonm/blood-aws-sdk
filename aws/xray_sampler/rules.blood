@@ -3,7 +3,8 @@
 /// told of the decisions. Nothing here reads a clock or a network: the time and the draw of
 /// each decision are arguments, so that every line can be held against what AWS documents
 /// and against the OpenTelemetry sampler for X-Ray. `Sampler.Live` is this, with a clock and
-/// the client of X-Ray. New in 1.6.0.
+/// the client of X-Ray. New in 1.6.0, and experimental: outside the compatibility promise
+/// until it has met AWS X-Ray.
 ///
 /// What AWS says of it is on two pages. "Configuring sampling rules"
 /// (https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html) has what a
@@ -14,7 +15,9 @@
 /// Where those pages leave a case open, this follows the remote sampler of the OpenTelemetry
 /// SDK for Python (`opentelemetry-sdk-extension-aws`, the directory `trace/sampler` of
 /// `open-telemetry/opentelemetry-python-contrib` at commit `90085e17`), and the tests of
-/// this package name the file of that sampler each of them is held against.
+/// this package name the file of that sampler each of them is held against. In one thing it
+/// follows the AWS X-Ray SDKs against that sampler: a pattern matches without regard to case
+/// (`wildcard_match`).
 namespace aws.xray_sampler
 
 /// The reservoir of the default when the rules of X-Ray are not known: one request a second.
@@ -65,7 +68,9 @@ pub struct Request {
     pub host: str = ""
     /// The method of the HTTP request.
     pub http_method: str = ""
-    /// The path of the URL of the HTTP request. A request without one is matched as `/`.
+    /// The path of the URL of the HTTP request. Empty for a request that has none, which
+    /// then matches only a rule whose path is `*`, as with every other field.
+    /// `Request.from_attributes` gives `/` to a span that names no URL at all.
     pub url_path: str = ""
     /// The ARN of the AWS resource the service runs on.
     pub resource_arn: str = ""
@@ -85,12 +90,21 @@ priv fn code_points(s: str) -> Vec<u32> {
 
 /// Whether `text` matches `pattern`, as the fields of a sampling rule match: "String values
 /// can use wildcards to match a single character (?) or zero or more characters (*)"
-/// (xray-console-sampling.html). Anything else in the pattern is itself, and upper and lower
-/// case differ. `*` alone matches everything, a missing value too.
+/// (xray-console-sampling.html). Anything else in the pattern is itself. `*` alone matches
+/// everything, a missing value too.
+///
+/// Upper and lower case do not differ: `get` matches `GET`. AWS's page does not say, and
+/// AWS's own X-Ray SDKs match that way: `SearchPattern.wildcardMatch(pattern, text)` of
+/// `aws-xray-sdk-java` lowers both before it compares (`caseInsensitive` is true), and so
+/// do `wildcard_match` of `aws-xray-sdk-python` and `WildcardMatchCaseInsensitive` of
+/// `aws-xray-sdk-go`. The OpenTelemetry samplers are not of one mind: the one for Java
+/// (`SamplingRuleApplier` of `opentelemetry-java-contrib`) compares a pattern without a
+/// wildcard with `equalsIgnoreCase` and one with a wildcard by case, and the one for Python
+/// compares every pattern by case. Both sides are lowered with `std.text.lower`.
 pub fn wildcard_match(pattern: str, text: str) -> bool {
     if pattern == "*" { return true }
-    let p = code_points(pattern)
-    let t = code_points(text)
+    let p = code_points(std.text.lower(pattern))
+    let t = code_points(std.text.lower(text))
     let pi: u64 = 0
     let ti: u64 = 0
     // Where the last `*` of the pattern was, and how much of the text it has taken so far.
@@ -134,9 +148,8 @@ pub fn attributes_match(rule: Map<str, str>, attributes: Map<str, str>) -> bool 
 /// Whether `request` matches `rule`: its attributes, and then each of the six fields against
 /// the pattern of the rule, in the order `_SamplingRuleApplier.matches` has them.
 pub fn rule_matches(rule: aws.xray.SamplingRule, request: Request) -> bool {
-    let path = if request.url_path.is_empty() { "/" } else { request.url_path.clone() }
     attributes_match(rule.attributes ?? Map.new(), request.attributes)
-        && wildcard_match(rule.url_path, path)
+        && wildcard_match(rule.url_path, request.url_path)
         && wildcard_match(rule.http_method, request.http_method)
         && wildcard_match(rule.host, request.host)
         && wildcard_match(rule.service_name, request.service_name)
@@ -178,7 +191,10 @@ priv fn path_of(url: str) -> Option<str> {
 /// The request of a span that is about to start, from the attributes OpenTelemetry gives a
 /// resource and a server span, read the way the OpenTelemetry sampler reads them
 /// (`_SamplingRuleApplier.matches`): the path from `url.path`, or `http.target`, or the path
-/// of `url.full` or `http.url`, and none without any of them, which is matched as `/`; the method from
+/// of `url.full` or `http.url`. A span that names none of them has the path `/` ("When
+/// missing, the URL Path is assumed to be /", in that sampler and in the one for Java). One
+/// whose URL has no scheme has no path, and matches only a rule whose path is `*`: both
+/// samplers take such a URL for a fault of the instrumentation and read nothing from it. The method from
 /// `http.request.method` or `http.method`; the host from `server.address` or `http.host`;
 /// the name from `service.name` of the resource; the type from its `cloud.platform`
 /// (`service_type_of`); the ARN from `aws.ecs.container.arn` of the resource, or on AWS
@@ -190,10 +206,10 @@ pub fn Request.from_attributes(resource: Map<str, str>, span: Map<str, str>) -> 
     let url_path: str = if first_of(span, "url.path", "http.target") is .Some(path) {
         path
     } else if url is .Some(full) {
-        // A URL without a scheme gives no path, and the request is matched as `/`.
+        // A URL without a scheme gives no path: only a rule whose path is `*` matches.
         path_of(full) ?? ""
     } else {
-        ""
+        "/"
     }
     let arn: str = if resource.lookup("aws.ecs.container.arn") is .Some(container) {
         container
@@ -297,6 +313,19 @@ priv struct Applied {
     priv requests: i32 = 0
     priv sampled: i32 = 0
     priv borrowed: i32 = 0
+    /// What the last report took of the three counts above: what `unreport` puts back.
+    priv sent: Counted = Counted {}
+    /// What a report that did not reach X-Ray had counted: it goes with the next report,
+    /// once.
+    priv again: Counted = Counted {}
+}
+
+/// The three numbers of a report on one rule.
+@derive(Copy)
+priv struct Counted {
+    priv requests: i32 = 0
+    priv sampled: i32 = 0
+    priv borrowed: i32 = 0
 }
 
 /// A rule as it is before X-Ray said anything of it: its own fixed rate, and, if it has a
@@ -341,6 +370,12 @@ priv fn ns_of(t: std.time.Timestamp) -> u64 {
 /// rule that was borrowing goes on borrowing: "The response from X-Ray might not include a
 /// quota the first time you call it. Continue borrowing from the reservoir until you are
 /// assigned a quota" (xray-api-sampling.html). A quota without a time is one that has ended.
+///
+/// A rule that was assigned a quota does not borrow again: once the quota has ended and
+/// until X-Ray assigns the next, its reservoir gives nothing and its fixed rate decides
+/// alone. Both OpenTelemetry samplers do the same (`_SamplingRuleApplier` for Python,
+/// `SamplingRuleApplier` for Java). The AWS X-Ray SDKs borrow one request a second again
+/// while a quota has expired (`CentralizedRule.doSampleCustomerRule` of `aws-xray-sdk-java`).
 priv fn Applied.assign(mut a: Applied, target: aws.xray.SamplingTargetDocument, now_ns: u64) {
     if target.fixed_rate is .Some(rate) { a.fixed_rate = rate }
     let .Some(quota) = target.reservoir_quota else { return }
@@ -497,20 +532,24 @@ pub fn Rules.update(mut r: Rules, rules: Vec<aws.xray.SamplingRule>, now_ns: u64
 /// and counts them from zero again: how many requests matched the rule, how many of them
 /// were recorded, and how many of those were borrowed
 /// (API_SamplingStatisticsDocument.html). Every rule is reported, one that matched nothing
-/// too, since the report is also how a quota is asked for.
+/// too, since the report is also how a quota is asked for. What `unreport` put back is in
+/// it as well.
 pub fn Rules.report(mut r: Rules, now_ns: u64) -> Vec<aws.xray.SamplingStatisticsDocument> {
     let out: Vec<aws.xray.SamplingStatisticsDocument> = []
     // X-Ray's time has whole seconds.
     let at = std.time.Timestamp { ns: ((now_ns / NS) * NS).to_i64() }
     for i in 0..r.applied.len() {
+        let again = r.applied[i].again
         out.push(aws.xray.SamplingStatisticsDocument {
             rule_name: r.applied[i].name.clone(),
             client_id: r.client_id.clone(),
             timestamp: at,
-            request_count: r.applied[i].requests,
-            sampled_count: r.applied[i].sampled,
-            borrow_count: .Some(r.applied[i].borrowed),
+            request_count: r.applied[i].requests.saturating_add(again.requests),
+            sampled_count: r.applied[i].sampled.saturating_add(again.sampled),
+            borrow_count: .Some(r.applied[i].borrowed.saturating_add(again.borrowed)),
         })
+        r.applied[i].sent = Counted { requests: r.applied[i].requests, sampled: r.applied[i].sampled, borrowed: r.applied[i].borrowed }
+        r.applied[i].again = Counted {}
         r.applied[i].requests = 0
         r.applied[i].sampled = 0
         r.applied[i].borrowed = 0
@@ -518,15 +557,18 @@ pub fn Rules.report(mut r: Rules, now_ns: u64) -> Vec<aws.xray.SamplingStatistic
     out
 }
 
-/// Puts back what `report` took, when the report did not reach X-Ray: the decisions are
-/// counted again, and go with the next report.
+/// Puts back what the last `report` took, for the rules `documents` names, when the report
+/// did not reach X-Ray: what was counted since the report before it goes with the next
+/// report. It goes once. What that failed report itself carried from one before it is
+/// dropped, so a report never holds more than the decisions of two intervals, however long
+/// X-Ray cannot be reached. Both OpenTelemetry samplers drop the statistics of a report
+/// that failed at once.
 pub fn Rules.unreport(mut r: Rules, documents: Vec<aws.xray.SamplingStatisticsDocument>) {
     for document in documents {
         for i in 0..r.applied.len() {
             if r.applied[i].name != document.rule_name { continue }
-            r.applied[i].requests = r.applied[i].requests.saturating_add(document.request_count)
-            r.applied[i].sampled = r.applied[i].sampled.saturating_add(document.sampled_count)
-            r.applied[i].borrowed = r.applied[i].borrowed.saturating_add(document.borrow_count ?? 0)
+            r.applied[i].again = r.applied[i].sent
+            r.applied[i].sent = Counted {}
         }
     }
 }

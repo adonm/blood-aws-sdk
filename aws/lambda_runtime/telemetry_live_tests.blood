@@ -1,0 +1,334 @@
+/// What the listener of `TelemetryApi.Live` does with a sender that is not Lambda: one that
+/// says nothing, one that sends a byte now and then, one that sends more than is kept.
+namespace aws.lambda_runtime
+
+/// What a sender that drips did: how many bytes it sent before the other side was done with
+/// it.
+priv fn drips(port: u16, most: u64, gap_ns: u64) -> u64 needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let conn: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer { std.sys.Net.close(move conn) ?? () }
+    let text = "POST / HTTP/1.1\r\nX-Slow: "
+    let sent: u64 = 0
+    while sent < most {
+        let piece = if sent < text.len() { text[sent..sent + 1].clone() } else { "a" }
+        if (try std.sys.Net.send(conn, piece)) is .Err(_) { break }
+        sent += 1
+        // The other side answered or closed: it is done.
+        if ready_within(conn, .Readable, gap_ns)? { break }
+    }
+    sent
+}
+
+test "a delivery has its time as a whole, however often a byte of it comes" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port = std.sys.Net.local_port(listener)?
+        let took_ns: u64 = 0
+        let read: Result<Vec<u8>, aws.Error> = .Ok([])
+        let sent = scope {
+            // A byte every 40 ms: each comes long before any wait for a byte would end.
+            let sender: std.tasks.Task<u64, std.sys.IoError> = fork { drips(port, 200, 40_000_000)? }
+            let accepted = try std.sys.Net.accept(listener)
+            match accepted {
+                .Ok(conn) => {
+                    let from = std.sys.Clock.now()
+                    let sweep = Sweep {}
+                    read = try read_delivery(conn, mut sweep, from + 300_000_000)
+                    took_ns = std.sys.Clock.now() - from
+                    std.sys.Net.close(move conn) ?? ()
+                },
+                .Err(_) => {},
+            }
+            std.tasks.Task.join(move sender)
+        }
+        // It was given up at its time, as one that is late, while its bytes still came.
+        assert read is .Err(e) && is_stalled(e) && std.text.contains(e.message, "was not whole in the time")
+        assert took_ns >= 300_000_000 && took_ns < 3_000_000_000
+        assert sent is .Ok(n) && n >= 3 && n < 200
+    }
+}
+
+priv fn says(port: u16, text: str) -> u64 needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let conn: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer { std.sys.Net.close(move conn) ?? () }
+    std.sys.Net.send(conn, text)?
+    // It keeps the connection until the other side is done with it.
+    let _ = ready_within(conn, .Readable, 20_000_000_000)?
+    text.len()
+}
+
+/// What `read_delivery` makes of `text`, sent by a sender that then waits, and how long it
+/// took in nanoseconds.
+priv fn reads(text: str) -> (Result<Vec<u8>, aws.Error>, u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+    defer { std.sys.Net.close(move listener) ?? () }
+    let port = std.sys.Net.local_port(listener)?
+    let took_ns: u64 = 0
+    let read: Result<Vec<u8>, aws.Error> = .Ok([])
+    let sent = scope {
+        let sender: std.tasks.Task<u64, std.sys.IoError> = fork { says(port, text)? }
+        let accepted = try std.sys.Net.accept(listener)
+        match accepted {
+            .Ok(conn) => {
+                let from = std.sys.Clock.now()
+                let sweep = Sweep {}
+                read = try read_delivery(conn, mut sweep, from + 10_000_000_000)
+                took_ns = std.sys.Clock.now() - from
+                std.sys.Net.close(move conn) ?? ()
+            },
+            .Err(_) => {},
+        }
+        std.tasks.Task.join(move sender)
+    }
+    let _ = sent?
+    (read, took_ns)
+}
+
+test "a head whose lines end with a line feed alone is refused when it is seen, and a fault of the chunks is one of a delivery" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        // The sender keeps its connection: nothing but the head itself ends the reading.
+        let (bare, took_ns) = reads("POST / HTTP/1.1\nContent-Length: 0\n\n")?
+        assert bare is .Err(e) && !is_stalled(e) && std.text.contains(e.message, "a line feed alone")
+        assert took_ns < 2_000_000_000
+        // A line feed in the body is the body's.
+        let (fine, _) = reads("POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\n[1]\n")?
+        assert fine is .Ok(body) && body.len() == 4
+
+        let (twice, _) = reads("POST / HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 4\r\n\r\n[1]\n")?
+        assert twice is .Err(e) && std.text.contains(e.message, "two `Content-Length` that differ")
+
+        let (chunks, _) = reads("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n")?
+        assert chunks is .Err(e) && e.message == "a delivery of telemetry is no HTTP/1.1 request this reads: the size of a chunk of its body is no hexadecimal number"
+    }
+}
+
+test "the queue is bounded by what its deliveries cost, asked before a body is read as JSON" {
+    // The bytes, and 96 for each value: the body, two lists, two commas.
+    assert delivery_cost(std.bytes.of_str("[[1,2],\"a,[{\\\"\"]")) == 16 + 5 * 96
+    assert delivery_cost(std.bytes.of_str("")) == 96
+
+    // Half a million events in a megabyte: more than the queue ever holds, and none is made.
+    let many = "["
+    for _i in 0..524_287 { many.push("0,") }
+    many.push("0]")
+    let queue = new_telemetry_queue()
+    assert keep_delivery(queue, std.bytes.of_str(many)) is .TooMuch
+    assert queue.with { mut q => q.events.is_empty() && q.cost == 0 }
+
+    // Lines of a function, a megabyte a delivery: the queue takes them until the next
+    // would cross 16 MiB, and again once `receive` took what it held.
+    let line = "x".repeat(1000)
+    let batch = "["
+    for i in 0..1000 { batch.push("${if i == 0 { "" } else { "," }}{\"time\":\"2022-10-12T00:03:50.000Z\",\"type\":\"function\",\"record\":\"${line}\"}") }
+    batch.push("]")
+    let cost = delivery_cost(std.bytes.of_str(batch))
+    assert cost == batch.len() + 4001 * 96
+    let taken: u64 = 0
+    while keep_delivery(queue, std.bytes.of_str(batch)) is .Taken { taken += 1 }
+    assert taken == MAX_KEPT / cost && taken >= 10 && taken <= 16
+    assert queue.with { mut q => q.events.len() == taken * 1000 && q.cost == taken * cost && q.cost <= MAX_KEPT }
+    assert keep_delivery(queue, std.bytes.of_str(batch)) is .Full
+    assert queue.with { mut q => q.events.len() == taken * 1000 }
+    let drained = queue.with { mut q =>
+        q.cost = 0
+        std.mem.take(mut q.events)
+    }
+    assert drained.len() == taken * 1000 && keep_delivery(queue, std.bytes.of_str(batch)) is .Taken
+    let _ = std.sync.Mutex.into_inner(move queue)
+}
+
+/// What the server of a test measured.
+priv struct Held {
+    priv asked: u64 = 0
+    /// How long the extension took to ask for its next event after the first was sent.
+    priv waited_ns: u64 = 0
+    priv answers: Vec<str> = []
+}
+
+priv const INVOKE_EVENT: str = "{\"eventType\":\"INVOKE\",\"deadlineMs\":1542409706888,\"requestId\":\"9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d\"}\n"
+priv const SHUTDOWN_EVENT: str = "{\"eventType\":\"SHUTDOWN\",\"deadlineMs\":1542409708888,\"shutdownReason\":\"SPINDOWN\"}\n"
+
+/// Lambda up to the first `next` of the extension: the port of its listener.
+priv fn until_first_next(conn: std.os.Fd, mut out: Held) -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let .Some(_) = read_request(conn)? else { return 0 }
+    send_reply(conn, registered_reply("b1c2d3e4-0000-4000-8000-000000000001", "{}\n"))?
+    let .Some(subscribe) = read_request(conn)? else { return 0 }
+    send_reply(conn, Reply { body: "\"OK\"\n" })?
+    let .Some(_) = read_request(conn)? else { return 0 }
+    out.asked = 3
+    port_in(subscribe)
+}
+
+priv fn holds_on(conn: std.os.Fd, mut out: Held) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let port = until_first_next(conn, mut out)?
+    // Four connections that say nothing wait on the listener of the extension.
+    let a: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer { std.sys.Net.close(move a) ?? () }
+    let b: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer { std.sys.Net.close(move b) ?? () }
+    let c: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer { std.sys.Net.close(move c) ?? () }
+    let d: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer { std.sys.Net.close(move d) ?? () }
+    let from = std.sys.Clock.now()
+    send_reply(conn, event_reply(INVOKE_EVENT))?
+    let .Some(_) = read_request(conn)? else { return }
+    out.waited_ns = std.sys.Clock.now() - from
+    out.asked += 1
+    send_reply(conn, event_reply(SHUTDOWN_EVENT))?
+}
+
+priv fn holds(listener: std.os.Fd) -> Held needs { std.sys.Net, std.sys.Clock } {
+    let out = Held {}
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            let _ = try holds_on(conn, mut out)
+            std.sys.Net.close(move conn) ?? ()
+        },
+        .Err(_) => {},
+    }
+    out
+}
+
+test "connections that say nothing do not hold the event of the Extensions API back" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let held = Held {}
+        let outcome = scope {
+            let client: std.tasks.Task<Heard, aws.Error> = fork { listens(endpoint, false, 0)? }
+            held = holds(listener)
+            std.tasks.Task.join(move client)
+        }
+        let h = outcome?
+        assert held.asked == 4 && h.rounds.len() == 2 && h.rounds[0].event_type == "INVOKE" && h.rounds[1].event_type == "SHUTDOWN"
+        // Each of the four had 5 seconds of its own before: 20 seconds for the event.
+        assert held.waited_ns < 2_000_000_000
+    }
+}
+
+priv fn lingers_on(conn: std.os.Fd, mut out: Held) needs { std.sys.Net } fails { std.sys.IoError } {
+    let port = until_first_next(conn, mut out)?
+    send_reply(conn, event_reply(INVOKE_EVENT))?
+    let .Some(_) = read_request(conn)? else { return }
+    send_reply(conn, event_reply(SHUTDOWN_EVENT))?
+    // After the shutdown: something that is no delivery, and then the last two batches.
+    out.answers.push(deliver(port, "GET /health HTTP/1.1\r\nHost: sandbox.localdomain\r\n\r\n", 0))
+    out.answers.push(deliver(port, post_of("[{\"time\":\"2022-10-12T00:03:50.000Z\",\"type\":\"function\",\"record\":\"one\"}]"), 0))
+    out.answers.push(deliver(port, post_of("[{\"time\":\"2022-10-12T00:03:51.000Z\",\"type\":\"function\",\"record\":\"two\"}]"), 0))
+}
+
+priv fn lingers(listener: std.os.Fd) -> Held needs { std.sys.Net } {
+    let out = Held {}
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            let _ = try lingers_on(conn, mut out)
+            std.sys.Net.close(move conn) ?? ()
+        },
+        .Err(_) => {},
+    }
+    out
+}
+
+test "the last wait of an extension goes on past what is no delivery, and takes the batches that follow one another" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let held = Held {}
+        let outcome = scope {
+            let client: std.tasks.Task<Heard, aws.Error> = fork { listens(endpoint, false, 10_000)? }
+            held = lingers(listener)
+            std.tasks.Task.join(move client)
+        }
+        let h = outcome?
+        assert held.answers.len() == 3 && held.answers[0].starts_with("HTTP/1.1 400 ") && held.answers[1].starts_with("HTTP/1.1 200 ") && held.answers[2].starts_with("HTTP/1.1 200 ")
+        assert h.rounds.len() == 2 && h.rounds[1].event_type == "SHUTDOWN"
+        let last = h.rounds[1].telemetry.clone()
+        assert last.len() == 2 && last[0].log_line() == .Some("one") && last[1].log_line() == .Some("two")
+    }
+}
+
+priv fn new_count() -> std.sync.Mutex<u64> {
+    std.sync.Mutex.new(0)
+}
+
+/// A network whose listeners hand over no connection, as one does in a process that has no
+/// file descriptor left (`EMFILE`, 24), and count in `count` how often they were asked.
+/// Everything else is the network under it.
+priv layer NoAccept(count: std.sync.Mutex<u64>): std.sys.Net needs { std.sys.Net } {
+    fn accept_nonblocking(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
+        count.with { mut c => c += 1 }
+        fail std.sys.IoError { kind: .Other { code: 24 }, path: "" }
+    }
+
+    ..
+}
+
+priv fn stuck_on(conn: std.os.Fd, mut out: Held) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let port = until_first_next(conn, mut out)?
+    // A connection waits on the listener, which cannot hand it over, for 400 ms.
+    let a: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer { std.sys.Net.close(move a) ?? () }
+    let _ = ready_within(a, .Readable, 400_000_000)?
+    send_reply(conn, event_reply(INVOKE_EVENT))?
+    let .Some(_) = read_request(conn)? else { return }
+    out.asked += 1
+    send_reply(conn, event_reply(SHUTDOWN_EVENT))?
+}
+
+priv fn stuck(listener: std.os.Fd) -> Held needs { std.sys.Net, std.sys.Poll } {
+    let out = Held {}
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            let _ = try stuck_on(conn, mut out)
+            std.sys.Net.close(move conn) ?? ()
+        },
+        .Err(_) => {},
+    }
+    out
+}
+
+/// An extension and its Lambda over a network that hands over no connection.
+priv fn stuck_run(count: std.sync.Mutex<u64>) -> (Held, Heard) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { aws.Error } {
+    provide { NoAccept(count) } {
+        let opened = try std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })
+        let .Ok(listener) = opened else { fail no_link() }
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${(try std.sys.Net.local_port(listener)).ok() ?? 0}"
+        let held = Held {}
+        let outcome = scope {
+            let client: std.tasks.Task<Heard, aws.Error> = fork { listens(endpoint, false, 0)? }
+            held = stuck(listener)
+            std.tasks.Task.join(move client)
+        }
+        (held, outcome?)
+    }
+}
+
+test "a listener that cannot hand over a connection is left alone for a while, and the events are still served" {
+    let count = new_count()
+    let ran = provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        try stuck_run(count)
+    }
+    let asked = std.sync.Mutex.into_inner(move count)
+    assert ran is .Ok((held, h)) && held.asked == 4 && h.rounds.len() == 2 && h.rounds[1].event_type == "SHUTDOWN"
+    // Asked every tenth of a second, and not as fast as the processor goes.
+    assert asked >= 2 && asked < 40
+}
+
+test "the port Lambda reserves is refused when the layer is provided" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        // docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html: "Lambda reserves port 9001."
+        let reserved = try { provide { TelemetryApi.Live(endpoint, "watcher", TelemetryOptions { port: 9001 }) } { () } }
+        assert reserved is .Err(e) && e.failed_as(aws.error.INVALID_INPUT) && std.text.contains(e.message, "9001")
+    }
+}
