@@ -65,6 +65,62 @@ test "the tokens of Amazon ElastiCache are the ones botocore signs" {
     assert elasticache_at("my-cache", "app user", true, session, "eu-west-1")? == "my-cache/?Action=connect&User=app%20user&ResourceType=ServerlessCache&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20161107%2Feu-west-1%2Felasticache%2Faws4_request&X-Amz-Date=20161107T173933Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Security-Token=tok%2Fen&X-Amz-Signature=b720a68bab0d71dee8541f367a676138ea23f7adf440414c9db0f33e9f76ee16"
 }
 
+// What botocore 1.45.8 signs, on 2026-12-28 at 2016-11-07T17:39:33Z, for the request the
+// Java sample of the MemoryDB Developer Guide builds (`IAMAuthTokenRequest` in "Authenticating
+// with IAM", https://docs.aws.amazon.com/memorydb/latest/devguide/auth-iam.html, read that
+// day): `SigV4QueryAuth(credentials, "memorydb", region, expires=900).add_auth` of
+// `GET http://cluster-01/?Action=connect&User=..`, without its scheme. The page has no Python
+// sample, so the request was written after the Java one: the service name `memorydb`, the
+// action `connect`, the parameter `User`, the name of the cluster as the host, 900 seconds.
+test "the tokens of Amazon MemoryDB are the ones botocore signs" {
+    let plain = aws.Credentials { access_key_id: "akid", secret_access_key: "skid" }
+    let now = at(1_478_540_373)
+    let token = of_presigned(aws.sigv4.presign(memorydb_request("cluster-01", "iam-user-01")?, plain, "us-east-1", "memorydb", now, 900)?)
+    assert token == "cluster-01/?Action=connect&User=iam-user-01&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20161107%2Fus-east-1%2Fmemorydb%2Faws4_request&X-Amz-Date=20161107T173933Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature=b3ea1424adededb2082740f5f642e2671a1001a900e24a0945c37aa78c290453"
+    // A user with a space in its name, session credentials, another region.
+    let session = aws.Credentials { access_key_id: "akid", secret_access_key: "skid", session_token: "tok/en" }
+    let other = of_presigned(aws.sigv4.presign(memorydb_request("cluster-01", "app user")?, session, "eu-west-1", "memorydb", now, 900)?)
+    assert other == "cluster-01/?Action=connect&User=app%20user&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20161107%2Feu-west-1%2Fmemorydb%2Faws4_request&X-Amz-Date=20161107T173933Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Security-Token=tok%2Fen&X-Amz-Signature=1eb2c50e2cee0d1ae59c0bfc136cca2610e0de1c817f7ad86c0f2996567093d7"
+}
+
+// The Java sample of that page itself (`IAMAuthTokenRequest`, copied as it is), run on
+// 2026-12-28 with the AWS SDK for Java 1.12.780 and the keys `akid` and `skid`, for the user
+// `iam-user-01` of `cluster-01` in us-east-1. It printed
+// `cluster-01/?Action=connect&User=iam-user-01&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20261228T041516Z&X-Amz-SignedHeaders=host&X-Amz-Expires=899&X-Amz-Credential=akid%2F20261228%2Fus-east-1%2Fmemorydb%2Faws4_request&X-Amz-Signature=d34aefed..`:
+// the parameters in the order of its map, and 899 seconds, one fewer than it asks for. The
+// signature does not depend on the order. For that second and 899 seconds, the request made
+// here has the same signature and the same parameters.
+test "the request of a token of Amazon MemoryDB is signed as the sample of its guide signs it" {
+    let plain = aws.Credentials { access_key_id: "akid", secret_access_key: "skid" }
+    let token = of_presigned(aws.sigv4.presign(memorydb_request("cluster-01", "iam-user-01")?, plain, "us-east-1", "memorydb", at(1_798_431_316), 899)?)
+    assert token.ends_with("&X-Amz-Signature=d34aefedc83430b51147290974b0206b9988ad50b229022b24900689346f8a03")
+    for part in ["cluster-01/?", "Action=connect", "User=iam-user-01", "X-Amz-Algorithm=AWS4-HMAC-SHA256", "X-Amz-Date=20261228T041516Z", "X-Amz-SignedHeaders=host", "X-Amz-Expires=899", "X-Amz-Credential=akid%2F20261228%2Fus-east-1%2Fmemorydb%2Faws4_request"] {
+        assert token.contains(part)
+    }
+    // Nothing more than the sample wrote: its eight parts, joined.
+    assert token.len() == "cluster-01/?Action=connect&User=iam-user-01&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Date=20261228T041516Z&X-Amz-SignedHeaders=host&X-Amz-Expires=899&X-Amz-Credential=akid%2F20261228%2Fus-east-1%2Fmemorydb%2Faws4_request&X-Amz-Signature=d34aefedc83430b51147290974b0206b9988ad50b229022b24900689346f8a03".len()
+}
+
+test "a token of Amazon MemoryDB is signed by the signer in scope, for 15 minutes" {
+    let keys = aws.Credentials { access_key_id: "akid", secret_access_key: "skid" }
+    provide { std.sys.Clock.Test, aws.CredentialsProvider.Static(keys), aws.Signer.SigV4 } {
+        let token = memorydb("orders", "app", "eu-west-1")?
+        assert token.starts_with("orders/?Action=connect&User=app&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F19700101%2Feu-west-1%2Fmemorydb%2Faws4_request&X-Amz-Date=19700101T000000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature=")
+        assert token.len() == token.find("X-Amz-Signature=")? + 16 + 64
+        assert memorydb("orders", "app", "eu-west-1")? == token
+        // Not the token of ElastiCache for the same names: the service is part of what is signed.
+        assert token[token.find("X-Amz-Signature=")?..] != elasticache("orders", "app", "eu-west-1")?[elasticache("orders", "app", "eu-west-1")?.find("X-Amz-Signature=")?..]
+
+        for cluster in ["", "https://orders", "orders:6379", "orders/0", "app@orders", "orders?x=1", "my cluster"] {
+            let refused = try memorydb(cluster, "app", "eu-west-1")
+            assert refused is .Err(e) && e.kind == .Signing && e.code == aws.error.INVALID_REQUEST
+        }
+        let nobody = try memorydb("orders", "", "eu-west-1")
+        assert nobody is .Err(e) && e.code == aws.error.INVALID_REQUEST && e.message.contains("none was named")
+        ()
+    }
+}
+
 test "a token of Amazon ElastiCache is signed by the signer in scope, for 15 minutes" {
     let keys = aws.Credentials { access_key_id: "akid", secret_access_key: "skid" }
     provide { std.sys.Clock.Test, aws.CredentialsProvider.Static(keys), aws.Signer.SigV4 } {

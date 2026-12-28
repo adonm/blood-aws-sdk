@@ -250,6 +250,7 @@ enum aws.RegionalEndpoints
 enum aws.S3AddressingStyle
 enum aws.Scripted<O>
 enum aws.XRaySampling
+enum aws.cloudfront_signer.Hash
 enum aws.s3transfer.ObjectChecksum
 enum aws.s3transfer.UploadAnswer
 field aws.Api.auth: str = AUTH_SIGV4
@@ -949,10 +950,10 @@ fn aws.Upload.written<O>(u: Upload<O>) -> u64
 fn aws.bearer_token_from_env(signing_name: str) -> str needs { std.sys.Env } fails { Error }
 fn aws.cloudfront_signer.Policy.statement(p: Policy) -> str fails { aws.Error }
 fn aws.cloudfront_signer.canned_policy(url: str, expires: std.time.Timestamp) -> str fails { aws.Error }
-fn aws.cloudfront_signer.cookies(url: str, expires: std.time.Timestamp) -> Vec<aws.Header> needs { KeyPair } fails { aws.Error }
-fn aws.cloudfront_signer.cookies_with_policy(policy: Policy) -> Vec<aws.Header> needs { KeyPair } fails { aws.Error }
-fn aws.cloudfront_signer.url(url: str, expires: std.time.Timestamp) -> str needs { KeyPair } fails { aws.Error }
-fn aws.cloudfront_signer.url_with_policy(url: str, policy: Policy) -> str needs { KeyPair } fails { aws.Error }
+fn aws.cloudfront_signer.cookies(url: str, expires: std.time.Timestamp, hash: Hash = .Sha1) -> Vec<aws.Header> needs { KeyPair } fails { aws.Error }
+fn aws.cloudfront_signer.cookies_with_policy(policy: Policy, hash: Hash = .Sha1) -> Vec<aws.Header> needs { KeyPair } fails { aws.Error }
+fn aws.cloudfront_signer.url(url: str, expires: std.time.Timestamp, hash: Hash = .Sha1) -> str needs { KeyPair } fails { aws.Error }
+fn aws.cloudfront_signer.url_with_policy(url: str, policy: Policy, hash: Hash = .Sha1) -> str needs { KeyPair } fails { aws.Error }
 fn aws.crt.Options.from_env() -> Options needs { std.sys.Env }
 fn aws.epoch_seconds(t: std.time.Timestamp) -> i64
 fn aws.find_header(headers: Vec<Header>, name: str) -> Option<str>
@@ -1005,6 +1006,7 @@ fn aws.tokens.dsql(host: str, signing_region: str, expires_s: u64 = 900) -> str 
 fn aws.tokens.dsql_admin(host: str, signing_region: str, expires_s: u64 = 900) -> str needs { aws.Signer } fails { aws.Error }
 fn aws.tokens.elasticache(cache: str, user: str, signing_region: str) -> str needs { aws.Signer } fails { aws.Error }
 fn aws.tokens.elasticache_serverless(cache: str, user: str, signing_region: str) -> str needs { aws.Signer } fails { aws.Error }
+fn aws.tokens.memorydb(cluster: str, user: str, signing_region: str) -> str needs { aws.Signer } fails { aws.Error }
 fn aws.tokens.rds(host: str, port: u16, user: str, signing_region: str) -> str needs { aws.Signer } fails { aws.Error }
 impl std.Default for aws.lambda_runtime.events.EventBridgeEvent
 impl std.Default for aws.lambda_runtime.events.S3Record
@@ -1160,7 +1162,7 @@ op aws.Transport.streams() -> bool { .. }
 op aws.Transport.uploads() -> bool { .. }
 op aws.Transport.write(upload: u64, piece: Vec<u8>) -> bool fails { Error } { .. }
 op aws.cloudfront_signer.KeyPair.id() -> str fails { aws.Error }
-op aws.cloudfront_signer.KeyPair.sign(message: Vec<u8>) -> Vec<u8> fails { aws.Error }
+op aws.cloudfront_signer.KeyPair.sign(message: Vec<u8>, hash: Hash) -> Vec<u8> fails { aws.Error }
 op aws.lambda_runtime.ExtensionRecorded.told() -> Vec<Told>
 op aws.lambda_runtime.ExtensionsApi.exit_failed(failure: Failure) fails { aws.Error }
 op aws.lambda_runtime.ExtensionsApi.init_failed(failure: Failure) fails { aws.Error }
@@ -1359,6 +1361,8 @@ variant aws.Scripted.Value(O)
 variant aws.XRaySampling.Decided
 variant aws.XRaySampling.Requested
 variant aws.XRaySampling.Unknown
+variant aws.cloudfront_signer.Hash.Sha1
+variant aws.cloudfront_signer.Hash.Sha256
 variant aws.s3transfer.ObjectChecksum.Composite
 variant aws.s3transfer.ObjectChecksum.FullObject
 variant aws.s3transfer.ObjectChecksum.None

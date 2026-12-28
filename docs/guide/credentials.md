@@ -331,8 +331,9 @@ No token from a real IAM Identity Center session has been sent to a service.
 ## A token for a database {#database-tokens}
 
 A database of Amazon RDS or Amazon Aurora that has IAM database authentication on takes a token
-in place of a password, and so do a cluster of Amazon Aurora DSQL and a cache of
-[Amazon ElastiCache](#elasticache-tokens). The token is a presigned
+in place of a password, and so do a cluster of Amazon Aurora DSQL, a cache of
+[Amazon ElastiCache](#elasticache-tokens) and a cluster of
+[Amazon MemoryDB](#memorydb-tokens). The token is a presigned
 request without its scheme: the `aws.Signer` in scope signs it with the credentials it has, and
 nothing is sent.
 
@@ -343,6 +344,7 @@ nothing is sent.
 | `aws.tokens.dsql_admin(host, signing_region, expires_s)` | Aurora DSQL, for the role `admin` (`DbConnectAdmin`) | The same |
 | `aws.tokens.elasticache(cache, user, signing_region)`. *New in 1.5.0* | Amazon ElastiCache, a replication group, for the user `user` | 15 minutes |
 | `aws.tokens.elasticache_serverless(cache, user, signing_region)`. *New in 1.5.0* | Amazon ElastiCache, a serverless cache | 15 minutes |
+| `aws.tokens.memorydb(cluster, user, signing_region)`. *New in 1.5.0* | Amazon MemoryDB, a cluster, for the user `user` | 15 minutes |
 
 <<< @/../examples/guide_tests.blood#tokens-rds{blood}
 
@@ -364,8 +366,8 @@ For Amazon RDS both are in its User Guide: a token is
 and it
 ["is only used for authentication and doesn't affect the session after it is established"](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAMDBAuth.html).
 The guide does not say what the service does with a token signed for longer than 900 seconds,
-and `rds` offers no other lifetime. A cache of ElastiCache does close a connection, after 12
-hours: see [below](#elasticache-tokens).
+and `rds` offers no other lifetime. A cache of ElastiCache and a cluster of MemoryDB do close
+a connection, after 12 hours: see [below](#elasticache-tokens).
 
 The tokens are the ones boto3 makes: the tests hold `rds` to the vector of botocore's
 `generate_db_auth_token`, and `dsql` and `dsql_admin` to those of its
@@ -447,7 +449,48 @@ Valkey or Redis: no token made here has been given to a cache. A user name with 
 that have to be percent-encoded is written as botocore writes it (`%20` for a space), which
 the tests hold; the guide does not say which characters a user id may have.
 
-There is no token for Amazon MemoryDB here.
+### Amazon MemoryDB {#memorydb-tokens}
+
+*New in 1.5.0.* A cluster of Amazon MemoryDB, with Valkey or Redis OSS, takes a token as the
+password of a user whose authentication mode is IAM:
+
+<<< @/../examples/guide_tests.blood#tokens-memorydb{blood}
+
+What follows is from the page [Authenticating with IAM](https://docs.aws.amazon.com/memorydb/latest/devguide/auth-iam.html) of the MemoryDB Developer
+Guide, as it read on 2026-12-28.
+
+**What the token is.** The page gives it as code, a Java class named `IAMAuthTokenRequest`:
+the presigned `GET http://cluster-name/` with `Action=connect` and `User=user-name` in the
+query string, signed with Signature Version 4 in the query string for the service `memorydb`
+and the region of the cluster, for 900 seconds, with the scheme removed. It is the token of
+ElastiCache with another service name, and without a serverless form: MemoryDB has none.
+`aws.tokens.memorydb` makes it, for 900 seconds, and presigns `https://` where the sample
+writes `http://`, which changes nothing of the token.
+
+**What is checked.** The page has no Python sample, so the tests hold the token, byte for
+byte, to what botocore 1.45.8 signs for the request the Java sample builds. The Java sample
+itself was run once, on 2026-12-28, with the AWS SDK for Java 1.12.780: its signature is the
+one this library makes for the same second (<SourceLink path="aws/tokens_tests.blood" />).
+Its token differs in two things that are not signed over differently: it writes the
+parameters in another order, and `X-Amz-Expires=899`, one second fewer than it asks for.
+
+**What the guide asks of the cluster, the user and the connection:**
+
+- **The engine** is Valkey or Redis OSS 7.0 or later.
+- **`cluster` is a name, not an address**: the program still connects to the endpoint of the
+  cluster. The function does not change the name it is given.
+- **The user is one of MemoryDB** whose authentication mode is IAM, in the ACL of the
+  cluster. The client sends the token as the password with the name of the user as the user
+  name. The IAM identity that signs needs `memorydb:Connect` on the cluster and on the user.
+- **15 minutes**: "The IAM authentication token is valid for 15 minutes."
+- **12 hours**: a connection that signed in with IAM "will automatically be disconnected
+  after 12 hours", and "can be prolonged for 12 hours by sending an `AUTH` or `HELLO` command
+  with a new IAM authentication token". So make a token for each new connection and for each
+  renewal, and keep none, as [above](#database-tokens). IAM authentication "is not supported
+  in `MULTI EXEC` commands".
+
+**What is not checked.** The project has no AWS account, and this library has no client for
+Valkey or Redis: no cluster has been given a token made here.
 
 ## Against an emulator
 

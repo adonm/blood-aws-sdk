@@ -6356,37 +6356,182 @@ int32_t blood_aws_sigv4a_verify(
     return verified == AWS_OP_SUCCESS ? BA_OK : BA_ERR_SIGNING;
 }
 
+/*
+ * For the checks of this shim and of aws.crt, like blood_aws_sigv4a_verify: whether `signature`,
+ * a DER document as blood_aws_key_sign writes one for a key of ECDSA, is a signature of
+ * `message` over the hash `hash` names (1 for SHA-1, 256 for SHA-256) under the P-256 public key
+ * whose coordinates are `pub_x` and `pub_y`, in hex. Such a signature is different each time it
+ * is made, so a check verifies it, with the public key another program wrote out for the test
+ * key. BA_OK when it is, BA_ERR_SIGNING when it is not, BA_ERR_INVALID_ARG for a hash that is
+ * neither and for coordinates that are no point of the curve.
+ */
+int32_t blood_aws_p256_verify(
+    const uint8_t *message,
+    size_t message_len,
+    uint32_t hash,
+    const uint8_t *signature,
+    size_t signature_len,
+    const uint8_t *pub_x,
+    size_t pub_x_len,
+    const uint8_t *pub_y,
+    size_t pub_y_len) {
+
+    if (hash != 1u && hash != 256u) {
+        return BA_ERR_INVALID_ARG;
+    }
+    struct aws_allocator *alloc = aws_default_allocator();
+    aws_mutex_lock(&s_init_lock);
+    s_init_locked(alloc);
+    aws_mutex_unlock(&s_init_lock);
+    struct aws_ecc_key_pair *key = aws_ecc_key_new_from_hex_coordinates(
+        alloc, AWS_CAL_ECDSA_P256, s_cur(pub_x, pub_x_len), s_cur(pub_y, pub_y_len));
+    if (key == NULL) {
+        return BA_ERR_INVALID_ARG;
+    }
+    uint8_t digest_bytes[AWS_SHA256_LEN];
+    struct aws_byte_buf digest = aws_byte_buf_from_empty_array(digest_bytes, hash == 1u ? AWS_SHA1_LEN : AWS_SHA256_LEN);
+    struct aws_byte_cursor text = s_cur(message, message_len);
+    struct aws_byte_cursor signed_as = s_cur(signature, signature_len);
+    int32_t code = BA_ERR_SIGNING;
+    int hashed = hash == 1u ? aws_sha1_compute(alloc, &text, &digest, 0) : aws_sha256_compute(alloc, &text, &digest, 0);
+    if (hashed == AWS_OP_SUCCESS && signed_as.len != 0) {
+        struct aws_byte_cursor hashed_message = aws_byte_cursor_from_buf(&digest);
+        if (aws_ecc_key_pair_verify_signature(key, &hashed_message, &signed_as) == AWS_OP_SUCCESS) {
+            code = BA_OK;
+        }
+    }
+    aws_ecc_key_pair_release(key);
+    return code;
+}
+
 /* ------------------------------------------------------------------------------------------ */
-/* A signature with a key of RSA                                                                */
+/* A signature with a private key: RSA or ECDSA                                                 */
 /* ------------------------------------------------------------------------------------------ */
 
-/* How blood_aws_rsa_sign_sha1 is handed its key. */
-#define BA_RSA_PKCS1 1u /* RSAPrivateKey of RFC 8017, the body of "BEGIN RSA PRIVATE KEY" */
-#define BA_RSA_PKCS8 8u /* PrivateKeyInfo of RFC 5208, the body of "BEGIN PRIVATE KEY" */
+/* How blood_aws_key_sign is handed its key. */
+#define BA_KEY_RSA_PKCS1 1u /* RSAPrivateKey of RFC 8017, the body of "BEGIN RSA PRIVATE KEY" */
+#define BA_KEY_RSA_PKCS8 8u /* PrivateKeyInfo of RFC 5208 that holds a key of RSA, the body of "BEGIN PRIVATE KEY" */
+#define BA_KEY_EC 2u        /* ECPrivateKey of RFC 5915 ("BEGIN EC PRIVATE KEY"), or a PrivateKeyInfo that holds one */
+
+/* Which hash of the message is signed. */
+#define BA_HASH_SHA1 1u
+#define BA_HASH_SHA256 256u
+
+/* Room for an ECDSA signature on P-256 in DER: two integers of 33 bytes at most, and 6 of framing. */
+#define BA_EC_P256_SIGNATURE_MAX 72
 
 /*
- * Signs `message` with the RSA private key `key`, a DER document of the kind `format` names:
- * RSASSA-PKCS1-v1_5 over the SHA-1 of the message, which is what Amazon CloudFront takes for a
- * signed URL or cookie. Such a signature holds no random number: the same key and message give
- * the same bytes. The signature is as long as the modulus of the key, and `out` has to hold it.
+ * The signature of `digest` under the key of ECDSA on P-256 in `key`, DER as it is in the body
+ * of a PEM block: ECPrivateKey (SEC1) or PrivateKeyInfo (PKCS#8). Called by blood_aws_key_sign,
+ * which says what the codes mean.
  *
- * aws-c-cal does it, with AWS-LC on Linux and with the system's own library on macOS and
- * Windows. Its header names 1024 and 4096 bits as the shortest and the longest key it takes,
- * and it holds to them on macOS (securityframework_rsa.c): with AWS-LC a key of 512 bits signs. Which lengths a
- * program may sign with is for the caller to say (crt.blood: 2048 to 4096). Nothing here
- * needs a runtime, and nothing waits: the call takes as long as the arithmetic. The key is
- * read where it is and no copy of it is kept behind the call. No message ever holds a byte of
- * it: each is words of this file, a length, or the text the CRT has for one of its error
- * codes.
+ * aws_ecc_key_pair_new_from_asn1 reads the document, and is used for that alone: the number of
+ * the private key is taken out of what it read, and the key that signs is made from that
+ * number, with aws_ecc_key_pair_new_from_private_key. That is the way aws-c-auth makes the key
+ * of Signature Version 4A, on every system. The reason is a document without the public key,
+ * which RFC 5915 allows: for one, aws-c-cal v1.0.0 on Linux calls EC_KEY_generate_key
+ * (opensslcrypto_ecc.c, "if pub is missing, generate it"), which makes a new private key, so
+ * the pair it returns signs with a key of chance. The public key of a document that has one is
+ * not looked at: the private number alone decides the signature.
  *
- * BA_OK with the signature in `out` / `*out_len`; BA_ERR_INVALID_ARG for a format that is none
- * of the two, a key that does not parse as that format, or an `out` that is too small;
- * BA_ERR_SIGNING when the key was read and the signing failed.
+ * (One thing of that function is left as it is: for a private number that is no number of the
+ * curve, zero or the order or more, v1.0.0 on Linux forgets to free the EC_KEY it began. Such
+ * a document is refused here like any other that is no key, and nothing that makes keys writes
+ * one.)
  */
-int32_t blood_aws_rsa_sign_sha1(
+static int32_t s_ec_p256_sign(
+    struct aws_allocator *alloc,
+    struct aws_byte_cursor key,
+    struct aws_byte_cursor digest,
+    uint8_t *out,
+    size_t out_cap,
+    size_t *out_len,
+    uint8_t *err_buf,
+    size_t err_cap,
+    size_t *err_len) {
+
+    struct aws_ecc_key_pair *read = aws_ecc_key_pair_new_from_asn1(alloc, &key);
+    if (read == NULL) {
+        s_set_err(
+            err_buf, err_cap, err_len, "the private key is no ECDSA key (SEC1 or PKCS#8) that the CRT reads: %s",
+            aws_error_str(aws_last_error()));
+        return BA_ERR_INVALID_ARG;
+    }
+    int32_t code = BA_OK;
+    struct aws_ecc_key_pair *signer = NULL;
+    struct aws_byte_cursor number;
+    AWS_ZERO_STRUCT(number);
+    aws_ecc_key_pair_get_private_key(read, &number);
+    if (read->curve_name != AWS_CAL_ECDSA_P256) {
+        s_set_err(err_buf, err_cap, err_len, "the ECDSA key is not on the curve P-256 (prime256v1), the one curve this signer signs on");
+        code = BA_ERR_INVALID_ARG;
+    } else if (number.len == 0) {
+        s_set_err(err_buf, err_cap, err_len, "the ECDSA key is a public key: there is no private key in it to sign with");
+        code = BA_ERR_INVALID_ARG;
+    } else if ((signer = aws_ecc_key_pair_new_from_private_key(alloc, AWS_CAL_ECDSA_P256, &number)) == NULL) {
+        s_set_err(
+            err_buf, err_cap, err_len, "the private key is no ECDSA key on P-256 that the CRT signs with: %s",
+            aws_error_str(aws_last_error()));
+        code = BA_ERR_INVALID_ARG;
+    } else if (out_cap < BA_EC_P256_SIGNATURE_MAX || aws_ecc_key_pair_signature_length(signer) > BA_EC_P256_SIGNATURE_MAX) {
+        s_set_err(
+            err_buf, err_cap, err_len, "the signature of this key is up to %d bytes, and there is room for %zu",
+            BA_EC_P256_SIGNATURE_MAX, out_cap);
+        code = BA_ERR_INVALID_ARG;
+    } else {
+        /* Into a buffer of this function, so that `out` holds nothing unless the signing went well. */
+        uint8_t made[BA_EC_P256_SIGNATURE_MAX];
+        struct aws_byte_buf signature = aws_byte_buf_from_empty_array(made, sizeof(made));
+        if (aws_ecc_key_pair_sign_message(signer, &digest, &signature) != AWS_OP_SUCCESS || signature.len == 0) {
+            s_set_err(err_buf, err_cap, err_len, "signing with the ECDSA key: %s", aws_error_str(aws_last_error()));
+            code = BA_ERR_SIGNING;
+        } else {
+            memcpy(out, made, signature.len);
+            *out_len = signature.len;
+        }
+    }
+    if (signer != NULL) {
+        aws_ecc_key_pair_release(signer);
+    }
+    aws_ecc_key_pair_release(read);
+    return code;
+}
+
+/*
+ * Signs `message` with the private key `key`, a DER document of the kind `format` names, over
+ * the hash of the message that `hash` names: SHA-1 (1) or SHA-256 (256). It is what Amazon
+ * CloudFront takes for a signed URL or cookie, which is signed with a key of RSA or of ECDSA
+ * on P-256, over SHA-1 unless the URL or a cookie says SHA-256.
+ *
+ * A key of RSA (BA_KEY_RSA_PKCS1, BA_KEY_RSA_PKCS8) signs RSASSA-PKCS1-v1_5. Such a signature
+ * holds no random number: the same key, hash and message give the same bytes. It is as long as
+ * the modulus of the key, and `out` has to hold it. aws-c-cal's header names 1024 and 4096
+ * bits as the shortest and the longest key it takes, and it holds to them on macOS
+ * (securityframework_rsa.c): with AWS-LC a key of 512 bits signs. Which lengths a program may
+ * sign with is for the caller to say (crt.blood: 2048 to 4096).
+ *
+ * A key of ECDSA (BA_KEY_EC) has to be on P-256, and signs ECDSA: the signature is the DER
+ * document of X9.62, a SEQUENCE of the two integers r and s, 70 to 72 bytes as a rule and
+ * sometimes fewer, which is what `openssl dgst -sign` writes for such a key. `out` has to hold
+ * 72 bytes. It holds a random number: the same key and message give other bytes each time,
+ * and a signature is checked by verifying it, not by comparing it.
+ *
+ * aws-c-cal does it, with AWS-LC on Linux and with the system's own library on macOS
+ * (Security framework) and Windows (BCrypt). Nothing here needs a runtime, and nothing waits:
+ * the call takes as long as the arithmetic. The key is read where it is and no copy of it is
+ * kept behind the call. No message ever holds a byte of it: each is words of this file, a
+ * length, or the text the CRT has for one of its error codes.
+ *
+ * BA_OK with the signature in `out` / `*out_len`; BA_ERR_INVALID_ARG for a format or a hash
+ * that is none of these, a key that does not parse as that format, a key of ECDSA on another
+ * curve or without its private part, or an `out` that is too small; BA_ERR_SIGNING when the
+ * key was read and the signing failed.
+ */
+int32_t blood_aws_key_sign(
     const uint8_t *key,
     size_t key_len,
     uint32_t format,
+    uint32_t hash,
     const uint8_t *message,
     size_t message_len,
     uint8_t *out,
@@ -6406,8 +6551,14 @@ int32_t blood_aws_rsa_sign_sha1(
         s_set_err(err_buf, err_cap, err_len, "nowhere to write the signature");
         return BA_ERR_INVALID_ARG;
     }
-    if (format != BA_RSA_PKCS1 && format != BA_RSA_PKCS8) {
-        s_set_err(err_buf, err_cap, err_len, "a private key is handed over as PKCS#1 (1) or as PKCS#8 (8), not as %u", format);
+    if (format != BA_KEY_RSA_PKCS1 && format != BA_KEY_RSA_PKCS8 && format != BA_KEY_EC) {
+        s_set_err(
+            err_buf, err_cap, err_len,
+            "a private key is handed over as RSA in PKCS#1 (1), as RSA in PKCS#8 (8) or as ECDSA (2), not as %u", format);
+        return BA_ERR_INVALID_ARG;
+    }
+    if (hash != BA_HASH_SHA1 && hash != BA_HASH_SHA256) {
+        s_set_err(err_buf, err_cap, err_len, "a message is signed over its SHA-1 (1) or its SHA-256 (256), not over %u", hash);
         return BA_ERR_INVALID_ARG;
     }
     struct aws_allocator *alloc = aws_default_allocator();
@@ -6415,32 +6566,42 @@ int32_t blood_aws_rsa_sign_sha1(
     s_init_locked(alloc);
     aws_mutex_unlock(&s_init_lock);
 
-    struct aws_rsa_key_pair *pair = format == BA_RSA_PKCS1
+    uint8_t digest_bytes[AWS_SHA256_LEN];
+    struct aws_byte_buf digest = aws_byte_buf_from_empty_array(digest_bytes, hash == BA_HASH_SHA1 ? AWS_SHA1_LEN : AWS_SHA256_LEN);
+    struct aws_byte_cursor text = s_cur(message, message_len);
+    int hashed = hash == BA_HASH_SHA1 ? aws_sha1_compute(alloc, &text, &digest, 0) : aws_sha256_compute(alloc, &text, &digest, 0);
+    if (hashed != AWS_OP_SUCCESS) {
+        s_set_err(
+            err_buf, err_cap, err_len, "%s of the message: %s", hash == BA_HASH_SHA1 ? "SHA-1" : "SHA-256",
+            aws_error_str(aws_last_error()));
+        return BA_ERR_SIGNING;
+    }
+    if (format == BA_KEY_EC) {
+        return s_ec_p256_sign(
+            alloc, s_cur(key, key_len), aws_byte_cursor_from_buf(&digest), out, out_cap, out_len, err_buf, err_cap, err_len);
+    }
+
+    struct aws_rsa_key_pair *pair = format == BA_KEY_RSA_PKCS1
         ? aws_rsa_key_pair_new_from_private_key_pkcs1(alloc, s_cur(key, key_len))
         : aws_rsa_key_pair_new_from_private_key_pkcs8(alloc, s_cur(key, key_len));
     if (pair == NULL) {
         int error = aws_last_error();
         s_set_err(
             err_buf, err_cap, err_len, "the private key is no RSA key in %s that the CRT reads: %s",
-            format == BA_RSA_PKCS1 ? "PKCS#1" : "PKCS#8", aws_error_str(error));
+            format == BA_KEY_RSA_PKCS1 ? "PKCS#1" : "PKCS#8", aws_error_str(error));
         return BA_ERR_INVALID_ARG;
     }
 
     int32_t code = BA_OK;
-    uint8_t digest_bytes[AWS_SHA1_LEN];
-    struct aws_byte_buf digest = aws_byte_buf_from_empty_array(digest_bytes, sizeof(digest_bytes));
-    struct aws_byte_cursor text = s_cur(message, message_len);
     size_t needed = aws_rsa_key_pair_signature_length(pair);
     if (needed > out_cap) {
         s_set_err(err_buf, err_cap, err_len, "the signature of this key is %zu bytes, and there is room for %zu", needed, out_cap);
         code = BA_ERR_INVALID_ARG;
-    } else if (aws_sha1_compute(alloc, &text, &digest, 0) != AWS_OP_SUCCESS) {
-        s_set_err(err_buf, err_cap, err_len, "SHA-1 of the message: %s", aws_error_str(aws_last_error()));
-        code = BA_ERR_SIGNING;
     } else {
         struct aws_byte_buf signature = aws_byte_buf_from_empty_array(out, out_cap);
         if (aws_rsa_key_pair_sign_message(
-                pair, AWS_CAL_RSA_SIGNATURE_PKCS1_5_SHA1, aws_byte_cursor_from_buf(&digest), &signature) != AWS_OP_SUCCESS) {
+                pair, hash == BA_HASH_SHA1 ? AWS_CAL_RSA_SIGNATURE_PKCS1_5_SHA1 : AWS_CAL_RSA_SIGNATURE_PKCS1_5_SHA256,
+                aws_byte_cursor_from_buf(&digest), &signature) != AWS_OP_SUCCESS) {
             s_set_err(err_buf, err_cap, err_len, "signing with the RSA key: %s", aws_error_str(aws_last_error()));
             code = BA_ERR_SIGNING;
         } else {

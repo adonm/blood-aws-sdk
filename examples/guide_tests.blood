@@ -150,6 +150,23 @@ test "the password of the cache is a token of fifteen minutes for one user" {
 }
 // #endregion tokens-elasticache
 
+// #region tokens-memorydb
+/// The password of a connection to a cluster of Amazon MemoryDB, for a program that signs in
+/// with IAM: the name of the cluster stands where a host does.
+priv fn cluster_password(signing_region: str) -> str needs { aws.Signer } fails { aws.Error } {
+    aws.tokens.memorydb("orders", "app", signing_region)?
+}
+
+test "the password of the cluster is a token of fifteen minutes for one user" {
+    let keys = aws.Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "not-a-secret" }
+    provide { std.sys.Clock.Test, aws.CredentialsProvider.Static(keys), aws.Signer.SigV4 } {
+        let token = cluster_password("eu-west-1")?
+        assert token.starts_with("orders/?Action=connect&User=app&X-Amz-Algorithm=AWS4-HMAC-SHA256&")
+        assert token.contains("%2Feu-west-1%2Fmemorydb%2Faws4_request&") && token.contains("&X-Amz-Expires=900&")
+    }
+}
+// #endregion tokens-memorydb
+
 // ---------------------------------------------------------------------------------------
 // A signed URL of Amazon CloudFront
 // ---------------------------------------------------------------------------------------
@@ -181,7 +198,7 @@ priv layer TestKeyPair: aws.cloudfront_signer.KeyPair {
         "K2JCJMDEHXQW5F"
     }
 
-    fn sign(message: Vec<u8>) -> Vec<u8> fails { aws.Error } {
+    fn sign(message: Vec<u8>, hash: aws.cloudfront_signer.Hash) -> Vec<u8> fails { aws.Error } {
         [1u8, 2u8, 3u8]
     }
 }
@@ -198,6 +215,26 @@ test "a link is the URL, the second it ends, a signature and the id of the key p
     }
 }
 // #endregion cloudfront-test
+
+// #region cloudfront-sha256
+/// The same link, signed over SHA-256: the hash is the last argument of every function, and
+/// the URL then says it.
+priv fn download_link_sha256(path: str) -> str needs { aws.cloudfront_signer.KeyPair, std.sys.Clock } fails { aws.Error } {
+    let expires = aws.from_epoch_seconds(aws.epoch_seconds(std.sys.Clock.wall()) + 3600)
+    aws.cloudfront_signer.url("https://d111111abcdef8.cloudfront.net/${path}", expires, .Sha256)?
+}
+
+test "a link signed over SHA-256 says so last, and its cookies with a fourth one" {
+    provide { std.sys.Clock.Test, TestKeyPair } {
+        assert download_link_sha256("reports/2026.pdf")? == "https://d111111abcdef8.cloudfront.net/reports/2026.pdf?Expires=3600&Signature=AQID&Key-Pair-Id=K2JCJMDEHXQW5F&Hash-Algorithm=SHA256"
+
+        let policy = aws.cloudfront_signer.Policy { resource: "https://d111111abcdef8.cloudfront.net/members/*", expires: aws.from_epoch_seconds(1_767_225_600) }
+        let cookies = aws.cloudfront_signer.cookies_with_policy(policy, .Sha256)?
+        assert cookies.len() == 4
+        assert cookies[3].name == "CloudFront-Hash-Algorithm" && cookies[3].value == "SHA256"
+    }
+}
+// #endregion cloudfront-sha256
 
 // #region cloudfront-key
 test "a text that is no private key fails where the key pair is provided" {

@@ -4,9 +4,11 @@ namespace aws.cloudfront_signer
 // this file plays. The signatures of a real key are in `aws/crt/cloudfront_tests.blood`.
 
 /// A key pair that signs nothing: its signature is the bytes it was given to answer with, and
-/// it keeps the last message it was asked to sign.
+/// it keeps the last message it was asked to sign, with the hash it was asked to sign it over
+/// in front (`SHA1:` or `SHA256:`).
 priv shareable service Asked {
     fn message() -> str
+    fn hash() -> str
 }
 
 priv fn new_asked() -> std.sync.Mutex<str> {
@@ -20,14 +22,32 @@ priv layer Fixed(key_id: str, signature: Vec<u8>): KeyPair, Asked {
         key_id.clone()
     }
 
-    fn sign(message: Vec<u8>) -> Vec<u8> fails { aws.Error } {
-        let text = std.text.from_utf8_lossy(message)
+    fn sign(message: Vec<u8>, hash: Hash) -> Vec<u8> fails { aws.Error } {
+        let over = match hash {
+            .Sha1 => "SHA1:",
+            .Sha256 => "SHA256:",
+        }
+        let text = "${over}${std.text.from_utf8_lossy(message)}"
         asked.with { mut m => std.mem.swap(mut m, mut text) }
         signature.clone()
     }
 
     fn message() -> str {
-        asked.with { mut m => m.clone() }
+        let whole = asked.with { mut m => m.clone() }
+        let colon: Option<u64> = try whole.find(":")
+        match colon {
+            .Some(at) => whole[at + 1..].clone(),
+            .None => whole,
+        }
+    }
+
+    fn hash() -> str {
+        let whole = asked.with { mut m => m.clone() }
+        let colon: Option<u64> = try whole.find(":")
+        match colon {
+            .Some(at) => whole[0..at].clone(),
+            .None => "",
+        }
     }
 }
 
@@ -83,6 +103,115 @@ test "a signed URL is the URL, what its policy says, the signature and the key p
         assert custom.len() == 3
         assert custom[0].name == "CloudFront-Policy" && custom[0].value == encode(std.bytes.of_str(statement))
         assert custom[1].name == "CloudFront-Signature" && custom[2].name == "CloudFront-Key-Pair-Id"
+        // Unless it is said, the key pair is asked for SHA-1.
+        assert Asked.hash() == "SHA1"
+    }
+}
+
+// Where `Hash-Algorithm` goes is the Developer Guide's: last in its example of a signed URL,
+// `..&Key-Pair-Id=K2JCJMDEHXQW5F&Hash-Algorithm=SHA256`, for a canned and for a custom policy,
+// and a fourth cookie, `CloudFront-Hash-Algorithm=SHA256`
+// (https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-creating-signed-url-canned-policy.html,
+// https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-setting-signed-cookie-custom-policy.html).
+// `getSignedUrl` and `getSignedCookies` of `@aws-sdk/cloudfront-signer` (sign.ts on `main`,
+// 2026-12-28) write the same two names and the same value, and neither when the algorithm is
+// SHA1. What is signed is the same statement whichever the hash.
+test "SHA-256 is asked of the key pair and said last in the URL, or by a fourth cookie" {
+    provide { Fixed("K2JCJMDEHXQW5F", [0xfbu8, 0xffu8, 0xfeu8]) } {
+        assert url("https://example.com/a.jpg", ends(), .Sha256)? == "https://example.com/a.jpg?Expires=1767225600&Signature=-~~-&Key-Pair-Id=K2JCJMDEHXQW5F&Hash-Algorithm=SHA256"
+        assert Asked.hash() == "SHA256"
+        assert Asked.message() == canned_policy("https://example.com/a.jpg", ends())?
+        assert url("https://example.com/a.jpg?v=2", ends(), .Sha256)? == "https://example.com/a.jpg?v=2&Expires=1767225600&Signature=-~~-&Key-Pair-Id=K2JCJMDEHXQW5F&Hash-Algorithm=SHA256"
+        // Said or not, SHA-1 adds nothing.
+        assert url("https://example.com/a.jpg", ends(), .Sha1)? == url("https://example.com/a.jpg", ends())?
+        assert Asked.hash() == "SHA1"
+
+        let policy = Policy { resource: "https://example.com/*", expires: ends() }
+        let statement = policy.statement()?
+        assert url_with_policy("https://example.com/a.jpg", policy, .Sha256)? == "https://example.com/a.jpg?Policy=${encode(std.bytes.of_str(statement))}&Signature=-~~-&Key-Pair-Id=K2JCJMDEHXQW5F&Hash-Algorithm=SHA256"
+        assert Asked.hash() == "SHA256" && Asked.message() == statement
+        assert url_with_policy("https://example.com/a.jpg", policy, .Sha1)? == url_with_policy("https://example.com/a.jpg", policy)?
+
+        let canned = cookies("https://example.com/a.jpg", ends(), .Sha256)?
+        assert canned.len() == 4
+        assert canned[0].name == "CloudFront-Expires" && canned[1].name == "CloudFront-Signature" && canned[2].name == "CloudFront-Key-Pair-Id"
+        assert canned[3].name == "CloudFront-Hash-Algorithm" && canned[3].value == "SHA256"
+        assert Asked.hash() == "SHA256"
+        let custom = cookies_with_policy(policy, .Sha256)?
+        assert custom.len() == 4 && custom[0].name == "CloudFront-Policy"
+        assert custom[3].name == "CloudFront-Hash-Algorithm" && custom[3].value == "SHA256"
+        assert Asked.hash() == "SHA256" && Asked.message() == statement
+        assert cookies("https://example.com/a.jpg", ends(), .Sha1)?.len() == 3 && cookies_with_policy(policy, .Sha1)?.len() == 3
+    }
+}
+
+// The Developer Guide: "Your query string parameters can't be named Expires, Signature,
+// Key-Pair-Id, or Hash-Algorithm" with a canned policy, and "Policy, Signature, Key-Pair-Id, or
+// Hash-Algorithm" with a custom one (the two pages `check_url` names). All five are refused
+// for both.
+test "a URL with a query parameter named as one of CloudFront's is refused" {
+    provide { Fixed("K2JCJMDEHXQW5F", [1u8]) } {
+        let policy = Policy { resource: "https://example.com/*", expires: ends() }
+        for name in ["Expires", "Policy", "Signature", "Key-Pair-Id", "Hash-Algorithm"] {
+            for query in ["${name}=1", "v=2&${name}=1", "${name}=1&v=2", "a=1&${name}=x&b=2", "${name}", "v=2&${name}", "${name}="] {
+                let odd = "https://example.com/a.jpg?${query}"
+                assert refused(try url(odd, ends()), "a query parameter named `${name}`")
+                assert refused(try url(odd, ends(), .Sha256), "a query parameter named `${name}`")
+                assert refused(try url_with_policy(odd, policy), "a query parameter named `${name}`")
+                let held: Result<Vec<aws.Header>, aws.Error> = try cookies(odd, ends())
+                assert held is .Err(e) && e.kind == .Signing && e.code == aws.error.INVALID_REQUEST && e.message.contains("a query parameter named `${name}`")
+            }
+        }
+        assert Asked.message() == ""
+        // What only looks like one: another spelling, a longer name, a value, a part of the path.
+        for fine in ["expires=1", "EXPIRES=1", "signature=x", "key-pair-id=K", "hash-algorithm=SHA256", "policy=p", "MyExpires=1", "Expires2=1", "X-Expires=1", "v=Expires", "v=Policy&w=Signature", "next=Key-Pair-Id", "a=b=Expires"] {
+            let ok = "https://example.com/a.jpg?${fine}"
+            assert url(ok, ends())? == "${ok}&Expires=1767225600&Signature=AQ__&Key-Pair-Id=K2JCJMDEHXQW5F"
+            assert url_with_policy(ok, policy)?.starts_with("${ok}&Policy=")
+        }
+        assert url("https://example.com/Expires/Signature=1", ends())?.starts_with("https://example.com/Expires/Signature=1?Expires=1767225600&")
+        assert url("https://example.com/Policy", ends())?.starts_with("https://example.com/Policy?Expires=")
+    }
+}
+
+// The Developer Guide, of the resource of a canned policy: "If the URL for your resource
+// contains an asterisk (*) or question mark (?) character (for instance, in the object key
+// name), you must URL-encode those characters (%2A for * and %3F for ?). This is because
+// CloudFront interprets unencoded * and ? characters as wildcard characters in the resource
+// path", and "If you have no query string parameters, omit the question mark"
+// (https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-creating-signed-url-canned-policy.html).
+// The first `?` begins the query string: the guide's own example resource has one.
+test "a canned policy is for one URL: a wildcard in it is refused, and encoded it is signed" {
+    provide { Fixed("K2JCJMDEHXQW5F", [1u8]) } {
+        for odd in ["https://example.com/*", "https://example.com/images/*.jpg", "https://example.com/a*b", "https://*.example.com/a.jpg", "*", "https://example.com/a.jpg?v=*", "https://example.com/a.jpg?*"] {
+            assert refused(try url(odd, ends()), "has a `*`")
+            assert refused(try canned_policy(odd, ends()), "has a `*`")
+            let held: Result<Vec<aws.Header>, aws.Error> = try cookies(odd, ends())
+            assert held is .Err(e) && e.kind == .Signing && e.code == aws.error.INVALID_REQUEST && e.message.contains("%2A")
+        }
+        for odd in ["https://example.com/a.jpg?v=1?", "https://example.com/a.jpg??", "https://example.com/what?is?this", "https://example.com/a?b=c&d=e?f"] {
+            assert refused(try url(odd, ends()), "a second `?`")
+            assert refused(try canned_policy(odd, ends()), "%3F")
+            let held: Result<Vec<aws.Header>, aws.Error> = try cookies(odd, ends())
+            assert held is .Err(e) && e.code == aws.error.INVALID_REQUEST && e.message.contains("a second `?`")
+        }
+        assert refused(try url("https://example.com/a.jpg?", ends()), "ends with a `?`")
+        assert refused(try canned_policy("https://example.com/a.jpg?", ends()), "ends with a `?`")
+        assert Asked.message() == ""
+
+        // Encoded, each is a character of the one URL that is signed.
+        assert url("https://example.com/a%2Ab.jpg", ends())? == "https://example.com/a%2Ab.jpg?Expires=1767225600&Signature=AQ__&Key-Pair-Id=K2JCJMDEHXQW5F"
+        assert Asked.message().contains("\"Resource\":\"https://example.com/a%2Ab.jpg\"")
+        assert url("https://example.com/what%3F.jpg?v=%3F", ends())?.starts_with("https://example.com/what%3F.jpg?v=%3F&Expires=")
+        // One `?` and a query string behind it is the URL the guide signs.
+        assert canned_policy("https://d111111abcdef8.cloudfront.net/images/horizon.jpg?size=large&license=yes", ends())?.contains("horizon.jpg?size=large&license=yes\"")
+
+        // A custom policy is where a pattern goes, and the URL it is written behind is not its resource.
+        let pattern = Policy { resource: "https://example.com/images/*?v=?", expires: ends() }
+        assert pattern.statement()?.contains("\"Resource\":\"https://example.com/images/*?v=?\"")
+        assert url_with_policy("https://example.com/images/a*.jpg", pattern)?.starts_with("https://example.com/images/a*.jpg?Policy=")
+        assert url_with_policy("https://example.com/a.jpg?", pattern)?.starts_with("https://example.com/a.jpg?&Policy=")
+        assert cookies_with_policy(pattern)?.len() == 3
     }
 }
 

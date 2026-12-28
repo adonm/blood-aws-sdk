@@ -299,7 +299,7 @@ export const SOURCES = {
   ],
   'test-upload-pieces.blood': [comment('aws/upload_tests.blood'), decl('aws/upload_tests.blood', 'layer', 'Taker')],
   // The key pair and the custom policy of a signed URL or signed cookies of Amazon CloudFront.
-  'cloudfront-keypair.blood': [decl('aws/cloudfront_signer.blood', 'service', 'KeyPair')],
+  'cloudfront-keypair.blood': [decl('aws/cloudfront_signer.blood', 'service', 'KeyPair'), decl('aws/cloudfront_signer.blood', 'enum', 'Hash')],
   'cloudfront-policy.blood': [decl('aws/cloudfront_signer.blood', 'struct', 'Policy')],
   // A call that goes both ways: the handle with its documentation, and what the runtime's tests
   // of a client declared for them pin down of it.

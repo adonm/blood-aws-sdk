@@ -529,27 +529,48 @@ is left of it:
   [the guide page](/guide/credentials#elasticache-tokens). The project has no AWS account, so
   no cache has been given a token. boto3 has no function for this token to hold it to;
   Valkey GLIDE and AWS's Developer Toolkit for ElastiCache make it, and neither was run
-  beside this library. There is none for Amazon MemoryDB.
+  beside this library.
+- **The token of Amazon MemoryDB has met no cluster.**
+  [`aws.tokens.memorydb`](/guide/credentials#memorydb-tokens), new in 1.5.0, presigns the
+  request that the Java sample of the MemoryDB Developer Guide builds in
+  [Authenticating with IAM](https://docs.aws.amazon.com/memorydb/latest/devguide/auth-iam.html) (read on 2026-12-28): the one of ElastiCache for the
+  service `memorydb`. That page has no Python sample, so the tests hold the token byte for
+  byte to what botocore signs for that request, and to the signature the Java sample gave
+  when it was run once. The sample writes `X-Amz-Expires=899` and its parameters in another
+  order; this library writes 900 and the order of botocore. No cluster has been given a
+  token.
 - **The signed URLs and cookies of Amazon CloudFront have met no distribution.**
-  [`aws.cloudfront_signer`](/guide/cloudfront), new in 1.5.0, signs with a key of RSA, and its
-  URLs are byte for byte those of botocore's `CloudFrontSigner` for the same key. The cookies
+  [`aws.cloudfront_signer`](/guide/cloudfront), new in 1.5.0, signs with a key of RSA or of
+  ECDSA on P-256, over SHA-1 or over SHA-256. With a key of RSA its
+  URLs are byte for byte those of botocore's `CloudFrontSigner` for the same key, and over
+  SHA-256 they hold the signatures botocore gives with a signer that hashes so. The cookies
   have no reference in another SDK that was run: their values are the parts of those URLs. What
   CloudFront does with a policy (how it compares a resource, which addresses and which times
   it takes, which keys) is on [the guide page](/guide/cloudfront), from the
   [CloudFront Developer Guide](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-signed-urls.html)
-  as it read on 2026-12-28. **CloudFront documents two things this library does not make**: a
-  key of ECDSA 256, and a signature with SHA-256 (`Hash-Algorithm=SHA256`, or the cookie
-  `CloudFront-Hash-Algorithm`). Every signature here is RSA with SHA-1, which CloudFront
-  documents as its default. **The bounds of this library are its own**: it signs with an RSA
+  as it read on 2026-12-28. **What rests on reading, not on a run**: where
+  `Hash-Algorithm=SHA256` stands in a URL (last, as in the guide's example and in the source
+  of `@aws-sdk/cloudfront-signer`; botocore has no such parameter), and the fourth cookie,
+  `CloudFront-Hash-Algorithm`. **A signature of ECDSA is another each time**, so the tests
+  verify each one under the public key of the test key instead of comparing it; the
+  `cryptography` package of Python verified 240 of them and 18 URLs and sets of cookies,
+  once, on Linux. A key of ECDSA in SEC 1 that was written without its public key is refused,
+  since the CRT does not read it; the same key in PKCS#8 is read.
+  **The bounds of this library are its own**: it signs with an RSA
   key of 2048 to 4096 bits, where CloudFront documents
   [RSA 2048 for a key group](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-trusted-signers.html)
   and 1024, 2048 or 4096 bits for a key pair of the account; and it refuses a time after
-  2038-01-19T03:14:07Z, where CloudFront documents a 64-bit number of seconds. It does not
-  look whether a URL has a parameter of its own named as one of CloudFront's, or an unencoded
-  `*` or `?`, which CloudFront reads as a wildcard in a canned policy too. A key behind a
-  passphrase is not read. The signature is made by aws-c-cal, which uses another library on each system: the
-  tests have run with AWS-LC on Linux x86-64, and with the libraries of macOS and Windows
-  only where CI runs them.
+  2038-01-19T03:14:07Z, where CloudFront documents a 64-bit number of seconds. **Two rules of
+  the guide are held to before anything is signed**: a URL with a query parameter of its own
+  named `Expires`, `Policy`, `Signature`, `Key-Pair-Id` or `Hash-Algorithm` is refused, and
+  so is, with a canned policy, a URL with an unencoded `*`, with a second `?` or with a `?`
+  and nothing behind it, since CloudFront reads `*` and `?` as wildcards in a canned policy
+  too. A name is compared as it is written: the guide does not say whether CloudFront reads
+  `expires` as `Expires`, and this library takes it for a parameter of the caller's. A key
+  behind a passphrase is not read. The signature is made by aws-c-cal, which uses another
+  library on each system: the tests have run with AWS-LC on Linux x86-64, and with the
+  libraries of macOS and Windows only where CI runs them, which for a key of ECDSA had not
+  happened when this was written.
 
 The tests send S3 calls to [access points on Outposts](/guide/s3#outposts)
 through a scripted transport, and [`aws.s3control`](/guide/endpoints#s3-control) sends the ARN of

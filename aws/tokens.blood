@@ -11,7 +11,7 @@
 /// Where the comments here say what a service does with a token (how long it takes one for,
 /// what it refuses), they name the page of AWS's documentation that says so, as it read on
 /// 2026-12-28. The project has no AWS account, and no token made here has been given to a
-/// database or a cache.
+/// database, a cache or a cluster.
 namespace aws.tokens
 
 priv fn bad(message: str) -> aws.Error {
@@ -29,6 +29,11 @@ priv const RDS_EXPIRES_S: u64 = 900
 /// minutes (https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth-iam.html), so this
 /// is the longest one.
 priv const ELASTICACHE_EXPIRES_S: u64 = 900
+
+/// How long a token of Amazon MemoryDB is signed for, in seconds: the `TOKEN_EXPIRY_SECONDS`
+/// of the sample in the MemoryDB Developer Guide, which says "The IAM authentication token is
+/// valid for 15 minutes" (https://docs.aws.amazon.com/memorydb/latest/devguide/auth-iam.html).
+priv const MEMORYDB_EXPIRES_S: u64 = 900
 
 /// The port of `https`, which a presigned URL does not name and a token does.
 priv const HTTPS_PORT: u16 = 443
@@ -93,6 +98,19 @@ pub fn elasticache_request(cache: str, user: str, serverless: bool) -> aws.HttpR
     std.url.encode_component(mut url, user)
     if serverless { url.push("&ResourceType=ServerlessCache") }
     aws.HttpRequest { method: "GET", url, headers: [aws.Header { name: "host", value: cache.clone() }] }
+}
+
+/// Support. The request a token of Amazon MemoryDB is the presigned form of: `memorydb` is
+/// the function to call. `cluster` stands where a host does, and is no host: it is the name
+/// of the cluster. The sample of the MemoryDB Developer Guide presigns `http://cluster/` and
+/// this presigns `https://cluster/`: the scheme is not part of what Signature Version 4 signs
+/// and is cut from the token, so the two give the same token.
+pub fn memorydb_request(cluster: str, user: str) -> aws.HttpRequest fails { aws.Error } {
+    check_host(cluster)?
+    if user.is_empty() { fail bad("a token is for one user of the cluster, and none was named") }
+    let url = "https://${cluster}/?Action=connect&User="
+    std.url.encode_component(mut url, user)
+    aws.HttpRequest { method: "GET", url, headers: [aws.Header { name: "host", value: cluster.clone() }] }
 }
 
 /// Support. The token a presigned request is: its URL without the scheme.
@@ -166,4 +184,33 @@ pub fn elasticache(cache: str, user: str, signing_region: str) -> str needs { aw
 /// to a serverless cache.
 pub fn elasticache_serverless(cache: str, user: str, signing_region: str) -> str needs { aws.Signer } fails { aws.Error } {
     of_presigned(aws.Signer.presign(elasticache_request(cache, user, true)?, signing_region, "elasticache", ELASTICACHE_EXPIRES_S)?)
+}
+
+/// The token a program signs in with to a cluster of Amazon MemoryDB (Valkey or Redis OSS),
+/// in place of a password, as the user `user`: IAM authentication. `cluster` is the name of
+/// the cluster, not the address the program connects to, and `signing_region` is the region
+/// it is in. The token is signed for 15 minutes.
+///
+/// It is the token the MemoryDB Developer Guide describes, in "Authenticating with IAM"
+/// (https://docs.aws.amazon.com/memorydb/latest/devguide/auth-iam.html, read on 2026-12-28):
+/// the presigned `GET /?Action=connect&User=..` whose host is the name of the cluster, for
+/// the service `memorydb` and the region of the cluster, for 900 seconds, without its scheme.
+/// That page has one sample, in Java (`IAMAuthTokenRequest`, on the AWS SDK for Java 1.x).
+/// The tests hold the token to what botocore's `SigV4QueryAuth` signs for the request the
+/// sample builds, byte for byte, and to the signature the sample itself gave when it was run:
+/// the sample writes the same parameters in another order, and `X-Amz-Expires=899`, since it
+/// counts the seconds to a time 900 seconds ahead that it takes a moment later.
+///
+/// The same page says what else MemoryDB asks, and none of it has been tried here: the
+/// engine is Valkey or Redis OSS 7.0 or later; the user is one whose authentication mode is
+/// IAM; the IAM identity is allowed `memorydb:Connect` on the cluster and on the user; a
+/// token is valid for 15 minutes; a connection is closed after 12 hours unless it sends
+/// `AUTH` or `HELLO` again with a new token; and IAM authentication is not supported inside
+/// `MULTI`/`EXEC`. The client sends the token as the password, with the name of the user as
+/// the user name. No token made here has been given to a cluster.
+///
+/// Fails as `InvalidRequest` for a name that is more than a name and for no user, and as the
+/// signer fails.
+pub fn memorydb(cluster: str, user: str, signing_region: str) -> str needs { aws.Signer } fails { aws.Error } {
+    of_presigned(aws.Signer.presign(memorydb_request(cluster, user)?, signing_region, "memorydb", MEMORYDB_EXPIRES_S)?)
 }

@@ -1,7 +1,8 @@
 namespace aws.crt
 
-// `aws.crt.CloudFrontKey`: the signed URLs and cookies of Amazon CloudFront under a key that was
-// made for these tests, against what botocore gives for the same key, and what is no such key.
+// `aws.crt.CloudFrontKey`: the signed URLs and cookies of Amazon CloudFront under keys that were
+// made for these tests: with a key of RSA against what botocore gives for the same key, with a
+// key of ECDSA by verifying each signature, and what is no such key.
 //
 // Where the expected values are from. `CloudFrontSigner` of botocore 1.45.8, with the RSA
 // signer the boto3 documentation writes for it (`cryptography` 51.0.1, `key.sign(message,
@@ -91,7 +92,7 @@ priv fn test_key_ec() -> str {
     out
 }
 
-/// The same key of ECDSA in PKCS#8: the label of an RSA key, around a key that is none.
+/// The same key of ECDSA in PKCS#8: the label a key of RSA in PKCS#8 has too.
 priv fn test_key_ec_pkcs8() -> str {
     let out = ""
     out.push("-----BEGIN PRIVATE KEY-----\n")
@@ -101,6 +102,41 @@ priv fn test_key_ec_pkcs8() -> str {
     out.push("-----END PRIVATE KEY-----\n")
     out
 }
+
+/// The same key of ECDSA in PKCS#8 without its public key, which RFC 5915 lets a document
+/// leave out: what `openssl ec -no_public` and then `openssl pkcs8 -topk8 -nocrypt` write.
+priv fn test_key_ec_pkcs8_bare() -> str {
+    "-----BEGIN PRIVATE KEY-----\nMEECAQAwEwYHKoZIzj0CAQYIKoZIzj0DAQcEJzAlAgEBBCAHU+Or4j6iUP+fC03ggpSctCX9nkiB8ektI8HC794j8Q==\n-----END PRIVATE KEY-----\n"
+}
+
+/// The same key in SEC 1 without its public key (`openssl ec -no_public`): a document
+/// aws-c-cal does not read.
+priv fn test_key_ec_bare() -> str {
+    "-----BEGIN EC PRIVATE KEY-----\nMDECAQEEIAdT46viPqJQ/58LTeCClJy0Jf2eSIHx6S0jwcLv3iPxoAoGCCqGSM49\nAwEH\n-----END EC PRIVATE KEY-----\n"
+}
+
+/// A key of ECDSA on P-384, made with `openssl ecparam -name secp384r1 -genkey -noout`: a
+/// curve CloudFront does not document and this layer does not sign on.
+priv fn test_key_ec_p384() -> str {
+    let out = ""
+    out.push("-----BEGIN EC PRIVATE KEY-----\n")
+    out.push("MIGkAgEBBDCJ/Y+te3deUVhtkyirWLyhHSvUeSZZZ3UoaRF0xcVEsu0P1w19HX/m\n")
+    out.push("wJ32LeQI9lKgBwYFK4EEACKhZANiAATD/pTLYPijKbcxa+5AEIB5YsmnFixD+ffN\n")
+    out.push("WZHFg3YXyPvU7aiscowK5kVYkovZwRoO77+XjpDj8zLQyA85lnFlPC52OJko7Fh3\n")
+    out.push("ENZnceD94jTcBo0tWboii8TK5iDhNRg=\n")
+    out.push("-----END EC PRIVATE KEY-----\n")
+    out
+}
+
+/// The public key of the test key of ECDSA, as `openssl ec -pubout` writes it: no private key.
+priv fn test_key_ec_public() -> str {
+    "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE7CepSrB4LPONMi4MK7AKKsZOh53X\nRzLXasQNj/LBiypDT0pa7QoeakC8rCGrty5xz0hyF5MTxz/TUJnDFUYZyw==\n-----END PUBLIC KEY-----\n"
+}
+
+/// The two coordinates of that public key, in hex, as `openssl ec -text` and the
+/// `cryptography` package of Python both print them.
+priv const EC_PUBLIC_X: str = "ec27a94ab0782cf38d322e0c2bb00a2ac64e879dd74732d76ac40d8ff2c18b2a"
+priv const EC_PUBLIC_Y: str = "434f4a5aed0a1e6a40bcac21abb72e71cf4872179313c73fd35099c3154619cb"
 
 priv const KEY_PAIR_ID: str = "K2JCJMDEHXQW5F"
 
@@ -200,11 +236,201 @@ test "the key pair signs with RSA and SHA-1, PKCS#1 v1.5" {
     let expected = "81f4b318486a77e5b7db25cc2571a27f994644e08e186bd8469d32b4ff1b24a4f79abee22a1a962a785fac637ab7e25a9eb9794394e07c9b4e03f04e787bff04c5da73f851a3176b0489e391df40c47b050c714fac67ea89855f4b9a88df28f449e781125bbd002d980d224768727a943d9c0b9f789569d3478afca4e6c81b6864c378ddbf57395c446105d52af6f68a1f2e50c3277a85dde98a4abe9f11e20ff1712406b9bc586d554efa00564a6df72380ffd0cddcb89e84949c1acedb42f4b9208f14605cc3b94a0630ba252d5474710d970a77c5cfad7c8856b9a820c09c0df9e5945342f8d487c6dcaf0eeec17e0801c4e35f82cc6c2daac83ed9ba6acf"
     provide { Native, CloudFrontKey(KEY_PAIR_ID, test_key_pkcs1()) } {
         assert aws.cloudfront_signer.KeyPair.id()? == KEY_PAIR_ID
-        let signature = aws.cloudfront_signer.KeyPair.sign(std.bytes.of_str("blood-aws"))?
+        let signature = aws.cloudfront_signer.KeyPair.sign(std.bytes.of_str("blood-aws"), .Sha1)?
         assert signature.len() == 256
         assert std.enc.hex_str(signature) == expected
         // Another message, another signature.
-        assert std.enc.hex_str(aws.cloudfront_signer.KeyPair.sign(std.bytes.of_str("blood-aws."))?) != expected
+        assert std.enc.hex_str(aws.cloudfront_signer.KeyPair.sign(std.bytes.of_str("blood-aws."), .Sha1)?) != expected
+    }
+}
+
+// The same with SHA-256: the signature of "blood-aws" that `openssl dgst -sha256 -sign`
+// (OpenSSL 3.0.13) and `cryptography` 51.0.1 (`key.sign(message, padding.PKCS1v15(),
+// hashes.SHA256())`) both gave for the test key on 2026-12-28, which `aws/crt/shim_check.c`
+// expects of the shim too.
+test "the key pair signs with RSA and SHA-256 when it is asked to" {
+    let expected = "29bf80648f77646ee00c58768241e7b5db662d6138f1cf35d0b12d6f1a638fc85c512145829e694759c8910fa103d3cabe2ab7a8848e4c699111eebeebc5699a14dff2fd1415c187754f90ded7bfa4129bc799a74dc93cfa41c96ff24f315d5c887e2eead6578a87fc78ccf6996f6b8dd6b65dbb7e6395d267dc728d76b9489f7919154b7eeced4bde7e8ba0e551dfc4fbb5c4e308401cb76c8ebcf93bdf020d34e590976abd62c0ed9a305d94bc3e8b05636429bfe495dba555f6b8954ff00088b59853ddf316941f580421300bf606e78cd290dbf14fa4c7d44678c97d5fe364c9322b477408ad80854ef071b729d9e933b36e69067dda2469d08acf0768e6"
+    for pem in [test_key_pkcs1(), test_key_pkcs8()] {
+        provide { Native, CloudFrontKey(KEY_PAIR_ID, pem) } {
+            let signature = aws.cloudfront_signer.KeyPair.sign(std.bytes.of_str("blood-aws"), .Sha256)?
+            assert signature.len() == 256 && std.enc.hex_str(signature) == expected
+            assert aws.cloudfront_signer.KeyPair.sign(std.bytes.of_str("blood-aws"), .Sha256)? == signature
+            assert aws.cloudfront_signer.KeyPair.sign(std.bytes.of_str("blood-aws"), .Sha1)? != signature
+        }
+    }
+}
+
+// The five URLs of `five_urls` signed over SHA-256. `CloudFrontSigner` of botocore 1.45.8 made
+// each on 2026-12-28 with an RSA signer that hashes with SHA-256 (`cryptography` 51.0.1,
+// `key.sign(message, padding.PKCS1v15(), hashes.SHA256())`), and each signature was the bytes
+// `openssl dgst -sha256 -sign` gave for the same statement. botocore knows no hash parameter:
+// `&Hash-Algorithm=SHA256` behind its URL is where the Developer Guide's example has it and
+// where `getSignedUrl` of `@aws-sdk/cloudfront-signer` writes it. The policies are the ones of
+// the URLs signed over SHA-1: the hash is no part of a statement.
+priv const SHA256_SIGNATURES: [str; 5] = [
+    "pEMxeEg13Tw2BkEA893G80ogU1zW~9OpIRgptxqHNJ0kodLKBRKBNrkc3UQeP2y8uB3uHzFg-wzVrWqDKx~CvQUXTH2nU6d3DhZ75dWk03jsDWdZ2x8fzXL21DwT~1CpqWsyvHcTm7FYdd2PcJJ9sZDyASJqX50fycUreNzPX-dzCGrsMRkuoUQoDffq2lQTfW41qsVsDfNRKlLpy8Eb5fMdRwxJk1Pm1K1Wd8MpEV2JHLqVsHXJ~wCcTcx7faZG-PLXJlBT8ObUs8HpO7DyY6AdVbcAEoP11lwCZrKcaLMgAHy-Lxy6m8w-2evi4ITEQSzGwTL585hI-golfKlAEw__",
+    "WJDZl7~6yoIAWv8aJAJP874YZTTLSbilwR58Su-0jNGNyL1hU4wMI9D9w3A0g30DQyoHoJ9JFsyyEPYAWhonJDo-xaS-4TjIwjsQjV0Wjpl28aESH5kiWjv2Gr0G3wQo~F0ulx4Ug4VkXlPJifk2irBFRsu8~tYPHQjEMu--qgMwDupigRO5FBkgWbxYprIT7pGhKSQ5ruN0Zb5815P-zxAi-z-vvFEXRSA5NeuLqcqQS4q8KWz1FaERNbbQZmmt~9pGGHabxYmkeoCiIAOvy8ylQMMkIntusM9w5eAR3UlXSjrXIw89lhOSHM0ch-qxm4ud9qVAEiSXlKO1ps510g__",
+    "EgISJ6jTKvBUXAKtrgwtYbuPg2frlGUIiTN~hZ0YrXhB98VN1igdJZ6VQEz-RPaXZgCUc4MJat4ngyEGs-DkCBL96~C8nPYgeBMYTXtwMlMG8PbkNZq-lVdUDsioqeYn2I8NVdnXz4yzlEHcmT~CJq1ogaKHFikQ43TFyLHVyjyVLfnAoPrZyXHLiqSO4oF9bBc4~Xy-D3OiLMr8CDfHDntV8kJBIvx~HGOL0VZlv7vYpEpjkXAMlQs5bI5rsDYY-79YVPCYNvd4r23tJTEa~E5luRGXuKWKLCeTiRTETqGS~5S1Ea5IZBYIhWM4fI6sObTospSYhwCMpQ97Rj4YCw__",
+    "mz3cesYh~yXWwddn6sQejd~rhpT9L8DbZ5tXfL6W6LhEF0oVKt99FKaGI9WQWg8nv6-93hmz03-BVnvQhwByV8ha-hR7MqRMUvjiN2wx-VLRDHjRLOPJVxt1urY4jgAH4yYoHI4hKFRDGcZCRad~f1hGmI65iGaSSzJ5eE6RDxgTnPpw5Gcgjpw5YcgkZ0rHBkkx31LvZmD7heMpS4at5Jsbcns1Oc3AcYyH5NlfntPxy8luafjFPwkCuKi1VhtdMNaD5rQEJsbdY7YZMp0xcF15YvTFJvAQ52X3hrKsWDiihiDAg7AHR~KcGYf8QRNq-WxfH1hWqVJI1solYYrS1Q__",
+    "fm9VzXyHe5Jlz4jJune~jl2LojaupIyW0Gwn~Zi9SiqWlxpzs2ByhUzN6vjO2DTDb2yEKzwPwjLrlcPcCbYRj~Q0UE67cQS4JZWELSs7AS9HICjiTKoCWHKrRo1-tZUVmt2VgEFFvQS6BIOXnmfEffJ0cgS4RYMlF-nx6BGFz6THH90l6mQKDvOKTNU6rbsrf4wh8VAagGyYx~x3yNvh760e-RAL1O3W6Vc7AmYv2Oiw7wUtWgaFOx66vB5dAzQfOBiKbJZsX4TMHxwN5dQrt5J6uPU5mm-Su4DYgg~rydBkhafNnFHC4a~Vi5ea2UQSjx3~qyZZePAS13iYMC3KcQ__",
+]
+
+test "signed over SHA-256, the URLs hold botocore's signatures and say the hash last" {
+    let images = "https://d111111abcdef8.cloudfront.net/images/*"
+    let tail = "&Key-Pair-Id=${KEY_PAIR_ID}&Hash-Algorithm=SHA256"
+    for pem in [test_key_pkcs1(), test_key_pkcs8()] {
+        provide { Native, CloudFrontKey(KEY_PAIR_ID, pem) } {
+            assert aws.cloudfront_signer.url("https://d111111abcdef8.cloudfront.net/images/a.jpg", ends(), .Sha256)? == "https://d111111abcdef8.cloudfront.net/images/a.jpg?Expires=1767225600&Signature=${SHA256_SIGNATURES[0]}${tail}"
+            assert aws.cloudfront_signer.url("https://d111111abcdef8.cloudfront.net/images/a.jpg?size=large&v=2", ends(), .Sha256)? == "https://d111111abcdef8.cloudfront.net/images/a.jpg?size=large&v=2&Expires=1767225600&Signature=${SHA256_SIGNATURES[1]}${tail}"
+            let whole = aws.cloudfront_signer.Policy { resource: images.clone(), expires: ends(), starts: .Some(starts()), source_ip: "203.0.113.0/24" }
+            assert aws.cloudfront_signer.url_with_policy("https://d111111abcdef8.cloudfront.net/images/a.jpg?size=large", whole, .Sha256)? == "https://d111111abcdef8.cloudfront.net/images/a.jpg?size=large&Policy=${CUSTOM_POLICY}&Signature=${SHA256_SIGNATURES[2]}${tail}"
+            let plain = aws.cloudfront_signer.Policy { resource: images.clone(), expires: ends() }
+            assert aws.cloudfront_signer.url_with_policy("https://d111111abcdef8.cloudfront.net/images/a.jpg", plain, .Sha256)? == "https://d111111abcdef8.cloudfront.net/images/a.jpg?Policy=${CUSTOM_PLAIN_POLICY}&Signature=${SHA256_SIGNATURES[3]}${tail}"
+            let one = aws.cloudfront_signer.Policy { resource: "https://d111111abcdef8.cloudfront.net/*", expires: ends(), source_ip: "203.0.113.7" }
+            assert aws.cloudfront_signer.url_with_policy("https://d111111abcdef8.cloudfront.net/a", one, .Sha256)? == "https://d111111abcdef8.cloudfront.net/a?Policy=${CUSTOM_IP_POLICY}&Signature=${SHA256_SIGNATURES[4]}${tail}"
+
+            // The cookies hold the same values, and a fourth says the hash.
+            assert aws.cloudfront_signer.cookies("https://d111111abcdef8.cloudfront.net/images/a.jpg", ends(), .Sha256)? == [
+                aws.Header { name: "CloudFront-Expires", value: "1767225600" },
+                aws.Header { name: "CloudFront-Signature", value: SHA256_SIGNATURES[0] },
+                aws.Header { name: "CloudFront-Key-Pair-Id", value: KEY_PAIR_ID },
+                aws.Header { name: "CloudFront-Hash-Algorithm", value: "SHA256" },
+            ]
+            assert aws.cloudfront_signer.cookies_with_policy(whole, .Sha256)? == [
+                aws.Header { name: "CloudFront-Policy", value: CUSTOM_POLICY },
+                aws.Header { name: "CloudFront-Signature", value: SHA256_SIGNATURES[2] },
+                aws.Header { name: "CloudFront-Key-Pair-Id", value: KEY_PAIR_ID },
+                aws.Header { name: "CloudFront-Hash-Algorithm", value: "SHA256" },
+            ]
+        }
+    }
+}
+
+// ---- A key of ECDSA on P-256. Its signature is another each time it is made, so none is
+// compared with one that is known: each is verified, by the CRT, under the public key that
+// `openssl` wrote out for the test key (`EC_PUBLIC_X`, `EC_PUBLIC_Y`). That the signatures
+// also verify outside the CRT was tried once, on 2026-12-28 on Linux x86-64: 240 signatures
+// the shim made with this key, in its three forms and over both hashes, each verified with
+// the `cryptography` package of Python (51.0.1, `public_key.verify(signature, message,
+// ec.ECDSA(hash))`), and so were the URLs and cookies this file signs.
+
+/// Whether `signature` is one of `message` over `hash` under the public key of the test key.
+priv fn ec_verifies(message: str, hash: u32, signature: [u8]) -> bool needs { Native } {
+    Native.p256_verify(std.bytes.of_str(message), hash, signature, std.bytes.of_str(EC_PUBLIC_X), std.bytes.of_str(EC_PUBLIC_Y)) == 0
+}
+
+/// The bytes CloudFront's form of Base64 stands for: `aws.cloudfront_signer.encode` undone.
+priv fn decoded(text: str) -> Vec<u8> fails { aws.Error } {
+    let standard = std.text.replace(std.text.replace(std.text.replace(text, "-", "+"), "_", "="), "~", "/")
+    let bytes: Result<Vec<u8>, std.Malformed> = try std.enc.base64_decode_vec(std.bytes.of_str(standard), .Standard)
+    let .Ok(out) = bytes else { fail aws.Error { kind: .Signing, code: aws.error.INVALID_REQUEST, message: "no Base64 of CloudFront" } }
+    out
+}
+
+/// The value of the parameter `name` in the query string of `url`, or nothing.
+priv fn parameter(url: str, name: str) -> str {
+    let mark: Option<u64> = try url.find("?")
+    let .Some(at) = mark else { return "" }
+    let query = url[at + 1..].clone()
+    for pair in std.text.split(query, "&") {
+        if pair.starts_with("${name}=") { return pair[name.len() + 1..].clone() }
+    }
+    ""
+}
+
+test "a key of ECDSA on P-256 signs, in SEC 1 and in PKCS#8, over SHA-1 and over SHA-256" {
+    for pem in [test_key_ec(), test_key_ec_pkcs8(), test_key_ec_pkcs8_bare()] {
+        provide { Native, CloudFrontKey(KEY_PAIR_ID, pem) } {
+            assert aws.cloudfront_signer.KeyPair.id()? == KEY_PAIR_ID
+            for round in 0..8 {
+                let message = "blood-aws ${round}"
+                let over_sha1 = aws.cloudfront_signer.KeyPair.sign(std.bytes.of_str(message), .Sha1)?
+                let over_sha256 = aws.cloudfront_signer.KeyPair.sign(std.bytes.of_str(message), .Sha256)?
+                for signature in [over_sha1.clone(), over_sha256.clone()] {
+                    // DER: a SEQUENCE, as long as it says, of two INTEGERs.
+                    assert signature.len() >= 8 && signature.len() <= 72
+                    assert signature[0] == 0x30 && signature[1].to_u64() == signature.len() - 2 && signature[2] == 0x02
+                }
+                assert ec_verifies(message, 1, over_sha1) && ec_verifies(message, 256, over_sha256)
+                // Not a signature of another message, nor over the other hash.
+                assert !ec_verifies("${message}.", 1, over_sha1) && !ec_verifies("${message}.", 256, over_sha256)
+                assert !ec_verifies(message, 256, over_sha1) && !ec_verifies(message, 1, over_sha256)
+            }
+        }
+    }
+}
+
+test "the signed URLs and cookies of a key of ECDSA verify under its public key" {
+    let address = "https://d111111abcdef8.cloudfront.net/images/a.jpg?size=large&v=2"
+    let policy = aws.cloudfront_signer.Policy { resource: "https://d111111abcdef8.cloudfront.net/images/*", expires: ends(), starts: .Some(starts()), source_ip: "203.0.113.0/24" }
+    for pem in [test_key_ec(), test_key_ec_pkcs8()] {
+        provide { Native, CloudFrontKey(KEY_PAIR_ID, pem) } {
+            let canned_statement = aws.cloudfront_signer.canned_policy(address, ends())?
+            let custom_statement = policy.statement()?
+
+            // SHA-1, which is what CloudFront takes a signature for unless told: the URL says no hash.
+            let canned = aws.cloudfront_signer.url(address, ends())?
+            assert canned.starts_with("${address}&Expires=1767225600&Signature=") && canned.ends_with("&Key-Pair-Id=${KEY_PAIR_ID}")
+            assert ec_verifies(canned_statement, 1, decoded(parameter(canned, "Signature"))?)
+            let custom = aws.cloudfront_signer.url_with_policy(address, policy)?
+            assert custom.starts_with("${address}&Policy=${CUSTOM_POLICY}&Signature=") && custom.ends_with("&Key-Pair-Id=${KEY_PAIR_ID}")
+            assert ec_verifies(custom_statement, 1, decoded(parameter(custom, "Signature"))?)
+
+            // SHA-256, said last.
+            let canned_256 = aws.cloudfront_signer.url(address, ends(), .Sha256)?
+            assert canned_256.starts_with("${address}&Expires=1767225600&Signature=") && canned_256.ends_with("&Key-Pair-Id=${KEY_PAIR_ID}&Hash-Algorithm=SHA256")
+            assert ec_verifies(canned_statement, 256, decoded(parameter(canned_256, "Signature"))?)
+            assert !ec_verifies(canned_statement, 1, decoded(parameter(canned_256, "Signature"))?)
+            let custom_256 = aws.cloudfront_signer.url_with_policy(address, policy, .Sha256)?
+            assert custom_256.ends_with("&Key-Pair-Id=${KEY_PAIR_ID}&Hash-Algorithm=SHA256")
+            assert parameter(custom_256, "Policy") == CUSTOM_POLICY
+            assert ec_verifies(custom_statement, 256, decoded(parameter(custom_256, "Signature"))?)
+
+            // The cookies: three, or four with SHA-256.
+            let held = aws.cloudfront_signer.cookies(address, ends())?
+            assert held.len() == 3 && held[1].name == "CloudFront-Signature"
+            assert ec_verifies(canned_statement, 1, decoded(held[1].value)?)
+            let held_256 = aws.cloudfront_signer.cookies_with_policy(policy, .Sha256)?
+            assert held_256.len() == 4 && held_256[0].value == CUSTOM_POLICY && held_256[3].name == "CloudFront-Hash-Algorithm" && held_256[3].value == "SHA256"
+            assert ec_verifies(custom_statement, 256, decoded(held_256[1].value)?)
+        }
+    }
+}
+
+test "what is no key of ECDSA on P-256 is refused where the layer is provided, and no failure quotes it" {
+    provide { Native } {
+        // Another curve, in SEC 1 and inside PKCS#8's label.
+        assert refusal(test_key_ec_p384()).contains("not on the curve P-256")
+        // SEC 1 without its public key, which aws-c-cal does not read.
+        assert refusal(test_key_ec_bare()).contains("no ECDSA key (SEC1 or PKCS#8) that the CRT reads")
+        // A public key, by its label; and under the label of a private key.
+        assert refusal(test_key_ec_public()).contains("is `PUBLIC KEY`")
+        let public_as_private = std.text.replace(test_key_ec_public(), "PUBLIC KEY-----", "EC PRIVATE KEY-----")
+        assert refusal(public_as_private).contains("is a public key")
+        // What `openssl ecparam -genkey` writes without `-noout`: the curve first, then the key.
+        let with_parameters = "-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n-----END EC PARAMETERS-----\n${test_key_ec()}"
+        assert refusal(with_parameters).contains("is `EC PARAMETERS`") && refusal(with_parameters).contains("-noout")
+        // A key of RSA under the label of one of ECDSA, and a key of ECDSA under the label of RSA.
+        let rsa_as_ec = std.text.replace(test_key_pkcs1(), "RSA PRIVATE KEY-----", "EC PRIVATE KEY-----")
+        assert refusal(rsa_as_ec).contains("no ECDSA key")
+        let ec_as_rsa = std.text.replace(test_key_ec(), "EC PRIVATE KEY-----", "RSA PRIVATE KEY-----")
+        assert refusal(ec_as_rsa).contains("no RSA key in PKCS#1")
+        // A key cut short.
+        let lines = std.text.lines(test_key_ec())
+        let short = "${lines[0]}\n${lines[1]}\n${lines[lines.len() - 1]}\n"
+        assert refusal(short).contains("no ECDSA key")
+        let short_pkcs8 = std.text.lines(test_key_ec_pkcs8())
+        assert refusal("${short_pkcs8[0]}\n${short_pkcs8[1]}\n${short_pkcs8[short_pkcs8.len() - 1]}\n").contains("no ECDSA key")
+
+        for text in [test_key_ec_p384(), test_key_ec_bare(), public_as_private, rsa_as_ec, ec_as_rsa, short] {
+            let message = refusal(text)
+            assert !message.is_empty() && !message.starts_with("another failure")
+            assert !leaks(message, text)
+            for line in std.text.lines(text) {
+                if !line.starts_with("-----") { assert !message.contains(line) }
+            }
+        }
+        assert !leaks(refusal(with_parameters), test_key_ec())
     }
 }
 
@@ -237,16 +463,15 @@ priv fn signed_with(pem: str) -> str needs { Native } fails { aws.Error } {
     }
 }
 
-test "what is no RSA private key is refused where the layer is provided, and no failure quotes it" {
+test "what is no private key is refused where the layer is provided, and no failure quotes it" {
     provide { Native } {
         // Encrypted with a passphrase, in the two forms OpenSSL writes.
         let legacy = "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,9A6E1A3B2C4D5E6F708192A3B4C5D6E7\n\nc2VjcmV0c2VjcmV0c2VjcmV0\n-----END RSA PRIVATE KEY-----\n"
         assert refusal(legacy).contains("encrypted with a passphrase")
         let sealed = "-----BEGIN ENCRYPTED PRIVATE KEY-----\nc2VjcmV0c2VjcmV0c2VjcmV0\n-----END ENCRYPTED PRIVATE KEY-----\n"
         assert refusal(sealed).contains("encrypted with a passphrase")
-        // A key of ECDSA: by its label, and inside the label of an RSA key by the CRT.
-        assert refusal(test_key_ec()).contains("ECDSA")
-        assert refusal(test_key_ec_pkcs8()).contains("no RSA key in PKCS#8")
+        // A key of ECDSA is a key: neither form of it is refused.
+        assert refusal(test_key_ec()) == "" && refusal(test_key_ec_pkcs8()) == ""
         // The other form's label around a key.
         let relabelled = std.text.replace(test_key_pkcs8(), "PRIVATE KEY-----", "RSA PRIVATE KEY-----")
         assert refusal(relabelled).contains("no RSA key in PKCS#1")
@@ -268,7 +493,7 @@ test "what is no RSA private key is refused where the layer is provided, and no 
         assert refusal(short).contains("no RSA key in PKCS#1")
 
         // None of these messages holds a line of the key it was about.
-        for text in [test_key_ec(), test_key_ec_pkcs8(), relabelled, short] {
+        for text in [relabelled, short] {
             let message = refusal(text)
             assert !message.is_empty() && !message.starts_with("another failure")
             for line in std.text.lines(text) {
@@ -495,7 +720,8 @@ test "a key of 2048 to 4096 bits signs, and a shorter or a longer one is refused
         assert !leaks(long, test_key_8192())
     }
     provide { Native, CloudFrontKey(KEY_PAIR_ID, test_key_4096()) } {
-        assert aws.cloudfront_signer.KeyPair.sign(std.bytes.of_str("blood-aws"))?.len() == 512
+        assert aws.cloudfront_signer.KeyPair.sign(std.bytes.of_str("blood-aws"), .Sha1)?.len() == 512
+        assert aws.cloudfront_signer.KeyPair.sign(std.bytes.of_str("blood-aws"), .Sha256)?.len() == 512
     }
 }
 
@@ -597,6 +823,41 @@ test "no failure says 16 characters of the key, whatever became of the text arou
                 assert !message.is_empty() && !message.starts_with("another failure")
                 assert !leaks(message, pem)
                 // And the same text with spaces where its line ends were.
+                let spaced = refusal(std.text.replace(text, "\n", " "))
+                assert !spaced.is_empty() && !spaced.starts_with("another failure")
+                assert !leaks(spaced, pem)
+            }
+        }
+        // The same for a key of ECDSA, in its two forms.
+        for pem in [test_key_ec(), test_key_ec_pkcs8()] {
+            let label = if pem.starts_with("-----BEGIN EC") { "EC PRIVATE KEY" } else { "PRIVATE KEY" }
+            let body = body_of(pem)
+            let half = body.len() / 2
+            let flat = std.text.trim(std.text.replace(pem, "\n", " "))
+            let broken: Vec<str> = [
+                "-----BEGIN ${label} ${body} -----END ${label}-----",
+                "-----BEGIN ${body}-----",
+                "-----BEGIN ${body}",
+                "-----BEGIN ${label}-----${body}",
+                "-----BEGIN ${label}-----\n-----END ${body}-----\n",
+                "-----BEGIN ${label}-----\n${body}\n-----END CERTIFICATE-----\n",
+                "-----BEGIN ec private key-----\n${body}\n-----END ec private key-----\n",
+                "-----BEGIN CERTIFICATE-----\n${body}\n-----END CERTIFICATE-----\n",
+                "-----BEGIN RSA PRIVATE KEY-----\n${body}\n-----END RSA PRIVATE KEY-----\n",
+                "-----BEGIN ENCRYPTED PRIVATE KEY-----\n${body}\n-----END ENCRYPTED PRIVATE KEY-----\n",
+                body.clone(),
+                std.text.replace(flat, "-----", "----"),
+                // What is no Base64, a colon in it, and a key that was cut at either end.
+                "-----BEGIN ${label}-----\n${body[0..half]}!${body[half..]}\n-----END ${label}-----\n",
+                "-----BEGIN ${label}-----\n${body[0..half]}:${body[half..]}\n-----END ${label}-----\n",
+                "-----BEGIN ${label}-----\n${body[0..80]}\n-----END ${label}-----\n",
+                "-----BEGIN ${label}-----\n${body[0..81]}\n-----END ${label}-----\n",
+                "-----BEGIN ${label}-----\n${body[4..]}\n-----END ${label}-----\n",
+            ]
+            for text in broken {
+                let message = refusal(text)
+                assert !message.is_empty() && !message.starts_with("another failure")
+                assert !leaks(message, pem)
                 let spaced = refusal(std.text.replace(text, "\n", " "))
                 assert !spaced.is_empty() && !spaced.starts_with("another failure")
                 assert !leaks(spaced, pem)

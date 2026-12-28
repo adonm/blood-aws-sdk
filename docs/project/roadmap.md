@@ -26,7 +26,7 @@ without a second thought. Nothing to come has a date.
 | 1.2.0 | Blood 0.0.25 | Released. A program moves to Blood 0.0.25 with it, and changes nothing else: [below](#released-1-2-0) |
 | 1.3.0 | A Lambda runtime, a generated test layer for each client, tokens for a database, S3 presigned POST, and `baws` under the promise | <a :href="$facts.repository + '/issues/11'" target="_blank" rel="noreferrer">#11</a>, but for what moved to 1.4.0. Released. No program on 1.2.0 has anything to change: [below](#released-1-3-0) |
 | 1.4.0 | Telemetry: a hook on every call, trace propagation, OpenTelemetry spans and metrics; more of Lambda: six more typed events and response streaming; the models of AWS of 23 December 2026 | <a :href="$facts.repository + '/issues/12'" target="_blank" rel="noreferrer">#12</a>, but for what moved to 1.5.0. Released. No program on 1.3.0 has anything to change, and an update of the models [changed seven declarations of generated clients](/guide/upgrading#models-1-4-0): [below](#released-1-4-0) |
-| 1.5.0 | What 1.4.0 left: a signer for Amazon CloudFront, tokens for Amazon ElastiCache, the Lambda Extensions API, checks written in Blood, CI on arm64 | Planned: [below](#planned-1-5-0) |
+| 1.5.0 | What 1.4.0 left: a signer for Amazon CloudFront, tokens for Amazon ElastiCache and Amazon MemoryDB, the Lambda Extensions API, checks written in Blood, CI on arm64 | Planned: [below](#planned-1-5-0) |
 
 The plan has fewer releases than it had. The issues were written when this work was planned as more
 versions, and what was left moved up twice: 0.5.0 was released as one version where four were
@@ -40,22 +40,30 @@ and is not in it.
 
 - **A signer for Amazon CloudFront.** *Written, and in the repository; released with 1.5.0.*
   [`aws.cloudfront_signer`](/guide/cloudfront) makes signed URLs and signed cookies, with a
-  canned or a custom policy, and `aws.crt.CloudFrontKey` signs them with an RSA private key in
-  PEM, PKCS#1 or PKCS#8: one function more in [the C shim](/reference/shim), over aws-c-cal,
-  since Blood's standard library has no RSA. The URLs are byte for byte those of botocore's
-  `CloudFrontSigner`. **None has met CloudFront**, and the plan has no step that would: the
-  project has no AWS account. Not in it: a key behind a passphrase, and two things
-  [CloudFront documents](/guide/cloudfront#documented-not-made), a key of ECDSA 256 and a
-  signature with SHA-256. It
-  was planned for 1.3.0, and then for 1.4.0.
+  canned or a custom policy, and `aws.crt.CloudFrontKey` signs them with a private key in
+  PEM: RSA in PKCS#1 or PKCS#8, or ECDSA on P-256 in SEC 1 or PKCS#8, the two kinds of key
+  CloudFront documents, over SHA-1 or, [when asked](/guide/cloudfront#hash), over SHA-256.
+  That is one function more in [the C shim](/reference/shim), over aws-c-cal, since Blood's
+  standard library has neither RSA nor ECDSA. With a key of RSA the URLs are byte for byte
+  those of botocore's `CloudFrontSigner`; a signature of ECDSA is another each time, and is
+  verified. A URL with a query parameter named as one of CloudFront's is refused, and so is a
+  wildcard in the URL of a canned policy: two rules of the Developer Guide. **None has met
+  CloudFront**, and the plan has no step that would: the project has no AWS account. Not in
+  it: a key behind a passphrase, and [a policy without a resource](/guide/cloudfront#documented-not-made).
+  It was planned for 1.3.0, and then for 1.4.0.
 - **Tokens for Amazon ElastiCache.** *Written, and in the repository; released with 1.5.0.*
   [`aws.tokens.elasticache` and `aws.tokens.elasticache_serverless`](/guide/credentials#elasticache-tokens),
   made as those for a database are. They are the tokens the ElastiCache User Guide describes in
   [Authenticating with IAM](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth-iam.html),
   `ResourceType=ServerlessCache` for a serverless cache included, and the tests hold them byte
   for byte to what the Python sample of that page gives with botocore. **No cache has been
-  given one.** There is none for Amazon MemoryDB. It was planned for 1.3.0, and then for
-  1.4.0.
+  given one.** It was planned for 1.3.0, and then for 1.4.0.
+- **A token for Amazon MemoryDB.** *Written, and in the repository; released with 1.5.0.*
+  [`aws.tokens.memorydb`](/guide/credentials#memorydb-tokens): the token of ElastiCache for
+  the service `memorydb`, as the Java sample of the MemoryDB Developer Guide makes it in
+  [Authenticating with IAM](https://docs.aws.amazon.com/memorydb/latest/devguide/auth-iam.html). The tests hold it byte for byte to what botocore signs
+  for that request, and to the signature the Java sample gave when it was run. **No cluster
+  has been given one.** It was not planned: it was added beside the tokens of ElastiCache.
 - **More of the repository's checks in Blood**, in place of the shell scripts, where Blood can do
   it. It was planned for 1.3.0, and then for 1.4.0. Four are, in a package of the workspace,
   [`aws.tools`](/reference/scripts#tools): the check of the public surface, the comparison of
