@@ -79,6 +79,19 @@ jobs:
       # a repository written for it, and what it pushes and asks of `gh`.
       - name: The watch of the CRT moves the pins, and keeps one branch and one pull request
         run: scripts/watch-crt.sh --self-test
+      # What keeps the repository going with nobody watching: the schedules that are kept
+      # on, the jobs that are run again when a runner was missing, and a release, which is
+      # prepared, published and verified. Each against a `gh` that stands in for GitHub.
+      - name: The scheduled workflows are found and enabled, and one switched off by hand is left
+        run: scripts/keep-schedules.sh --self-test
+      - name: A run is run again when a runner was all that was missing, and never otherwise
+        run: scripts/rerun-unstarted.sh --self-test
+      - name: The version of a release is set where it is the version, and a checkout is held to it
+        run: scripts/prepare-release.sh --self-test
+      - name: A release is published at a commit that is ready, and the tag is never moved
+        run: scripts/release.sh --self-test
+      - name: A published release is looked at, and what fails is one issue
+        run: scripts/verify-release.sh --self-test
       - name: Lint
         run: |
           blood lint | tee "$RUNNER_TEMP/lint.out"

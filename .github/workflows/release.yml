@@ -1,0 +1,241 @@
+name: Release
+
+# Publishes a release from the head of the default branch: Actions, "Release", "Run
+# workflow", on `main`, with the version. Or:
+#
+#   gh workflow run release.yml --ref main -f version=1.7.0
+#
+# What it does not do: set the version. That is a commit a person makes first, with
+# `scripts/prepare-release.sh X.Y.Z`, which changes what follows from the number and says
+# what is left to write: the pages, and the notes of the release, `releases/X.Y.Z.md`. The
+# commit goes to the default branch as any other does, CI runs for it, and only then is
+# this started. This workflow holds that commit against everything a release has to be,
+# rehearses it, and then makes the tag: it writes nothing into the repository but the tag
+# and the release.
+#
+# All of it is scripts/release.sh, which says in its own text what each step holds:
+#
+#   check     the commit is the head of the default branch; scripts/prepare-release.sh
+#             --check passes (the version of every package, the notes, the pages that
+#             have to name it); the tag and the release are not there; the version is
+#             later than every release; CI passed for the commit; the environment
+#             `release` is there and held to chosen branches. A Blood newer than the
+#             pinned one is a warning.
+#   rehearse  the release workflow as a dry run on the default branch, waited for: it
+#             builds and checks everything a release builds, and publishes nothing.
+#   publish   after a person has approved (the environment `release`): the release
+#             vX.Y.Z at the commit, which creates the tag, with releases/X.Y.Z.md as its
+#             notes, as the latest release. Then it starts the release workflow for the
+#             tag, which attaches the files and pushes the Homebrew formula.
+#   follow    waits for that run, and sees to it that the release is verified
+#             (.github/workflows/verify-release.yml), which says in an issue what is not
+#             as it should be.
+#
+# Why the release workflow is started by name. A release created with the token of a job
+# starts no workflow: GitHub makes no `release` event of it. A workflow started by name
+# (`workflow_dispatch`) is the exception, and release-crt.yml takes a run that is started
+# by hand for a tag that has a release as it takes a published one. Its own checks stay
+# as they are: the tag names the version of its commit, the commit is part of the default
+# branch, the tag has a release. Nothing of it was changed for this workflow.
+#
+# Who may publish. The job `publish` names the environment `release`, which the owner of
+# the repository makes once (Settings, Environments): deployment branches "Selected
+# branches and tags" with `main` alone, and the owner as required reviewer. The job then
+# waits for that person's approval, after the rehearsal, and a run on any other branch is
+# refused by GitHub before the job starts. `check` refuses a repository that has no such
+# environment, or one that lets any branch deploy: GitHub would otherwise make the
+# environment at that moment, with no rule at all. The first job also refuses any ref but
+# the default branch itself.
+#
+# A tag is never moved and never deleted here. When the tag is there, nothing is done:
+# the next release is the next version. When something fails after the tag was made (the
+# release workflow, a runner that is missing), the release is published and the jobs that
+# failed are run again; .github/workflows/rerun.yml does that by itself where a runner
+# was all that was missing.
+#
+# What each job may do:
+#   check     reads the repository, the runs of CI and the environment. It runs the two
+#             scripts and `gh`, and nothing of the workspace is built.
+#   rehearse  may start a workflow and read its run. It runs the script and `gh`.
+#   publish   may write to the contents of the repository, which is what creating a
+#             release and its tag takes, and start a workflow. It runs the two scripts
+#             and `gh`: it builds nothing, and runs nothing that was built.
+#   follow    may start a workflow and read runs. It runs the script and `gh`.
+# No secret is used but the token GitHub gives each job. The secret of the tap,
+# HOMEBREW_TAP_TOKEN, stays with the one step of release-crt.yml that pushes.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to release, as 1.7.0. It is the version the commit already carries.
+        required: true
+        type: string
+      commit:
+        description: Optional. The full id of the commit you mean. The run is refused when the head of main is another.
+        required: false
+        type: string
+        default: ""
+      rehearse:
+        description: Run the release workflow as a dry run first, and wait for it (about half an hour).
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: The commit can be released as that version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # To read the runs of CI for the commit, and the environment `release`.
+      actions: read
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
+    steps:
+      - name: The run is for the default branch, and the version is one
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          if [ -z "$DEFAULT_BRANCH" ] || [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::error::this run is for $GITHUB_REF. A release is made from the default branch: gh workflow run release.yml --ref ${DEFAULT_BRANCH:-main} -f version=X.Y.Z"
+            exit 1
+          fi
+          if ! printf '%s\n' "$VERSION" | grep -E -q -x '(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})'; then
+            echo "::error::the version that was given is no version: three numbers with dots between them, as 1.7.0. No v, and no pre-release: a rehearsal on a pre-release is made by hand (docs/project/contributing.md, \"The rehearsal\")."
+            exit 1
+          fi
+          if [ -n "$COMMIT" ] && ! printf '%s\n' "$COMMIT" | grep -E -q -x '[0-9a-f]{40}'; then
+            echo "::error::the commit that was given is not the full id of a commit: forty hexadecimal digits, or nothing."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Everything a release has to be, before anything is built
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          status=0
+          if [ -n "$COMMIT" ]; then
+            scripts/release.sh check "$VERSION" "$COMMIT" > "$RUNNER_TEMP/said" || status=$?
+          else
+            scripts/release.sh check "$VERSION" > "$RUNNER_TEMP/said" || status=$?
+          fi
+          cat "$RUNNER_TEMP/said"
+          {
+            echo "### Release $VERSION: the checks"
+            echo
+            echo '```text'
+            grep -v '^::' "$RUNNER_TEMP/said" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: The commit
+        id: commit
+        run: echo "commit=$(git rev-parse --verify 'HEAD^{commit}')" >> "$GITHUB_OUTPUT"
+
+  rehearse:
+    name: The release workflow, as a dry run
+    needs: check
+    if: inputs.rehearse
+    runs-on: ubuntu-24.04
+    # Three hours of waiting at most (scripts/release.sh), and the minutes around them.
+    timeout-minutes: 200
+    permissions:
+      contents: read
+      # To start the release workflow on the default branch, and to read its run.
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+      - name: Start the dry run, and wait for it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT: ${{ needs.check.outputs.commit }}
+        run: scripts/release.sh rehearse "$COMMIT"
+
+  publish:
+    name: Publish the release, and start the release workflow for its tag
+    needs: [check, rehearse]
+    # After the rehearsal, or without one when it was not asked for: never after one that failed.
+    if: ${{ !cancelled() && needs.check.result == 'success' && (needs.rehearse.result == 'success' || (needs.rehearse.result == 'skipped' && !inputs.rehearse)) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The owner's approval, and the default branch alone: see the top of this file.
+    environment: release
+    permissions:
+      # To create the release, and with it the tag.
+      contents: write
+      # To start the release workflow for the tag.
+      actions: write
+    outputs:
+      run: ${{ steps.publish.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+      - name: Create the release at the commit, and start the release workflow
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ needs.check.outputs.commit }}
+        run: |
+          scripts/release.sh publish "$VERSION" "$COMMIT" | tee "$RUNNER_TEMP/said"
+          run=$(sed -n 's/^run=\([0-9][0-9]*\)$/\1/p' "$RUNNER_TEMP/said" | tail -n 1)
+          if [ -z "$run" ]; then
+            echo "::error::the release was not published, or the release workflow was not started: see the lines above."
+            exit 1
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Released: v$VERSION"
+            echo
+            echo "[The release]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v$VERSION), at commit \`$COMMIT\`. [The release workflow]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run) attaches its files."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  follow:
+    name: The files are attached, and the release is verified
+    needs: [check, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    permissions:
+      contents: read
+      # To read the run of the release workflow, and to start the verification when it
+      # did not start by itself.
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.commit }}
+          persist-credentials: false
+      - name: Wait for the release workflow, and see that the verification runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          RUN: ${{ needs.publish.outputs.run }}
+        run: scripts/release.sh follow "$VERSION" "$RUN"

@@ -54,6 +54,11 @@ repository.
 | [`check-baws-runs.sh`](#check-baws-runs) | Runs a built `baws` where there is nothing, and holds its version against the checkout or a tag. New in 1.1.0 |
 | [`brew-formula.sh`](#brew-formula) | Writes the Homebrew formula of `baws` from the `SHA256SUMS` of a release. New in 1.1.0 |
 | [`check-brew-formula.sh`](#check-brew-formula) | Checks `brew-formula.sh` on sums made up for it. New in 1.1.0 |
+| [`keep-schedules.sh`](#keep-schedules) | Enables every scheduled workflow, so that GitHub does not switch the schedules of a quiet repository off for good. Run weekly, and at every push to the default branch. New in 1.7.0 |
+| [`rerun-unstarted.sh`](#rerun-unstarted) | Runs the failed jobs of a run again when a runner was all that was missing, at most four times. Run by a workflow whenever a run ends. New in 1.7.0 |
+| [`prepare-release.sh`](#prepare-release) | Sets the version of the next release in a checkout, and says whether a checkout is ready to be released as a version. New in 1.7.0 |
+| [`release.sh`](#release) | Publishes a release from the head of the default branch: the steps of the workflow "Release". New in 1.7.0 |
+| [`verify-release.sh`](#verify-release) | Looks at a published release as somebody who installs it does, and keeps one issue about what fails. Run by a workflow when the release workflow has ended. New in 1.7.0 |
 
 [Compatibility](/project/compatibility#covered) says which of these scripts keep their names,
 options and exit statuses from one release to the next. What a script prints is not kept.
@@ -1944,6 +1949,189 @@ is fetched.
 This check does not run Homebrew itself. CI runs it in the Linux x86-64 job. From 1.4.0 the
 release workflow runs `brew style` on the formula of a release and of a dry run, and falls back
 on this check, with a warning, on a runner that has no Homebrew.
+
+## `keep-schedules.sh` {#keep-schedules}
+
+New in 1.7.0. GitHub switches the scheduled workflows of a public repository off "when no
+repository activity has occurred in 60 days", and a repository in upkeep has such stretches. This
+script enables every workflow that has a `schedule:` in the checkout, and every one GitHub says it
+switched off for inactivity, with the call `PUT /repos/{owner}/{repo}/actions/workflows/{id}/enable`.
+It makes no commit and pushes nothing.
+
+```sh
+GH_REPO=guizmaii-opensource/blood-aws scripts/keep-schedules.sh --print   # what it would do; reads only
+scripts/keep-schedules.sh --list                                          # the scheduled workflows of the checkout
+scripts/keep-schedules.sh --self-test                                     # against a stand-in for gh
+```
+
+| State GitHub gives a workflow | What the script does |
+|---|---|
+| `active` | Enables it again: the call is the sign of life |
+| `disabled_inactivity` | Enables it, and says so as a warning of the run |
+| `disabled_manually` | Leaves it off, and says so: a person switched it off |
+| Any other | Leaves it, and fails |
+| Not known to GitHub | Says so: a workflow that is not yet on the default branch |
+
+After the calls it asks again, and fails when one of them is not `active`. Status 0, 1 when a
+scheduled workflow is not active, 2 when it could not look or could not write.
+
+**What is assumed.** GitHub documents the sixty days, and that the call sets a workflow to
+`active`. It does not say what "repository activity" is, nor that enabling a workflow that is
+active starts the sixty days anew: that is what the script counts on, and it has not been seen
+here. So two workflows run it:
+
+| Workflow | When | What its one job may do |
+|---|---|---|
+| <SourceLink path=".github/workflows/schedules.yml" />, "Schedules" | Mondays at 06:11 UTC, and by hand | Read the repository, write to Actions |
+| <SourceLink path=".github/workflows/schedules-guard.yml" />, "Schedules (guard)" | At every push to `main`, at every release a person publishes, and by hand | The same |
+
+The second has no schedule, so GitHub never switches it off for inactivity. Should the
+assumption be wrong, the schedules go off after sixty quiet days, the first among them, and
+the next push to `main` switches all of them on again. Without a push, a person starts "Schedules
+(guard)" from the Actions page: GitHub says by e-mail when it switches a schedule off.
+
+## `rerun-unstarted.sh` {#rerun-unstarted}
+
+New in 1.7.0. GitHub's runners for macOS on arm64 are short at times: a job waits fifteen
+minutes, is ended as cancelled without having run a step, and the run is red though nothing
+of the repository failed. This script reads a run that has ended and runs its failed jobs
+again (`POST /repos/{owner}/{repo}/actions/runs/{id}/rerun-failed-jobs`) when that is all that
+happened.
+
+```sh
+GH_REPO=guizmaii-opensource/blood-aws scripts/rerun-unstarted.sh --print RUN   # what it would do, and why; reads only
+scripts/rerun-unstarted.sh --self-test
+```
+
+A run is run again when all of this holds:
+
+1. It ended as a failure or as cancelled.
+2. It has had fewer than five attempts (`RERUN_MOST`), the first one counted.
+3. No job of it ran a step that failed or was cancelled. A job that is no success has to be one
+   that has no step at all, one whose first step, "Set up job", failed and no other ran, or the
+   job `CI` of `ci.yml`, which only reports the others.
+4. Nobody cancelled it. GitHub writes on a job why it ended, and a job that was not started is
+   read for "The run was canceled by @…" and for "Canceling since a higher priority waiting
+   request … exists", which is a newer push taking the run's place.
+5. Something says that a runner was missing: "The job was not acquired by Runner" on a job
+   that was not started, or a job that failed in "Set up job".
+
+**What it cannot tell.** GitHub serves those reasons (the annotations of a job) to anybody for a
+public repository. Where they cannot be read, a job that was queued and not started is taken to
+have had no runner when it waited fourteen minutes or more, and a person who cancels a run at
+that very moment is then taken for a missing runner.
+
+<SourceLink path=".github/workflows/rerun.yml" />, "Run again what got no runner", runs it
+when a run of one of the workflows it names has ended as a failure or as cancelled: CI, the
+website, the release workflow, "Verify a release", the fuzzing, the four watches and
+"Schedules". A workflow that is added to the repository is added to that list when a missing
+runner should not leave it red. "Release" and the proof on AWS are not on it: a person starts
+them and stays with them. It is a `workflow_run` workflow: it runs the
+file of the default branch with a token that may write to Actions, for runs of any branch. So it
+takes the number of the run and nothing else from it, checks out the default branch, and runs
+nothing of the run that ended. Its one job may read the repository and write to Actions.
+
+## `prepare-release.sh` {#prepare-release}
+
+New in 1.7.0. The change that sets the version of a release was made by hand until then, with
+`git grep` on the old version. This script makes the part of it that follows from the number,
+and says what is left. It commits nothing.
+
+```sh
+scripts/prepare-release.sh X.Y.Z           # set the version in this checkout, then check it
+scripts/prepare-release.sh --check X.Y.Z   # change nothing: is this checkout ready to be released as X.Y.Z?
+scripts/prepare-release.sh --self-test
+```
+
+With OLD the version of the checkout and NEW the one it is given, it reads every tracked file
+of text but those that are history (`api/generator-compat.txt`, `docs/guide/upgrading.md`,
+`docs/data/crt-history.json`, the notes under `releases/`):
+
+- a tag `vOLD` becomes `vNEW`, but not on a line of a page that also names the tag of another
+  release, which is a list of releases and for a person;
+- a bare OLD becomes NEW where it is the version of the checkout: between quotes and after
+  `blood-aws/`, `aws.codegen ` and `baws ` in a file of Blood, which covers every `package.blood`,
+  the generated ones too; the same in a page, with a few sentences that say what the current
+  version is; and everywhere in a script or a workflow but after "new in", "from", "since" and
+  the like. "New in OLD" stays;
+- then `node docs/scripts/crt-history.mjs --write` lists the version, and `releases/NEW.md` is
+  started as a draft: the notes of OLD with the tag changed, under a first line that says so.
+
+What it leaves to a person, and names when it ends: the section of
+[Upgrading](/guide/upgrading), the roadmap, which Blood the release is written for, the
+sentences that count tests and declarations, and the notes. Tried on the change that made 1.6.0:
+of its 91 files the script wrote 81 as they were committed, and in the ten others, which are
+pages written for that release, 60 of the 61 lines it changed. The one it got wrong was a tag
+that was history. So what it writes is read, with `git diff`, before it is committed.
+
+`--check` holds that `aws.VERSION` is the version, that every tracked `package.blood` carries it
+and every generated client names its generator, that the README installs the tag, that
+Upgrading has a section for it, that `docs/data/crt-history.json` lists it, and that
+`releases/X.Y.Z.md` is there, is no draft and is short enough for GitHub. It builds nothing: CI
+does. Status 0 when the checkout is ready, 1 when something is missing, 2 for usage.
+
+## `release.sh` {#release}
+
+New in 1.7.0. The steps of <SourceLink path=".github/workflows/release.yml" />, "Release", which
+a person starts on `main` with a version: [Releasing](/project/contributing#release-button) says
+how. It sets no version, moves no tag and deletes none.
+
+| Step | What it does | What its job may do |
+|---|---|---|
+| `check X.Y.Z [COMMIT]` | Reads only. The checkout is the head of the default branch, and the commit that was given, when one was; `prepare-release.sh --check` passes; the tag and the release are not there; the version is later than every release; CI passed for the push of the commit; the environment `release` is there and held to chosen branches. A Blood newer than the pinned one is a warning | Read the repository, the runs and the environment |
+| `rehearse COMMIT` | Starts the release workflow as [a dry run](/project/contributing#rehearsal) on the default branch and waits for it: it has to succeed, for that commit | Start a workflow, read its run |
+| `publish X.Y.Z COMMIT` | Sees once more that the tag is not there, creates the release `vX.Y.Z` at the commit, which creates the tag, with `releases/X.Y.Z.md` as its notes, sees that the tag names the commit, and starts the release workflow for the tag | Write to the contents of the repository, start a workflow. The job waits for the approval the environment `release` asks |
+| `follow X.Y.Z RUN` | Waits for that run, and starts [the verification](#verify-release) when it has not started by itself after two minutes | Start a workflow, read runs |
+
+A release that a job creates with its own token starts no workflow: GitHub makes no `release`
+event of it. A workflow that is started by name is the exception, and the release workflow takes
+a run started by hand for a tag that has a release, so `publish` starts it. CI does not run once
+more for the tag, as it does when a person publishes a release: what that run adds, a program
+that depends on the packages by the tag, is a part of the verification.
+
+A run it waits for is asked for once a minute, for three hours at most. One that ends without
+success is given five minutes to be started again, by [`rerun-unstarted.sh`](#rerun-unstarted)
+or by a person, before the wait ends as a failure.
+
+## `verify-release.sh` {#verify-release}
+
+New in 1.7.0. The release workflow checks what it is about to attach. This script asks
+afterwards, of what GitHub then serves, and reads only.
+
+```sh
+GH_REPO=guizmaii-opensource/blood-aws scripts/verify-release.sh v1.6.0 files tap install
+scripts/verify-release.sh --print v1.6.0 DIR files=success   # the issue DIR's results would make
+scripts/verify-release.sh --self-test
+```
+
+| Part | What it holds |
+|---|---|
+| `files` | The release is published and carries the nine files by their names, and no other `baws` or archive; `SHA256SUMS` has a line for each of the eight, and each file as it is downloaded has that SHA-256; `gh attestation verify` says of each that the release workflow built it from the tag, at the commit of the tag, on GitHub's runners |
+| `tap` | `Formula/baws.rb` of `guizmaii-opensource/homebrew-tap` names the version, and gives each of the three programs Homebrew installs the SHA-256 of the release. Skipped for a pre-release |
+| `install` | The bootstrap of the tag, fetched and run as the README says, installs into a scratch directory, and the program says `baws X.Y.Z` |
+| `brew` | `brew install guizmaii-opensource/tap/baws` works, and the program says `baws X.Y.Z`. Skipped for a pre-release |
+| `consumer` | [`check-consumer.sh`](#check-consumer) with the repository and the tag: a program depends on the packages by the tag, and builds |
+
+Status 0 when every part passed or was skipped, 1 when one failed. `--issue TAG DIR` then makes
+the issues say it: the issue "Release vX.Y.Z: verification failed", with the label `release`, is
+opened, or rewritten when it is open, and closed by the first run in which nothing fails. What a
+command that failed said is in a code block of the issue.
+
+<SourceLink path=".github/workflows/verify-release.yml" />, "Verify a release", runs it when a
+run of the release workflow for a tag has ended, however it ended, and by hand:
+`gh workflow run verify-release.yml -f tag=v1.6.0`. The script is the one of the default branch,
+also for an old tag.
+
+| Job | What it does | What it may do |
+|---|---|---|
+| Which release | Holds the tag to the form of a version and asks GitHub whether it is one. A dry run of the release workflow is for a branch, and ends the run here | Read the repository |
+| The files, who built them, the tap, and an install on Linux | `files`, `tap` and `install` | Read the repository and the attestations |
+| A project depends on the tag | `consumer`, in a checkout of the tag, with the Blood it pins | Read the repository |
+| Homebrew installs baws on a Mac | `brew`, on `macos-15`. Not for a pre-release | Read the repository |
+| One issue says what failed | `--issue` on the results of the three. It builds nothing and runs nothing of the release | Write issues |
+
+Not looked at: the bootstrap for PowerShell and `baws.exe` on Windows, and Homebrew on Linux,
+which the release workflow's own last job tries.
 
 ## The tools in Blood {#tools}
 

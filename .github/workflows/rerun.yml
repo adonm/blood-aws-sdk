@@ -1,0 +1,101 @@
+name: Run again what got no runner
+
+# When a run of one of the workflows below ends as a failure or as cancelled, and it ended
+# so for want of a runner and for nothing else, its failed jobs are run again: at most four
+# times, so a run has five attempts in all.
+#
+# Why. GitHub's runners for macOS on arm64 are short at times. A job then waits fifteen
+# minutes and is ended as "cancelled" without a step having run ("The job was not acquired
+# by Runner of type hosted even after multiple attempts"), the job `CI`, which reports the
+# others, fails for it, and the run is red though nothing of the repository failed. Until
+# 1.7.0 a person ran such jobs again by hand: `gh run rerun RUN --failed`.
+#
+# All of the deciding is scripts/rerun-unstarted.sh, which runs the same way on a clone
+# (`scripts/rerun-unstarted.sh --print RUN` says what it would do, and reads only). A run is
+# run again when no job of it ran a step that failed or was cancelled; when GitHub's words
+# on its jobs name no person who cancelled it and no newer run that took its place; and
+# when they do say that a job was not acquired by a runner, or a job failed in "Set up
+# job". A run in which a real step failed is never run again, whatever else went wrong in
+# it. The script's own text has the rules, and the one case they cannot tell.
+#
+# A run that is run again ends again, and this workflow is then asked again, with the next
+# attempt's number: that is the whole loop, and the number is what ends it.
+#
+# What `workflow_run` means here. This workflow runs for runs of any branch, of a fork's
+# pull request too, and always as the file the default branch has, with a token that may
+# write to Actions. So it takes one thing from the run that ended: its number, which
+# GitHub gives and which is held to be digits. It checks out the default branch and never
+# the commit of that run, downloads no artifact of it, and runs nothing of it. What the
+# script prints of the run are names GitHub's API gave, with every character that is no
+# letter, digit or plain punctuation replaced; the summary has them in a code block.
+#
+# The workflows it watches are named below, by the `name:` of each file. A workflow that
+# is added to the repository is added here when a missing runner should not leave it red.
+# crt-archives.yml is not named: it is only ever called, by CI and by the release workflow,
+# and its jobs are jobs of their runs. Two workflows that a person starts and stays with
+# are not named either: "Release", whose publishing job waits for an approval and is not to
+# ask for it again by itself, and "AWS proof", which makes things in an AWS account. This
+# workflow does not watch itself.
+#
+# What the job may do: read the repository, for the script, and write to Actions, which is
+# what running jobs again takes. The reasons GitHub gives for a job's end (its annotations)
+# are served to anybody for a public repository. No secret is used but the token GitHub
+# gives the job.
+on:
+  workflow_run:
+    workflows:
+      - CI
+      - Website
+      - Release the CRT archives
+      - Verify a release
+      - Fuzz
+      - AWS models
+      - Blood
+      - AWS Common Runtime
+      - Pinned tools
+      - Schedules
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rerun-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rerun:
+    name: Run the jobs again, if a runner was all that was missing
+    if: github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # For the script, which is all this job runs.
+      contents: read
+      # To read the run and its jobs, and to run the failed ones again.
+      actions: write
+    steps:
+      # The default branch, by name: never the commit of the run that ended.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Decide, and run the failed jobs again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          status=0
+          scripts/rerun-unstarted.sh "$RUN" > "$RUNNER_TEMP/said" || status=$?
+          cat "$RUNNER_TEMP/said"
+          {
+            echo '```text'
+            cat "$RUNNER_TEMP/said"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

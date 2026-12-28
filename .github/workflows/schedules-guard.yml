@@ -1,0 +1,71 @@
+name: Schedules (guard)
+
+# Switches the scheduled workflows of this repository on again, whenever something happens
+# on the default branch: a push to it, a release, or by hand (Actions, "Schedules (guard)",
+# "Run workflow").
+#
+# .github/workflows/schedules.yml does the same once a week, and is itself a scheduled
+# workflow: when GitHub switches the schedules of a quiet repository off, it switches that
+# one off with them, and nothing scheduled is left to switch them on. This file has no
+# schedule, so GitHub never switches it off for inactivity: the first push after any
+# silence, however long, finds what was switched off and enables it, that same minute.
+#
+# All of it is scripts/keep-schedules.sh, as in schedules.yml, which says what is known of
+# GitHub's rule and what is assumed.
+#
+# What the job may do: read the repository, for the script, and write to Actions, which is
+# what enabling a workflow takes. It builds nothing and runs nothing but that script and
+# `gh`: nothing of the push that started it is built or run. No secret is used but the
+# token GitHub gives the job. Not for a pull request, whose token may not write, and not
+# for a fork.
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: schedules
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  keep:
+    name: Every scheduled workflow is switched on
+    if: github.event_name == 'release' || github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # For the script, which is all this job runs.
+      contents: read
+      # To enable a workflow.
+      actions: write
+    steps:
+      # The script of the default branch, whatever started the run: a release is at a tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Enable each scheduled workflow, and see that it is active
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          status=0
+          scripts/keep-schedules.sh > "$RUNNER_TEMP/said" || status=$?
+          cat "$RUNNER_TEMP/said"
+          {
+            echo "### The scheduled workflows"
+            echo
+            echo '```text'
+            cat "$RUNNER_TEMP/said"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

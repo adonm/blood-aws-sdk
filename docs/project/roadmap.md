@@ -116,6 +116,11 @@ The upkeep is driven by those jobs and by Dependabot, which between them look ev
 what the repository pins: [Contributing](/project/contributing#blood-moves) has each. None
 of them merges or releases anything.
 
+The repository also looks after itself where nobody is watching: the schedules are
+[kept switched on](/reference/scripts#keep-schedules), a run that failed for want of a runner
+is [run again](/reference/scripts#rerun-unstarted), and a release is
+[one button](/project/contributing#release-button), verified once it is published.
+
 [Only the latest release is maintained](/project/compatibility#maintained), as before, and how
 soon a release follows a bug, a new Blood or a request is not promised: the project has one
 maintainer. [What remains](#what-remains) stays written down, so that a reader knows what is

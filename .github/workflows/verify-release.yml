@@ -1,0 +1,254 @@
+name: Verify a release
+
+# Looks at a release once it is published and its files are attached, the way somebody who
+# installs it does, and says what is wrong in one issue: "Release vX.Y.Z: verification
+# failed" (label `release`). Green, and no issue, when nothing is.
+#
+# It runs when a run of "Release the CRT archives" for a tag has ended, however it ended:
+# that workflow attaches the files and pushes the Homebrew formula, so its end is the
+# moment a release is complete, and when it failed, what is missing is what this says. A
+# dry run of that workflow, which is for a branch, is not a release, and nothing is looked
+# at. Also by hand, for any tag that has a release:
+#
+#   gh workflow run verify-release.yml -f tag=v1.6.0
+#
+# All of the looking is scripts/verify-release.sh, which runs the same way on a clone and
+# whose text says what each part holds:
+#
+#   files     the nine files by their names, their SHA-256 against SHA256SUMS, and `gh
+#             attestation verify` for each of the eight, with the tag and its commit
+#   tap       the formula of guizmaii-opensource/homebrew-tap: the version, and the
+#             SHA-256 of the three programs
+#   install   the bootstrap of the tag, fetched and run as the README says, on Linux
+#   consumer  scripts/check-consumer.sh: a program that depends on the packages by the tag
+#   brew      `brew install guizmaii-opensource/tap/baws` on a Mac, and `baws --version`
+#
+# The script is the one of the default branch, also for an old tag: a check can be mended
+# after a release, which a release cannot. Only `consumer` checks out the tag, for the
+# Blood that release pins and its check-consumer.sh.
+#
+# The issue. One for a tag, rewritten by each run for that tag while something fails, and
+# closed by the first run in which nothing does. So a release whose files came at the
+# second attempt of the release workflow has an issue for the time between, opened and
+# closed by this workflow. The run itself is red whenever a part failed.
+#
+# What each job may do:
+#   what      reads the event, and asks GitHub whether the tag is one. No checkout.
+#   linux     reads the repository and the attestations. It runs the bootstrap of the tag
+#             and the `baws` it installs: so it may write nothing.
+#   consumer  reads the repository. It runs Blood, the setup action and the scripts of the
+#             tag, and builds a program against the packages of the tag: nothing to write.
+#   macos     reads the repository. It runs Homebrew and the `baws` Homebrew installs.
+#   issue     may write issues, and nothing else. It builds nothing and runs nothing that
+#             was downloaded from the release: it checks out the script and hands it the
+#             results of the three jobs. What a command of theirs said is inside a code
+#             block of the issue (scripts/watch-lib.sh, `fenced`).
+# `workflow_run` runs the file of the default branch, whatever ended; the one thing taken
+# from that run is the name of its tag, which is held to the form of a version here and
+# asked of GitHub. No secret is used but the token GitHub gives each job.
+on:
+  workflow_run:
+    workflows:
+      - Release the CRT archives
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The tag of the release to look at, as v1.6.0.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-release-${{ github.event.workflow_run.head_branch || inputs.tag }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  what:
+    name: Which release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      # Empty when the run that ended was no release: the other jobs are then skipped.
+      tag: ${{ steps.tag.outputs.tag }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+    steps:
+      - name: The tag, held to the form of a version and asked of GitHub
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          GIVEN: ${{ inputs.tag }}
+          ENDED_FOR: ${{ github.event.workflow_run.head_branch }}
+          ENDED_AT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then name=$GIVEN; else name=$ENDED_FOR; fi
+          if ! printf '%s\n' "$name" | grep -E -q -x 'v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(-[0-9A-Za-z.]{1,40})?'; then
+            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+              echo "::error::what was given is no tag of a release: v1.6.0, or v1.6.0-rc.1"
+              exit 1
+            fi
+            echo "::notice title=No release::The run that ended was not for a tag (a dry run is for a branch): there is nothing to look at."
+            exit 0
+          fi
+          # A branch can be named as a tag is: the tag has to be there, and for a run that
+          # ended, at the commit of that run.
+          if ! gh api "repos/$GH_REPO/git/ref/tags/$name" --jq .ref > /dev/null; then
+            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+              echo "::error::$GH_REPO has no tag $name"
+              exit 1
+            fi
+            echo "::notice title=No release::The run that ended was for $name, which is no tag: there is nothing to look at."
+            exit 0
+          fi
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
+            commit=$(gh api "repos/$GH_REPO/commits/$name" --jq .sha)
+            if [ "$commit" != "$ENDED_AT" ]; then
+              echo "::notice title=No release::The run that ended was at another commit than the tag $name names: there is nothing to look at."
+              exit 0
+            fi
+          fi
+          echo "tag=$name" >> "$GITHUB_OUTPUT"
+          case $name in *-*) echo "prerelease=true" ;; *) echo "prerelease=false" ;; esac >> "$GITHUB_OUTPUT"
+          echo "the release $name"
+
+  linux:
+    name: The files, who built them, the tap, and an install on Linux
+    needs: what
+    if: needs.what.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # To read the attestations of the files, as `gh attestation verify` does for anybody.
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Look at the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.what.outputs.tag }}
+        run: scripts/verify-release.sh "$TAG" --out "$RUNNER_TEMP/verify" files tap install
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: verify-linux
+          path: ${{ runner.temp }}/verify
+          if-no-files-found: ignore
+          retention-days: 14
+
+  consumer:
+    name: A project depends on the tag
+    needs: what
+    if: needs.what.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      # The tag: its Blood, its setup action, its check-consumer.sh.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.what.outputs.tag }}
+          persist-credentials: false
+      # And beside it the script that looks, of the default branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: .verify
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Install the CRT where a fetched package finds it
+        run: sudo scripts/install-crt.sh
+      - name: A program outside the workspace depends on the packages by the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.what.outputs.tag }}
+          VERIFY_TREE: ${{ github.workspace }}
+        run: .verify/scripts/verify-release.sh "$TAG" --out "$RUNNER_TEMP/verify" consumer
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: verify-consumer
+          path: ${{ runner.temp }}/verify
+          if-no-files-found: ignore
+          retention-days: 14
+
+  macos:
+    name: Homebrew installs baws on a Mac
+    needs: what
+    # The tap does not follow a pre-release.
+    if: needs.what.outputs.tag != '' && needs.what.outputs.prerelease == 'false'
+    runs-on: macos-15
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: brew install, and what the program says
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.what.outputs.tag }}
+        run: scripts/verify-release.sh "$TAG" --out "$RUNNER_TEMP/verify" brew
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: verify-macos
+          path: ${{ runner.temp }}/verify
+          if-no-files-found: ignore
+          retention-days: 14
+
+  issue:
+    name: One issue says what failed
+    needs: [what, linux, consumer, macos]
+    if: always() && needs.what.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # For the script, which is all this job runs.
+      contents: read
+      # To open, rewrite and close the issue, and to make its label once.
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      # What the three jobs found. A job that never ran left nothing, which is no error
+      # here: the script says of its parts that they did not report.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: verify-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/verify
+      - name: Open, rewrite or close the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.what.outputs.tag }}
+          LINUX: ${{ needs.linux.result }}
+          CONSUMER: ${{ needs.consumer.result }}
+          MACOS: ${{ needs.macos.result }}
+          VERIFY_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/verify"
+          scripts/verify-release.sh --issue "$TAG" "$RUNNER_TEMP/verify" \
+            "files=$LINUX" "tap=$LINUX" "install=$LINUX" "consumer=$CONSUMER" "brew=$MACOS"

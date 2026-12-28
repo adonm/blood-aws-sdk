@@ -585,6 +585,24 @@ one issue, `Pinned tools moved: ...`, with the label `tools`, while one of them 
 release. AWS Emulator is not among them: `scripts/install-aws-emulator.sh` installs the latest
 package of AWS's LTS channel, which is no pin.
 
+### With nobody watching {#unattended}
+
+New in 1.7.0. Three workflows keep the others going, and none of them builds anything.
+
+- **The schedules stay on.** GitHub switches the scheduled workflows of a public repository off
+  after sixty days without activity. "Schedules" enables each of them once a week, and
+  "Schedules (guard)", which has no schedule and is therefore never switched off, does the same
+  at every push to `main`: [`keep-schedules.sh`](/reference/scripts#keep-schedules) says what
+  is known of GitHub's rule and what is assumed. A workflow that a person switched off stays
+  off.
+- **A run that got no runner is run again.** When a run ends red or cancelled and no job of it
+  ran a step that failed, nobody cancelled it, and GitHub says that a job was not acquired by a
+  runner, "Run again what got no runner" runs its failed jobs again, up to four times:
+  [`rerun-unstarted.sh`](/reference/scripts#rerun-unstarted). A run in which a real step failed
+  is left as it is. A workflow you add is added to the list at the top of
+  <SourceLink path=".github/workflows/rerun.yml" /> when a missing runner should not leave it red.
+- **A release is verified after it is published**: [below](#after-release).
+
 ### The website's workflow
 
 <SourceLink path=".github/workflows/website.yml" /> builds this site on every push. The build fails on
@@ -597,7 +615,13 @@ See [This website](/project/website#publishing).
 Blood has no registry, so a release is a tag of this repository: `v` and the version every
 `package.blood` and `aws.VERSION` carry. All the packages are released together, at one commit.
 
-1. Set the new version: in `aws.VERSION` (<SourceLink path="aws/aws.blood" />), in the hand-written
+From 1.7.0 the release is [one button](#release-button), and the change that sets the version
+starts with a script. The steps below say what both do, and what is still written by hand.
+
+1. Set the new version. `scripts/prepare-release.sh X.Y.Z` makes the part of this step that
+   follows from the number, in every file, starts the notes as a draft, and names what is left:
+   [`prepare-release.sh`](/reference/scripts#prepare-release). Read what it wrote with
+   `git diff`. By hand, it is: in `aws.VERSION` (<SourceLink path="aws/aws.blood" />), in the hand-written
    `package.blood` files, those of `telemetry/` among them, in the two packages the tests of the generator expect
    (<SourceLink path="codegen/render_tests.blood" />), and in the
    tests that expect it in the `user-agent` header (`aws/call_tests.blood`,
@@ -628,12 +652,16 @@ Blood has no registry, so a release is a tag of this repository: `v` and the ver
    release, [rehearse it](#rehearsal) now: a dry run of the workflow on that commit, and a
    pre-release `vX.Y.Z-rc.1` of it as well when what a dry run leaves out changed.
 4. Publish a release on GitHub at that commit, with what it holds and what changed since the one
-   before. The notes list, each under its own heading: what an update of the models changed or
-   removed, what a new Blood forced, a default of the SDKs that changed, a diagnostic code or a
-   support item that changed, and what is announced to go in the next major. This creates the tag:
+   before. The notes are a file of the commit, `releases/X.Y.Z.md`, which
+   `prepare-release.sh` starts as a draft from the notes of the release before:
+   <SourceLink path="releases/1.6.0.md" /> has the form. They list, each under its own heading:
+   what an update of the models changed or removed, what a new Blood forced, a default of the
+   SDKs that changed, a diagnostic code or a support item that changed, and what is announced
+   to go in the next major. [The button](#release-button) publishes them and creates the tag.
+   By hand, it is:
 
    ```sh
-   gh release create vX.Y.Z --target COMMIT --title "blood-aws X.Y.Z" --notes-file NOTES.md
+   gh release create vX.Y.Z --target COMMIT --title "blood-aws X.Y.Z" --notes-file releases/X.Y.Z.md
    ```
 
    The notes also say how to install `baws` and how to check who built it, with the tag and the
@@ -660,9 +688,11 @@ Blood has no registry, so a release is a tag of this repository: `v` and the ver
    and `SHA256SUMS`. When it ends, read the summary of its last job: the release has eight
    files and its `SHA256SUMS` eight lines.
 
-5. CI runs once more for the tag, and this time `scripts/check-consumer.sh` also fetches the packages
-   by the tag's name, which is the command [In a project of your own](/guide/your-project#from-git)
-   gives.
+5. For a release a person published, CI runs once more for the tag, and this time
+   `scripts/check-consumer.sh` also fetches the packages by the tag's name, which is the command
+   [In a project of your own](/guide/your-project#from-git) gives. For a release the button
+   published, GitHub starts no CI for the tag, and [the verification](#after-release) runs that
+   check.
 
 6. From 1.4.0 the release workflow writes the Homebrew formula itself, once the files are
    attached: its last two jobs write it from the release's `SHA256SUMS`, hold it against
@@ -690,6 +720,54 @@ Blood has no registry, so a release is a tag of this repository: `v` and the ver
 
 A tag is never moved: `package.lock` pins the commit a tag named when it was fetched, and a program
 that fetches it later has to get the same one.
+
+### The button {#release-button}
+
+New in 1.7.0. Once the commit that sets the version is on `main` and CI has passed for it,
+steps 3 to 5 are one workflow, <SourceLink path=".github/workflows/release.yml" />: Actions,
+"Release", "Run workflow", on `main`, with the version. Or:
+
+```sh
+gh workflow run release.yml --repo guizmaii-opensource/blood-aws --ref main -f version=X.Y.Z
+```
+
+It sets no version and writes no page: that is the commit of step 1, which a person makes.
+
+| Job | What it does |
+|---|---|
+| The commit can be released as that version | Refuses any ref but `main`. Then `scripts/release.sh check`: the commit is the head of `main`, `scripts/prepare-release.sh --check` passes, the tag and the release are not there, the version is later than every release, CI passed for the commit, and the environment `release` is there. A Blood newer than the pinned one is a warning |
+| The release workflow, as a dry run | [A dry run](#rehearsal) of the release workflow on `main`, waited for. Left out when the run is started with `rehearse` off |
+| Publish the release, and start the release workflow for its tag | Waits for the approval of the environment `release`. Then creates the release at the commit, with `releases/X.Y.Z.md` as its notes, which creates the tag, and starts [the release workflow](#release-crt) for the tag |
+| The files are attached, and the release is verified | Waits for that run, and starts [the verification](#after-release) when it did not start by itself |
+
+[`release.sh`](/reference/scripts#release) has each step, and what each job may do. When the tag
+is there already, nothing is done: a tag is never moved, and the next release is the next
+version. When a job fails after the tag was made, the release is published, and the jobs that
+failed are run again (`gh run rerun RUN --failed`): those of the release workflow by
+[the workflow that does so](#unattended) when a runner was all that was missing, those of
+"Release" itself by hand.
+
+**Once, in the settings of the repository**: Settings, Environments, "New environment", named
+`release`. Under "Deployment branches and tags" choose "Selected branches and tags" and add
+`main`; under "Required reviewers" add yourself. The job that publishes names that environment,
+so GitHub lets it start for a run on `main` alone and waits for your approval first. Without
+the environment the first job refuses, and so it does when the environment lets any branch
+deploy: GitHub would otherwise make an environment of that name by itself, with no rule.
+
+### After a release {#after-release}
+
+New in 1.7.0. When the release workflow has ended for a tag,
+<SourceLink path=".github/workflows/verify-release.yml" /> looks at the release as somebody who
+installs it does: the nine files by their names, their SHA-256 against `SHA256SUMS`,
+`gh attestation verify` for each, the formula of the tap, an install by the bootstrap on Linux,
+`brew install` on a Mac, and a program that depends on the packages by the tag.
+[`verify-release.sh`](/reference/scripts#verify-release) has each part. The run is green, or red
+with one issue, "Release vX.Y.Z: verification failed", which the next run for that tag rewrites,
+and closes when nothing fails. By hand, for any tag:
+
+```sh
+gh workflow run verify-release.yml --repo guizmaii-opensource/blood-aws -f tag=vX.Y.Z
+```
 
 ## Licence
 

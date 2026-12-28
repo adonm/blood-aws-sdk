@@ -1,0 +1,79 @@
+name: Schedules
+
+# Keeps the scheduled workflows of this repository switched on, once a week. Also by hand:
+# Actions, "Schedules", "Run workflow".
+#
+# Why. GitHub: "In a public repository, scheduled workflows are automatically disabled when
+# no repository activity has occurred in 60 days." This repository is in upkeep: what looks
+# after it is its schedules (the watches of AWS's models, of Blood, of the CRT and of the
+# pinned tools, the weekly fuzzing), and sixty days without a commit are to be expected.
+#
+# All of it is scripts/keep-schedules.sh, which runs the same way on a clone: it asks GitHub
+# for the state of every workflow, and enables each one that has a `schedule:` in the
+# checkout, and each one GitHub says it switched off for inactivity. One that a person
+# switched off is left off, and said. No commit is made and nothing is pushed: the call is
+# `PUT /repos/{owner}/{repo}/actions/workflows/{id}/enable`, with the token of the job.
+#
+# What is assumed: that enabling a workflow that is active starts its sixty days anew.
+# GitHub does not write that down. Should it not hold, the schedules are switched off as
+# they would be without this file, this one among them, and
+# .github/workflows/schedules-guard.yml, which has no schedule and is therefore never
+# switched off, enables them all again at the next push to the default branch or the next
+# release, or when it is started by hand. GitHub also says so by e-mail before it switches
+# a schedule off.
+#
+# The run is red when a scheduled workflow is not active after it, or when GitHub did not
+# answer.
+#
+# What the job may do: read the repository, for the script, and write to Actions, which is
+# what enabling a workflow takes. It builds nothing and runs nothing but that script and
+# `gh`. No secret is used but the token GitHub gives the job.
+on:
+  schedule:
+    # Mondays at 06:11 UTC.
+    - cron: "11 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: schedules
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  keep:
+    name: Every scheduled workflow is switched on
+    # A fork has its own schedules to decide on.
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      # For the script, which is all this job runs.
+      contents: read
+      # To enable a workflow.
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Enable each scheduled workflow, and see that it is active
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          status=0
+          scripts/keep-schedules.sh > "$RUNNER_TEMP/said" || status=$?
+          cat "$RUNNER_TEMP/said"
+          {
+            echo "### The scheduled workflows"
+            echo
+            echo '```text'
+            cat "$RUNNER_TEMP/said"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
