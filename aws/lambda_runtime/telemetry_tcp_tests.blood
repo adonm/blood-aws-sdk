@@ -244,8 +244,8 @@ priv struct Pressed {
     priv asked: u64 = 0
     /// How long the extension took to ask for its next event after the first was sent.
     priv invoke_ns: u64 = 0
-    /// The fifth connection was closed by the extension.
-    priv fifth_closed: bool = false
+    /// A fifth connection was taken, and one that is not Lambda's was closed for it.
+    priv fifth_taken: bool = false
     /// How many bytes the sender that drips had sent when it was done.
     priv dripped: u64 = 0
 }
@@ -270,11 +270,12 @@ priv fn presses_on(conn: std.os.Fd, mut out: Pressed, connected: std.sync.Mutex<
     let asked = Played {}
     let port = tcp_until_first_next(conn, mut asked)?
     out.asked = asked.asked.len()
-    // The stream of Lambda, and three that are not: one that wrote the start of a line and
-    // stops, one that writes a megabyte and a half without a line feed, and one that
-    // writes a byte every 20 ms, for 6 seconds at most.
+    // The stream of Lambda, which brings an event, and three that are not: one that wrote
+    // the start of a line and stops, one that writes a megabyte and a half without a line
+    // feed, and one that writes a byte every 20 ms, for 6 seconds at most.
     let stream: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
     defer { std.sys.Net.close(move stream) ?? () }
+    writes(stream, "${TCP_START}\n", 0)?
     let half: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
     defer { std.sys.Net.close(move half) ?? () }
     std.sys.Net.send(half, "{\"time\":\"2022-10-12T00:03:50.000Z\",\"type\":\"func")?
@@ -290,14 +291,13 @@ priv fn presses_on(conn: std.os.Fd, mut out: Pressed, connected: std.sync.Mutex<
                 let _ = ready_within(stream, .Readable, 10_000_000)?
                 tries += 1
             }
-            // Four are open: a fifth is closed as it comes.
+            // Four are open: a fifth takes the place of one that brought no event and said
+            // nothing for the longest, which is one of the two that stopped writing, and
+            // never Lambda's.
             let fifth: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
             defer { std.sys.Net.close(move fifth) ?? () }
-            if ready_within(fifth, .Readable, 10_000_000_000)? {
-                let seen = std.bytes.Bytes.new()
-                out.fifth_closed = (try std.sys.Net.recv_upto(fifth, mut seen, 16)).ok() == .Some(0)
-            }
-            writes(stream, "${TCP_START}\n", 0)?
+            let gave_way = closed_by_peer(half, 5_000_000_000)? || closed_by_peer(endless, 5_000_000_000)?
+            out.fifth_taken = gave_way && !ready_within(fifth, .Readable, 0)? && !ready_within(stream, .Readable, 0)?
             // The event of the Extensions API, while the bytes of the fourth still come.
             let from = std.sys.Clock.now()
             send_reply(conn, event_reply(INVOKE_EVENT))?
@@ -327,7 +327,7 @@ priv fn presses(listener: std.os.Fd, connected: std.sync.Mutex<u64>) -> Pressed 
     out
 }
 
-test "streams that are not Lambda's do not hold the event of the Extensions API back, and a fifth is closed" {
+test "streams that are not Lambda's do not hold the event of the Extensions API back, and a fifth takes the place of one of them" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
@@ -343,7 +343,7 @@ test "streams that are not Lambda's do not hold the event of the Extensions API 
         }
         let _ = std.sync.Mutex.into_inner(move connected)
         let h = outcome?
-        assert pressed.asked == 4 && pressed.fifth_closed
+        assert pressed.asked == 4 && pressed.fifth_taken
         // The extension asked for its next event while bytes still came: at once, and not
         // after them.
         assert pressed.invoke_ns < 2_000_000_000
@@ -354,5 +354,179 @@ test "streams that are not Lambda's do not hold the event of the Extensions API 
         // The extension was done long before the sender that drips was: it ended it.
         assert pressed.dripped >= 1 && pressed.dripped < 300
         assert std.sys.Clock.now() - from < 5_000_000_000
+    }
+}
+
+/// A stream of a test: a connection to a listener of the test on which nothing is sent.
+/// What it has seen is put there by the test.
+priv fn quiet_stream(listener: std.os.Fd) -> TelemetryStream needs { std.sys.Net } fails { std.sys.IoError } {
+    let conn: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?), .None)?
+    TelemetryStream { conn, seen: std.bytes.Bytes.new() }
+}
+
+test "a line is 1,048,576 bytes at most, whether its line feed came with it or after it" {
+    provide { std.sys.Net.Live } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let s = quiet_stream(listener)?
+        defer close_stream(move s)
+        let queue = new_telemetry_queue()
+
+        // A string of JSON of exactly as many bytes as a line may have, with its line feed in
+        // the same read: taken.
+        let most = "\"${"x".repeat(MAX_LINE - 2)}\""
+        assert most.len() == MAX_LINE
+        assert sees(mut s, queue, "${most}\n") == 1 && queued(queue) == 1 && s.seen.is_empty()
+        // One byte more, the line feed again in the same read: dropped, and the line behind
+        // it is an event.
+        let over = "\"${"x".repeat(MAX_LINE - 1)}\""
+        assert over.len() == MAX_LINE + 1
+        assert sees(mut s, queue, "${over}\n${TCP_LINE}\n") == 1
+        assert queued(queue) == 2 && s.seen.is_empty() && !s.skipping
+        // The same two lines as reads of 65,536 bytes bring them: no different.
+        let both = std.bytes.of_str("${most}\n${over}\n")
+        let taken: u64 = 0
+        let from: u64 = 0
+        while from < both.len() {
+            let to = std.num.min<u64>(from + STREAM_PIECE, both.len())
+            s.seen.push_bytes(both.view_range(from, to))
+            taken += take_lines(mut s, queue)
+            from = to
+        }
+        assert taken == 1 && queued(queue) == 3 && s.seen.is_empty() && !s.skipping
+        let _ = std.sync.Mutex.into_inner(move queue)
+    }
+}
+
+priv fn ends_while_it_waits(mut streams: TelemetryStreams, queue: std.sync.Mutex<TelemetryQueue>) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    // The listener of the extension, and the connection Lambda opens to it.
+    let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+    defer { std.sys.Net.close(move listener) ?? () }
+    std.sys.Net.set_nonblocking(listener, true)?
+    let conn: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?), .None)?
+    defer { std.sys.Net.close(move conn) ?? () }
+    let woke = telemetry_streams_once(.None, listener, true, mut streams, queue, .Some(2_000_000_000))?
+    assert woke.any && streams.open.len() == 1
+
+    // The queue has no room: a line that is whole stays in its stream.
+    queue.with { mut q => q.cost = MAX_KEPT }
+    std.sys.Net.send(conn, "${TCP_START}\n${TCP_LINE}\n")?
+    let read = telemetry_streams_once(.None, listener, true, mut streams, queue, .Some(2_000_000_000))?
+    assert read.lines == 0 && streams.open.len() == 1 && streams.open[0].waits
+    // Lambda ends its connection. A stream is not read while its lines wait, so no
+    // read of this layer marks one as ended and waiting at once today; the mark is set
+    // here by hand, as `stream_read` sets it, for the day a read does.
+    std.sys.Net.shutdown_write(conn)?
+    streams.open[0].ended = true
+    // Something else wakes the look while the queue is still full, here a connection
+    // that comes: the stream that ended is not closed, since its two lines are still
+    // there.
+    let other: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?), .None)?
+    defer { std.sys.Net.close(move other) ?? () }
+    let full = telemetry_streams_once(.None, listener, true, mut streams, queue, .Some(2_000_000_000))?
+    assert full.any && full.lines == 0
+    assert streams.open.len() == 2 && streams.open[0].waits && streams.open[0].ended
+    // `receive` made room: both lines are events, and then the stream is closed.
+    queue.with { mut q => q.cost = 0 }
+    let roomy = telemetry_streams_once(.None, listener, true, mut streams, queue, .Some(0))?
+    assert roomy.lines == 2 && queued(queue) == 2
+    assert streams.open.len() == 1 && !streams.open[0].ended
+}
+
+test "a stream that ended while a whole line of it waited for room is kept until the line is taken" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live } {
+        let queue = new_telemetry_queue()
+        let streams = TelemetryStreams { open: std.Vec.new_linear<TelemetryStream>() }
+        let done = try ends_while_it_waits(mut streams, queue)
+        let TelemetryStreams { open } = streams
+        std.Vec.drain_with(move open, close_stream)
+        let _ = std.sync.Mutex.into_inner(move queue)
+        done?
+    }
+}
+
+/// True when the other side of `conn` closed it, within `wait_ns`.
+priv fn closed_by_peer(conn: std.os.Fd, wait_ns: u64) -> bool needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    if !ready_within(conn, .Readable, wait_ns)? { return false }
+    let seen = std.bytes.Bytes.new()
+    (try std.sys.Net.recv_upto(conn, mut seen, 16)).ok() == .Some(0)
+}
+
+/// Looks at the listener and the streams until `lines` were taken, ten times at most.
+priv fn looks_for(listener: std.os.Fd, mut streams: TelemetryStreams, queue: std.sync.Mutex<TelemetryQueue>, lines: u64) -> u64 needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let taken: u64 = 0
+    for _i in 0..10 {
+        let woke = telemetry_streams_once(.None, listener, true, mut streams, queue, .Some(200_000_000))?
+        taken += woke.lines
+        if lines > 0 && taken >= lines { break }
+        if lines == 0 && !woke.any { break }
+    }
+    taken
+}
+
+priv fn a_fifth_comes(mut streams: TelemetryStreams, queue: std.sync.Mutex<TelemetryQueue>) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+    defer { std.sys.Net.close(move listener) ?? () }
+    std.sys.Net.set_nonblocking(listener, true)?
+    let to = std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?)
+    // Four connections. The first is Lambda's, and brings an event; it then says nothing
+    // for longer than any other. The three others write what is no line: the second
+    // first, so it is the one that has said nothing for the longest among them.
+    let first: std.os.Fd = std.sys.Net.connect(to, .None)?
+    defer { std.sys.Net.close(move first) ?? () }
+    std.sys.Net.send(first, "${TCP_START}\n")?
+    assert looks_for(listener, mut streams, queue, 1)? == 1
+    let second: std.os.Fd = std.sys.Net.connect(to, .None)?
+    defer { std.sys.Net.close(move second) ?? () }
+    let third: std.os.Fd = std.sys.Net.connect(to, .None)?
+    defer { std.sys.Net.close(move third) ?? () }
+    let fourth: std.os.Fd = std.sys.Net.connect(to, .None)?
+    defer { std.sys.Net.close(move fourth) ?? () }
+    assert looks_for(listener, mut streams, queue, 0)? == 0 && streams.open.len() == 4
+    std.sys.Net.send(second, "{\"half")?
+    assert looks_for(listener, mut streams, queue, 0)? == 0
+    std.sys.Net.send(fourth, "{\"half")?
+    assert looks_for(listener, mut streams, queue, 0)? == 0
+    std.sys.Net.send(third, "{\"half")?
+    assert looks_for(listener, mut streams, queue, 0)? == 0
+
+    // A fifth: it is taken, and the second is closed for it.
+    let fifth: std.os.Fd = std.sys.Net.connect(to, .None)?
+    defer { std.sys.Net.close(move fifth) ?? () }
+    assert looks_for(listener, mut streams, queue, 0)? == 0 && streams.open.len() == 4
+    assert closed_by_peer(second, 2_000_000_000)?
+    assert !ready_within(first, .Readable, 0)? && !ready_within(third, .Readable, 0)? && !ready_within(fourth, .Readable, 0)? && !ready_within(fifth, .Readable, 0)?
+    // What the fifth writes is read, and so is what Lambda's stream writes next.
+    std.sys.Net.send(fifth, "${TCP_LINE}\n")?
+    std.sys.Net.send(first, "${TCP_REPORT}\n")?
+    assert looks_for(listener, mut streams, queue, 2)? == 2 && queued(queue) == 3
+
+    // A sixth and a seventh: the fourth and the third go, in the order they last wrote.
+    let sixth: std.os.Fd = std.sys.Net.connect(to, .None)?
+    defer { std.sys.Net.close(move sixth) ?? () }
+    assert looks_for(listener, mut streams, queue, 0)? == 0 && streams.open.len() == 4
+    assert closed_by_peer(fourth, 2_000_000_000)? && !ready_within(third, .Readable, 0)?
+    let seventh: std.os.Fd = std.sys.Net.connect(to, .None)?
+    defer { std.sys.Net.close(move seventh) ?? () }
+    assert looks_for(listener, mut streams, queue, 0)? == 0 && streams.open.len() == 4
+    assert closed_by_peer(third, 2_000_000_000)?
+    // An eighth: the sixth and the seventh never wrote, and the sixth came first. The
+    // two that brought events stay.
+    let eighth: std.os.Fd = std.sys.Net.connect(to, .None)?
+    defer { std.sys.Net.close(move eighth) ?? () }
+    assert looks_for(listener, mut streams, queue, 0)? == 0 && streams.open.len() == 4
+    assert closed_by_peer(sixth, 2_000_000_000)?
+    assert !ready_within(first, .Readable, 0)? && !ready_within(fifth, .Readable, 0)?
+}
+
+test "a fifth connection takes the place of the stream that said nothing for the longest, and not of one that brought events" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live } {
+        let queue = new_telemetry_queue()
+        let streams = TelemetryStreams { open: std.Vec.new_linear<TelemetryStream>() }
+        let done = try a_fifth_comes(mut streams, queue)
+        let TelemetryStreams { open } = streams
+        std.Vec.drain_with(move open, close_stream)
+        let _ = std.sync.Mutex.into_inner(move queue)
+        done?
     }
 }

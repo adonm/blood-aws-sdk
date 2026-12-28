@@ -62,20 +62,27 @@ distribution() {
   jq -n --arg name "$NAME" '{Name: $name, Description: "the blood-aws proof", SigningProtocol: "sigv4", SigningBehavior: "always", OriginAccessControlOriginType: "s3"}' >"$WORK/oac.json"
   oac=$(aws cloudfront create-origin-access-control --origin-access-control-config "file://$WORK/oac.json" --query OriginAccessControl.Id --output text)
   jq -n --arg name "$NAME" --arg origin "$BUCKET.s3.$AWS_REGION.amazonaws.com" --arg oac "$oac" \
-    --arg group "$(cat "$STATE/cloudfront-key-group")" --arg policy "$CACHE_POLICY" '{
-      CallerReference: $name,
-      Comment: $name,
-      Enabled: true,
-      PriceClass: "PriceClass_100",
-      Origins: {Quantity: 1, Items: [{Id: "bucket", DomainName: $origin, OriginAccessControlId: $oac, S3OriginConfig: {OriginAccessIdentity: ""}}]},
-      DefaultCacheBehavior: {
-        TargetOriginId: "bucket",
-        ViewerProtocolPolicy: "https-only",
-        CachePolicyId: $policy,
-        TrustedKeyGroups: {Enabled: true, Quantity: 1, Items: [$group]}
-      }
+    --arg group "$(cat "$STATE/cloudfront-key-group")" --arg policy "$CACHE_POLICY" --arg tag "$PREFIX" '{
+      DistributionConfig: {
+        CallerReference: $name,
+        Comment: $name,
+        Enabled: true,
+        PriceClass: "PriceClass_100",
+        Origins: {Quantity: 1, Items: [{Id: "bucket", DomainName: $origin, OriginAccessControlId: $oac, S3OriginConfig: {OriginAccessIdentity: ""}}]},
+        DefaultCacheBehavior: {
+          TargetOriginId: "bucket",
+          ViewerProtocolPolicy: "https-only",
+          CachePolicyId: $policy,
+          TrustedKeyGroups: {Enabled: true, Quantity: 1, Items: [$group]}
+        }
+      },
+      Tags: {Items: [{Key: $tag, Value: "true"}]}
     }' >"$WORK/distribution.json"
-  aws cloudfront create-distribution --distribution-config "file://$WORK/distribution.json" >"$WORK/created.json"
+  # With its tag, in the one call: the role may make a distribution only with the tag
+  # blood-aws-proof=true, and read, change and delete only one that has it
+  # (aws-proof/role.yaml). teardown.sh still finds it by its comment.
+  # https://docs.aws.amazon.com/cloudfront/latest/APIReference/API_CreateDistributionWithTags.html
+  aws cloudfront create-distribution-with-tags --distribution-config-with-tags "file://$WORK/distribution.json" >"$WORK/created.json"
   id=$(jq -r .Distribution.Id "$WORK/created.json")
   jq -r .Distribution.DomainName "$WORK/created.json" >"$STATE/cloudfront-domain"
   echo "$id" >"$STATE/cloudfront-distribution"

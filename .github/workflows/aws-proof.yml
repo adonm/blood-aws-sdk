@@ -6,8 +6,12 @@ name: AWS proof
 # It is started by hand and by nothing else: it makes things in an AWS account that cost
 # money while they exist. A push or a pull request never runs it. Its jobs name the GitHub
 # environment `aws-proof`, and the role they assume trusts the tokens of that environment
-# of this repository alone, so the rules of the environment decide who may start it and
-# from which branch.
+# of this repository alone, so the rules of the environment decide from which branch it
+# may run. The environment has to be there, with its rule (the branch `main` alone), before
+# the first run: GitHub makes an environment that a job names and that does not exist,
+# without any rule. It should have no required reviewers: every job of a run names the
+# environment, the last one too, which deletes what is left, and each would wait for an
+# approval of its own (aws-proof/README.md).
 #
 # No key of AWS is stored anywhere: each job asks GitHub for a token of its own (OpenID
 # Connect) and exchanges it for credentials of the role that last an hour.
@@ -18,11 +22,19 @@ on:
         description: "The role to assume: the output RoleArn of the stack of aws-proof/role.yaml"
         required: true
         type: string
+      # The regions the last job looks through for what is left: the same list as
+      # PROOF_REGIONS of aws-proof/lib.sh, which refuses any other. A region is added in
+      # both places, or in neither.
       region:
         description: The region everything is made in
         required: true
         default: us-east-1
-        type: string
+        type: choice
+        options:
+          - us-east-1
+          - us-west-2
+          - eu-west-1
+          - ap-southeast-2
       parts:
         description: >-
           Which parts, separated by spaces: lambda events signing examples telemetry
@@ -68,10 +80,14 @@ jobs:
             echo "::error::role-arn is not the ARN of an IAM role"
             exit 1
           fi
-          if ! [[ "$REGION" =~ ^[a-z]{2}-[a-z]+-[0-9]$ ]]; then
-            echo "::error::region is not the name of a region"
-            exit 1
-          fi
+          # The API takes any text for an input of the type `choice`: the list again.
+          case "$REGION" in
+            us-east-1 | us-west-2 | eu-west-1 | ap-southeast-2) ;;
+            *)
+              echo "::error::region is none of us-east-1, us-west-2, eu-west-1, ap-southeast-2: the last job would not look there"
+              exit 1
+              ;;
+          esac
           case "$PARTS" in
             quick) PARTS="lambda events signing examples telemetry" ;;
             all) PARTS="lambda events signing examples telemetry cloudfront elasticache rds" ;;
@@ -125,6 +141,9 @@ jobs:
       # of its attempt, and the part, so that a job deletes its own things and no other's.
       PROOF_RUN: r${{ github.run_number }}a${{ github.run_attempt }}${{ matrix.code }}
       PART: ${{ matrix.part }}
+      # Its account is what is replaced in everything a run keeps, also when AWS no longer
+      # answers.
+      PROOF_ROLE_ARN: ${{ inputs.role-arn }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
@@ -198,7 +217,6 @@ jobs:
       - name: Run the part
         timeout-minutes: ${{ matrix.minutes }}
         env:
-          PROOF_ROLE_ARN: ${{ inputs.role-arn }}
           PROOF_ARM64_SYSROOT: ${{ matrix.part == 'lambda' && format('{0}/musl-arm64', runner.temp) || '' }}
         run: aws-proof/run.sh "$PART"
 
@@ -220,19 +238,33 @@ jobs:
           rm -f "$RUNNER_TEMP/web-identity-token"
           aws-proof/teardown.sh
 
+      # Whatever happened above, a part that was stopped at its time limit or cancelled
+      # included: the id of the account is replaced in the results, the output of each
+      # check and the events. It asks AWS nothing. The two steps below show and keep
+      # them only when this one succeeded: what could not be cleaned is not published.
+      - name: Replace the id of the account in what is kept
+        id: scrub
+        if: always()
+        run: aws-proof/run.sh --scrub
       - name: Results
         if: always()
+        env:
+          SCRUBBED: ${{ steps.scrub.outcome }}
         run: |
           {
             echo "### $PART"
             echo
-            aws-proof/run.sh --summary
+            if [ "$SCRUBBED" = success ]; then
+              aws-proof/run.sh --summary
+            else
+              echo "The results are not shown: the id of the account could not be replaced in them. The log of the job has them."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
       # The results, the output of each check and the events as AWS sent them, with the id
       # of the account replaced. Nothing else of the directory: it holds the private keys
       # of the part `cloudfront`.
       - name: Keep the results, the logs and the events
-        if: always()
+        if: always() && steps.scrub.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: aws-proof-${{ matrix.part }}
@@ -245,19 +277,26 @@ jobs:
 
   sweep:
     # After every part, whatever became of it: deletes what any run left under the prefix,
-    # and fails when something of it is still there.
+    # in every region a run may work in, and fails when something of it is still there or
+    # when a service could not be asked whether something is.
     name: Nothing is left
     needs: [plan, part]
     if: always() && needs.plan.result == 'success'
     runs-on: ubuntu-24.04
     environment: aws-proof
-    timeout-minutes: 75
+    timeout-minutes: 90
     env:
       AWS_REGION: ${{ needs.plan.outputs.region }}
+      PROOF_ROLE_ARN: ${{ inputs.role-arn }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The event bus the example of EventBridgeV2 makes is asked for through the client
+      # of the repository: a program of the proof, built before there are credentials.
+      - uses: ./.github/actions/setup
       - name: Where the results go
         run: echo "PROOF_OUT=$RUNNER_TEMP/aws-proof" >> "$GITHUB_ENV"
+      - name: Build the program that asks EventBridgeV2
+        run: aws-proof/run.sh --build-sweep
       - name: Assume the role, with a token of GitHub
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
@@ -266,14 +305,25 @@ jobs:
           role-session-name: blood-aws-proof-sweep
           role-duration-seconds: 3600
           mask-aws-account-id: true
+      # Credentials last an hour, and so may this step at the most.
       - name: Delete what is left, and say what could not be
         timeout-minutes: 55
         run: aws-proof/teardown.sh --all
+      - name: Replace the id of the account in what is kept
+        id: scrub
+        if: always()
+        run: aws-proof/run.sh --scrub
       - name: Results
         if: always()
+        env:
+          SCRUBBED: ${{ steps.scrub.outcome }}
         run: |
           {
             echo "### Nothing is left"
             echo
-            aws-proof/run.sh --summary
+            if [ "$SCRUBBED" = success ]; then
+              aws-proof/run.sh --summary
+            else
+              echo "The results are not shown: the id of the account could not be replaced in them. The log of the job has them."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"

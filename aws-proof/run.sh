@@ -4,7 +4,9 @@
 #
 #   aws-proof/run.sh PART
 #   aws-proof/run.sh --build         # builds baws and the programs of aws-proof/programs
+#   aws-proof/run.sh --build-sweep   # builds the one program aws-proof/teardown.sh --all runs
 #   aws-proof/run.sh --summary       # the results of $PROOF_OUT as a table, in Markdown
+#   aws-proof/run.sh --scrub         # replaces the id of the account in what a run keeps
 #
 # PART is one of: lambda, events, signing, examples, cloudfront, elasticache, rds,
 # memorydb, telemetry, mrap. Each makes what it needs under the name
@@ -21,9 +23,16 @@
 # It needs credentials for the role of aws-proof/role.yaml where the AWS CLI and the CRT's
 # default chain look (the workflow puts them in the environment), and:
 #
-#   AWS_REGION   the region everything is made in
+#   AWS_REGION   the region everything is made in: one of PROOF_REGIONS of aws-proof/lib.sh
 #   PROOF_RUN    what names this run: digits and small letters, 14 at most
 #   PROOF_OUT    where results, logs and captured events go (default aws-proof/out)
+#
+# What a run keeps (the results, the output of each check, the events) names no account:
+# the log of a check is cleaned of its id as soon as the check ends, and `--scrub` cleans
+# everything once more. It needs no credentials, so the workflow runs it whatever became of
+# the part, a part that was stopped at its time limit or cancelled included, and keeps the
+# files only when it succeeded: it takes the account from what STS answered earlier in the
+# run, or else from PROOF_ROLE_ARN, and ends with the status 1 when it knows neither.
 #
 # and on the machine: blood, the CRT (scripts/build-crt.sh), the AWS CLI version 2, curl,
 # jq, openssl, python3, zip, and for the parts that package a function musl-dev (for arm64
@@ -36,7 +45,7 @@ export PATH
 
 usage() {
   echo "usage: run.sh lambda|events|signing|examples|cloudfront|elasticache|rds|memorydb|telemetry|mrap" >&2
-  echo "       run.sh --build | --summary" >&2
+  echo "       run.sh --build | --build-sweep | --summary | --scrub" >&2
   exit 2
 }
 
@@ -55,12 +64,31 @@ if [ "$1" = --summary ]; then
   exit 0
 fi
 
+if [ "$1" = --scrub ]; then
+  PART=scrub
+  # shellcheck source-path=SCRIPTDIR source=lib.sh
+  . "$ROOT/aws-proof/lib.sh"
+  if scrub_kept; then
+    say "what is kept names no account"
+    exit 0
+  fi
+  exit 1
+fi
+
 if [ "$1" = --build ]; then
   PART=build
   # shellcheck source-path=SCRIPTDIR source=lib.sh
   . "$ROOT/aws-proof/lib.sh"
   build_baws
   build_programs signing invoke cloudfront tokens xray
+  exit 0
+fi
+
+if [ "$1" = --build-sweep ]; then
+  PART=build
+  # shellcheck source-path=SCRIPTDIR source=lib.sh
+  . "$ROOT/aws-proof/lib.sh"
+  build_programs buses
   exit 0
 fi
 
@@ -77,6 +105,8 @@ need_run
 for tool in aws curl jq openssl python3 blood; do
   command -v "$tool" >/dev/null 2>&1 || die "no \`$tool\` command"
 done
+# Whose credentials these are, before anything is made with them.
+need_account
 
 say "part $PART of the run $RUN, in $AWS_REGION"
 : >>"$RESULTS"
@@ -84,13 +114,9 @@ say "part $PART of the run $RUN, in $AWS_REGION"
 # shellcheck source=/dev/null
 . "$ROOT/aws-proof/parts/$PART.sh"
 
-# What stays as an artifact names no account.
-for file in "$OUT"/logs/* "$OUT"/events/* "$RESULTS"; do
-  if [ -f "$file" ]; then
-    scrub <"$file" >"$file.scrubbed"
-    mv "$file.scrubbed" "$file"
-  fi
-done
+# What stays as an artifact names no account. The workflow does this again in a step of
+# its own, which also runs when this line was never reached.
+scrub_kept || FAILED=1
 
 if [ "$FAILED" -ne 0 ]; then
   warn "part $PART: at least one check failed"

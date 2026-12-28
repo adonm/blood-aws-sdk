@@ -132,6 +132,16 @@ priv fn internal_ready(link: std.sync.Mutex<InternalLink>, endpoint: str) needs 
 /// What the function does between its answer and its next `next` counts against the time
 /// of the invocation: Lambda ends an invocation whose extension is not done at the
 /// deadline. `Context.remaining` says how long that is.
+///
+/// **A `next` that failed is the last one.** `next` writes the extension's request for its
+/// next event before it asks the `RuntimeApi` around it. Where that `RuntimeApi` then
+/// fails, the request of the extension is still out, and its answer comes only with an
+/// invocation. A second `next` first waits for that answer, with no bound in time, and
+/// asks the `RuntimeApi` for nothing until it has it: the function waits for an event of
+/// an invocation it is not asking for, which can be for ever.
+/// `run_then`, `run_raw_then` and every other loop of this package end at the first `next`
+/// that fails, and so must a loop written by hand: it returns the failure, and does not
+/// ask again. The process then ends, and Lambda starts another.
 pub layer RuntimeApi.WithExtension(endpoint: str, name: str): RuntimeApi needs { RuntimeApi, std.sys.Net } fails { aws.Error } {
     let inside: std.sync.Mutex<InternalLink> = open_internal(endpoint, name)?
     defer close_internal(move inside)

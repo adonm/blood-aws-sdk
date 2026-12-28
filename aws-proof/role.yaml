@@ -1,15 +1,23 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   blood-aws, the proof on AWS itself: the role a GitHub Actions workflow of one repository
-  assumes through OpenID Connect, with no stored key, and the three roles AWS services take
-  during a run. Nothing here costs money. docs/project/aws-proof.md says what the proof does.
+  assumes through OpenID Connect, with no stored key, and the four roles AWS services and
+  the collector of traces take during a run. Nothing here costs money. docs/project/aws-proof.md says what the proof does.
 
 # Everything a run makes is named blood-aws-proof-..., and the role may touch nothing else
-# wherever the service lets a policy say so. Where a service does not (CloudFront, API
-# Gateway, the security groups of EC2, the listing calls), the statement says `*` and the
-# comment beside it says why. The proof creates no IAM role, user or policy: the roles
+# wherever the service lets a policy say so. Where a service names things by ids of its
+# own, the statement holds the role to what the proof made by another mark: the tag
+# blood-aws-proof=true that a thing gets in the call that makes it (a security group of
+# EC2, a distribution of CloudFront), or the name it was asked for under (an HTTP API of API
+# Gateway). Where a service has neither (the keys, key groups and origin access controls of
+# CloudFront, a Multi-Region Access Point, the listing calls), the statement says `*` and
+# the comment beside it says why. The proof creates no IAM role, user or policy: the roles
 # Lambda and EventBridge Scheduler need are made here, once, under a permissions boundary,
 # and the role of the workflow may only hand those to the two services.
+#
+# Each condition key and resource type below was read in the Service Authorization
+# Reference, on the page the comment names. Nothing of this template has met AWS:
+# docs/project/aws-proof.md lists what the first run may trip over.
 
 Parameters:
   GitHubRepository:
@@ -113,6 +121,12 @@ Resources:
             Effect: Allow
             Action: sts:GetCallerIdentity
             Resource: "*"
+          # The role of the collector. X-Ray has no resource type for segments:
+          # https://docs.aws.amazon.com/service-authorization/latest/reference/list_xray.html
+          - Sid: SendTraceSegments
+            Effect: Allow
+            Action: xray:PutTraceSegments
+            Resource: "*"
 
   # The execution role of every function of the proof.
   FunctionRole:
@@ -124,13 +138,18 @@ Resources:
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
+          # No condition, as AWS writes the trust policy of an execution role:
+          # https://docs.aws.amazon.com/lambda/latest/dg/lambda-intro-execution-role.html
+          # ("the role's trust policy must specify the Lambda service principal"). Nothing
+          # AWS documents says that Lambda sends aws:SourceAccount when it assumes the role
+          # of a function, and a condition on a key that is not sent would fail every
+          # CreateFunction. What holds the role to this account is iam:PassRole: only a
+          # principal of the account that may pass it can give it to a function, and the
+          # role of the workflow may pass it to Lambda alone.
           - Effect: Allow
             Principal:
               Service: lambda.amazonaws.com
             Action: sts:AssumeRole
-            Condition:
-              StringEquals:
-                "aws:SourceAccount": !Ref AWS::AccountId
       Policies:
         - PolicyName: function
           PolicyDocument:
@@ -181,6 +200,8 @@ Resources:
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
+          # EventBridge Scheduler does send aws:SourceAccount, and AWS recommends the condition:
+          # https://docs.aws.amazon.com/scheduler/latest/UserGuide/cross-service-confused-deputy-prevention.html
           - Effect: Allow
             Principal:
               Service: scheduler.amazonaws.com
@@ -213,6 +234,33 @@ Resources:
             Principal:
               AWS: !GetAtt ProofRole.Arn
             Action: sts:AssumeRole
+
+  # The role the collector of the part `telemetry` runs as: a container of an image AWS
+  # publishes, which is handed credentials. They are those of this role, assumed for a
+  # quarter of an hour, and not those of the role of the workflow: the collector sends
+  # segments to X-Ray and can do nothing else in the account.
+  CollectorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: blood-aws-proof-collector
+      Description: What the OpenTelemetry collector of the blood-aws proof runs as. It sends trace segments to AWS X-Ray.
+      PermissionsBoundary: !Ref ServiceRoleBoundary
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !GetAtt ProofRole.Arn
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: segments
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: xray:PutTraceSegments
+                Resource: "*"
 
   # The role of the workflow.
   # https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html
@@ -391,10 +439,28 @@ Resources:
               - events:PutEvents
             Resource:
               - !Sub "arn:${AWS::Partition}:events:*:${AWS::AccountId}:rule/blood-aws-proof-*"
-              - !Sub "arn:${AWS::Partition}:events:*:${AWS::AccountId}:event-bus/default"
               - !Sub "arn:${AWS::Partition}:events:*:${AWS::AccountId}:event-bus/blood-aws-proof-*"
               - !Sub "arn:${AWS::Partition}:events:*:${AWS::AccountId}:event-bus/${ExamplePrefix}*"
               - !Sub "arn:${AWS::Partition}:events:*:${AWS::AccountId}:event-busv2/${ExamplePrefix}*"
+          # The bus `default` is where the rule of the part `events` listens, and it is
+          # every other rule's bus too, those of AWS services included. So the role may put
+          # one kind of event on it: one whose source is blood-aws.proof, which is what the
+          # rule of the proof matches and what nothing else has a reason to match. `Null`
+          # is there because ForAllValues holds for a request without the key.
+          # events:source for PutEvents:
+          # https://docs.aws.amazon.com/service-authorization/latest/reference/list_eventbridge.html
+          # and the form of the condition, as AWS writes it for PutEvents:
+          # https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-bus-example-policy-cross-account-custom-bus-source.html
+          # https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-use-conditions.html
+          - Sid: EventsOfTheProofOnTheDefaultBus
+            Effect: Allow
+            Action: events:PutEvents
+            Resource: !Sub "arn:${AWS::Partition}:events:*:${AWS::AccountId}:event-bus/default"
+            Condition:
+              "ForAllValues:StringEquals":
+                "events:source": blood-aws.proof
+              "Null":
+                "events:source": "false"
           - Sid: Schedules
             Effect: Allow
             Action:
@@ -402,17 +468,37 @@ Resources:
               - scheduler:DeleteSchedule
               - scheduler:GetSchedule
             Resource: !Sub "arn:${AWS::Partition}:scheduler:*:${AWS::AccountId}:schedule/default/blood-aws-proof-*"
-          # An HTTP API has an id API Gateway chooses, so no name can be asked of it: the
-          # proof names the one it makes blood-aws-proof-..., and finds it by that to delete it.
-          - Sid: HttpApis
+          # An HTTP API has an id API Gateway chooses, so its ARN cannot say whose it is.
+          # API Gateway has condition keys for its name instead: apigateway:Request/ApiName
+          # ("Available during the CreateApi and UpdateApi operations") and
+          # apigateway:Resource/ApiName ("Available during the UpdateApi and DeleteApi
+          # operations"). The role may make an API only under a name of the proof, and
+          # delete only an API that has one; it may change none, and read only the list.
+          # The resource types `Apis` (/apis) and `Api` (/apis/ApiId) and both keys:
+          # https://docs.aws.amazon.com/service-authorization/latest/reference/list_apigatewayv2.html
+          # The part `events` makes its API with one call ("quick create"), which also
+          # makes a route, an integration and a stage: that this is authorized as the one
+          # POST on /apis is assumed, and not documented in those words.
+          - Sid: MakeAnHttpApiOfTheProof
             Effect: Allow
-            Action:
-              - apigateway:POST
-              - apigateway:GET
-              - apigateway:DELETE
-            Resource:
-              - !Sub "arn:${AWS::Partition}:apigateway:*::/apis"
-              - !Sub "arn:${AWS::Partition}:apigateway:*::/apis/*"
+            Action: apigateway:POST
+            Resource: !Sub "arn:${AWS::Partition}:apigateway:*::/apis"
+            Condition:
+              StringLike:
+                "apigateway:Request/ApiName": "blood-aws-proof-*"
+          # /apis/* is also every route, stage and integration of every API: for those the
+          # key is not there, and the condition does not hold.
+          - Sid: DeleteAnHttpApiOfTheProof
+            Effect: Allow
+            Action: apigateway:DELETE
+            Resource: !Sub "arn:${AWS::Partition}:apigateway:*::/apis/*"
+            Condition:
+              StringLike:
+                "apigateway:Resource/ApiName": "blood-aws-proof-*"
+          - Sid: ListHttpApis
+            Effect: Allow
+            Action: apigateway:GET
+            Resource: !Sub "arn:${AWS::Partition}:apigateway:*::/apis"
           - Sid: ListTheSources
             Effect: Allow
             Action:
@@ -472,25 +558,37 @@ Resources:
             Resource:
               - !Sub "arn:${AWS::Partition}:s3:::blood-aws-proof-*"
               - !Sub "arn:${AWS::Partition}:s3:::blood-aws-proof-*/*"
-          # A Multi-Region Access Point is asked for by a name of the proof, is addressed
-          # by an alias S3 chooses, and is made by a request of its own kind.
+          # A Multi-Region Access Point is asked for by a name of the proof, but its ARN
+          # holds the alias S3 chooses for it (arn:...:s3::ACCOUNT:accesspoint/ALIAS), and
+          # S3 has no condition key for the name: no statement can hold these to the name.
+          # https://docs.aws.amazon.com/service-authorization/latest/reference/list_s3.html
+          # (resource types `multiregionaccesspoint` and `multiregionaccesspointrequestarn`)
+          # So the role may make, read and delete any access point of the account, and
+          # nothing more of one: it may not set the policy of an access point or its routes.
           - Sid: MultiRegionAccessPoint
             Effect: Allow
             Action:
               - s3:CreateMultiRegionAccessPoint
               - s3:DeleteMultiRegionAccessPoint
-              - s3:DescribeMultiRegionAccessPointOperation
               - s3:GetMultiRegionAccessPoint
-              - s3:GetMultiRegionAccessPointPolicy
-              - s3:GetMultiRegionAccessPointPolicyStatus
+            Resource: !Sub "arn:${AWS::Partition}:s3::${AWS::AccountId}:accesspoint/*"
+          - Sid: WhatBecameOfARequestForAnAccessPoint
+            Effect: Allow
+            Action: s3:DescribeMultiRegionAccessPointOperation
+            Resource: !Sub "arn:${AWS::Partition}:s3:us-west-2:${AWS::AccountId}:async-request/mrap/*/*"
+          # An object through an access point: the three calls of proof.signing.main. S3
+          # asks that the access point and the bucket behind it both allow a request ("both
+          # the Multi-Region Access Point and the underlying bucket must allow the same
+          # access"), and the statement above allows these calls on the buckets of the
+          # proof alone: so an access point before another bucket gives the role nothing.
+          # https://docs.aws.amazon.com/AmazonS3/latest/userguide/MultiRegionAccessPointPermissions.html
+          - Sid: ObjectsThroughAnAccessPoint
+            Effect: Allow
+            Action:
               - s3:GetObject
               - s3:PutObject
               - s3:DeleteObject
-              - s3:ListBucket
-            Resource:
-              - !Sub "arn:${AWS::Partition}:s3::${AWS::AccountId}:accesspoint/*"
-              - !Sub "arn:${AWS::Partition}:s3::${AWS::AccountId}:accesspoint/*/object/*"
-              - !Sub "arn:${AWS::Partition}:s3:us-west-2:${AWS::AccountId}:async-request/mrap/*/*"
+            Resource: !Sub "arn:${AWS::Partition}:s3::${AWS::AccountId}:accesspoint/*/object/*"
           - Sid: Queues
             Effect: Allow
             Action:
@@ -525,10 +623,12 @@ Resources:
             Resource:
               - !Sub "arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/blood-aws-proof-*"
               - !Sub "arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/${ExamplePrefix}*"
-          - Sid: TheSessionRole
+          - Sid: TheSessionRoleAndTheRoleOfTheCollector
             Effect: Allow
             Action: sts:AssumeRole
-            Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/blood-aws-proof-session"
+            Resource:
+              - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/blood-aws-proof-session"
+              - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/blood-aws-proof-collector"
           # Calls that list, KMS GenerateRandom of the example of a service written by hand
           # and CloudWatch ListMetrics, which is asked over rpcv2Cbor: none takes a resource.
           - Sid: List
@@ -546,8 +646,9 @@ Resources:
             Resource: "*"
 
   # Part d. CloudFront names a distribution, a public key, a key group and an origin access
-  # control by ids of its own, so no name can be asked of them in a policy: the proof gives
-  # each the name or the comment blood-aws-proof-..., and deletes those it finds by it.
+  # control by ids of its own, so no ARN says whose they are. Every key and resource type
+  # here is from
+  # https://docs.aws.amazon.com/service-authorization/latest/reference/list_cloudfront.html
   ProofCloudFrontPolicy:
     Type: AWS::IAM::ManagedPolicy
     Properties:
@@ -555,28 +656,70 @@ Resources:
       PolicyDocument:
         Version: "2012-10-17"
         Statement:
-          - Sid: DistributionKeysAndOriginAccess
+          # A distribution is made with the tag blood-aws-proof=true (the part calls
+          # CreateDistributionWithTags, which is authorized as cloudfront:CreateDistribution
+          # and cloudfront:TagResource), and read, changed and deleted only when it has it.
+          # `*` for the making: the distribution has no ARN yet, and what it names (a cache
+          # policy, an origin access control, a key group) is looked at too.
+          - Sid: MakeADistributionOfTheProof
+            Effect: Allow
+            Action: cloudfront:CreateDistribution
+            Resource: "*"
+            Condition:
+              StringEquals:
+                "aws:RequestTag/blood-aws-proof": "true"
+          # The one tag, on a distribution. CloudFront has no key like ec2:CreateAction, so
+          # this cannot be held to the call that makes the distribution: the role could
+          # put the tag on a distribution it did not make, and then change that one. The
+          # tag therefore guards against a mistake of the scripts, which find distributions
+          # by their comment, and not against whoever holds the role. In an account that
+          # is for the proof alone there is no other distribution.
+          - Sid: TagADistributionAsOfTheProof
+            Effect: Allow
+            Action: cloudfront:TagResource
+            Resource: !Sub "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/*"
+            Condition:
+              StringEquals:
+                "aws:RequestTag/blood-aws-proof": "true"
+              "ForAllValues:StringEquals":
+                "aws:TagKeys": blood-aws-proof
+          - Sid: ReadChangeAndDeleteADistributionOfTheProof
             Effect: Allow
             Action:
-              - cloudfront:CreateDistribution
               - cloudfront:GetDistribution
               - cloudfront:GetDistributionConfig
               - cloudfront:UpdateDistribution
               - cloudfront:DeleteDistribution
-              - cloudfront:ListDistributions
-              - cloudfront:TagResource
               - cloudfront:ListTagsForResource
+            Resource: !Sub "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/*"
+            Condition:
+              StringEquals:
+                "aws:ResourceTag/blood-aws-proof": "true"
+          # A public key, a key group and an origin access control take no tag, and the
+          # reference lists no condition key for the calls that make, read and delete
+          # them: `*` is all a policy can say. The proof names each blood-aws-proof-...,
+          # and deletes those it finds by the name. None of them costs, and none gives
+          # access to anything until a distribution names it.
+          - Sid: KeysKeyGroupsAndOriginAccess
+            Effect: Allow
+            Action:
               - cloudfront:CreatePublicKey
               - cloudfront:GetPublicKey
               - cloudfront:DeletePublicKey
-              - cloudfront:ListPublicKeys
               - cloudfront:CreateKeyGroup
               - cloudfront:GetKeyGroup
               - cloudfront:DeleteKeyGroup
-              - cloudfront:ListKeyGroups
               - cloudfront:CreateOriginAccessControl
               - cloudfront:GetOriginAccessControl
               - cloudfront:DeleteOriginAccessControl
+            Resource: "*"
+          # Calls that list, which take no resource.
+          - Sid: List
+            Effect: Allow
+            Action:
+              - cloudfront:ListDistributions
+              - cloudfront:ListPublicKeys
+              - cloudfront:ListKeyGroups
               - cloudfront:ListOriginAccessControls
             Resource: "*"
 
@@ -588,10 +731,29 @@ Resources:
       PolicyDocument:
         Version: "2012-10-17"
         Statement:
+          # A serverless cache is billed by what it stores and computes, so the role may
+          # ask for one only with the limits the part asks for: 1 GB and 1000 ECPUs a
+          # second at most. AWS's own example of these keys has the two statements this
+          # way, the limits on the cache and none on what the call names beside it:
+          # https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/IAM.ConditionKeys.html
+          # https://docs.aws.amazon.com/service-authorization/latest/reference/list_elasticache.html
+          - Sid: ASmallServerlessCache
+            Effect: Allow
+            Action: elasticache:CreateServerlessCache
+            Resource: !Sub "arn:${AWS::Partition}:elasticache:*:${AWS::AccountId}:serverlesscache:blood-aws-proof-*"
+            Condition:
+              NumericLessThanEquals:
+                "elasticache:MaximumDataStorage": "1"
+                "elasticache:MaximumECPUPerSecond": "1000"
+              StringEquals:
+                "elasticache:DataStorageUnit": GB
+          - Sid: TheUserGroupOfThatCache
+            Effect: Allow
+            Action: elasticache:CreateServerlessCache
+            Resource: !Sub "arn:${AWS::Partition}:elasticache:*:${AWS::AccountId}:usergroup:blood-aws-proof-*"
           - Sid: CacheUserAndGroup
             Effect: Allow
             Action:
-              - elasticache:CreateServerlessCache
               - elasticache:DeleteServerlessCache
               - elasticache:CreateUser
               - elasticache:DeleteUser
@@ -628,6 +790,11 @@ Resources:
               StringEquals:
                 "ec2:CreateAction": CreateVpcEndpoint
                 "aws:RequestTag/AmazonElastiCacheManaged": "true"
+          # MemoryDB has no condition key for the type or the number of the nodes of a
+          # cluster (its keys are memorydb:TLSEnabled and memorydb:UserAuthenticationMode,
+          # and the tags), so the size of a cluster cannot be held here: the part asks for
+          # one db.t4g.small node, and nothing but the script says so.
+          # https://docs.aws.amazon.com/service-authorization/latest/reference/list_memorydb.html
           - Sid: ClusterUserAndAcl
             Effect: Allow
             Action:
@@ -647,17 +814,30 @@ Resources:
               - !Sub "arn:${AWS::Partition}:memorydb:*:${AWS::AccountId}:acl/blood-aws-proof-*"
               - !Sub "arn:${AWS::Partition}:memorydb:*:${AWS::AccountId}:subnetgroup/blood-aws-proof-*"
               - !Sub "arn:${AWS::Partition}:memorydb:*:${AWS::AccountId}:parametergroup/default.*"
-          - Sid: Database
+          # The one instance class and the one engine the part asks for: the role cannot
+          # make a database that costs more by the hour than a db.t4g.micro. The statement
+          # is the one AWS gives as its example, with the same four resources:
+          # https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/security_iam_id-based-policy-examples-create-and-modify-examples.html
+          # rds:DatabaseClass and rds:DatabaseEngine:
+          # https://docs.aws.amazon.com/service-authorization/latest/reference/list_rds.html
+          - Sid: TheSmallestDatabase
             Effect: Allow
-            Action:
-              - rds:CreateDBInstance
-              - rds:DeleteDBInstance
-              - rds:AddTagsToResource
+            Action: rds:CreateDBInstance
             Resource:
               - !Sub "arn:${AWS::Partition}:rds:*:${AWS::AccountId}:db:blood-aws-proof-*"
               - !Sub "arn:${AWS::Partition}:rds:*:${AWS::AccountId}:subgrp:default"
               - !Sub "arn:${AWS::Partition}:rds:*:${AWS::AccountId}:pg:default.*"
               - !Sub "arn:${AWS::Partition}:rds:*:${AWS::AccountId}:og:default:*"
+            Condition:
+              StringEquals:
+                "rds:DatabaseClass": db.t4g.micro
+                "rds:DatabaseEngine": postgres
+          - Sid: DeleteAndTagTheDatabase
+            Effect: Allow
+            Action:
+              - rds:DeleteDBInstance
+              - rds:AddTagsToResource
+            Resource: !Sub "arn:${AWS::Partition}:rds:*:${AWS::AccountId}:db:blood-aws-proof-*"
           # The first database of an account in a region makes the subnet group `default`
           # of the default VPC.
           - Sid: DefaultSubnetGroup
@@ -670,22 +850,39 @@ Resources:
             Effect: Allow
             Action: rds-db:connect
             Resource: !Sub "arn:${AWS::Partition}:rds-db:*:${AWS::AccountId}:dbuser:*/blood_aws_proof"
-          # A security group is asked for by a name of the proof and tagged when it is
-          # made; EC2 has no way to hold the making to a name. Changing and deleting are
-          # held to groups with the tag.
-          - Sid: MakeASecurityGroup
+          # A security group has an id EC2 chooses, so its ARN cannot say whose it is: the
+          # tag blood-aws-proof=true does. The role may make a group only with that tag in
+          # the request, may tag a group only in the call that makes it, and may open and
+          # delete only a group that has the tag. It cannot put the tag on a group that is
+          # there already, so it cannot make another's group its own.
+          # aws:RequestTag for CreateSecurityGroup on `security-group`, ec2:CreateAction
+          # for CreateTags, aws:ResourceTag for the two calls on a group:
+          # https://docs.aws.amazon.com/service-authorization/latest/reference/list_ec2.html
+          # and tagging in the call that creates, which is what ec2:CreateAction is for:
+          # https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/supported-iam-actions-tagging.html
+          - Sid: MakeASecurityGroupWithTheTagOfTheProof
             Effect: Allow
-            Action:
-              - ec2:CreateSecurityGroup
-              - ec2:CreateTags
-            Resource:
-              - !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:security-group/*"
-              - !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:vpc/*"
-          - Sid: ChangeAndDeleteASecurityGroupOfTheProof
+            Action: ec2:CreateSecurityGroup
+            Resource: !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:security-group/*"
+            Condition:
+              StringEquals:
+                "aws:RequestTag/blood-aws-proof": "true"
+          # The VPC the group is made in: the default one, whose id is not known here.
+          - Sid: InAVpc
+            Effect: Allow
+            Action: ec2:CreateSecurityGroup
+            Resource: !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:vpc/*"
+          - Sid: TagASecurityGroupOnlyAsItIsMade
+            Effect: Allow
+            Action: ec2:CreateTags
+            Resource: !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:security-group/*"
+            Condition:
+              StringEquals:
+                "ec2:CreateAction": CreateSecurityGroup
+          - Sid: OpenAndDeleteASecurityGroupOfTheProof
             Effect: Allow
             Action:
               - ec2:AuthorizeSecurityGroupIngress
-              - ec2:RevokeSecurityGroupIngress
               - ec2:DeleteSecurityGroup
             Resource: !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:security-group/*"
             Condition:
@@ -725,14 +922,14 @@ Resources:
               - xray:CreateSamplingRule
               - xray:DeleteSamplingRule
             Resource: !Sub "arn:${AWS::Partition}:xray:*:${AWS::AccountId}:sampling-rule/blood-aws-proof-*"
-          # X-Ray has no resource for the rules as a whole, for the segments a collector
-          # sends or for the traces that are read back.
-          - Sid: SampleSendAndReadTraces
+          # X-Ray has no resource for the rules as a whole or for the traces that are read
+          # back. Sending segments is not here: the collector does that, as a role of its
+          # own (CollectorRole).
+          - Sid: SampleAndReadTraces
             Effect: Allow
             Action:
               - xray:GetSamplingRules
               - xray:GetSamplingTargets
-              - xray:PutTraceSegments
               - xray:GetTraceSummaries
               - xray:BatchGetTraces
             Resource: "*"

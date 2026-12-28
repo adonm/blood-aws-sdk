@@ -40,11 +40,15 @@ pub enum TelemetryProtocol {
 
 /// The most streams that are read at a time. Lambda opens one for a subscription, and an
 /// extension has one subscription; the rest is room for a connection Lambda opens anew
-/// while the one before it is not known to have ended.
+/// while the one before it is not known to have ended. A connection that comes while
+/// this many are open takes the place of one of them (`least_wanted`): whatever else in
+/// the execution environment holds connections to the port open, it cannot keep Lambda's
+/// out.
 priv const MAX_STREAMS: u64 = 4
 
-/// The most bytes one line of a stream may have. An event is what Lambda buffers, and the
-/// most a subscription lets it buffer is 1,048,576 bytes (`maxBytes`,
+/// The most bytes one line of a stream may have, its line feed not counted and a carriage
+/// return before it counted. An event is what Lambda buffers, and the most a subscription
+/// lets it buffer is 1,048,576 bytes (`maxBytes`,
 /// https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api-reference.html).
 priv const MAX_LINE: u64 = 1_048_576
 
@@ -67,10 +71,18 @@ priv struct TelemetryStream {
     priv waits: bool = false
     /// Its other side closed it, or it failed.
     priv ended: bool = false
+    /// How many of its lines became events.
+    priv brought: u64 = 0
+    /// When it last had something to read, or came: the value `TelemetryStreams.turn` had
+    /// then. The least of them is the stream that said nothing for the longest.
+    priv last: u64 = 0
 }
 
 priv struct TelemetryStreams {
     priv open: Vec<TelemetryStream>
+    /// Counts what happens on the streams, a connection that comes or a read: an order in
+    /// time, for which no clock is asked.
+    priv turn: u64 = 0
 }
 
 priv fn new_telemetry_streams() -> std.sync.Mutex<TelemetryStreams> {
@@ -82,7 +94,9 @@ priv fn close_stream(move s: TelemetryStream) needs { std.sys.Net } {
     std.sys.Net.close(move conn) ?? ()
 }
 
-/// Closes the streams that ended, or all of them.
+/// Closes the streams that ended, or all of them. One that ended while whole lines of it
+/// wait for room in the queue is kept until they are taken: its lines are events as any
+/// other, and `telemetry_streams_once` asks for room again each time it looks.
 priv fn drop_streams(mut streams: TelemetryStreams, all: bool) needs { std.sys.Net } {
     // Popped from the end and put back from the end: the order stays.
     let back: Vec<TelemetryStream> = std.Vec.new_linear<TelemetryStream>()
@@ -90,7 +104,7 @@ priv fn drop_streams(mut streams: TelemetryStreams, all: bool) needs { std.sys.N
         let popped = try streams.open.pop_linear()
         match move popped {
             .Ok(s) => {
-                if all || s.ended {
+                if all || (s.ended && !s.waits) {
                     close_stream(move s)
                 } else {
                     back.push_linear(move s)
@@ -139,7 +153,9 @@ priv fn tcp_destination_json(port: u16) -> str {
 ///   stream is marked as waiting: it is not read again until `receive` made room. Lambda
 ///   then finds its connection full, which is the one way a stream has to say so.
 /// - What stands after the last line feed is kept as the start of the next line, up to
-///   `MAX_LINE` bytes; a line longer than that is dropped up to its line feed.
+///   `MAX_LINE` bytes; a line longer than that is dropped up to its line feed. The bound
+///   is exact: a line of `MAX_LINE` bytes is an event and one of a byte more is not,
+///   however the reads cut it.
 priv fn take_lines(mut s: TelemetryStream, queue: std.sync.Mutex<TelemetryQueue>) -> u64 {
     let taken: u64 = 0
     let from: u64 = 0
@@ -148,8 +164,10 @@ priv fn take_lines(mut s: TelemetryStream, queue: std.sync.Mutex<TelemetryQueue>
     while from < end {
         let at = std.bytes.find_byte(s.seen.view_of(), from, end, '\n')
         if at == end { break }
-        if s.skipping {
-            // The line feed of the line that was too long: the next line starts behind it.
+        if s.skipping || at - from > MAX_LINE {
+            // The line feed of a line that is too long, whether its start was dropped
+            // already or all of it came with its line feed: the next line starts behind
+            // it.
             s.skipping = false
             from = at + 1
             continue
@@ -185,7 +203,8 @@ priv fn take_lines(mut s: TelemetryStream, queue: std.sync.Mutex<TelemetryQueue>
 
 /// Reads once off a stream that has bytes, `STREAM_PIECE` at most, and takes the lines that
 /// are whole with it. A stream whose other side closed it, or that failed, is marked as
-/// ended; what it left without a line feed is no event and is dropped with it.
+/// ended; what it left without a line feed is no event and is dropped with it, and whole
+/// lines that wait for room in the queue are not (`drop_streams`).
 priv fn stream_read(mut s: TelemetryStream, queue: std.sync.Mutex<TelemetryQueue>) -> u64 needs { std.sys.Net } {
     let got = try std.sys.Net.recv_upto(s.conn, mut s.seen, STREAM_PIECE)
     match got {
@@ -199,22 +218,74 @@ priv fn stream_read(mut s: TelemetryStream, queue: std.sync.Mutex<TelemetryQueue
     take_lines(mut s, queue)
 }
 
+/// Which stream gives its place to a connection that comes while `MAX_STREAMS` are open.
+/// In this order:
+///
+/// 1. one that never brought an event, before one that did: Lambda's stream brings events,
+///    and a connection of anything else does not;
+/// 2. one no whole line of which waits for room in the queue, before one that has such
+///    lines: closing that one would lose them;
+/// 3. the one that said nothing for the longest: whose last bytes, or, without any, whose
+///    coming, is the furthest back.
+///
+/// So four connections that say nothing cannot keep a fifth out, as they would if the one
+/// that comes were the one that is closed. What this costs: a stream of Lambda that has
+/// brought no event yet has nothing that tells it from the others, and goes like them
+/// when it is the one that said nothing for the longest. Only something inside the
+/// execution environment can connect to the port at all.
+priv fn least_wanted(streams: TelemetryStreams) -> u64 {
+    let at: u64 = 0
+    for i in 1..streams.open.len() {
+        let a = (streams.open[i].brought > 0, streams.open[i].waits, streams.open[i].last)
+        let b = (streams.open[at].brought > 0, streams.open[at].waits, streams.open[at].last)
+        let less = if a.0 != b.0 { !a.0 } else if a.1 != b.1 { !a.1 } else { a.2 < b.2 }
+        if less { at = i }
+    }
+    at
+}
+
+/// Closes the stream at `at`, and keeps the order of the others.
+priv fn close_stream_at(mut streams: TelemetryStreams, at: u64) needs { std.sys.Net } {
+    let back: Vec<TelemetryStream> = std.Vec.new_linear<TelemetryStream>()
+    loop {
+        let index = streams.open.len()
+        let popped = try streams.open.pop_linear()
+        match move popped {
+            .Ok(s) => {
+                if index == at + 1 {
+                    close_stream(move s)
+                    break
+                }
+                back.push_linear(move s)
+            },
+            .Err(_) => break,
+        }
+    }
+    loop {
+        let popped = try back.pop_linear()
+        match move popped {
+            .Ok(s) => streams.open.push_linear(move s),
+            .Err(_) => break,
+        }
+    }
+    std.Vec.drain_with(move back, close_stream)
+}
+
 /// Takes the connections that wait on the listener as streams, `MAX_PER_WAKE` at most. One
-/// that comes while `MAX_STREAMS` are open is closed at once. True where the listener
-/// failed, and not that no connection waits.
+/// that comes while `MAX_STREAMS` are open takes the place of the stream `least_wanted`
+/// names, which is closed. True where the listener failed, and not that no connection
+/// waits.
 priv fn accept_streams(listener: std.os.Fd, mut streams: TelemetryStreams) -> bool needs { std.sys.Net } {
     let served: u64 = 0
     while served < MAX_PER_WAKE {
         let got = try std.sys.Net.accept_nonblocking(listener)
         match got {
             .Ok(conn) => {
-                if streams.open.len() < MAX_STREAMS {
-                    // It is read only when it has bytes, and then without waiting.
-                    std.sys.Net.set_nonblocking(conn, true) ?? ()
-                    streams.open.push_linear(TelemetryStream { conn, seen: std.bytes.Bytes.new() })
-                } else {
-                    std.sys.Net.close(move conn) ?? ()
-                }
+                if streams.open.len() >= MAX_STREAMS { close_stream_at(mut streams, least_wanted(streams)) }
+                // It is read only when it has bytes, and then without waiting.
+                std.sys.Net.set_nonblocking(conn, true) ?? ()
+                streams.turn += 1
+                streams.open.push_linear(TelemetryStream { conn, seen: std.bytes.Bytes.new(), last: streams.turn })
                 served += 1
             },
             .Err(e) => return !(e.kind is .WouldBlock),
@@ -242,7 +313,8 @@ priv const STREAM_TOKEN: u64 = 16
 /// Waits `wait_ns` at most, or without an end where there is none, for the listener, the
 /// streams that are read and `watch` where there is one, and then serves what is ready: a
 /// stream is read once, and the connections that wait are taken as streams. `with_listener`
-/// is false while a listener that failed is left alone. The streams that ended are closed.
+/// is false while a listener that failed is left alone. The streams that ended are closed,
+/// once no whole line of theirs waits for room.
 ///
 /// Before the wait, a stream that waited for room in the queue is asked again; one that
 /// still waits is not looked at, so that its bytes, which stay where they are, do not end
@@ -250,8 +322,14 @@ priv const STREAM_TOKEN: u64 = 16
 priv fn telemetry_streams_once(watch: Option<std.os.BorrowedFd>, listener: std.os.Fd, with_listener: bool, mut streams: TelemetryStreams, queue: std.sync.Mutex<TelemetryQueue>, wait_ns: Option<u64>) -> StreamsWoke needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let out = StreamsWoke {}
     for i in 0..streams.open.len() {
-        if streams.open[i].waits { out.lines += take_lines(mut streams.open[i], queue) }
+        if streams.open[i].waits {
+            let taken = take_lines(mut streams.open[i], queue)
+            streams.open[i].brought += taken
+            out.lines += taken
+        }
     }
+    // One that had ended, and whose last lines were taken just now.
+    drop_streams(mut streams, false)
     let poller = std.sys.Poll.open()?
     defer { let _ = try std.sys.Poll.close(mut poller) }
     if watch is .Some(w) { std.sys.Poll.register_fd(mut poller, w, std.sys.Token { raw: WATCH_TOKEN }, std.sys.Interest.of(.Readable))? }
@@ -276,7 +354,12 @@ priv fn telemetry_streams_once(watch: Option<std.os.BorrowedFd>, listener: std.o
             accepts = true
             out.any = true
         } else if e.token.raw >= STREAM_TOKEN && e.token.raw - STREAM_TOKEN < streams.open.len() {
-            out.lines += stream_read(mut streams.open[e.token.raw - STREAM_TOKEN], queue)
+            let i = e.token.raw - STREAM_TOKEN
+            streams.turn += 1
+            streams.open[i].last = streams.turn
+            let taken = stream_read(mut streams.open[i], queue)
+            streams.open[i].brought += taken
+            out.lines += taken
             out.any = true
         }
     }

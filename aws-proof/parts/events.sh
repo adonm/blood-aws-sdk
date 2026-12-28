@@ -211,6 +211,8 @@ ev_httpapi() {
   # "Quick create": one call makes the API, a route for everything and a stage that deploys
   # itself, with the function behind it and the payload format 2.0.
   # https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-develop.html
+  # The name is what the role is held to: it may make an API named blood-aws-proof-... and
+  # delete one that is named so (aws-proof/role.yaml), and nothing else of API Gateway.
   aws apigatewayv2 create-api --name "$EV" --protocol-type HTTP --target "$fn" >"$WORK/httpapi.json"
   id=$(jq -r .ApiId "$WORK/httpapi.json")
   endpoint=$(jq -r .ApiEndpoint "$WORK/httpapi.json")

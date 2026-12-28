@@ -38,15 +38,39 @@ gh workflow run aws-proof.yml -f role-arn=arn:aws:iam::123456789012:role/blood-a
 It is never started by a push or a pull request. No key of AWS is stored anywhere: each
 job asks GitHub for a token (OpenID Connect) and exchanges it for credentials of the role
 that last an hour, and the role trusts the tokens of the environment `aws-proof` of this
-repository alone.
+repository alone. The repository is trusted by its name, `owner/name`, which is what the
+token says: an organization that is renamed, or a repository that is transferred, no longer
+matches, and whoever later takes the old name does. The stack is then deployed again with the
+new name (`GitHubRepository`), or deleted.
+
+The region is one of four: `us-east-1`, `us-west-2`, `eu-west-1`, `ap-southeast-2`. The
+scripts refuse any other, because the last job looks through exactly those.
 
 Each part is a job of its own, so one that fails says nothing about the others. A job
 makes what it needs under the name `blood-aws-proof-` and the number of the run, runs its
 checks, and then deletes what it made, whether or not the checks passed or the run was
-cancelled. A last job looks through the account for anything with the prefix, deletes it,
-and fails if something is still there. A run leaves nothing behind but log lines in
-GitHub: the result of every check in the summary of the run, and as an artifact the output
-of each check and the events AWS sent, with the id of the account replaced.
+cancelled. A last job looks for anything with the prefix in each of the four regions a
+run may work in, and once for what has no region (buckets, Amazon CloudFront, Multi-Region
+Access Points); it deletes what it finds, waits for what AWS deletes in its own time (a
+queue takes up to a minute, a table and a stream longer), and looks again. It does not look
+in any other region: nothing of the proof can have been made there by these scripts, and
+something made there by hand under the prefix is not found.
+
+That job is green only when every service answered every list and every list was empty. It
+fails when something is still there, and it fails as well when a list could not be asked:
+a call that was refused or that failed is not read as "nothing there". Its summary then
+names each kind and region that was not checked, with where to look by hand. It asks AWS
+first whose credentials it has, and stops at once when that has no answer.
+
+Function URLs are public: the one of the proof takes requests from anyone who has its
+address. So teardown closes the function URLs first, before anything else is deleted.
+
+A run leaves nothing behind but log lines in GitHub: the result of every check in the
+summary of the run, and as an artifact the output of each check and the events AWS sent,
+with the id of the account replaced. The id is replaced in the output of a check when the
+check ends, and once more in everything in a step that runs whatever became of the part,
+a part that was stopped at its time limit included; the artifact is uploaded only when
+that step succeeded.
 
 ## The parts {#parts}
 
@@ -81,8 +105,8 @@ and nothing runs for long: [what was never run under load](/project/limits) stay
 | `aws-proof/README.md` | For the owner of the account |
 | `.github/workflows/aws-proof.yml` | The workflow |
 | `aws-proof/run.sh`, `aws-proof/parts/` | A part: what it makes with the AWS CLI, and its checks |
-| `aws-proof/teardown.sh` | Deletes by the prefix, and lists what is left |
-| `aws-proof/programs/` | The package `proof`: the programs that ask AWS through the library (`proof.signing.main`, `proof.invoke.main`, `proof.cloudfront.main`, `proof.tokens.main`, `proof.xray.main`) |
+| `aws-proof/teardown.sh` | Deletes by the prefix, and lists what is left and what it could not ask |
+| `aws-proof/programs/` | The package `proof`: the programs that ask AWS through the library (`proof.signing.main`, `proof.invoke.main`, `proof.cloudfront.main`, `proof.tokens.main`, `proof.xray.main`), and `proof.buses.main`, with which teardown lists and deletes the event bus the example of EventBridgeV2 makes |
 | `aws-proof/events_function/` | The function that reads an event with its structure and logs it as it came |
 
 The AWS CLI makes and deletes things, and reads the logs. Whatever is being proven goes
@@ -101,6 +125,39 @@ AWS_REGION=us-east-1 PROOF_RUN=try1 aws-proof/teardown.sh
 ## What the first run may trip over {#assumptions}
 
 Each of these was read in AWS's documentation, or remembered, and not seen:
+
+- **The conditions of the role.** `aws-proof/role.yaml` holds the role to what the proof
+  made wherever a service has a condition key for it, and each key was read in the Service
+  Authorization Reference and never tried. The ones a first run is most likely to be refused
+  by: an HTTP API made by quick create under `apigateway:Request/ApiName`, and deleted under
+  `apigateway:Resource/ApiName`; a distribution made by `CreateDistributionWithTags` under
+  `aws:RequestTag`, which also needs `cloudfront:TagResource`; a database under
+  `rds:DatabaseClass` and `rds:DatabaseEngine`; a serverless cache under
+  `elasticache:MaximumDataStorage` and `elasticache:MaximumECPUPerSecond`; a security group
+  that is tagged in the call that makes it (`ec2:CreateAction`); an event on the default bus
+  under `events:source`. A refusal names the action, and the comment beside the statement
+  names the page it was read on.
+- **The trust of the execution role.** It names the service `lambda.amazonaws.com` and no
+  condition, as AWS's page on execution roles writes it. The role of EventBridge Scheduler
+  keeps `aws:SourceAccount`, which AWS documents for that service.
+- **Telemetry over TCP.** AWS's reference of the Telemetry API marks `destination.URI` as
+  required and shows no destination for TCP, so the subscription the library sends rests on
+  the schema of the Logs API and on the source of AWS's emulator
+  ([Limits](/project/limits)). The part `lambda` asks AWS Lambda for it last, and records
+  what it said as `answered`: it is a question, and no check, so a refusal fails nothing.
+- **The collector.** It runs as a role of its own, `blood-aws-proof-collector`, which may
+  send segments to X-Ray and nothing else: that the exporter of the AWS Distro for
+  OpenTelemetry Collector needs only `xray:PutTraceSegments` is taken from its
+  documentation. Its image is named by a digest, computed from what the registry of AWS
+  answered for the tag `v0.52.0`; Docker refuses an image that does not match it.
+- **The last job.** It asks for the buckets of every region from one, deletes them through
+  the AWS CLI, and lists the event buses of EventBridgeV2 through the client of this
+  repository, in four regions, all of which are enabled in a new account.
+- **Bucket names.** The name of a bucket of the proof can be foreseen: the prefix, the
+  number of the run and the part. Someone who makes a bucket of that name first, in
+  another account, makes the checks of that part fail. At the most, if that bucket lets
+  everyone write, it receives the test objects of the part, none of which is secret: the
+  private keys of the part `cloudfront` never go into a bucket.
 
 - **A new account.** Amazon CloudFront may refuse a distribution until the account is
   verified, and AWS Lambda gives a new account a small quota of concurrency: the check

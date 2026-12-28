@@ -157,6 +157,14 @@ provide { aws.lambda_runtime.RuntimeApi.Graceful.With(at, aws.lambda_runtime.Liv
   says how much is left.
 - **What comes after may fail, and then the loop ends**, with that failure: the invocation was
   answered, so there is nothing to report it as.
+- **A loop of your own ends at the first `next` that fails.** With the layer, `next` writes the
+  extension's request for its next event and then asks for the next invocation. Where that
+  second step fails, the first is still out, and Lambda answers it only with an invocation. A
+  `next` called again first waits for that answer, with no bound in time, before it asks for
+  anything: the function waits for the event of an invocation it is not asking for, which can
+  be for ever.
+  `run_then` and `run_raw_then` return the failure and ask no more. A loop written by hand over
+  `RuntimeApi.next` must do the same, and let the process end.
 - **Without the layer, `run_then` still runs what comes after**, when Lambda lets the program
   run: at once under the emulator, and on Lambda perhaps only when the next invocation thaws
   the environment.
@@ -547,7 +555,7 @@ event, and Lambda then sends batches of events over HTTP to a port the extension
 `aws.lambda_runtime.TelemetryApi` is that API as a service. `TelemetryApi.Live` is provided in
 place of `ExtensionsApi.Live`: it is the Extensions API as well, opens the listener, and names
 it in the subscription (`http://sandbox.localdomain:PORT`). The example extension does this when
-`WATCHER_TELEMETRY=1` is set:
+`WATCHER_TELEMETRY=1` is set (and asks for TCP in place of HTTP when it is `tcp`):
 
 <<< @/../examples/lambda_extension/telemetry.blood#telemetry{blood}
 

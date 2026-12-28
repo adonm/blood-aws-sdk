@@ -16,9 +16,30 @@
 
 PREFIX=blood-aws-proof
 : "${AWS_REGION:?AWS_REGION names the region the proof runs in}"
-AWS_DEFAULT_REGION=$AWS_REGION
+
+# The regions a run may work in, and so the regions the last job of a run looks through:
+# the same list as the options of the input `region` of .github/workflows/aws-proof.yml.
+# us-east-1 is where CloudFront and the other services without a region are asked, and
+# us-west-2 where a Multi-Region Access Point is made and deleted, whatever the region of
+# its bucket. A run in a region that is not here would leave things where nothing looks.
+PROOF_REGIONS='us-east-1 us-west-2 eu-west-1 ap-southeast-2'
+case " $PROOF_REGIONS " in
+  *" $AWS_REGION "*) ;;
+  *)
+    printf 'aws-proof: AWS_REGION is "%s", and the proof runs in one of: %s\n' "$AWS_REGION" "$PROOF_REGIONS" >&2
+    exit 2
+    ;;
+esac
+
+# in_region REGION: the calls that follow go to that region.
+in_region() {
+  AWS_REGION=$1
+  AWS_DEFAULT_REGION=$1
+  export AWS_REGION AWS_DEFAULT_REGION
+}
+in_region "$AWS_REGION"
 AWS_PAGER=''
-export AWS_DEFAULT_REGION AWS_PAGER
+export AWS_PAGER
 
 OUT=${PROOF_OUT:-$ROOT/aws-proof/out}
 BIN=${PROOF_BIN:-$OUT/bin}
@@ -46,19 +67,107 @@ need_run() {
   NAME=$PREFIX-$RUN
 }
 
-# account: the twelve digits of the account, asked of STS once.
+# is_account TEXT: true for the twelve digits of an account.
+is_account() {
+  case $1 in
+    *[!0-9]* | '') return 1 ;;
+  esac
+  [ "${#1}" -eq 12 ]
+}
+
+# account: the twelve digits of the account, asked of STS once: a check runs in a shell of
+# its own, so what was answered is kept in a file. It fails, and prints nothing, when STS
+# does not answer with an account.
 ACCOUNT=''
 account() {
-  if [ -z "$ACCOUNT" ]; then
-    ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+  if [ -z "$ACCOUNT" ] && [ -s "$STATE/account" ]; then
+    ACCOUNT=$(cat "$STATE/account")
+  fi
+  if ! is_account "$ACCOUNT"; then
+    ACCOUNT=$(aws sts get-caller-identity --query Account --output text) || return 1
+    is_account "$ACCOUNT" || {
+      echo "STS answered \`$ACCOUNT\`, which is no account" >&2
+      ACCOUNT=''
+      return 1
+    }
+    printf '%s\n' "$ACCOUNT" >"$STATE/account"
   fi
   printf '%s\n' "$ACCOUNT"
 }
 
+# need_account: asks STS who the credentials are, and ends the script when it does not say:
+# nothing that follows can be trusted with credentials that are missing, expired or of
+# something that is no account.
+need_account() {
+  rm -f "$STATE/account"
+  ACCOUNT=''
+  if ! need_said=$(account 2>&1); then
+    die "AWS does not say whose credentials these are (aws sts get-caller-identity): $(printf '%s' "$need_said" | tr '\n' ' ' | cut -c 1-300)"
+  fi
+  ACCOUNT=$need_said
+}
+
+# known_account: the account without asking AWS, or nothing: what STS answered earlier in
+# this run, or else the account in PROOF_ROLE_ARN, the role the workflow assumes. It is what
+# `scrub` replaces, which has to work when the credentials are gone.
+known_account() {
+  if is_account "$ACCOUNT"; then
+    printf '%s\n' "$ACCOUNT"
+  elif [ -s "$STATE/account" ] && is_account "$(cat "$STATE/account")"; then
+    cat "$STATE/account"
+  else
+    known=$(printf '%s' "${PROOF_ROLE_ARN:-}" | sed -n 's/^arn:[a-z-]*:iam::\([0-9]\{12\}\):role\/.*$/\1/p')
+    if is_account "$known"; then
+      printf '%s\n' "$known"
+    fi
+  fi
+}
+
 # scrub: standard input with the id of the account replaced by 123456789012, the account
-# of AWS's documentation, so that what a run leaves as an artifact names no account.
+# of AWS's documentation, so that what a run leaves as an artifact names no account. When
+# the account is not known the text goes through as it is, and the status is 1: nothing is
+# lost of what a failure said, and whoever keeps the text can tell that it was not cleaned.
 scrub() {
-  sed "s/$(account)/123456789012/g"
+  scrub_account=$(known_account)
+  if is_account "$scrub_account"; then
+    sed "s/$scrub_account/123456789012/g"
+  else
+    cat
+    return 1
+  fi
+}
+
+# scrub_file FILE: the file with the id of the account replaced, in place.
+scrub_file() {
+  if scrub <"$1" >"$1.scrubbed"; then
+    mv "$1.scrubbed" "$1"
+  else
+    rm -f "$1.scrubbed"
+    return 1
+  fi
+}
+
+# scrub_kept: what a run keeps as an artifact (the results, the logs, the events), each
+# file with the id of the account replaced. When that could not be done for every file it
+# says so and returns 1, and the workflow then keeps none of them.
+SCRUBBED=$OUT/scrubbed
+scrub_kept() {
+  rm -f "$SCRUBBED"
+  if ! is_account "$(known_account)"; then
+    warn "the account is not known (no answer of STS in this run, no PROOF_ROLE_ARN): the logs are not cleaned of it, and are not to be kept"
+    return 1
+  fi
+  scrub_bad=0
+  for scrub_this in "$OUT"/logs/* "$OUT"/events/* "$RESULTS"; do
+    if [ -f "$scrub_this" ]; then
+      scrub_file "$scrub_this" || scrub_bad=1
+    fi
+  done
+  if [ "$scrub_bad" -ne 0 ]; then
+    warn "a file could not be cleaned of the id of the account: nothing is to be kept"
+    return 1
+  fi
+  date -u +%Y-%m-%dT%H:%M:%SZ >"$SCRUBBED"
 }
 
 # record PART CHECK STATE DETAIL: one line of the results.
@@ -67,6 +176,7 @@ record() {
   case $3 in
     ok) say "ok: $1 / $2 ($4)" ;;
     skipped) say "skipped: $1 / $2: $4" ;;
+    answered) say "answered: $1 / $2: $4" ;;
     *) warn "FAILED: $1 / $2 ($4)" ;;
   esac
 }
@@ -93,6 +203,8 @@ check() {
     "$@"
   ) >"$check_log" 2>&1
   check_status=$?
+  # The log names no account from here on, whatever becomes of the run after this check.
+  scrub_file "$check_log" || :
   set -e
   sed 's/^/   /' "$check_log"
   check_took=$(($(date +%s) - check_began))
@@ -102,6 +214,31 @@ check() {
     record "$PART" "$check_name" FAILED "status $check_status after ${check_took}s, see logs/$(basename "$check_log")"
     FAILED=1
   fi
+  return 0
+}
+
+# question NAME COMMAND...: something the proof asks AWS and does not know the answer to.
+# The command runs as one of `check` does, and its last line of output is the answer: it
+# is recorded as `answered`, whatever the command came to, and never fails the part.
+question() {
+  question_name=$1
+  shift
+  question_log=$OUT/logs/$PART-$(printf '%s' "$question_name" | tr -c 'A-Za-z0-9._-' '-').log
+  say "$PART / $question_name"
+  set +e
+  (
+    set -e
+    "$@"
+  ) >"$question_log" 2>&1
+  question_status=$?
+  scrub_file "$question_log" || :
+  set -e
+  sed 's/^/   /' "$question_log"
+  question_answer=$(sed -n '$p' "$question_log" | tr '\t' ' ')
+  if [ "$question_status" -ne 0 ]; then
+    question_answer="no answer (status $question_status): $question_answer"
+  fi
+  record "$PART" "$question_name" answered "$question_answer"
   return 0
 }
 

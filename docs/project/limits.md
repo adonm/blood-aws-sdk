@@ -99,12 +99,17 @@ unless it is told otherwise.
 
 [Telemetry over TCP](/reference/lambda-runtime#telemetry-tcp), new in 1.7.0, has met nothing
 of AWS that runs. AWS's pages name the protocol and its format (lines of JSON) and show no
-subscription for it; the destination this package sends, `{"protocol":"TCP","port":N}`, is the
-one of the schema AWS publishes for the Logs API and of the source of AWS's emulator, in a part
-of it that no release serves yet. The reading of a stream is tested against a server of the
+subscription for it: the [reference of the Telemetry
+API](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api-reference.html) gives `"HTTP"` and `"TCP"` as the values
+of `protocol`, marks `destination.URI` as required, and has an example for HTTP alone. The
+destination this package sends, `{"protocol":"TCP","port":N}`, has no `URI`. It is the one of
+the schema AWS publishes for the Logs API and of the source of AWS's emulator, in a part of it
+that no release serves yet: that the Telemetry API of AWS Lambda takes it rests on those two,
+and on no page of the Telemetry API. The [proof on AWS](/project/aws-proof) asks it once, and
+records the answer without failing on it. The reading of a stream is tested against a server of the
 tests that writes what that source writes, and against senders that are not Lambda: a line
 that never ends, one that is too long, bytes that come one by one while an event waits, a
-fifth connection. Not shown: that Lambda takes the subscription, that it reaches a listener
+fifth connection, which takes the place of the one that said nothing for the longest. Not shown: that Lambda takes the subscription, that it reaches a listener
 bound to every address on the port named, what it does when the extension stops reading
 because its queue is full (AWS documents that telemetry may be dropped, and not when), whether
 it opens a connection anew after one broke, and whether an event of Lambda ever has a line

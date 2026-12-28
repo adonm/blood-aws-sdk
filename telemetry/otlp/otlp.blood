@@ -878,10 +878,22 @@ pub fn Exporter.export_families(e: Exporter, families: [metrics.MetricFamily], n
     send_points(e, families, Points { start_ns: e.start_ns, gauge_start_ns: e.start_ns, now_ns })?
 }
 
-/// Sends `families` as they are given, with the times and the temporality of `points`.
-priv fn send_points(e: Exporter, families: [metrics.MetricFamily], window: Points) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error } {
+/// Sends `families` as they are given, with the times and the temporality of `asked`.
+///
+/// No point starts after its time. The times are the wall clock's, which a system may set
+/// back: the start of the exporter, or the export before this one, is then after `now_ns`.
+/// Such a start is sent as `now_ns`: a point that covers no time, and not one that ends
+/// before it starts, which says nothing a collector could place. What was counted is sent
+/// whole either way.
+priv fn send_points(e: Exporter, families: [metrics.MetricFamily], asked: Points) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error } {
     let points = data_points(families)
     if points == 0 { return Exported {} }
+    let window = Points {
+        temporality: asked.temporality,
+        start_ns: std.num.min<u64>(asked.start_ns, asked.now_ns),
+        gauge_start_ns: std.num.min<u64>(asked.gauge_start_ns, asked.now_ns),
+        now_ns: asked.now_ns,
+    }
     let encoded: Vec<u8> = match e.config.protocol {
         .Protobuf => encode_proto_points(e.resource, e.scope, families, window),
         .Json => std.bytes.of_str(encode_json_points(e.resource, e.scope, families, window)),
@@ -1061,6 +1073,9 @@ pub fn DeltaState.since_ns(s: DeltaState) -> u64 {
 /// answer never came is not known here, as for any request.
 ///
 /// Nothing is sent when nothing was counted in between and the registry has no gauge.
+///
+/// A wall clock that was set back since the export before gives a `now_ns` before that
+/// export's: the points then start at `now_ns`, and not after their own time.
 pub fn Exporter.export_delta_families(e: Exporter, families: [metrics.MetricFamily], now_ns: u64, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error } {
     let counted = deltas(state.previous.view_of(), families)
     let start_ns = if state.taken { state.since_ns } else { e.start_ns }

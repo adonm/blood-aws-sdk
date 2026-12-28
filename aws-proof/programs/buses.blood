@@ -1,0 +1,58 @@
+/// The event buses of EventBridgeV2, for `aws-proof/teardown.sh`: the example
+/// `examples.eventbridgev2` makes one, and the AWS CLI may have no command for that service,
+/// so the sweep asks through the client the example itself uses.
+///
+///     proof.buses.main -- list PREFIX     the ARNs of the buses whose name begins so, one a line
+///     proof.buses.main -- delete ARN      deletes one
+///
+/// `list` prints nothing when there is none, and fails with the status 1 when AWS could not
+/// be asked: the sweep then says that the buses were not checked.
+namespace proof.buses
+
+priv fn list(prefix: str) needs { aws.eventbridgev2.EventBridgeV2, std.sys.Stdio } fails { aws.Error } {
+    let token: Option<str> = .None
+    // A bound on the pages, so that a token that never ends does not keep the sweep.
+    for _ in 0..50 {
+        let page = aws.eventbridgev2.EventBridgeV2.list_event_buses(aws.eventbridgev2.ListEventBusesRequest { name_prefix: .Some(prefix.clone()), next_token: token.clone() })?
+        for bus in page.event_buses ?? [] {
+            if bus.event_bus_arn is .Some(arn) { proof.say(arn) }
+        }
+        let .Some(next) = page.next_token else { return }
+        if next.is_empty() { return }
+        token = .Some(next)
+    }
+    fail proof.unexpected("more than 50 pages of event buses named ${prefix}...")
+}
+
+priv fn delete(arn: str) needs { aws.eventbridgev2.EventBridgeV2 } fails { aws.Error } {
+    let _ = aws.eventbridgev2.EventBridgeV2.delete_event_bus(aws.eventbridgev2.DeleteEventBusRequest { event_bus_arn: arn.clone() })?
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        let args = std.os.args()
+        let mode: str = if args.is_empty() { "" } else { args[0].clone() }
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            aws.Call.Retry(aws.RetryPolicy { max_attempts: 3 }),
+            aws.eventbridgev2.EventBridgeV2.Live,
+        } {
+            if mode == "list" && args.len() == 2 {
+                list(args[1])?
+            } else if mode == "delete" && args.len() == 2 {
+                delete(args[1])?
+            } else {
+                fail proof.usage("proof.buses.main -- list PREFIX | delete ARN")
+            }
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

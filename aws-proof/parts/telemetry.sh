@@ -13,15 +13,25 @@
 # https://docs.aws.amazon.com/xray/latest/devguide/xray-api-sendingdata.html says that
 # X-Ray takes a trace id of the W3C's form, which is what aws.otel makes.
 #
-# The collector runs in Docker, and gets the credentials of the run in its environment.
+# The collector runs in Docker, from an image that is named by its digest, and is handed
+# credentials that can send segments to X-Ray and do nothing else: those of the role
+# blood-aws-proof-collector of aws-proof/role.yaml, assumed here for a quarter of an hour.
+# The credentials of the run never enter the container.
 # shellcheck shell=sh disable=SC2154  # the variables of aws-proof/lib.sh
 
 RULE=$NAME
 SERVICE=blood-aws-example
 WORK=$OUT/telemetry
 COLLECTOR=$PREFIX-collector
+# The AWS Distro for OpenTelemetry Collector v0.52.0, by the digest of its image index (the
+# list of its images for amd64 and arm64): a tag can be moved to another image, and a
+# digest cannot. The digest is the SHA-256 of what
+#   GET https://public.ecr.aws/v2/aws-observability/aws-otel-collector/manifests/v0.52.0
+# answered on 2026-12-28 (an OCI image index), computed over the bytes; Docker pulls by the
+# digest and ignores the tag before it, which is there for whoever reads this.
 # https://github.com/aws-observability/aws-otel-collector/releases
-COLLECTOR_IMAGE=${PROOF_COLLECTOR_IMAGE:-public.ecr.aws/aws-observability/aws-otel-collector:v0.52.0}
+COLLECTOR_DIGEST=sha256:3e59ab30359e7593c4d43e990284a18641b0ffdc6eda557142014e3739c66923
+COLLECTOR_IMAGE=public.ecr.aws/aws-observability/aws-otel-collector:v0.52.0@$COLLECTOR_DIGEST
 mkdir -p "$WORK"
 build_programs xray
 
@@ -37,9 +47,21 @@ collector_up() {
   chmod 755 "$OUT" "$WORK" "$WORK/collector"
   chmod 644 "$WORK/collector/config.yaml"
   docker rm --force "$COLLECTOR" >/dev/null 2>&1 || :
-  docker run --detach --name "$COLLECTOR" --publish 127.0.0.1:4318:4318 \
-    --env AWS_REGION --env AWS_ACCESS_KEY_ID --env AWS_SECRET_ACCESS_KEY --env AWS_SESSION_TOKEN \
-    --volume "$WORK/collector:/etc/proof:ro" "$COLLECTOR_IMAGE" --config /etc/proof/config.yaml
+  # The image, by its digest: Docker refuses what does not hash to it.
+  docker pull --quiet "$COLLECTOR_IMAGE"
+  docker image inspect --format 'the collector is {{index .RepoDigests 0}}' "$COLLECTOR_IMAGE"
+  # Credentials for the collector alone. They are in a file only this user reads, for as
+  # long as it takes Docker to read it, and never on a command line.
+  aws sts assume-role --role-arn "arn:aws:iam::$(account):role/$PREFIX-collector" --role-session-name "$COLLECTOR" \
+    --duration-seconds 900 --query Credentials --output json >"$WORK/collector.json"
+  jq -r --arg region "$AWS_REGION" '"AWS_REGION=\($region)\nAWS_ACCESS_KEY_ID=\(.AccessKeyId)\nAWS_SECRET_ACCESS_KEY=\(.SecretAccessKey)\nAWS_SESSION_TOKEN=\(.SessionToken)"' \
+    "$WORK/collector.json" >"$WORK/collector.env"
+  rm -f "$WORK/collector.json"
+  collector_started=0
+  docker run --detach --name "$COLLECTOR" --publish 127.0.0.1:4318:4318 --env-file "$WORK/collector.env" \
+    --volume "$WORK/collector:/etc/proof:ro" "$COLLECTOR_IMAGE" --config /etc/proof/config.yaml || collector_started=$?
+  rm -f "$WORK/collector.env"
+  [ "$collector_started" -eq 0 ]
   # Its OTLP receiver answers a GET with 405: it listens.
   retry 30 2 collector_listens || {
     docker logs "$COLLECTOR" >&2 || :

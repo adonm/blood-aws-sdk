@@ -56,8 +56,17 @@ priv fn live() needs { std.sys.Env, std.sys.Net, std.sys.Stdio } fails { aws.Err
 }
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
-    // New in 1.6.0: with `WATCHER_TELEMETRY=1` the extension also takes telemetry (`telemetry.blood`).
-    let watched = if (std.sys.Env.var("WATCHER_TELEMETRY") ?? "") == "1" { try live_telemetry() } else { try live() }
+    // New in 1.6.0: with `WATCHER_TELEMETRY=1` the extension also takes telemetry
+    // (`telemetry.blood`). New in 1.7.0: with `WATCHER_TELEMETRY=tcp` it asks for it over
+    // TCP, which AWS recommends against and which the proof on AWS asks once.
+    let telemetry = std.sys.Env.var("WATCHER_TELEMETRY") ?? ""
+    let watched = if telemetry == "1" {
+        try live_telemetry(.Http)
+    } else if telemetry == "tcp" {
+        try live_telemetry(.Tcp)
+    } else {
+        try live()
+    }
     match watched {
         .Ok(_) => 0,
         .Err(e) => {

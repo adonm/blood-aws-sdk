@@ -6,7 +6,8 @@ delete everything.
 
 **Nothing here has been run.** The template, the workflow and the scripts were written
 without an AWS account, and checked only by tools that read them (`cfn-lint`,
-`actionlint`, `shellcheck`, `blood check`).
+`actionlint`, `shellcheck`, `blood check`) and, for teardown and for what replaces the id
+of the account, against a stand-in for the AWS CLI that fails on demand.
 
 ## Once: an account, a budget, one stack
 
@@ -47,10 +48,25 @@ without an AWS account, and checked only by tools that read them (`cfn-lint`,
    IAM is the same in every region, so the region of the stack does not decide where a run
    may work.
 
-4. In the repository on GitHub, make the environment `aws-proof` (Settings, Environments).
-   The role trusts the tokens of that environment of that repository and no other, so its
-   rules are what guards the account: allow the branch `main` alone, and add yourself as a
-   required reviewer if a run should wait for you.
+4. In the repository on GitHub, make the environment `aws-proof` (Settings, Environments),
+   **before the first run**. The role trusts the tokens of that environment of that
+   repository and no other, so its rules are what guards the account: under "Deployment
+   branches and tags", choose "Selected branches and tags" and allow the branch `main`
+   alone.
+
+   Make it by hand, and first: a workflow that names an environment that does not exist
+   makes GitHub create it, with no rule at all, and the first run would then have run from
+   whatever branch it was started on.
+
+   Add no required reviewers. Every job of a run names the environment, the last one too,
+   which deletes what is left: each would wait for an approval of its own, and a run whose
+   last job waits for one that never comes leaves in the account what its parts made. The
+   branch rule and the fact that only someone who may write to the repository can start
+   the workflow are the guard.
+
+   The role trusts the repository by its name. If the organization is renamed or the
+   repository is transferred, deploy the stack again with `GitHubRepository` set to the
+   new name, or delete it: the old name is free for someone else to take.
 
 ## A run
 
@@ -74,15 +90,35 @@ Nothing that costs: IAM only.
 | An execution role | `blood-aws-proof-function` | What a function of the proof runs as: its logs, and reading the queue and the streams that feed it. |
 | A role for EventBridge Scheduler | `blood-aws-proof-scheduler` | Invoking a function of the proof. |
 | A role to assume | `blood-aws-proof-session` | The proof of session credentials. It may do nothing. |
-| A permissions boundary | `blood-aws-proof-boundary` | On the three roles above: whatever is attached to them later, they stay inside it. |
+| A role for the collector | `blood-aws-proof-collector` | What the OpenTelemetry collector of the part `telemetry` runs as, in a container: it may send trace segments to AWS X-Ray and nothing else. The role of the workflow assumes it for a quarter of an hour, so its own credentials never enter the container. |
+| A permissions boundary | `blood-aws-proof-boundary` | On the four roles above: whatever is attached to them later, they stay inside it. |
 
 The role of the workflow may create, change and delete only what is named
 `blood-aws-proof-...` (and, for three services, `blood-aws-example...`, which the examples
-name), wherever the service lets a policy say so. Where it does not, the template says
-why beside the statement: Amazon CloudFront, HTTP APIs of API Gateway and security groups
-of Amazon EC2 have ids the service chooses. **The role cannot write IAM**: it creates no
-role, no user and no policy, and may hand to a service only the two roles above
-(`iam:PassRole`). The one exception is `iam:CreateServiceLinkedRole` for API Gateway, Amazon
+name), wherever the service lets a policy say so. Where a service chooses the id, the
+role is held by another mark, and the template says which beside the statement, with the
+page of AWS it was read on:
+
+- a security group of Amazon EC2 and a distribution of Amazon CloudFront by the tag
+  `blood-aws-proof=true`, which the role must give in the call that makes them. For a
+  security group it can give it at no other time. For a distribution CloudFront has no such
+  rule, so the role could tag a distribution it did not make: in an account that is for
+  the proof alone there is none;
+- an HTTP API of API Gateway by its name;
+- a database of Amazon RDS, beside its name, by its class and engine (`db.t4g.micro`,
+  PostgreSQL), and a serverless cache of Amazon ElastiCache by its limits (1 GB, 1000
+  ECPUs a second), so that neither can be made bigger than the proof asks;
+- an event on the default bus of Amazon EventBridge by its source, `blood-aws.proof`.
+
+What no policy can hold, and why: the public keys, key groups and origin access controls
+of CloudFront (no tags and no condition keys; they cost nothing and give nothing until a
+distribution names them), a Multi-Region Access Point of Amazon S3 (its ARN has an alias S3
+chooses; the objects behind it are still held to the buckets of the proof), the node type
+of a cluster of Amazon MemoryDB (the service has no key for it), and the calls that list.
+
+**The role cannot write IAM**: it creates no
+role, no user and no policy, and may hand to a service only the execution role and the role
+of EventBridge Scheduler (`iam:PassRole`). The one exception is `iam:CreateServiceLinkedRole` for API Gateway, Amazon
 RDS, Amazon ElastiCache and Amazon MemoryDB, which make such a role for themselves the first
 time they are used in an account.
 
@@ -101,8 +137,16 @@ them again before you rely on one. A new account's free tier covers some of it.
 | mrap | 15 to 60 minutes | nothing to speak of |
 
 What would cost is something left running. Every job deletes what it made, also after a
-failure, and the last job of a run looks through the whole account for the prefix and
-fails when anything is left: its summary names it.
+failure, and the last job of a run looks for the prefix in the four regions a run may
+work in (`us-east-1`, `us-west-2`, `eu-west-1`, `ap-southeast-2`; the workflow offers no
+other, and the scripts refuse any other) and once for what has no region. It fails when
+anything is left, and it fails when it could not ask: a list that AWS refused or that
+failed is named in its summary as not checked, with where to look by hand, and is never
+read as empty. It does not look in other regions. If you made something by hand under the
+prefix elsewhere, it is yours to delete.
+
+A green last job means: every list was answered, in those regions, and every one was
+empty. A red one means the account is not known to be clean. Read its summary.
 
 ## Deleting everything
 
@@ -114,6 +158,14 @@ administrator, from a clone:
 AWS_REGION=us-east-1 aws-proof/teardown.sh --all
 ```
 
+It goes through the four regions whatever `AWS_REGION` says, closes the function URLs
+first (they are public), deletes, waits for what AWS deletes in its own time, and then
+lists again. Its exit status is 0 only when every list was answered and empty. The event
+bus the example of EventBridgeV2 makes is asked for through a program of this repository,
+`proof.buses.main`, which teardown builds when `blood` and the CRT are there
+(`scripts/build-crt.sh`); without them it says that those buses were not checked, and
+fails.
+
 The stack:
 
 ```sh
@@ -123,8 +175,6 @@ aws cloudformation delete-stack --region us-east-1 --stack-name blood-aws-proof 
 What neither deletes, and what costs nothing: the service-linked roles that API Gateway,
 RDS, ElastiCache and MemoryDB made for themselves (IAM, Roles, names that begin with
 `AWSServiceRoleFor`), the default subnet group RDS made, and the environment `aws-proof` on
-GitHub. An event bus the example of EventBridgeV2 left, if it failed half-way, is named
-`blood-aws-example`: the AWS CLI may have no command for that service yet, and the console
-of EventBridge shows it.
+GitHub.
 
 Closing the account ends all of it.

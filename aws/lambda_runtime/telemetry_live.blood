@@ -549,21 +549,26 @@ priv fn live_subscribe(link: std.sync.Mutex<Option<std.os.Fd>>, listener: std.sy
 /// answers does not apply: nothing is answered on a stream. What bounds one:
 ///
 /// - A line is one event, and may have 1,048,576 bytes, the most Lambda buffers
-///   (`maxBytes`). A longer one is dropped up to its line feed, and the line after it is
-///   read again; no more than that and one read of 65,536 bytes is ever kept of a line
-///   that does not end.
+///   (`maxBytes`), and the bound is exact. A longer one is dropped up to its line feed,
+///   and the line after it is read again; no more than that and one read of 65,536 bytes
+///   is ever kept of a line that does not end.
 /// - The queue is the same 16 MiB, counted the same way. A line it has no room for stays
 ///   in its stream, and the stream is not read until `receive` made room: Lambda then finds
 ///   the connection full. No line is dropped for want of room; one that alone is more than
 ///   the queue ever holds is.
-/// - Four streams are read at most, and a fifth connection is closed as it comes. A stream
-///   that says nothing is kept open, and waits with the rest: Lambda writes when it has
-///   events. It takes no time from anything, and ends when its other side closes it or the
-///   layer does.
+/// - Four streams are read at most. A fifth connection is taken, and one of the four is
+///   closed for it: one that never brought an event before one that did, one without
+///   lines that wait for room before one with, and among those the one that said nothing
+///   for the longest. So connections that are held open and say nothing cannot keep
+///   Lambda's out. A stream that says nothing is otherwise kept open, and waits with the
+///   rest: Lambda writes when it has events. It takes no time from anything, and ends when
+///   its other side closes it or the layer does.
 /// - Bytes that are no whole line never end a wait, of `next` or of `receive`. Once the
 ///   event of the Extensions API is there, the streams are read for a tenth of a second at
 ///   most, as the connections of deliveries are.
 /// - What stands behind the last line feed when a stream ends is no event, and is dropped.
+///   Whole lines of it that wait for room in the queue are kept, and taken when there is
+///   room.
 ///
 /// The extension has one task, so the deliveries are taken where it waits: while `next`
 /// waits for an event, and in `receive`. Lambda sends while the environment runs, which

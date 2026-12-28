@@ -694,6 +694,44 @@ test "an export of deltas that fails leaves the state, and the next one sends wh
     }
 }
 
+test "a clock that was set back gives no point that starts after its time" {
+    let stub = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Post, .Exact { path: "/v1/metrics" }, 200, ""))
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub) } {
+        let registry = metrics.Registry.new()
+        defer registry.close()
+        let attempts = registry.counter_vec("aws_call_attempts_total", "", ["operation"])?
+        defer attempts.close()
+        let open = registry.gauge("open_calls", "")?
+        defer open.close()
+        // The exporter was made at LATER, by a clock that was two minutes ahead.
+        let exporter = Exporter { config: otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/v1/metrics", protocol: .Json }, resource: resource(), scope: made_by(), start_ns: LATER }
+        let state = DeltaState.new()
+        attempts.add(["Get"], 4)?
+        open.set(1)
+        // The first export of deltas counts from the start of the exporter, which is after
+        // the time the clock gives now: the points start at their time, and not after it.
+        let _ = exporter.export_delta_families(registry.gather().view_of(), NOW, mut state)?
+        assert state.since_ns() == NOW
+        // The export before this one was at LAST, and the clock was set back to NOW since.
+        let _ = exporter.export_delta_families(registry.gather().view_of(), LAST, mut state)?
+        attempts.add(["Get"], 2)?
+        let _ = exporter.export_delta_families(registry.gather().view_of(), NOW, mut state)?
+        assert state.since_ns() == NOW
+        // Totals, of an exporter that started after the time of the export.
+        let _ = exporter.export_families(registry.gather().view_of(), NOW)?
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 4
+        let at_once = "\"startTimeUnixNano\":\"1700000060000000000\",\"timeUnixNano\":\"1700000060000000000\""
+        for i in [0u64, 2, 3] {
+            let json = std.text.from_utf8(body_of(requests[i]))?
+            // The counter and the gauge, and no other start.
+            assert json.contains("${at_once},\"asDouble\":${if i == 2 { "2.0" } else if i == 0 { "4.0" } else { "6.0" }}")
+            assert json.contains("${at_once},\"asDouble\":1.0")
+            assert !json.contains("\"startTimeUnixNano\":\"17000001")
+        }
+    }
+}
+
 test "export_as sends totals for cumulative, and deltas for delta and for lowmemory" {
     let stub = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Post, .Exact { path: "/v1/metrics" }, 200, ""))
     provide { std.sys.Clock.Fixed, http.Client.Stub(move stub) } {

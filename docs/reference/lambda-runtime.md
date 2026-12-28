@@ -665,15 +665,15 @@ What bounds a stream:
 
 | | The bound |
 |---|---|
-| A line | 1,048,576 bytes, the most Lambda buffers (`maxBytes`). A longer one is dropped up to its line feed, and the line after it is read as an event again. Of a line that never ends, no more than that and one read of 65,536 bytes is kept at a time |
+| A line | 1,048,576 bytes, the most Lambda buffers (`maxBytes`), exactly: a line of that many bytes is an event, and one of a byte more is not, however the reads cut it. A longer one is dropped up to its line feed, and the line after it is read as an event again. Of a line that never ends, no more than that and one read of 65,536 bytes is kept at a time |
 | A line that is empty, or ends in a carriage return and a line feed | Passed over; read without the carriage return |
 | A line that is no JSON, or one object | Kept as one event, as a delivery over HTTP is |
 | The queue | The same 16 MiB, counted the same way. A line it has no room for stays in its stream, and the stream is not read until `receive` made room, so Lambda finds the connection full: that is the one thing a stream can say. A line that alone is more than the queue ever holds is dropped |
-| Streams | Four are read at a time. A fifth connection is closed as it comes |
+| Streams | Four are read at a time. A fifth connection is taken, and one of the four is closed for it: one that never brought an event before one that did, one without lines that wait for room in the queue before one with, and among those the one that said nothing for the longest (whose last bytes, or without any whose coming, is the furthest back). Connections that are held open and say nothing therefore cannot keep Lambda's out; a stream of Lambda that has brought no event yet is not told from them |
 | A stream that says nothing | Kept open, for as long as its other side keeps it: Lambda writes when it has events. It holds nothing back and costs one file descriptor |
 | Bytes that are no whole line | Never end a wait, of `next` or of `receive(wait_ms)`. `receive` waits for a whole line as it waits for a delivery, and after one, for as long as another follows within a tenth of a second |
 | When the event of the Extensions API is there | The streams are read for a tenth of a second at most before it is handed over, as the connections of deliveries are |
-| What stands behind the last line feed when a stream ends | Dropped: it is no event |
+| What stands behind the last line feed when a stream ends | Dropped: it is no event. Whole lines of that stream that wait for room in the queue are kept, and taken once there is room |
 
 **Nothing is acknowledged.** A line this layer drops is gone, and Lambda is not told; an
 extension that ends with lines in its queue has lost them. That is the protocol, and why AWS

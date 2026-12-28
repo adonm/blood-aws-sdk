@@ -157,6 +157,39 @@ extension_shutdown() {
   wait_for_log "/aws/lambda/$FN_EXT" "$EXT_SINCE" "[watcher] shutdown (" 720
 }
 
+# Not a check: what AWS says to a subscription for telemetry over TCP is not known. AWS's
+# reference of the Telemetry API names the protocol "TCP", marks `destination.URI` as
+# required and shows no destination for TCP; this package sends the destination of the
+# schema AWS publishes for the Logs API, `{"protocol":"TCP","port":N}`, which has no URI
+# (docs/project/limits.md). The extension is set to ask for it, and the last line says
+# what became of that: taken, with or without events read off the stream, or refused.
+# https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api-reference.html
+telemetry_over_tcp() {
+  tcp_since=$(now_ms)
+  aws lambda update-function-configuration --function-name "$FN_EXT" \
+    --environment "Variables={GREETING=Hello,WATCHER_TELEMETRY=tcp}" --query LastUpdateStatus --output text
+  function_ready "$FN_EXT"
+  # An extension Lambda refuses the subscription of ends, and the invocations fail with it.
+  for n in 1 2 3; do
+    "$BIN/proof-invoke" buffered "$FN_EXT" || echo "invocation $n failed"
+    sleep 3
+  done
+  if taken=$(wait_for_log "/aws/lambda/$FN_EXT" "$tcp_since" "[watcher] telemetry: Lambda sends it to tcp://" 90); then
+    printf '%s\n' "$taken"
+    if reports=$(wait_for_log "/aws/lambda/$FN_EXT" "$tcp_since" "[watcher] report" 120); then
+      printf '%s\n' "$reports"
+      echo "AWS Lambda took the subscription over TCP, and the extension read $(printf '%s\n' "$reports" | wc -l | tr -d ' ') reports off the stream"
+    else
+      echo "AWS Lambda took the subscription over TCP, and the extension read no report off the stream in two minutes"
+    fi
+    return 0
+  fi
+  # What the extension and Lambda said instead.
+  said=$(log_lines "/aws/lambda/$FN_EXT" "$tcp_since" "[watcher]" | tail -n 5)
+  printf '%s\n' "$said"
+  echo "AWS Lambda did not take the subscription over TCP: $(printf '%s\n' "$said" | tail -n 1 | cut -c1-300)"
+}
+
 check "package the function for x86-64 and arm64, and the extension" package
 check "create the functions, the layer and the function URL" create
 
@@ -183,3 +216,5 @@ check "a stream that is cut, through the function URL" url_is_cut
 check "a throttled Invoke is sent three times" "$BIN/proof-invoke" throttle "$FN"
 
 check "the extension is told of the shutdown" extension_shutdown
+# Last, since it changes the function the checks above are about.
+question "does AWS Lambda take a subscription for telemetry over TCP" telemetry_over_tcp

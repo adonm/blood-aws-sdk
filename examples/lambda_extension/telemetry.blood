@@ -1,6 +1,7 @@
 /// The same extension, taking telemetry (new in 1.6.0): with `WATCHER_TELEMETRY=1` in the
 /// environment of the function it subscribes to the Lambda Telemetry API, and says in the
-/// log what Lambda reports of each invocation and how many lines the function wrote.
+/// log what Lambda reports of each invocation and how many lines the function wrote. With
+/// `WATCHER_TELEMETRY=tcp` (new in 1.7.0) it asks for the same over TCP.
 ///
 /// The emulator AWS publishes takes the subscription and sends nothing, and the extension
 /// says so: `scripts/check-lambda.sh` checks that much. What it does with a delivery is
@@ -48,10 +49,11 @@ priv fn watch_telemetry() needs { aws.lambda_runtime.ExtensionsApi, aws.lambda_r
     })?
 }
 
-priv fn live_telemetry() needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { aws.Error } {
+priv fn live_telemetry(protocol: aws.lambda_runtime.TelemetryProtocol) needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { aws.Error } {
     // In place of `ExtensionsApi.Live`: this layer is the Extensions API as well, and listens
-    // for what Lambda sends on a port the system chooses.
-    provide { aws.lambda_runtime.TelemetryApi.Live(aws.lambda_runtime.endpoint()?, aws.lambda_runtime.extension_name(), aws.lambda_runtime.TelemetryOptions {}) } {
+    // for what Lambda sends on a port the system chooses. `protocol` is `.Http` unless the
+    // function is set to ask for TCP (`WATCHER_TELEMETRY=tcp`).
+    provide { aws.lambda_runtime.TelemetryApi.Live(aws.lambda_runtime.endpoint()?, aws.lambda_runtime.extension_name(), aws.lambda_runtime.TelemetryOptions { protocol }) } {
         watch_telemetry()?
     }
 }
