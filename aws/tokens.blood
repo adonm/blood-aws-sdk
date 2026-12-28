@@ -4,8 +4,14 @@
 ///
 ///     let token = aws.tokens.rds("db.example.eu-west-1.rds.amazonaws.com", 5432, "app", "eu-west-1")?
 ///
-/// The token is the password of the connection, which has to use TLS. `aws.crt.Live` and
+/// The token is the password of the connection, which is to use TLS: a token sent in the
+/// clear can be used by whoever reads it, for as long as it is good. `aws.crt.Live` and
 /// `aws.Signer.SigV4` both provide the signer.
+///
+/// Where the comments here say what a service does with a token (how long it takes one for,
+/// what it refuses), they say where that is from. The project has no AWS account, AWS's
+/// user guides could not be opened when this was written, and no token made here has been
+/// given to a database or a cache.
 namespace aws.tokens
 
 priv fn bad(message: str) -> aws.Error {
@@ -16,7 +22,9 @@ priv fn bad(message: str) -> aws.Error {
 /// the most the service takes.
 priv const RDS_EXPIRES_S: u64 = 900
 
-/// How long a token of Amazon ElastiCache is good for, in seconds: the most the service takes.
+/// How long a token of Amazon ElastiCache is good for, in seconds: what AWS's sample code,
+/// the documentation of redis-py and Valkey GLIDE all ask for. Whether the service would
+/// take a longer one is not known here.
 priv const ELASTICACHE_EXPIRES_S: u64 = 900
 
 /// The port of `https`, which a presigned URL does not name and a token does.
@@ -70,6 +78,8 @@ pub fn dsql_request(host: str, action: str) -> aws.HttpRequest fails { aws.Error
 /// Support. The request a token of Amazon ElastiCache is the presigned form of: `elasticache`
 /// and `elasticache_serverless` are the functions to call. `cache` stands where a host does,
 /// and is no host: it is the name of the replication group or of the serverless cache.
+/// `serverless` adds `ResourceType=ServerlessCache`, which is unverified: see
+/// `elasticache_serverless`.
 pub fn elasticache_request(cache: str, user: str, serverless: bool) -> aws.HttpRequest fails { aws.Error } {
     check_host(cache)?
     if user.is_empty() { fail bad("a token is for one user of the cache, and none was named") }
@@ -114,20 +124,38 @@ pub fn dsql_admin(host: str, signing_region: str, expires_s: u64 = 900) -> str n
 /// The token a program signs in with to a replication group of Amazon ElastiCache (Valkey or
 /// Redis OSS), in place of a password, as the user `user`: IAM authentication. `cache` is the
 /// id of the replication group, not the address the program connects to, and `signing_region`
-/// is the region it is in. The user is one of ElastiCache whose authentication mode is IAM,
-/// and whose id and name are the same. The token is good for 15 minutes; a connection that is
-/// open is kept for 12 hours at most, or signs in again with a new token before that.
+/// is the region it is in. The token is signed for 15 minutes.
 ///
-/// It is the token the sample code of AWS and the documentation of redis-py make with their
-/// SDK: the presigned `GET /?Action=connect&User=..` for the service `elasticache`, without
-/// its scheme. Fails as `InvalidRequest` for a name that is more than a name and for no user,
-/// and as the signer fails.
+/// It is the token three programs make with their SDK, and that is checked: the presigned
+/// `GET /?Action=connect&User=..` for the service `elasticache`, for 900 seconds, without its
+/// scheme. They are `IAMAuthTokenRequest.java` of aws-samples/elasticache-iam-auth-demo-app,
+/// the `ElastiCacheIAMProvider` of the documentation of redis-py, and `glide-core/src/iam`
+/// of Valkey GLIDE, each read on its main branch on 2026-12-28.
+///
+/// What ElastiCache asks beyond that is from memory of its User Guide, which could not be
+/// opened then, and none of it has been tried: that the user is one whose authentication
+/// mode is IAM and whose id and name are the same, that the id of the replication group is
+/// written in small letters, that the connection uses TLS, and that a connection is closed
+/// after 12 hours unless it signs in again with a new token (Valkey GLIDE takes 12 hours as
+/// the longest time between two tokens, which agrees with it).
+///
+/// Fails as `InvalidRequest` for a name that is more than a name and for no user, and as the
+/// signer fails.
 pub fn elasticache(cache: str, user: str, signing_region: str) -> str needs { aws.Signer } fails { aws.Error } {
     of_presigned(aws.Signer.presign(elasticache_request(cache, user, false)?, signing_region, "elasticache", ELASTICACHE_EXPIRES_S)?)
 }
 
-/// `elasticache` for a serverless cache, by its name: the token says
-/// `ResourceType=ServerlessCache`, without which a serverless cache refuses it.
+/// `elasticache` for a serverless cache, by its name: the token also says
+/// `ResourceType=ServerlessCache`.
+///
+/// **Unverified.** No released code that was read adds that parameter: not
+/// `IAMAuthTokenRequest.java` on the main branch of
+/// aws-samples/elasticache-iam-auth-demo-app, not the documentation of redis-py, and not
+/// Valkey GLIDE, which has one token for both kinds of cache. The parameter is from a pull
+/// request to that sample (number 10) that was not merged when this was written, and from
+/// memory of the ElastiCache User Guide, which could not be opened. No token has been given
+/// to a serverless cache. If one refuses this token, try `elasticache`, and tell us which of
+/// the two it took.
 pub fn elasticache_serverless(cache: str, user: str, signing_region: str) -> str needs { aws.Signer } fails { aws.Error } {
     of_presigned(aws.Signer.presign(elasticache_request(cache, user, true)?, signing_region, "elasticache", ELASTICACHE_EXPIRES_S)?)
 }

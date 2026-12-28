@@ -106,6 +106,17 @@ test "what cannot stand in a statement or a URL is refused before anything is si
             assert other is .Err(e) && e.code == aws.error.INVALID_REQUEST
         }
         assert refused(try url("https://example.com/a#top", ends()), "has a fragment")
+        // The cookies of a canned policy are for a URL as `url` takes it.
+        let fragment: Result<Vec<aws.Header>, aws.Error> = try cookies("https://example.com/a#top", ends())
+        assert fragment is .Err(e) && e.kind == .Signing && e.code == aws.error.INVALID_REQUEST && e.message.contains("has a fragment")
+        // The second after the latest one, 2147483647, and a time far beyond it.
+        let late = aws.from_epoch_seconds(2_147_483_648)
+        assert refused(try url("https://example.com/a", late), "the end of access is after 2038-01-19T03:14:07Z")
+        assert refused(try url_with_policy("https://example.com/a", Policy { resource: "https://example.com/*", expires: late }), "the end of access is after 2038")
+        let never: Result<Vec<aws.Header>, aws.Error> = try cookies("https://example.com/a", aws.from_epoch_seconds(4_102_444_800))
+        assert never is .Err(e) && e.code == aws.error.INVALID_REQUEST && e.message.contains("the end of access is after 2038")
+        let ends_late: Result<Vec<aws.Header>, aws.Error> = try cookies_with_policy(Policy { resource: "https://example.com/*", expires: late })
+        assert ends_late is .Err(e) && e.code == aws.error.INVALID_REQUEST
         // A time that was never set, and a start that is not before the end.
         assert refused(try url("https://example.com/a", std.time.Timestamp { ns: 0 }), "the end of access is not a time after 1970")
         assert refused(try url("https://example.com/a", aws.from_epoch_seconds(-5)), "the end of access")
@@ -114,10 +125,12 @@ test "what cannot stand in a statement or a URL is refused before anything is si
         let unset = Policy { resource: "https://example.com/*", expires: ends(), starts: .Some(std.time.Timestamp { ns: 0 }) }
         assert refused(try unset.statement(), "the start of access")
         // What is no address of IP version 4, or no range of them.
-        for ip in ["203.0.113", "203.0.113.256", "203.0.113.0/33", "203.0.113.0/", "/24", "2001:db8::/32", "203.0.113.0/24/8", "a.b.c.d", "203.0.113.0 ", "1.2.3.4.5", "1..2.3", "0001.2.3.4"] {
+        for ip in ["203.0.113", "203.0.113.256", "203.0.113.0/33", "203.0.113.0/", "/24", "2001:db8::/32", "203.0.113.0/24/8", "a.b.c.d", "203.0.113.0 ", "1.2.3.4.5", "1..2.3", "0001.2.3.4", "01.2.3.4", "1.2.3.04", "1.2.003.4", "00.0.0.0", "1.2.3.4/08", "1.2.3.4/00", "1.2.3.4/032", "256.1.1.1", "1.2.3.999", "1.2.3.4/99", "1.2.3.4/-1", "+1.2.3.4"] {
             assert refused(try Policy { resource: "https://example.com/*", expires: ends(), source_ip: ip.clone() }.statement(), "the source address of a policy")
         }
         assert Policy { resource: "*", expires: ends(), source_ip: "0.0.0.0/0" }.statement()?.contains("\"AWS:SourceIp\":\"0.0.0.0/0\"")
+        assert Policy { resource: "*", expires: ends(), source_ip: "255.255.255.255/32" }.statement()?.contains("\"AWS:SourceIp\":\"255.255.255.255/32\"")
+        assert Policy { resource: "*", expires: ends(), source_ip: "10.0.100.0/8" }.statement()?.contains("\"AWS:SourceIp\":\"10.0.100.0/8\"")
         // Nothing of all that reached the key pair.
         assert Asked.message() == ""
     }
@@ -135,5 +148,16 @@ test "a key pair without an id, or with one a URL cannot hold, signs nothing" {
     provide { Fixed("K2JCJMDEHXQW5F", []) } {
         let empty: Result<str, aws.Error> = try url("https://example.com/a", ends())
         assert empty is .Err(e) && e.kind == .Signing && e.code == aws.error.SIGNING_FAILED
+    }
+}
+
+test "the latest second a policy names is 2147483647, and that one is signed" {
+    provide { Fixed("K2JCJMDEHXQW5F", [1u8]) } {
+        let last = aws.from_epoch_seconds(2_147_483_647)
+        assert url("https://example.com/a", last)?.contains("?Expires=2147483647&Signature=")
+        assert Asked.message().contains("\"AWS:EpochTime\":2147483647}")
+        assert cookies("https://example.com/a", last)?[0].value == "2147483647"
+        let custom = Policy { resource: "https://example.com/*", expires: last, starts: .Some(aws.from_epoch_seconds(2_147_483_646)) }
+        assert custom.statement()?.contains("\"DateLessThan\":{\"AWS:EpochTime\":2147483647}") && custom.statement()?.contains("\"DateGreaterThan\":{\"AWS:EpochTime\":2147483646}")
     }
 }

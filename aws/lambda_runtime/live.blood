@@ -268,13 +268,13 @@ priv fn no_such_stream(request_id: str, open: str) -> aws.Error {
 /// grew too large. What Lambda answered is then read in place of the bytes: before they are
 /// sent where the answer is there already (`send_more_or_answer`), and after they could not
 /// be sent where Lambda closed the connection first (`send_or_answer`). The stream is over
-/// either way. A status from 400 to 499 is the refusal of this answer (`RuntimeApiRefused`
-/// with that status, as `respond` fails for the same answer), and the connection, which is
-/// in the middle of a request Lambda takes no more of, is opened anew for what is asked
-/// next. A status from 500 on is the Runtime API failing, and so is an answer with a status
-/// under 400 to a stream that is not whole, a connection that broke with no answer to read,
-/// and one that took none of the bytes for `stall_ns` (0: no bound; `RuntimeApiTimeout`),
-/// which is opened anew as well.
+/// either way, and so is the request on the connection, which Lambda takes no more of: after
+/// any early answer the connection is opened anew for what is asked next. A status from 400
+/// to 499 is the refusal of this answer (`RuntimeApiRefused` with that status, as `respond`
+/// fails for the same answer). A status from 500 on is the Runtime API failing, and so is an
+/// answer with a status under 400 to a stream that is not whole, a connection that broke
+/// with no answer to read, and one that took none of the bytes for `stall_ns` (0: no bound;
+/// `RuntimeApiTimeout`), which is opened anew as well.
 priv fn stream_send(mut l: Option<std.os.Fd>, endpoint: str, stall_ns: u64, streaming: std.sync.Mutex<str>, bytes: [u8], doing: str, more: bool) needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
     let got: Result<Option<Answer>, aws.Error> = if l is .Some(conn) {
         if more { try send_more_or_answer(conn, bytes, doing, stall_ns) } else { try send_or_answer(conn, bytes, doing, stall_ns) }
@@ -291,7 +291,9 @@ priv fn stream_send(mut l: Option<std.os.Fd>, endpoint: str, stall_ns: u64, stre
         },
     }
     set_stream(streaming, "")
-    if early.status <= 499 { renew(mut l, endpoint) }
+    // Whatever the answer says, the connection is in the middle of a request Lambda takes
+    // no more of: what is asked next, the report of this failure for one, needs another.
+    renew(mut l, endpoint)
     accepted(early, doing)?
 }
 

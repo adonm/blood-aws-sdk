@@ -167,9 +167,19 @@ test "a batch of Kafka is read, its keys, values and headers as the bytes they a
     assert t.headers[0].key == "a" && std.text.from_utf8_lossy(t.headers[0].value.bytes.view_of()) == "hi" && t.headers[1].key == "a" && t.headers[1].value.bytes.is_empty()
     assert t.headers[2].key == "b" && t.headers[2].value.bytes == [200u8] && t.headers[3].key == "c" && t.headers[3].value.bytes.is_empty()
     assert (t.value_schema_metadata ?? KafkaSchemaMetadata {}).data_format == "AVRO" && (t.value_schema_metadata ?? KafkaSchemaMetadata {}).schema_id == "1234"
-    // A key that is no base64 is a record that is not read.
-    let bad = try std.json.decode<KafkaRecord>("{\"topic\":\"t\",\"key\":\"***\"}")
-    assert bad is .Err(_)
+    // A key or a value that is no base64 is the text as it came, and the record and the
+    // records beside it are read: no member makes the event one the handler is not given.
+    let odd: KafkaEvent = std.json.decode("{\"eventSource\":\"aws:kafka\",\"records\":{\"t-0\":[{\"topic\":\"t\",\"offset\":1,\"key\":\"***\",\"value\":\"not base64 !\"},{\"topic\":\"t\",\"offset\":2,\"key\":\"aGk=\",\"value\":\"aGk\"},{\"topic\":\"t\",\"offset\":3,\"key\":12,\"value\":[104,105]},{\"topic\":\"t\",\"offset\":4,\"key\":\"\",\"value\":null}]}}")?
+    let mixed: Vec<KafkaRecord> = odd.records.get("t-0") ?? []
+    assert mixed.len() == 4
+    assert mixed[0].offset == 1 && mixed[0].key == .Some(aws.Blob.from_text("***")) && mixed[0].value == .Some(aws.Blob.from_text("not base64 !"))
+    // The record beside it is read as ever; base64 that lost its padding is no base64.
+    assert mixed[1].offset == 2 && mixed[1].key == .Some(aws.Blob.from_text("hi")) && mixed[1].value == .Some(aws.Blob.from_text("aGk"))
+    // What is no text at all is the JSON it is.
+    assert mixed[2].offset == 3 && mixed[2].key == .Some(aws.Blob.from_text("12")) && mixed[2].value == .Some(aws.Blob.from_text("[104,105]"))
+    assert mixed[3].offset == 4 && mixed[3].key == .Some(aws.Blob.from_text("")) && mixed[3].value is .None
+    // Written again, a record says its bytes as base64, whatever they were read from.
+    assert std.json.encode(mixed[0]).contains("\"key\":\"Kioq\"")
 }
 
 test "an e-mail Amazon SES received is read, and the answer that stops its rule is written" {
@@ -275,6 +285,17 @@ test "a batch of Firehose to transform is read, and the answer is written with i
         FirehoseResponseRecord { record_id: "record2", result: "Dropped", data: aws.Blob { bytes: e.records[1].data.bytes.clone() } },
     ] }
     assert std.json.encode(answer) == "{\"records\":[{\"recordId\":\"record1\",\"result\":\"Ok\",\"data\":\"SEVMTE8gV09STEQK\",\"metadata\":{\"partitionKeys\":{\"customer\":\"c1\"}}},{\"recordId\":\"record2\",\"result\":\"Dropped\",\"data\":\"SGVsbG8gV29ybGQ=\"}]}"
+
+    // Data that is no base64 is the text as it came, and the batch is read: the record
+    // beside it is, and the handler can answer that one as failed.
+    let odd: FirehoseEvent = std.json.decode("{\"invocationId\":\"i\",\"records\":[{\"recordId\":\"r1\",\"data\":\"not base64 !\"},{\"recordId\":\"r2\",\"data\":\"SGVsbG8gV29ybGQ=\"},{\"recordId\":\"r3\",\"data\":null},{\"recordId\":\"r4\",\"data\":{\"a\":1}},{\"recordId\":\"r5\"}]}")?
+    assert odd.records.len() == 5
+    assert odd.records[0].record_id == "r1" && odd.records[0].data == aws.Blob.from_text("not base64 !")
+    assert odd.records[1].record_id == "r2" && odd.records[1].data == aws.Blob.from_text("Hello World")
+    assert odd.records[2].data.bytes.is_empty() && odd.records[3].data == aws.Blob.from_text("{\"a\":1}") && odd.records[4].data.bytes.is_empty()
+    // The answer of a handler is read the same way.
+    let said: FirehoseResponse = std.json.decode("{\"records\":[{\"recordId\":\"r1\",\"result\":\"ProcessingFailed\",\"data\":\"not base64 !\"}]}")?
+    assert said.records[0].result == "ProcessingFailed" && said.records[0].data == aws.Blob.from_text("not base64 !")
 }
 
 test "a step of a rotation of Secrets Manager is read" {

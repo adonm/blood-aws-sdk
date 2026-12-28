@@ -44,13 +44,16 @@ and is not in it.
   PEM, PKCS#1 or PKCS#8: one function more in [the C shim](/reference/shim), over aws-c-cal,
   since Blood's standard library has no RSA. The URLs are byte for byte those of botocore's
   `CloudFrontSigner`. **None has met CloudFront**, and the plan has no step that would: the
-  project has no AWS account. Not in it: a key of ECDSA, and a key behind a passphrase. It
+  project has no AWS account. Not in it: a key of ECDSA, a key behind a passphrase, and a
+  signature with SHA-256. It
   was planned for 1.3.0, and then for 1.4.0.
 - **Tokens for Amazon ElastiCache.** *Written, and in the repository; released with 1.5.0.*
   [`aws.tokens.elasticache` and `aws.tokens.elasticache_serverless`](/guide/credentials#elasticache-tokens),
-  made as those for a database are. No AWS SDK has a function for them, so the reference is
-  the request AWS's sample code presigns, held to botocore's presigner. **No cache has been
-  given one.** There is none for Amazon MemoryDB. It was planned for 1.3.0, and then for
+  made as those for a database are. We know of no function for them in an AWS SDK, so the
+  reference is the request AWS's sample code, the documentation of redis-py and Valkey GLIDE
+  presign, held to botocore's presigner. **No cache has been given one**, and
+  `elasticache_serverless` is [unverified](/guide/credentials#elasticache-tokens): the
+  parameter it adds is in no released code we could read. There is none for Amazon MemoryDB. It was planned for 1.3.0, and then for
   1.4.0.
 - **More of the repository's checks in Blood**, in place of the shell scripts, where Blood can do
   it. It was planned for 1.3.0, and then for 1.4.0.

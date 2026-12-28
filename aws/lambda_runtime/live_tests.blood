@@ -802,6 +802,58 @@ test "an answer sent whole that Lambda refuses before it has it is the failure o
     }
 }
 
+/// What a function that uses the Runtime API itself saw: the failure of the write of its
+/// stream that failed, and how what it asked next went.
+priv struct Went {
+    priv write: Option<aws.Error> = .None
+    priv next: Result<(), aws.Error>
+}
+
+/// Takes one invocation, streams 64 KB at a time until a write fails, and then reports the
+/// failure of the invocation: the next thing a function asks of the Runtime API.
+priv fn streams_then_reports(endpoint: str) -> Went needs { std.sys.Net } fails { aws.Error } {
+    provide { RuntimeApi.Live(endpoint) } {
+        let .Some(first) = RuntimeApi.next()? else { fail aws.Error { kind: .Config, code: "Test", message: "Live said the function is to end" } }
+        let id = first.context.request_id.clone()
+        RuntimeApi.stream_open(id, "text/plain")?
+        let chunk: Vec<u8> = Vec.filled(65_536, 'x')
+        let write: Option<aws.Error> = .None
+        for _ in 0..400 {
+            if write is .None {
+                let sent = try RuntimeApi.stream_write(id, chunk)
+                if sent is .Err(e) { write = .Some(e) }
+            }
+        }
+        let next = try RuntimeApi.report(id, Failure { error_message: "no", error_type: "Nope", stack_trace: [] })
+        Went { write, next }
+    }
+}
+
+test "after a stream the Runtime API fails at with a 500, what is asked next goes on a new connection" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        for cut in cuts() {
+            let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+            defer { std.sys.Net.close(move listener) ?? () }
+            let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+            let asked: Vec<str> = []
+            let outcome = scope {
+                let client: std.tasks.Task<Went, aws.Error> = fork { streams_then_reports(endpoint)? }
+                // The Runtime API reads a little of the stream, says 500 and reads no more.
+                serve_cut(listener, "v-1", 1024, Reply { status: 500, body: "{\"errorType\":\"InternalError\"}" }, cut)
+                // The connection the function opens next, where it opens one.
+                asked = serve_next(listener, [accepted_reply()])
+                std.tasks.Task.join(move client)
+            }
+            let went = outcome?
+            assert went.write is .Some(e) && e.kind == .Service && e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.status == 500
+            // The old connection is in the middle of a request: the report did not go there.
+            assert asked.len() == 1
+            assert std.text.starts_with(asked[0], "POST /2018-06-01/runtime/invocation/v-1/error HTTP/1.1\r\n")
+            assert went.next is .Ok(_)
+        }
+    }
+}
+
 /// A Runtime API that is gone in the middle of an answer: it hands over the invocation `id`,
 /// reads at most `reads` bytes of what the function sends for it, and closes with the rest
 /// unread and nothing said.

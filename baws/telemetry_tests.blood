@@ -305,7 +305,8 @@ test "a blood pkg add that fails ends add with 1 and Blood's own words, and a bl
         let got = run_captured(["add", "metrics", "--project", "/p", "--tag", "v9.9.9"])
         assert got.code == 1
         assert got.out == "added: metrics, Blood's package\nadded: aws, the runtime, from github:guizmaii-opensource/blood-aws at the tag v9.9.9\n"
-        assert got.err == "baws: `blood pkg add github:guizmaii-opensource/blood-aws --tag v9.9.9 --path telemetry/metrics --name aws.metrics --caps Clock,Env,Random` did not pass. What is said above stays as it is, and running this again goes on from there. Blood's own words:\npkg: Git revision v9.9.9 not found\n"
+        // The Blood of this test writes no file, so there was nothing to put back.
+        assert got.err == "baws: `blood pkg add github:guizmaii-opensource/blood-aws --tag v9.9.9 --path telemetry/metrics --name aws.metrics --caps Clock,Env,Random` did not pass. Nothing of the project was changed. Blood's own words:\npkg: Git revision v9.9.9 not found\n"
         let unchecked = run_captured(["add", "otel", "--project", "/p"])
         assert unchecked.code == 6
         assert unchecked.err == "baws: the packages are added, and `blood check` did not pass in `/p`\n"
@@ -331,6 +332,94 @@ test "add otel needs a project with a package.blood and a blood, and adds nothin
         assert wrong.code == 2 && wrong.err.starts_with("baws: `--test` is for the client of a service") && wrong.err.ends_with("${USAGE}\n")
         let help = run_captured(["add", "otel", "--help"])
         assert help.code == 0 && help.out == "${USAGE}\n"
+        ()
+    }
+}
+
+/// `FakeTools`, with a Blood that writes as Blood does: each `blood pkg add` that is not a
+/// dry run and that the rules let pass adds a line to the `package.blood` of the directory
+/// it runs in and to the lock file at `lock`.
+priv layer WritingTools(rules: Vec<ToolRule>, lock: str): Tools, ToolLog needs { std.sys.Fs } {
+    let tape: std.sync.Mutex<ToolTape> = new_tool_tape(rules)
+
+    fn run(call: ToolCall) -> ToolRan {
+        let ran = tape.with { mut t => tape_answer(mut t, call) }
+        let line = std.text.join(call.args, " ")
+        if passed(ran) && line.starts_with("pkg add") && !line.contains("--dry-run") {
+            for path in [under(call.cwd, "package.blood"), lock.clone()] {
+                let had = (try std.sys.Fs.read_text(path)).ok() ?? ""
+                std.sys.Fs.write_atomic(path, "${had}// ${line}\n") ?? ()
+            }
+        }
+        ran
+    }
+
+    fn calls() -> Vec<str> {
+        tape.with { mut t => t.calls.clone() }
+    }
+
+    fn stopped() -> u8 {
+        tape.with { mut t => t.stopped }
+    }
+
+    fn machine() -> Machine {
+        Machine { system: .Linux, processor: "x86_64" }
+    }
+}
+
+test "a blood pkg add that fails after the grants were written leaves the project as it was: the manifest, and a lock file that was not there" {
+    let refusing: Vec<ToolRule> = [
+        ToolRule { program: "blood", has: "--dry-run", ran: ToolRan { code: 3, err: APPROVAL } },
+        fails_with("blood", "telemetry/otel", 1, "pkg: Git revision v9.9.9 not found\n"),
+        answers("blood", "", "pkg: added\n"),
+    ]
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, WritingTools(refusing, "/p/package.lock") } {
+        lay_out("")?
+        let got = run_captured(["add", "otel", "--project", "/p", "--tag", "v9.9.9"])
+        assert got.code == 1
+        // The grants were written, and Blood added its `otel` and the runtime, before the step that failed.
+        assert got.out.starts_with("/p/package.blood: 4 grants written")
+        assert got.out.ends_with("added: otel, Blood's package\nadded: aws, the runtime, from github:guizmaii-opensource/blood-aws at the tag v9.9.9\n")
+        assert ToolLog.calls().len() == 4
+        assert got.err == "baws: `blood pkg add github:guizmaii-opensource/blood-aws --tag v9.9.9 --path telemetry/otel --name aws.otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler` did not pass. The project is as it was before this run: `/p/package.blood` and `/p/package.lock` were put back, and what is said above was undone. Blood's own words:\npkg: Git revision v9.9.9 not found\n"
+        // Byte for byte, and no lock file where there was none.
+        assert std.sys.Fs.read_text("/p/package.blood")? == APP_MANIFEST
+        assert !std.sys.Fs.exists("/p/package.lock")?
+        ()
+    }
+}
+
+test "in a workspace a failed add puts back workspace.blood, the package and the lock file the project had" {
+    let refusing: Vec<ToolRule> = [
+        ToolRule { program: "blood", has: "--dry-run", ran: ToolRan { code: 3, err: APPROVAL } },
+        fails_with("blood", "telemetry/metrics", 1, "pkg: no network\n"),
+        answers("blood", "", "pkg: added\n"),
+    ]
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, WritingTools(refusing, "/ws/package.lock") } {
+        std.sys.Fs.make_dir_all("/ws/app")?
+        let workspace = "Workspace {\r\n    members: [\"app\"]\r\n    toolchain: \"0.0.25\"\r\n}\r\n"
+        let lock = "Lock {\n  deps: [\n  ]\n}\n"
+        std.sys.Fs.write_atomic("/ws/workspace.blood", workspace)?
+        std.sys.Fs.write_atomic("/ws/app/package.blood", APP_MANIFEST)?
+        std.sys.Fs.write_atomic("/ws/package.lock", lock)?
+        let got = run_captured(["add", "otel", "metrics", "--project", "/ws/app", "--no-check"])
+        assert got.code == 1
+        assert got.out.starts_with("/ws/workspace.blood: 4 grants written")
+        assert std.text.contains(got.err, " did not pass. The project is as it was before this run: `/ws/app/package.blood`, `/ws/workspace.blood` and `/ws/package.lock` were put back, and what is said above was undone. Blood's own words:\npkg: no network\n")
+        assert std.sys.Fs.read_text("/ws/workspace.blood")? == workspace
+        assert std.sys.Fs.read_text("/ws/app/package.blood")? == APP_MANIFEST
+        assert std.sys.Fs.read_text("/ws/package.lock")? == lock
+        ()
+    }
+}
+
+test "an add that passes keeps what it and Blood wrote" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, WritingTools(asking(APPROVAL), "/p/package.lock") } {
+        lay_out("")?
+        let got = run_captured(["add", "otel", "--project", "/p", "--no-check"])
+        assert got.code == 0 && got.err == ""
+        assert std.sys.Fs.read_text("/p/package.blood")?.contains("Grant { via: [\"otel\", \"http\"]") && std.sys.Fs.read_text("/p/package.blood")?.contains("// pkg add otel")
+        assert std.sys.Fs.read_text("/p/package.lock")?.contains("--path telemetry/otel --name aws.otel")
         ()
     }
 }

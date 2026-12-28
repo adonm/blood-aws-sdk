@@ -51,8 +51,11 @@ priv fn elasticache_at(cache: str, user: str, serverless: bool, creds: aws.Crede
 // `ElastiCacheIAMProvider`): `RequestSigner(ServiceId("elasticache"), region, "elasticache",
 // "v4", ..).generate_presigned_url` of `GET https://my-cache/?Action=connect&User=..` with
 // `expires_in=900`, without its scheme, at 2016-11-07T17:39:33Z. The serverless ones have the
-// `ResourceType=ServerlessCache` that AWS's sample adds for a serverless cache
-// (aws-samples/elasticache-iam-auth-demo-app, `IAMAuthTokenRequest.java` of its pull request 10).
+// `ResourceType=ServerlessCache` that a pull request to AWS's sample adds for a serverless
+// cache (aws-samples/elasticache-iam-auth-demo-app, `IAMAuthTokenRequest.java` of its pull
+// request 10, which was not merged on 2026-12-28: the main branch of the sample, the
+// documentation of redis-py and Valkey GLIDE do not add it). That a serverless cache wants
+// it is unverified; that the parameter is signed as botocore signs it is what this holds.
 test "the tokens of Amazon ElastiCache are the ones botocore signs" {
     let plain = aws.Credentials { access_key_id: "akid", secret_access_key: "skid" }
     let head = "&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20161107%2Fus-east-1%2Felasticache%2Faws4_request&X-Amz-Date=20161107T173933Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature="

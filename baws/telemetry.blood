@@ -13,6 +13,11 @@
 /// them, and changes nothing. `baws` writes the ones it is asked for and knows (`KNOWN_GRANTS`,
 /// the four of the guide), and no other: a grant hands a package capabilities, and one this
 /// release does not document is the person's to approve.
+///
+/// The command changes the project whole or not at all. The files it and Blood write, the
+/// manifests and the lock file, are read before the first of them is touched (`kept_files`),
+/// and when a step does not pass they are put back as they were (`put_back`): a project is
+/// not left with grants for a package it did not get.
 namespace baws
 
 /// What Blood's `otel` asks for, and so what `aws.otel`, which hands it on, asks for.
@@ -544,6 +549,80 @@ priv fn granted(home: str, opener: str, wanted: Vec<str>) -> str needs { std.sys
     }
 }
 
+/// A file of the project as it was before the run: its bytes, or nothing where there was
+/// no such file.
+priv struct Kept {
+    priv path: str
+    priv bytes: Option<Vec<u8>>
+}
+
+/// The bytes of the file at `path`; nothing when there is no such file.
+priv fn bytes_or_none(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Halt } {
+    try { .Some(std.sys.Fs.read(path)?) } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound || kind == .NotDir { return .None }
+            fail halt(EXIT_FAILED, "cannot read `${path}`: ${kind.message()}")
+        },
+    }
+}
+
+/// The files the grants and `blood pkg add` write for `project`, as they are now: its
+/// `package.blood`, the `workspace.blood` of its workspace, and the `package.lock`, the one
+/// it has or the one Blood would make, beside the root manifest.
+priv fn kept_files(project: Project) -> Vec<Kept> needs { std.sys.Fs } fails { Halt } {
+    let dir = if project.dir == "." { "" } else { project.dir.clone() }
+    let paths: Vec<str> = [under(dir, "package.blood")]
+    if !project.workspace_dir.is_empty() { paths.push(under(project.workspace_dir, "workspace.blood")) }
+    let lock_dir = if !project.lock_dir.is_empty() { project.lock_dir.clone() } else if !project.workspace_dir.is_empty() { project.workspace_dir.clone() } else { dir }
+    paths.push(under(lock_dir, "package.lock"))
+    let kept: Vec<Kept> = []
+    for path in paths {
+        kept.push(Kept { path: path.clone(), bytes: bytes_or_none(path)? })
+    }
+    kept
+}
+
+/// `names` as words: `a`, `a and b`, `a, b and c`.
+priv fn listed(names: Vec<str>) -> str {
+    if names.len() <= 1 { return std.text.join(names, "") }
+    let last = names[names.len() - 1]
+    "${std.text.join(names[0..names.len() - 1].to_vec(), ", ")} and ${last}"
+}
+
+/// Puts the files of `kept` back as they were, where they are not: a file that was changed
+/// gets its bytes again, and one that was not there is removed. The sentence says what was
+/// done, for the message of the failure that asked for it.
+priv fn put_back(kept: Vec<Kept>) -> str needs { std.sys.Fs } {
+    let restored: Vec<str> = []
+    let stuck: Vec<str> = []
+    for file in kept {
+        let now = try bytes_or_none(file.path)
+        let same = match now {
+            .Ok(.Some(bytes)) => file.bytes is .Some(before) && before == bytes,
+            .Ok(.None) => file.bytes is .None,
+            .Err(_) => false,
+        }
+        if same { continue }
+        let done: Result<(), std.sys.IoError> = if file.bytes is .Some(before) { try std.sys.Fs.write_atomic(file.path, before) } else { try std.sys.Fs.remove(file.path) }
+        match done {
+            .Ok(_) => restored.push("`${file.path}`"),
+            .Err(e) => stuck.push("`${file.path}` (${e.kind.message()})"),
+        }
+    }
+    let out = if restored.is_empty() && stuck.is_empty() {
+        "Nothing of the project was changed."
+    } else if restored.is_empty() {
+        ""
+    } else {
+        "The project is as it was before this run: ${listed(restored)} ${if restored.len() == 1 { "was" } else { "were" }} put back, and what is said above was undone."
+    }
+    if !stuck.is_empty() {
+        if !out.is_empty() { out.push(" ") }
+        out.push("Could not be put back, and ${if stuck.len() == 1 { "has" } else { "have" }} what this run wrote: ${listed(stuck)}.")
+    }
+    out
+}
+
 priv fn say_out(text: str) needs { std.sys.Stdio } fails { Halt } {
     let printed = try std.sys.Stdio.write_out(text)
     if !printed.is_ok() { fail halt(EXIT_FAILED, "standard output could not be written") }
@@ -583,20 +662,28 @@ priv fn add_telemetry(plan: TelemetryPlan) -> u8 needs { std.sys.Stdio, std.sys.
         return EXIT_OK
     }
 
+    // From here on the project is changed, and a step that does not pass changes it back.
+    let kept = kept_files(project)?
     if !wanted.is_empty() {
         try { std.sys.Fs.write_atomic(home.0, rewritten)? } catch {
-            std.sys.IoError { kind, path } => fail halt(EXIT_FAILED, "cannot write `${path}`: ${kind.message()}"),
+            std.sys.IoError { kind, path } => fail halt(EXIT_FAILED, "cannot write `${path}`: ${kind.message()}. ${put_back(kept)}"),
         }
         let count = if wanted.len() == 1 { "1 grant" } else { "${wanted.len()} grants" }
-        say_out("${home.0}: ${count} written, which Blood asks for before it adds `otel`\n    ${std.text.join(wanted, "\n    ")}\n")?
+        try { say_out("${home.0}: ${count} written, which Blood asks for before it adds `otel`\n    ${std.text.join(wanted, "\n    ")}\n")? } catch {
+            Halt { code, message } => fail halt(code, "${message}. ${put_back(kept)}"),
+        }
     }
     for step in steps {
-        let ran = blood_in(plan.project, step.args)?
+        let ran = try { blood_in(plan.project, step.args)? } catch {
+            Halt { code, message } => fail halt(code, "${message}. ${put_back(kept)}"),
+        }
         if !passed(ran) {
-            fail halt(EXIT_FAILED, "`${blood_line(m, step.args)}` did not pass. What is said above stays as it is, and running this again goes on from there. Blood's own words:\n${said_by(ran)}")
+            fail halt(EXIT_FAILED, "`${blood_line(m, step.args)}` did not pass. ${put_back(kept)} Blood's own words:\n${said_by(ran)}")
         }
         let how = if std.text.contains(ran.out, "unchanged") || std.text.contains(ran.err, "unchanged") { "already there" } else { "added" }
-        say_out("${how}: ${step.done}\n")?
+        try { say_out("${how}: ${step.done}\n")? } catch {
+            Halt { code, message } => fail halt(code, "${message}. ${put_back(kept)}"),
+        }
     }
     if plan.check {
         let checked = Tools.run(ToolCall { program: "blood", args: ["check"], cwd: if plan.project == "." { "" } else { plan.project.clone() }, shown: true })
@@ -609,7 +696,8 @@ priv fn add_telemetry(plan: TelemetryPlan) -> u8 needs { std.sys.Stdio, std.sys.
 /// `add` with `otel` or `metrics`: 0 the project depends on the packages, 1 a step failed
 /// or a file could not be read or written, 2 the arguments were wrong, there is no project,
 /// it is a clone, it has an earlier runtime, or there is no `blood`, 6 the packages are
-/// added and `blood check` did not pass.
+/// added and `blood check` did not pass. With 1 or 2 the manifests and the lock file of the
+/// project are as they were before the run.
 priv fn run_add_telemetry(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, Tools } {
     let planned = try plan_telemetry(args)
     let plan = match planned {

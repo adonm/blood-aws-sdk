@@ -242,7 +242,13 @@ does, in this order:
   nothing: that one is yours to approve. A project that depends on `http` itself is asked for
   three, and gets three.
 - **Running it again changes nothing.** Blood asks for no grant that is there and answers a
-  `blood pkg add` that is done with "unchanged". A run that stopped half way is run again.
+  `blood pkg add` that is done with "unchanged".
+- **A run that fails changes nothing either.** The command reads the project's `package.blood`,
+  the `workspace.blood` of its workspace and the `package.lock` before it writes the grants.
+  When a `blood pkg add` then does not pass, it puts the three back, byte for byte, removes a
+  lock file that was not there before, and says which files it put back: a project is not left
+  with grants for a package it did not get. `blood check` failing at the end is not such a
+  failure: the packages are added then, and stay.
 - **A manifest it cannot place lines in is left alone**: a `Package { ... }` written on one line,
   or a `grants` that already has a line for the same way with other capabilities. The command
   prints the lines to write by hand.
@@ -254,7 +260,7 @@ does, in this order:
 | Status | Meaning |
 |---|---|
 | 0 | The project depends on the packages; with `--dry-run`, what would be done was printed |
-| 1 | Blood asked for a grant that is not one of the four, the grants could not be put into the manifest, a `blood pkg add` did not pass, or a file could not be read or written. Blood's own words are in the message |
+| 1 | Blood asked for a grant that is not one of the four, the grants could not be put into the manifest, a `blood pkg add` did not pass, or a file could not be read or written. Blood's own words are in the message, and the project's manifests and lock file are as they were before the run |
 | 2 | The arguments were wrong; there is no project or no `package.blood` at `DIR`; it is a clone; its runtime is before 1.4.0 or its lock file is not to be trusted; or no `blood` was found |
 | 6 | The packages are added, and `blood check` did not pass |
 

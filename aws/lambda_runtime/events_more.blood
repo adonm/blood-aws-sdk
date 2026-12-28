@@ -540,10 +540,12 @@ pub struct KafkaRecord {
     pub timestamp_type: str = ""
     /// The key of the record: the bytes, read from the base64 Lambda sends; nothing for a
     /// record without a key. aws-lambda-go and aws-lambda-rust-runtime keep the base64 as a
-    /// text; Powertools decodes it, as here.
+    /// text; Powertools decodes it, as here. A key that is no base64, which Lambda does not
+    /// send, is the bytes of the text as it came: the record is read either way. A handler
+    /// that has to tell the two apart reads the event as `std.json.Value`.
     pub key: Option<aws.Blob> = .None
     /// The value of the record: the bytes, read from the base64 Lambda sends; nothing for a
-    /// record without one (a tombstone).
+    /// record without one (a tombstone). One that is no base64 is read as `key` is.
     pub value: Option<aws.Blob> = .None
     /// The headers of the record, in their order. In the event each is an object of one member,
     /// its value a list of numbers, one for each byte.
@@ -838,7 +840,9 @@ pub struct FirehoseRecord {
     /// aws-lambda-rust-runtime, a number in Powertools.
     /// In the event: `approximateArrivalTimestamp`.
     pub approximate_arrival_timestamp: i64 = 0
-    /// What was put on the stream: the bytes, read from the base64 Firehose sends.
+    /// What was put on the stream: the bytes, read from the base64 Firehose sends. Data
+    /// that is no base64, which Firehose does not send, is the bytes of the text as it came:
+    /// the batch is read either way, and the record can be answered with `ProcessingFailed`.
     pub data: aws.Blob
     /// Nothing for a stream that is written to directly. A plain structure in aws-lambda-go,
     /// optional in the others.
@@ -892,6 +896,7 @@ pub struct FirehoseResponseRecord {
     /// `Ok`, `Dropped` or `ProcessingFailed`.
     pub result: str = ""
     /// The record as transformed, written as base64; what it was for the two other results.
+    /// Read as the `data` of a `FirehoseRecord` is.
     pub data: aws.Blob
     /// Left out when it is nothing. A plain structure in aws-lambda-go and
     /// aws-lambda-rust-runtime.

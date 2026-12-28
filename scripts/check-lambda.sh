@@ -39,10 +39,14 @@
 #
 # The emulator looks for extensions in /opt/extensions and nowhere else. The script writes
 # nothing there: it starts the emulator in a mount namespace of its own (`unshare -m`, as
-# root, as a user who may make one, or through `sudo -n`), in which a directory of the
-# script stands at /opt. Where no namespace can be made that part is left out, and said;
-# with LAMBDA_CHECK_EXTENSION=require it has to run. LAMBDA_CHECK_UNSHARE names the command
-# to try first (`sudo -n unshare -m`).
+# root or as a user who may make one), in which a directory of the script stands at /opt.
+# Where no namespace can be made that part is left out, and said.
+#
+# Nothing is run as root unless it is asked for: `sudo -n unshare -m` is tried only with
+# LAMBDA_CHECK_EXTENSION=require, which also says the extension has to run (CI sets it), or
+# with LAMBDA_CHECK_SUDO=1, which says no more than that sudo may be tried.
+# LAMBDA_CHECK_UNSHARE names a command of your own to try first, as `doas unshare -m`: its
+# words are split at spaces, so it cannot name a path that has one.
 #
 # This is the emulator, not the service: nothing here runs on AWS Lambda. What the emulator
 # does not have - the sandbox of Lambda, its freezing of a function between invocations,
@@ -133,12 +137,22 @@ done
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/aws-lambda-check.XXXXXX")
 emulator=''
-# What ends the emulator: `kill`, or `sudo -n kill` for one that sudo started (check_extension).
-KILL='kill'
+# How the emulator is started (check_extension sets it): empty for as it is, or the way to
+# a mount namespace of its own in which $work/ext/opt stands at /opt: `root` (unshare -m),
+# `user` (unshare -U -r -m), `sudo` (sudo -n unshare -m) or `named` ($LAMBDA_CHECK_UNSHARE).
+PRIVATE=''
+# end_emulator: sends the emulator the signal that ends it. What sudo started is root's, and
+# sudo passes on the signal it is sent: that one is ended through sudo (check_extension).
+end_emulator() {
+  case "$PRIVATE:${LAMBDA_CHECK_UNSHARE:-}" in
+    sudo:* | named:sudo*) sudo -n kill "$emulator" 2>/dev/null || : ;;
+    *) kill "$emulator" 2>/dev/null || : ;;
+  esac
+}
 # stop_emulator: ends the emulator this script started, and with it the function.
 stop_emulator() {
   if [ -n "$emulator" ]; then
-    $KILL "$emulator" 2>/dev/null || :
+    end_emulator
     wait "$emulator" 2>/dev/null || :
     emulator=''
   fi
@@ -190,15 +204,31 @@ package() {
   fi
 }
 
+# beside COMMAND...: becomes COMMAND, started as $PRIVATE says. It takes the place of the
+# shell that calls it, so it is called in a subshell or in the background, and the process
+# it leaves is the command itself, or what leads to it. Every path is one word, whatever
+# characters $work has.
+beside() {
+  case "$PRIVATE" in
+    '') exec "$@" ;;
+    root) exec unshare -m "$work/ext/beside.sh" "$work/ext/opt" "$@" ;;
+    user) exec unshare -U -r -m "$work/ext/beside.sh" "$work/ext/opt" "$@" ;;
+    sudo) exec sudo -n unshare -m "$work/ext/beside.sh" "$work/ext/opt" "$@" ;;
+    named)
+      # A command and its arguments, split at spaces as the head of this file says.
+      # shellcheck disable=SC2086
+      exec $LAMBDA_CHECK_UNSHARE "$work/ext/beside.sh" "$work/ext/opt" "$@"
+      ;;
+    *) exit 98 ;;
+  esac
+}
+
 # start BOOTSTRAP [NAME=value...]: the emulator on that program, with those variables for
-# it. The emulator starts the program at the first event it is sent. $PRIVATE, where it is
-# set, is what starts the emulator in a mount namespace of its own (check_extension).
-PRIVATE=''
+# it. The emulator starts the program at the first event it is sent.
 start() {
   bootstrap=$1
   shift
-  # shellcheck disable=SC2086
-  $PRIVATE env "$@" "$work/aws-lambda-rie" --log-level warn --runtime-api-address "127.0.0.1:$API_PORT" \
+  beside env "$@" "$work/aws-lambda-rie" --log-level warn --runtime-api-address "127.0.0.1:$API_PORT" \
     --runtime-interface-emulator-address "127.0.0.1:$PORT" "$bootstrap" >>"$work/emulator.log" 2>&1 &
   emulator=$!
   tries=0
@@ -410,28 +440,43 @@ check_extension() {
   unzip -q "$work/ext/extension.zip" -d "$work/ext/opt"
   [ -x "$work/ext/opt/extensions/watcher" ] || fail "the extension unpacked is not a program that may be run"
 
-  # The emulator reads /opt/extensions: this stands the directory above at /opt for the
-  # command it is given, and for nothing else on the machine.
-  printf '#!/bin/sh\nmount --bind "%s" /opt || exit 97\nexec "$@"\n' "$work/ext/opt" >"$work/ext/beside.sh"
+  # The emulator reads /opt/extensions: this stands the directory it is given first at /opt
+  # for the command that follows, and for nothing else on the machine.
+  # shellcheck disable=SC2016
+  printf '%s\n' '#!/bin/sh' 'mount --bind "$1" /opt || exit 97' 'shift' 'exec "$@"' >"$work/ext/beside.sh"
   chmod 755 "$work/ext/beside.sh"
-  PRIVATE=''
-  if command -v unshare >/dev/null 2>&1; then
-    for how in ${LAMBDA_CHECK_UNSHARE:+"$LAMBDA_CHECK_UNSHARE"} "unshare -m" "unshare -U -r -m" "sudo -n unshare -m"; do
-      # shellcheck disable=SC2086
-      if [ -z "$PRIVATE" ] && $how "$work/ext/beside.sh" test -x /opt/extensions/watcher 2>/dev/null; then
-        PRIVATE="$how $work/ext/beside.sh"
-        # What sudo started is root's, and sudo passes on the signal it is sent.
-        case "$how" in sudo*) KILL='sudo -n kill' ;; esac
+  # The ways to a mount namespace, in the order they are tried. One through sudo is tried
+  # only where it was asked for: nothing here becomes root on its own.
+  ways='root user'
+  [ -z "${LAMBDA_CHECK_UNSHARE:-}" ] || ways="named $ways"
+  with_sudo=no
+  if [ "${LAMBDA_CHECK_EXTENSION:-}" = require ] || [ "${LAMBDA_CHECK_SUDO:-}" = 1 ]; then
+    with_sudo=yes
+    ways="$ways sudo"
+  fi
+  found=''
+  if command -v unshare >/dev/null 2>&1 || [ -n "${LAMBDA_CHECK_UNSHARE:-}" ]; then
+    for way in $ways; do
+      if [ -z "$found" ] && (
+        PRIVATE=$way
+        beside test -x /opt/extensions/watcher
+      ) 2>/dev/null; then
+        found=$way
       fi
     done
   fi
-  if [ -z "$PRIVATE" ]; then
+  if [ -z "$found" ]; then
     if [ "${LAMBDA_CHECK_EXTENSION:-}" = require ]; then
       fail "the extension cannot be checked: no mount namespace can be made here (unshare -m, as root, as this user, or through sudo -n), and the emulator reads /opt/extensions alone"
     fi
-    say "the extension was packaged and is not run here: no mount namespace can be made (unshare -m), and the emulator reads /opt/extensions alone"
+    if [ "$with_sudo" = yes ]; then
+      say "the extension was packaged and is not run here: no mount namespace can be made (unshare -m, as this user or through sudo -n), and the emulator reads /opt/extensions alone"
+    else
+      say "the extension was packaged and is not run here: no mount namespace can be made as this user (unshare -m), and the emulator reads /opt/extensions alone. LAMBDA_CHECK_SUDO=1 lets the script try \`sudo -n unshare -m\`"
+    fi
     return 0
   fi
+  PRIVATE=$found
 
   : >"$work/emulator.log"
   start "$1" GREETING=hello
@@ -445,7 +490,7 @@ check_extension() {
   id=$(printf '%s' "$answer" | sed -n 's/.*\\"requestId\\":\\"\([0-9a-f-]*\)\\".*/\1/p')
   logged "extension: and of the next one" "[watcher] invocation 2: $id"
   # Ending the emulator ends the environment: the extension is told, and says how many it saw.
-  $KILL "$emulator" 2>/dev/null || :
+  end_emulator
   logged "extension: it was told of the shutdown" '[watcher] shutdown ('
   grep -qF ') after 2 invocations' "$work/emulator.log" || {
     cat "$work/emulator.log" >&2
@@ -461,7 +506,6 @@ check_extension() {
   logged "extension: one that cannot start tells Lambda so" 'Extension.InitError'
   stop_emulator
   PRIVATE=''
-  KILL='kill'
 }
 
 package "$host"

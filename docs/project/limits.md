@@ -519,19 +519,27 @@ is left of it:
   tests.
 - **The tokens of Amazon ElastiCache have met no cache, and no SDK has a function to hold them
   to.** [`aws.tokens.elasticache` and `elasticache_serverless`](/guide/credentials#elasticache-tokens),
-  new in 1.5.0, presign the request AWS's sample code and the documentation of redis-py presign,
-  and the tests hold the result to what botocore's presigner gives for that request. That the
-  request is the right one rests on those sources, and that a serverless cache wants
-  `ResourceType=ServerlessCache` on AWS's sample alone: AWS's own documentation could not be
-  read from where this was written, and the project has no AWS account, so no cache has been
-  given a token. There is none for Amazon MemoryDB.
+  new in 1.5.0, presign the request AWS's sample code, the documentation of redis-py and Valkey
+  GLIDE presign, and the tests hold the result to what botocore's presigner gives for that
+  request. That the request is the right one rests on those three. **That a serverless cache
+  wants `ResourceType=ServerlessCache` rests on less**: none of the three adds it on its main
+  branch, and `elasticache_serverless` has it from a pull request to AWS's sample that was not
+  merged on 2026-12-28 and from memory of AWS's User Guide. The guide could not be read from
+  where this was written, and the project has no AWS account, so no cache has been given a
+  token. What the guide page says of the user, of TLS and of the 12 hours of a connection is
+  from memory as well. There is none for Amazon MemoryDB.
 - **The signed URLs and cookies of Amazon CloudFront have met no distribution.**
   [`aws.cloudfront_signer`](/guide/cloudfront), new in 1.5.0, signs with a key of RSA, and its
   URLs are byte for byte those of botocore's `CloudFrontSigner` for the same key. The cookies
   have no reference in another SDK that was run: their values are the parts of those URLs. A
-  key of ECDSA is not signed with, nor a key behind a passphrase. The signature is made by
-  aws-c-cal, which uses another library on each system: the tests have run with AWS-LC on
-  Linux x86-64, and with the libraries of macOS and Windows only where CI runs them.
+  key of ECDSA is not signed with, nor a key behind a passphrase, and no signature is made with
+  SHA-256 (`Hash-Algorithm=SHA256`). What CloudFront does with a policy (how it compares a
+  resource, which addresses and which times it takes, which keys) is said from memory of its
+  Developer Guide, which could not be read from where this was written; the bounds this
+  library holds to, a key of 2048 to 4096 bits and a time up to 2038-01-19T03:14:07Z, are its
+  own. The signature is made by aws-c-cal, which uses another library on each system: the
+  tests have run with AWS-LC on Linux x86-64, and with the libraries of macOS and Windows
+  only where CI runs them.
 
 The tests send S3 calls to [access points on Outposts](/guide/s3#outposts)
 through a scripted transport, and [`aws.s3control`](/guide/endpoints#s3-control) sends the ARN of

@@ -6371,9 +6371,13 @@ int32_t blood_aws_sigv4a_verify(
  * the same bytes. The signature is as long as the modulus of the key, and `out` has to hold it.
  *
  * aws-c-cal does it, with AWS-LC on Linux and with the system's own library on macOS and
- * Windows; it takes a key of 1024 to 4096 bits. Nothing here needs a runtime, and nothing
- * waits: the call takes as long as the arithmetic. The key is read where it is and no copy of
- * it is kept behind the call. No message ever holds a byte of it.
+ * Windows. Its header names 1024 and 4096 bits as the shortest and the longest key it takes,
+ * and it holds to them on macOS (securityframework_rsa.c): with AWS-LC a key of 512 bits signs. Which lengths a
+ * program may sign with is for the caller to say (crt.blood: 2048 to 4096). Nothing here
+ * needs a runtime, and nothing waits: the call takes as long as the arithmetic. The key is
+ * read where it is and no copy of it is kept behind the call. No message ever holds a byte of
+ * it: each is words of this file, a length, or the text the CRT has for one of its error
+ * codes.
  *
  * BA_OK with the signature in `out` / `*out_len`; BA_ERR_INVALID_ARG for a format that is none
  * of the two, a key that does not parse as that format, or an `out` that is too small;

@@ -16,6 +16,11 @@
 ///
 /// What is refused is what is no JSON, a member given twice, and a structure, a list of
 /// structures or a blob that is something else than it has to be.
+///
+/// The blobs of the events added in 1.5.0 are not refused (`blob_at`): the key and the value
+/// of a record of Kafka and the data of a record of Firehose. Lambda sends them as base64,
+/// and one that is no base64 is read as the bytes of the text it came as, so that the other
+/// records of the batch, and the other members of that record, still reach the handler.
 namespace aws.lambda_runtime.events
 
 /// The text of the value at `at`, which is moved past it: a string as it is, `null` as
@@ -145,6 +150,27 @@ priv fn of_at<T: std.Json + std.Default>(bytes: [u8], mut at: u64, depth: u64, k
 priv fn opt_at<T: std.Json>(bytes: [u8], mut at: u64, depth: u64, key: str) -> Option<T> fails { std.json.Bad } {
     if null_at(bytes, mut at) { return .None }
     .Some(aws.internal.json_value<T>(bytes, mut at, depth, key)?)
+}
+
+/// The bytes of the blob at `at`, which is moved past it: a text is read as the base64 it
+/// is, and a text that is no base64 as its own bytes, as they came. `null` is no bytes, and
+/// a value that is no text (a number, a list) is the bytes of its JSON. So a member Lambda
+/// did not write as it documents never makes the event one the handler is not given, and
+/// the handler still has what was sent.
+priv fn blob_at(bytes: [u8], mut at: u64, depth: u64) -> aws.Blob fails { std.json.Bad } {
+    let start = std.json.skip_ws(bytes, at)
+    let text = text_at(bytes, mut at, depth)?
+    if start < bytes.len() && bytes[start] == '"' {
+        let decoded: Result<Vec<u8>, std.Malformed> = try std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard)
+        if decoded is .Ok(read) { return aws.Blob { bytes: read } }
+    }
+    aws.Blob.from_text(text)
+}
+
+/// `blob_at`, or nothing for `null`.
+priv fn opt_blob_at(bytes: [u8], mut at: u64, depth: u64) -> Option<aws.Blob> fails { std.json.Bad } {
+    if null_at(bytes, mut at) { return .None }
+    .Some(blob_at(bytes, mut at, depth)?)
 }
 
 /// An instant as AWS writes one in an event (`2015-10-08T16:53:06Z`); the start of the

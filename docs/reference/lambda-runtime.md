@@ -353,7 +353,9 @@ its bound:
 <<< @/.vitepress/excerpts/lambda-events-logs.blood
 
 Apache Kafka, from Amazon MSK (`eventSource` is `aws:kafka`) and from a self-managed cluster
-(`SelfManagedKafka`). A key or a value that is no base64 is a record that is not read:
+(`SelfManagedKafka`). Lambda sends a key and a value as base64. One that is no base64 is read
+as the bytes of the text it came as, so the record, and the batch it is in, still reach the
+handler; a handler that has to tell the two apart reads the event as `std.json.Value`:
 
 <<< @/.vitepress/excerpts/lambda-events-kafka.blood
 
@@ -367,7 +369,8 @@ function sends it, as JSON, in an HTTP PUT to `response_url`, with an HTTP clien
 <<< @/.vitepress/excerpts/lambda-events-cloudformation.blood
 
 A transformation of Amazon Data Firehose. `data` is the bytes of a record, read from base64
-and written as base64:
+and written as base64. Data that is no base64 is read as the bytes of the text it came as, as
+for Kafka, so the batch is read and that record can be answered with `ProcessingFailed`:
 
 <<< @/.vitepress/excerpts/lambda-events-firehose.blood
 

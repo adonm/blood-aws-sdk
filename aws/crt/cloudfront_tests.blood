@@ -255,8 +255,8 @@ test "what is no RSA private key is refused where the layer is provided, and no 
         assert refusal("-----BEGIN CERTIFICATE-----\nc2VjcmV0\n-----END CERTIFICATE-----\n${test_key_pkcs1()}").contains("is `CERTIFICATE`")
         assert refusal("-----BEGIN OPENSSH PRIVATE KEY-----\nc2VjcmV0\n-----END OPENSSH PRIVATE KEY-----\n").contains("is `OPENSSH PRIVATE KEY`")
         // No PEM at all.
-        assert refusal("").contains("no line of it begins a block")
-        assert refusal("c2VjcmV0c2VjcmV0").contains("no line of it begins a block")
+        assert refusal("").contains("nothing in it begins a block")
+        assert refusal("c2VjcmV0c2VjcmV0").contains("nothing in it begins a block")
         assert refusal("-----BEGIN RSA PRIVATE KEY-----\nc2VjcmV0\n").contains("does not end")
         assert refusal("-----BEGIN RSA PRIVATE KEY-----\nc2VjcmV0\n-----END PRIVATE KEY-----\n").contains("ends as another")
         assert refusal("-----BEGIN RSA PRIVATE KEY-----\nnot base64!\n-----END RSA PRIVATE KEY-----\n").contains("is not Base64")
@@ -276,5 +276,336 @@ test "what is no RSA private key is refused where the layer is provided, and no 
             }
         }
         assert !refusal(legacy).contains("c2VjcmV0") && !refusal(sealed).contains("c2VjcmV0")
+    }
+}
+
+// ---- Keys of other lengths, each made for these tests with `openssl genrsa -traditional`
+// (OpenSSL 3.0.13), and the key of nothing.
+
+/// 512 bits: a key that signs, and is far too short.
+priv fn test_key_512() -> str {
+    let out = ""
+    out.push("-----BEGIN RSA PRIVATE KEY-----\n")
+    out.push("MIIBOQIBAAJBAKn12bEXFuHgLR2RyFBsWf3xno1dr48MOxBgyJeZvyqs/EVKLxj5\n")
+    out.push("yzbv/XK2j+iyqs3OY1No5RcsRFKEGxr6N/0CAwEAAQJAH6gyXyDs2y+1V4+i3w//\n")
+    out.push("hyRtIumzXJKrobZVRp+Vku4N7nSZlwhAkFdLc0Gm3Im5Zn+8SjeLdJJuuQE9k7sg\n")
+    out.push("YQIhANDAxOz1Foi6rGev7TKqcKhzr1L99EeNjDGH1+gJXbQVAiEA0G1rcP+W2Qck\n")
+    out.push("BvQxhw546f/V+3fU1v9MlFLs/Uxb5kkCIHm7P9rSXS6kdO8OBysZexKwS1gBIZcs\n")
+    out.push("MsmbZss30v21AiAoqC99K15Rl4L/mELRBZGwk6c6FnX+Om7FwCdagbqrgQIgZg/Y\n")
+    out.push("ZS16NPvJq/mbjJBT1Zwm3bowZ31TWYTvpvVCrGM=\n")
+    out.push("-----END RSA PRIVATE KEY-----\n")
+    out
+}
+
+/// 1024 bits: the shortest key the header of aws-c-cal names.
+priv fn test_key_1024() -> str {
+    let out = ""
+    out.push("-----BEGIN RSA PRIVATE KEY-----\n")
+    out.push("MIICXQIBAAKBgQCoCqYjvn5673E99iV7Klklc9wEmiRDmIMSvpOB7bfl1dNfsj/D\n")
+    out.push("/yHTA/e3ppNTt82D4jIfNUOhmL8STYu0NfV+SELgVak5OYkvhiIYKSsbyss16zHq\n")
+    out.push("SCI4uolSyOQ9GuW8BnjjQPTYXjf3Zo4lVK0Ndi+C3yQwYV8wRub1Q/supwIDAQAB\n")
+    out.push("AoGABxo8H3Kjwepw7N+EggouLmkROZiSQ9EkaRxo+6rihPJetsK/8zbLZTHbvIVr\n")
+    out.push("4LP6GcLrv2nu69ua59kjOIC3WYeC3NnQymYbHFuHHxKBovjPSfNrkFeCE9r1Tvui\n")
+    out.push("85azyMQbM04uKIWaM+UYAGeEPmufFulfwCCAzYMpqWROzFECQQDZdl4iIj8gVNi/\n")
+    out.push("Pzd4ABQHJSc4cjhf35+z3Ng95fJdcbml/6SLgCFd9jjD7dzNW3eIOfsYRcePjSzg\n")
+    out.push("/odNcUs7AkEAxdI0gb8l0nT9QaqhsmV8uaSxeX54I43irja+Gyw0CXq2azKBrV9k\n")
+    out.push("xToHKBagL6VSqT6tQYorbhtkcOPB4dG7hQJAXFkG+qnecuV1MiovbRdjafFeKXtf\n")
+    out.push("817s3B3h+s9G0GX2N8dLYi5kfRmN266MgOzh4wj0V8dySsTiFR4h6UI+dwJBALhm\n")
+    out.push("qUFlEHmtSkMDLvWf+vMGXdWWGaFy6qJhLzcfLmbDt/YXP6CAcuwSmoc5CBtB7dsM\n")
+    out.push("LO8SQEfESw2ckafSHQ0CQQCXhqC/pXq2WyyCL5tJL/Tw9rUjVLVuqSjXAq3F9ZZy\n")
+    out.push("Aq0zppiyKrYa/UpaSywOkChp1setrfvoVeUhSsbXxFIL\n")
+    out.push("-----END RSA PRIVATE KEY-----\n")
+    out
+}
+
+/// 4096 bits: the longest key that is signed with.
+priv fn test_key_4096() -> str {
+    let out = ""
+    out.push("-----BEGIN RSA PRIVATE KEY-----\n")
+    out.push("MIIJKQIBAAKCAgEAvIS4L0E/df+32tHdu7Hjdu63JxtXX046YjN4qwglgtfMy4Tg\n")
+    out.push("QS03ENlVhxKG+9K8WeMkqe2Bbf0446DVB91/s+8sfGA8ioRgvXkS3e0GuUVvv7w5\n")
+    out.push("bBGMJwDnac5tc5cKUddrXYR45V8m5TcnKMrM/PwkTe1iZOTK8P3mFGSiwIMaoSY/\n")
+    out.push("5E8+/K26b4yUs0FdhnteF3jrgxgFELhEq8Vc4JhpfcyVclj2ENvfbcJy30Lo8idl\n")
+    out.push("mgXlLlSBbUc2R+YiwCurXKI/5aClliSolSSRqGMGdGJGbl1DEOBmGxOPDHsQs5uN\n")
+    out.push("JbY14makRlgGtbwSTvOPdIGCgSrXAHFkQjqut0G9JeMLj+Tw4SSGr1Xzht2XQR+S\n")
+    out.push("7a0E3pEpqIuxdCDk/3qm9tw6ozdxF19R6MlVwuqy0Jv/+oUC0pETlDtxLY4Kuify\n")
+    out.push("hiNgjwOnGNvNcSRI2LkehjWjI6Nod9HB1TGN8Lxjoht18ifZckGfuTzt8ZvSiDbt\n")
+    out.push("UdjCfeqbJCJAlk7J8r920lQTIh8TKw8p8bvu1z9ahTGhKtJYT2q2jRIXPpLDIRtE\n")
+    out.push("Ci9eKP4LZ33kXtq9kJPUc39W7rCSBbn+jwQ+V3GDXU9ZYZZhJyidJ3pO3shVo83j\n")
+    out.push("1UkO8/Z9H4F7QsEKR1bM7PS0+I2asAGkmcqGWoNUslP2lS7GMI+jMDTk5h0CAwEA\n")
+    out.push("AQKCAgAC+jYr0n25KaPUyyyLE9EZm6NOfZx02uLFtK1Wi4QgaqKDIbH7ryQQb6j2\n")
+    out.push("R/dtza7qh7f+ybpvUZwd32+95UJXeQpcjy967ejWkPpLtJn6t6XlpTL9GuP6C1LP\n")
+    out.push("iJazSEGszTqWm2QTSTGRiTO6D70bvgjKno2Uehb8DHeWuyHDLazFmCAfzcibJ254\n")
+    out.push("Gq7UaayKeGZ3XgmsUytTcb4gtbcBrRV+gjUSCjIvGsfCD1u9oRbnKgwgWfUVm3BV\n")
+    out.push("uvft99dSzBD32wnBtkevwej+pChIPK16WmwP8m67h8UZVXGdEYP6rfLqvfXX6BSy\n")
+    out.push("hQ1j8avOOHrRAj5cv+QPz3ZkLFJtRFrp1kAqupC8hZl+LdJlRjleCMKqLud7x30w\n")
+    out.push("DNlCPdFH17GD8iI/j+U2HckjFbNYNorE3NrsldKO1uIwUKkcvn0mpxv9KEdlQPcY\n")
+    out.push("dsVhBH3SzPq0f4QsNZ5wtLYRcZktBJeLtxstghkTO/OcJrY+zH6o1G3uurqkkLD4\n")
+    out.push("KYmPCpA5afsEM0lt0ndzb4wHEA4UTkOXvQhaXWeroXccKdkr3pzP9HQQP7bWauXi\n")
+    out.push("FsF594H7lF8ye99KRzXoPrd1RPJnOZ24HH1PmlsADwBgB+5zHw75V5D4sSqS96o+\n")
+    out.push("/T5R/SFZ4CXY8YaU7xk0Tr+KD48eOkwFmho3xY93UXUzW/ozWQKCAQEA8E8G2b8e\n")
+    out.push("FOmBqWIPuuHJebdKV94qNdcNqHlZYug2G+eozwPHHnGbKAEHEUq0B3BRzNOYxg8n\n")
+    out.push("YnXga639YrDXmEiGuw0S7g03k9FhV78ajiheyrzpCfr+bZyXG0B2fDRDAIisqCpp\n")
+    out.push("mYOt/E4VerxxWOLChjH5XJWFR9ane5dWGd2iXST2LnRy2Ty20VEXAquEWQ9ypiQ6\n")
+    out.push("TE7T7Hz6hFQM6vycOrpZ+P7y8KIRQqY2wVA6NbTcvWRHKWCbfWX7Fz3NaQY7LKWq\n")
+    out.push("xtjwSJtrNMY4t4t/QQ6p+nLyqoBQHks7EFevQDzMmKoeJmFxNSy0hVdw5o7Ey1xA\n")
+    out.push("pzIYzEiv86z9lwKCAQEAyNP49PNtrJynjS2EG4mJqTLWTJheKwTJ4ApZ7wysny0T\n")
+    out.push("BlFk2uON4NCeBiANoy/9ubV8DxwH8bnLs4EGwhsaiQbOrrEERgo/kj4IPlDOW5Uo\n")
+    out.push("rOEiFC0cOdtUYANkh2RgKdvfQrJvNgKqQwhW6JzDnX5M/T9lP5ZgDSJkWoU6kgil\n")
+    out.push("lCxi6ie58z7ROHkBJ4Tst9IlOFSgN/jNwOLNk4h3QdcINUBF2cz95GE2FfRXJRSX\n")
+    out.push("YF8fJklhKdKLBsCMovvhQJzkQI6gCkeb6nwv8eJh5FiaYAFkr5QGSH0X7lswWtL1\n")
+    out.push("osAifkIKsdD0SFWpzhNlhQBBj6N2hIkGrvHDEk1YawKCAQEA6i55JJWEwShVPTXc\n")
+    out.push("0mfaKY0fG8XbKKCsJLQtEZ/tqv/0l9i8oMRhSXjG5GkCTAV/EbZauRhnbyIkU4s4\n")
+    out.push("1IY1c6ep9HrnKakjsh9nV1VakZJx3ex+xUUd0L+62cnWLW/Yo5qNd0vtoLacRLXr\n")
+    out.push("ZLJjWxWQL6pfsYPcYIekq2Jte8NqyI6OgfLlQSJTnmQBoo526TuOpK3FSju/dkTM\n")
+    out.push("9UvbUtxdezXDHE2HfkzRuTu1PGnscA4S11XzqzUEEg3hxWJq3KA/5mCDrkgW0Qr0\n")
+    out.push("THenKeb9We7qYrDGHrXwXbU+l8x7coRNdbDCtPBcnE82lIMD+QrEaNE8CDNfyyRC\n")
+    out.push("o5q/fQKCAQA+UD9sSega6hS3IotePAPh4ytJYvG9KWQ2Rx/2o5kgXs0LZdAEdxz7\n")
+    out.push("x99wiRuSKf7xU5Wl3o28fGjvTra5Hc3S/LC+1aA810s4ZlUKeOo+0n5nfgej+QdM\n")
+    out.push("EHkSvZrAw+1ur5GL0W/ec18/I2RMEvBDewAKiFQzMcal7Kj0yWgODe7Klicu/pqd\n")
+    out.push("Fj225xzrlTwaIXN5EhEQrPuywO0GvQ47+KvMUiAaX5fb+CnfEAzGLah2t60jpRsn\n")
+    out.push("7fNDahV5MOyIruXH/jk8V1HSpSv/Qr4bKz7jUStbq3NzpJT7WYIcfF7JXBKX2IgW\n")
+    out.push("+n4Bv8rLbYtPhG/TUOYiY54WRF/B2wv3AoIBAQDaS88ij0FKuIHy56HuzCRE7ik/\n")
+    out.push("v//muwtHyd7QEV8OT42NqbcB9zHf7g5iLKhHUfDyrA9EjDhiMoLW3/JKzhkwN8Xb\n")
+    out.push("4sjMfd3yjJizYrJfBSxI7e172GRb7bYG9e+GiqwH53RskkY/rqGpAyHviWmX3yTu\n")
+    out.push("F/UIEFTik54frtE5HRIQxfujn6vih97QEIlrLWbEFVWdhuXrbdcUxw2rMAx6xaWS\n")
+    out.push("LNXXW+TcmFccfBfDTYjWFNfSVe6xMb6D0Xx+L32/ikRqNdO3sAHy+zKguLkzkuGE\n")
+    out.push("KyafhYznwQqX5eExPJ5dungfBH+EueytXkqJ8Zxl5S5pxFPPscgaVyAFPcU7\n")
+    out.push("-----END RSA PRIVATE KEY-----\n")
+    out
+}
+
+/// 8192 bits.
+priv fn test_key_8192() -> str {
+    let out = ""
+    out.push("-----BEGIN RSA PRIVATE KEY-----\n")
+    out.push("MIISKAIBAAKCBAEAwYVpk/js1qURt51RSoxoVc+7uZdEBTdwdxN1xeIiymLhxizr\n")
+    out.push("1+fWhmzttW1xJ2EERJuRchkl3eC7Q5EuvN8hIeIGLik0TwIqTZbMID/MydL4c79h\n")
+    out.push("5KPCH1p60ln80J1T5q7W8twIVXXo3ZGn4+X09F9ggoGRtgSVDPaJK3aKooYP7bn6\n")
+    out.push("M3ttwe3iHXQxglGEEU8eH6YPZYhvllfnslRcjo8dugyCI3cYoTffMhfwcdyS8qF0\n")
+    out.push("52tPE5k7qf3OHG3ZRMPYRowAzzS4RHKTdaWZmXVYNfirhkr2cSzXQ1Mg1ah2nvMn\n")
+    out.push("IIEP+c7qnw+aLBzQ+N2UoJKxC5rW3Rp1MRVqGZwhqk0iTrNFiy9XI9GRaXZ5WNXP\n")
+    out.push("hYe4cpi2Qnrro/ToRxA8nkbf8GSqhZFipxXrAe5HFcMneMXfgHdH3YNV1yzhdR3a\n")
+    out.push("ZGfJU5VZvXEkshKIltkpZVmXp4s0bTeYrqKggCPpeyaV4h4f2x0I0lLtoltYtd1a\n")
+    out.push("BOtUDkC3e1Rm7csqPTIZ00y/4lFt11B/XMa7BDUkKnRjUKLy+HF9jovfQE56FaEf\n")
+    out.push("gRyqGxFZUtBpoBj7dyUGqA5ZOSbfFgCXkNx+WN59ULXajy1mz5QgD+KeFzcggutN\n")
+    out.push("S/EDgG3SVmwDQHPjkxb0xFWjrDAJc/WT+xcV9rgfhzPDNTJGEZi9ZbmPrHJANFiY\n")
+    out.push("LQ0otPGxfl6ODNnzbi1OQ5CIgFTu4rHA8UdanlGHfnkKH6PZcFDDXF1pKu0qBZIf\n")
+    out.push("TkngFOAHaSxOMcHqwRLfhIp3w7TjZMBFDDhAOpnkzlAiz05JPKZ1Ev1hj5YB5wYP\n")
+    out.push("GBH04jeCKOvQgwvQFJtTcLRGgVboc/T/bY7VPt02N/l/gdKNFGzwNxK9Q+r5PsSe\n")
+    out.push("FYNCq5IocX+4QSltMTi54Xebb1sAyYevyL6mlYp6tVdTRVX4o/9ncxgW4QUB0ccl\n")
+    out.push("5YOiotj0xQTKejBO7VIitL1HYNg/DttHQIyN9tuTnLV5L00QIiGs3apFrbnJbv/U\n")
+    out.push("N9PWhOHbW8CfrFuQRMfwshO06y364esNxZQBVx5AMzc6JLLS4ElE2Jik4kKTXN2a\n")
+    out.push("D28H3d/3Tck3DLWafZ3TH5iYt+TvJ+gQIYj5mEOH300RL6hQDcAI5lIvbqe9D+xo\n")
+    out.push("TSvVflTQTV52qSxobfvwo4UAjBmkZYNtAwiC9yrk54JDQmYnBb5oleVfDuIomvFq\n")
+    out.push("93hvMZtby8eUao9x/gu/LK1YnwPy2Fekgg5YI0vKqANcChKMrhIVTv3IdBswNRBP\n")
+    out.push("sqYN1AgcrWGYWJS9pF0732czGBNr1+O2ZpH52g9gUJQPDh0AZVeYcmqrjUpgtOGx\n")
+    out.push("WE5CnwPd9HpKfDIsAAvIIMbDQ0viVqLisiKNMwIDAQABAoID/xreCqJgbmaCWQBS\n")
+    out.push("Ci/dsT4y2eDtd8N2pk0vq6JdR+4THxu3UhllFwylWow9TSrOjsCLXg+mztmGb08W\n")
+    out.push("bWRBc91iCvpYulr+kkplxXBGGE6E+MGeiw0GSRAJcM4FDrAuY9zWNJ2f875rmOh+\n")
+    out.push("SP4sPqEYBVv5ELtmzdTQvYnHJv7GDQpxV+QVPvp6j02ARNHYEQV3Frl2CRZUfBah\n")
+    out.push("UYpkSWja2Rq+vOnPxt8J1YNRJ3zzsm/uT+jzSXucFntsNyYwpnDLQUBv67WVjAYb\n")
+    out.push("xZ8R1WGYKLaepKzk2bmbhO+28lr55u0YbRfB29Y1v3wOhUTYU6pAhvugAR40Y5WK\n")
+    out.push("TgO+qYBuxm/Z6emW6z9DIDOklu+ya2GhDUjEKBIvBK+ebAIENNG0ksUSQuT24tOF\n")
+    out.push("N4U0t8DWsyN6YqdCRS+b+abujnJ+VJnlFewoKoAdFFz7fqq5Fpi83pvD5B4acWBQ\n")
+    out.push("KrQGOFLn9z5vZ/fJUtuxpY2R4J0RbHIPZoKQjtlIMb03xunB3cqUIFrhqNgk+fJg\n")
+    out.push("lfn466udNP4LrM9e4fJ+isCvCxAivqv9DtcF0vQfJWxwiM4lKoF0rSf2it+tq1Fj\n")
+    out.push("ax4VmO3oxJ08TlmjEsHD+P/2R3bqYFKFduQgmuLXdJ843UzEX5NNZEBXC28uwBT+\n")
+    out.push("7H/0k4GiyAGnTRy7KyJ2DNgmVBOhlu1BHkEXWmeOkjbM/GzDvFrVAMgYbJuiIs4S\n")
+    out.push("5UqOa0mKiXmcAupAv8wEY0M5ZjRTCwo/ZoPZYgJKBmdh2lrHtzl8Vfh+V1447E4z\n")
+    out.push("eshZDztiP2UiUOzEg3cGE9Uk0GkJSdef7DvoY4XFbwuTQaPXu/WoCBeY7hWPnEVG\n")
+    out.push("bOuHP8svFEWw56d1HbF4/tfIke505lUfQJ3mHo2hbmmCzbbOohK0kDDm2ke0Q6zI\n")
+    out.push("+tzwJwQMZzO5k+4jDzPezMIz6qVp7SNQA4UWHJCv1xTE1r3yo7m62RnmxivIBxkx\n")
+    out.push("phgIU6nhCorSxF7v+Ks2TltHw+O+1zL0FqHVboYM2sZrtnjOSkXDjtwoE9MAyg7h\n")
+    out.push("CO6HG/Cs+0um8wKM7wsG5iko6Jai1JGd4IrQ06w9YM02eF+Aevs/LvXjjx0Nq6h4\n")
+    out.push("RuWUjgCRiq2Nt8sdyfMMeGYw7JirnWaPdwK9Eb4kkn4s+QqGkvYnl3taCX6j8H5D\n")
+    out.push("Vk2p6wEzFjzzrLzmYeH5gBOoEet+YJWyppOpvb8RoorPXVbxLPrCnLwmCVjLn4QL\n")
+    out.push("88Nz7zyWwL3tukJPLy9RKbPTdQXA1dY8yEDyZM3Kkcbib4iOK9MOeVaNS23ikiOu\n")
+    out.push("epmylChCx4MEPWpnM86+XKhuTuufUhRKmu+ZmH65hdmOmhdjRLIJs1MnuKEHAgZ0\n")
+    out.push("2WfVRQKCAgEA3uwlu1DkI/tMiT8lE9HEAGg1Tc+2I5Aca5Spp+DD4bZuW2rLH1/a\n")
+    out.push("fNzO363v/+lwDWiIptuk9K9GylQ4nT5Ia7ugAFezObMSyZqgfM+M9A3gPf1fr8NP\n")
+    out.push("tLiEdJY/zyNgBU1zPpfZ8KbRTh5AI/4N7byMThsdeRZinB0kvRmjanfJ4fhCmwGO\n")
+    out.push("qagNIfOPzdX5JhAGzgs1oNwv9nzlYaMBDw8/2MK1y8QM1dAG5e0qrx6UhNGxNyaA\n")
+    out.push("l5GmiDQvzE6TIUGtKkjcHEU5wH4pG9BCtd9VkQwt2BBWgckoWy0Dgh/Ff7c2zUU7\n")
+    out.push("64vxNvXLOhkR1+PiatzWteiZtRH8xfLGT6kTzd0b95qWnEeWnZ91zMyFfJdIdQG5\n")
+    out.push("SZ7fHO7RA/hpAFT7wNoXEm8GqWFUa+FaT3dBUYvorEswrz8yGVVg68zs5pUmZVYx\n")
+    out.push("wdWQzEXmf71hlaaPxFJgM42haz9wWes31WSmfP7Ag2diqtaLzPIzgvtzL2bxKFAf\n")
+    out.push("stOQTPT6Fd0ZBP17cNOQBpvnpzBRdQaxPwYkWHAUlu15Cwsx1ochrDJJ62cBFzsr\n")
+    out.push("+1YxH1ewdFbD4BCgySQFXFxX25uEXcQBeGnVtKhAsdyTTr2cNM5slUViVfpYXOaP\n")
+    out.push("NFoG9L52juG1YKlLGCbN7B+pKwF7mbDpvMaoLdMdnZhG4Vy1SLediN8CggIBAN48\n")
+    out.push("b/qwvQxGJ/kanigicGqJV4eRYn0LNRnWszPjqw0p8MlZ0fmjVFMNQI3TxwNUcxsm\n")
+    out.push("9y3zZIw8MQm2BqztGHQRlHi86F3cKXdUwdBmr59S9VNUF4wWBfXOi+oFYRej0Se2\n")
+    out.push("MdX0p3qsasZcVcftertbqmCKVyIYi1NAUkH2huFLZf+htHQD/LSkex0kem8UZPT1\n")
+    out.push("N24j1Ad2z3+pKBwc0CrrysrbefDETnIl16qtVZRLTS+cqGEd8R8xvurmQFzorX8s\n")
+    out.push("wk5Tsm9jJnGEB3Z7zIwpirvDt6lMmJhy6W184qXW35tMjOr4vr9ZKyfNq6rOxDTQ\n")
+    out.push("8z0VeP+Jo454WVjuVaeDM/g3+0qvUo5hhg1SJRrxvyPPz0dC0r2EHr06czMng4zv\n")
+    out.push("AT6vEqX7e18lGowMt/0guG39pm/w74zJwxq7KFAou9LfK0wL5UsyQQ03oCXRotVf\n")
+    out.push("KN8E4UEmRlBxgdCF3UnW3Xo2IYElfTRuL8LLPpggCCO/9xudsGU98/biXRETKxZG\n")
+    out.push("g/5hoOryodhKsKQM4q+LWohs3mgV63pNKwu6AmTnnsr8ypuoyjfeGkxzcU6s2OJq\n")
+    out.push("ajjsYQG27RdQBGYCynB1ZkDEOmtf7rPKalHRvgTfeQqloV40lsnPNMVMuTSN2FEi\n")
+    out.push("M0h1/3gLatPhtyy7dd650eFfkXp514PFSofu2EItAoICAQCET4EtpptiR9trcpEd\n")
+    out.push("LFm7LB7HKkue3AAiUkBIJf3dUBw8IiyhWJEjnyMiW+ig6frZ2nuRHbjQid/oYwif\n")
+    out.push("O8JcPyZ+TY9Q5dp20lIDAmVUzY+U+3f5qGD8kK/9Sthgp0xsmUWXlyWB0mFUjlvf\n")
+    out.push("gQDfZBOaoDlkD0dEBYAyxK7bmHG4r1NJESmNxPLWfeuSbjfMwaJoVPrlmQrWr9at\n")
+    out.push("lsQgHhr1GswwPxKnLSuK+LNm8S2Rj6wxYabdT1Oab+8WwmRNTt/qwwfxt5zJhZf8\n")
+    out.push("rCWMMRxmVOY44amWqsBLLXJxn03nueTK/RbNfWgUCNswhoSysM1IQ/8kRQRGFoED\n")
+    out.push("NE9EJMReYagh1B0kcNESiPywK4vnIRueZwGEksk2MQDZ7GzWB5rNIiSjikZX7i7f\n")
+    out.push("QQgLNmsMbZASAybIPSgNJUG7cwwA5/G8H+a0d3/T3oEqvErZOd0G1yXGM3/lWefj\n")
+    out.push("VtryyySN995nn8tOPr0HTZIJYhlBv0XPeY724t847gYpR+t7rL/BfbB0W8Co2OLg\n")
+    out.push("JLK7B3g3DX8K/bPkPCa+f8IapFZ/Y8mf8jzuln/dbHyM8JqduQDVoY2U/jIfZDSy\n")
+    out.push("Oo3s3FQ9P8f2SUcdayj1preH+YCeK1KbATVqCy0pwoo3z/uJfbHWieGbDkeoAN9N\n")
+    out.push("n1V7+CUF3dIsIZ+gTxhCKslT3QKCAgAA4NZEdFxa5xATYPKNEA3HrgFFjOKJwfiU\n")
+    out.push("wI92vgiYBblo4kz9IpMbvOqrZNHdhoDp8454hQS5tScwdaKzHkDBfKxMidqVPGCB\n")
+    out.push("kzks3KsHAynrCWMKb6/YV9eftiO7Fy+la4fo442h43qMjCLepmacxPD4brOHc/dg\n")
+    out.push("/dkVX6cKzuR5TSdMahOelyPRaqp9M+RuP2XXrpaQ7PxG8eExsz9zW/kyMgnaVLxG\n")
+    out.push("oTWn/AVhj6afcIwNzjN8vxKVFRHeDCFbZk7iRlxnKkolmrL42eZmC2f78/sO1Tmp\n")
+    out.push("KJMZlqvCogXCNFw+NXtzgCO2hY6PH0ARQV4kuKgAwod98aXQvyhhgBg9e+MnWWgH\n")
+    out.push("HgWMme2BnMD3oEOecXopu5LvhoKcCiTv8qXbnI+DTmofZyMiuI4llvKDpMP6n0Yj\n")
+    out.push("FU0LFwBCyNZtL+qY41clo+4z4itk2t4836Jmtzs4qbEPclNkApNsTkgTypD5VK+Y\n")
+    out.push("/HJ935XAvieqFIEif84JqGQFbsGVZrD95otw/uvG4eyX0Tu/ejmPHgrejSeX27ZR\n")
+    out.push("hmqMIlEOGwg6nyMh2FnsPJl4AeDJwc8dnfQLg4uimRl4xR0vVgV8ykn8KYpdkER+\n")
+    out.push("O2eOKTkKBeQRkbQAjk6mP4Zi3TnCJmlbcLopKCY5UDo82iCCMb92gN9+d4U4qbCb\n")
+    out.push("WbVAskXyhQKCAgEAsyhsceVDHv2mhJ+lbIn/lZWanDonhS/7b/gdO6MTxJqWHv64\n")
+    out.push("SY33tSr5IdqT83lFOsaWPZcJqS9cIRKS01wpJ7355MjdNp65foAGnRIh3ppKERwv\n")
+    out.push("piqVYgdjViZBxMvzRyNcp1b0QNwtrdaeNyZc3VipFnIEwcTrnWPDqsRM3CJQTWwc\n")
+    out.push("gn7o568IT9aXDcyOBBIdektlN0erKPaNmMMxTP8LqgQHtsHAjzTvew97eXnRr7f8\n")
+    out.push("ULl+o3d8HGACpNIggIFWwWqklWqKzSrCBDhyjRmL9hXsdKgv2747ISr7a6bFLvSF\n")
+    out.push("IvLBT84UmEWgwrMF3ikZcunNIQH16FcA2dmo3bY4IjD9OlQfeYAOxenid1hilrEX\n")
+    out.push("HtAAFYQznca6nXn3RIstRAq+w5Uf0wZnBrD7GDToJ0PYW8kGmgqGCZJmx/0uwz8H\n")
+    out.push("MtabNhI8a/cNS9DSV1y5Wg5IbsiTdBHkmyS865ADbtCgk+6T2HlD1SsQ2jT01+HH\n")
+    out.push("o+c4UHcyhXNtdgfSQKRl0APKsGafXGXxekdYq+WkCt7DyEkuFARP0UdR21rhImE9\n")
+    out.push("Rgw7s0VeVfZtRKMfKwaeeramZ9MHxtD0JJLqfSHnp9RkNUOmngDTt0pS8iGv7hQX\n")
+    out.push("kov9MALx1mBnvNShKots5q+jee9RHFUdLixYcA/jfXBcix6lmGwStxlSnIo=\n")
+    out.push("-----END RSA PRIVATE KEY-----\n")
+    out
+}
+
+test "a key of 2048 to 4096 bits signs, and a shorter or a longer one is refused by its length" {
+    provide { Native } {
+        // The system's own library refuses some of these before their length can be said
+        // (aws-c-cal on macOS reads no key under 1024 or over 4096 bits): either way the
+        // layer is not provided.
+        for pair in [(test_key_512(), "512"), (test_key_1024(), "1024")] {
+            let message = refusal(pair.0)
+            assert message.contains("an RSA key of ${pair.1} bits, and this signer takes one of 2048 bits at least") || message.contains("that the CRT reads")
+            assert !leaks(message, pair.0)
+        }
+        let long = refusal(test_key_8192())
+        assert long.contains("an RSA key of 8192 bits, and this signer takes one of 4096 bits at most") || long.contains("that the CRT reads")
+        assert !leaks(long, test_key_8192())
+    }
+    provide { Native, CloudFrontKey(KEY_PAIR_ID, test_key_4096()) } {
+        assert aws.cloudfront_signer.KeyPair.sign(std.bytes.of_str("blood-aws"))?.len() == 512
+    }
+}
+
+/// What is between the two marks of the first block of `pem`, without spaces and line ends:
+/// the Base64 of the key.
+priv fn body_of(pem: str) -> str {
+    let out = ""
+    for line in std.text.lines(pem) {
+        if !line.starts_with("-----") { out.push(std.text.trim(line)) }
+    }
+    out
+}
+
+/// `text` without its spaces and line ends.
+priv fn packed(text: str) -> str {
+    std.text.replace(std.text.replace(std.text.replace(text, " ", ""), "\n", ""), "\r", "")
+}
+
+/// Whether `message` holds 16 characters in a row of the key in `pem`, with or without
+/// spaces between them.
+priv fn leaks(message: str, pem: str) -> bool {
+    let body = body_of(pem)
+    let said = packed(message)
+    if body.len() < 16 { return true }
+    for at in 0..=body.len() - 16 {
+        if said.contains(body[at..at + 16]) { return true }
+    }
+    false
+}
+
+test "a key whose line ends were lost on the way is read: as spaces, as the two characters of an escape, or as nothing" {
+    let expected = expected_urls()
+    let pkcs1 = test_key_pkcs1()
+    let pkcs8 = test_key_pkcs8()
+    let forms: Vec<str> = [
+        // What `KEY=$(cat key.pem)` and an unquoted `$KEY` make of it.
+        std.text.trim(std.text.replace(pkcs1, "\n", " ")),
+        std.text.replace(pkcs8, "\n", " "),
+        // What a JSON text or a `.env` file holds, read without its escapes.
+        std.text.replace(pkcs1, "\n", "\\n"),
+        std.text.replace(pkcs8, "\n", "\\r\\n"),
+        // No line ends at all.
+        std.text.replace(pkcs8, "\n", ""),
+        // A byte order mark in front, as an editor on Windows writes one.
+        "\u{feff}${pkcs1}",
+        "\u{feff}${std.text.replace(pkcs8, "\n", "\\n")}",
+        // Tabs and more than one space.
+        std.text.replace(pkcs1, "\n", " \t "),
+    ]
+    for pem in forms {
+        provide { Native, CloudFrontKey(KEY_PAIR_ID, pem) } {
+            assert aws.cloudfront_signer.url("https://d111111abcdef8.cloudfront.net/images/a.jpg", ends())? == expected[0]
+        }
+    }
+}
+
+test "no failure says 16 characters of the key, whatever became of the text around it" {
+    provide { Native } {
+        for pem in [test_key_pkcs1(), test_key_pkcs8()] {
+            let label = if pem.starts_with("-----BEGIN RSA") { "RSA PRIVATE KEY" } else { "PRIVATE KEY" }
+            let other = if label == "PRIVATE KEY" { "RSA PRIVATE KEY" } else { "PRIVATE KEY" }
+            let body = body_of(pem)
+            let flat = std.text.trim(std.text.replace(pem, "\n", " "))
+            let broken: Vec<str> = [
+                // The dashes behind the label were lost: the whole key stands where a label does.
+                "-----BEGIN ${label} ${body} -----END ${label}-----",
+                "-----BEGIN ${label} ${body}-----",
+                "-----BEGIN ${body}-----",
+                "-----BEGIN ${body}",
+                "-----BEGIN ${body}-----\n${body}\n-----END ${body}-----\n",
+                // The key on the line of its label, and no end.
+                "-----BEGIN ${label}-----${body}-----",
+                "-----BEGIN ${label}-----${body}",
+                "-----BEGIN ${label}-----\n${body}\n",
+                // The key where the label of the end is, and an end that names another block.
+                "-----BEGIN ${label}-----\n-----END ${body}-----\n",
+                "-----BEGIN ${label}-----\n${body}\n-----END ${body}-----\n",
+                "-----BEGIN ${label}-----\n${body}\n-----END CERTIFICATE-----\n",
+                // A label in small letters, one that is too long, and one that is something else.
+                "-----BEGIN private key-----\n${body}\n-----END private key-----\n",
+                "-----BEGIN ${label} ${label} ${label} ${label} ${label}-----\n${body}\n-----END ${label}-----\n",
+                "-----BEGIN CERTIFICATE-----\n${body}\n-----END CERTIFICATE-----\n",
+                "-----BEGIN ENCRYPTED PRIVATE KEY-----\n${body}\n-----END ENCRYPTED PRIVATE KEY-----\n",
+                "-----BEGIN EC PRIVATE KEY-----\n${body}\n-----END EC PRIVATE KEY-----\n",
+                // No mark at all, and marks that lost a dash.
+                body.clone(),
+                std.text.replace(flat, "-----", "----"),
+                // What is no Base64, a colon in it, and a key that was cut.
+                "-----BEGIN ${label}-----\n${body[0..700]}!${body[700..]}\n-----END ${label}-----\n",
+                "-----BEGIN ${label}-----\n${body[0..700]}:${body[700..]}\n-----END ${label}-----\n",
+                "-----BEGIN ${label}-----\n${body[0..700]}\n-----END ${label}-----\n",
+                "-----BEGIN ${label}-----\n${body[0..701]}\n-----END ${label}-----\n",
+                "-----BEGIN ${label}-----\n${body[4..]}\n-----END ${label}-----\n",
+                // The other form's label around it.
+                "-----BEGIN ${other}-----\n${body}\n-----END ${other}-----\n",
+            ]
+            for text in broken {
+                let message = refusal(text)
+                assert !message.is_empty() && !message.starts_with("another failure")
+                assert !leaks(message, pem)
+                // And the same text with spaces where its line ends were.
+                let spaced = refusal(std.text.replace(text, "\n", " "))
+                assert !spaced.is_empty() && !spaced.starts_with("another failure")
+                assert !leaks(spaced, pem)
+            }
+        }
+        // A label is said when it is one, and never when it is not.
+        assert refusal("-----BEGIN X509 CRL-----\nc2VjcmV0\n-----END X509 CRL-----\n").contains("is `X509 CRL`")
+        assert refusal("-----BEGIN c2VjcmV0c2VjcmV0-----\n").contains("is not the name of a block")
+        assert !refusal("-----BEGIN c2VjcmV0c2VjcmV0-----\n").contains("c2VjcmV0")
+        assert refusal("-----BEGIN RSA PRIVATE KEY").contains("is not followed by the name of a block")
     }
 }

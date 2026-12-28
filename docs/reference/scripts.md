@@ -24,6 +24,7 @@ its top. Run them from the root of the repository.
 | [`check-consumer-telemetry.sh`](#check-consumer-telemetry) | `check-consumer.sh` for `aws.otel` and `aws.metrics`: from 1.5.0, with `baws add otel metrics`. New in 1.4.0 |
 | [`check-real-aws.sh`](#check-real-aws) | Sends one request to the real Amazon SQS, without an account |
 | [`check-lambda.sh`](#check-lambda) | Packages a function written with `aws.lambda_runtime`, and from 1.5.0 an extension, and runs them under AWS's emulator of the Lambda Runtime API. New in 1.3.0 |
+| [`check-lambda-ways.sh`](#check-lambda-ways) | Checks that `check-lambda.sh` asks for root only when told to, and takes a temporary directory with a space in its name. New in 1.5.0 |
 | [`fetch-models.sh`](#fetch-models) | Fetches AWS's Smithy models at the pinned commit |
 | [`generate.sh`](#generate) | Generates the checked-in clients, or every client |
 | [`check-clients.sh`](#check-clients) | Type-checks a workspace of generated clients, whole or in shards |
@@ -689,11 +690,30 @@ unpacks a layer:
 
 The emulator looks for extensions in `/opt/extensions` and nowhere else. The script writes
 nothing there. It starts the emulator in a mount namespace of its own, in which a directory of
-the script stands at `/opt`: with `unshare -m` as root, as a user who may make such a namespace,
-or through `sudo -n`. Where none of the three works the extension is packaged and not run, and
-the script says so; with `LAMBDA_CHECK_EXTENSION=require`, as in CI, it has to run.
-`LAMBDA_CHECK_UNSHARE` names a command to try before those three. The extension for arm64 is
-not run under QEMU.
+the script stands at `/opt`: with `unshare -m`, as root or as a user who may make such a
+namespace. Where that does not work the extension is packaged and not run, and the script says
+so.
+
+**Nothing is run as root unless you ask for it.** `sudo -n unshare -m` is tried only with
+`LAMBDA_CHECK_EXTENSION=require`, which also says the extension has to run and is what CI sets,
+or with `LAMBDA_CHECK_SUDO=1`, which says no more than that `sudo` may be tried. `sudo -n` never
+asks for a password: it works where you may use `sudo` without one, and fails otherwise.
+`LAMBDA_CHECK_UNSHARE` names a command of your own to try first, as `doas unshare -m`. The
+extension for arm64 is not run under QEMU.
+
+### `check-lambda-ways.sh` {#check-lambda-ways}
+
+*New in 1.5.0.* Runs `check-lambda.sh` with a temporary directory whose name has a space, three
+times with stand-ins for `unshare` and `sudo` first on `PATH`: with nothing set `sudo` is not
+asked and the extension is left out; with `LAMBDA_CHECK_SUDO=1` `sudo` is asked, each path as
+one argument; with `LAMBDA_CHECK_EXTENSION=require` it is asked and the script fails, as nothing
+made a namespace. A fourth run, with the real `unshare` where this user may make a mount
+namespace, has the extension run. It takes the variables of `check-lambda.sh`, and about four
+minutes. CI does not run it.
+
+```sh
+scripts/check-lambda-ways.sh
+```
 
 **This is the emulator, not the service.** Nothing here runs on AWS Lambda. The emulator has no
 sandbox, freezes nothing between two invocations and has none of the limits of the service.
