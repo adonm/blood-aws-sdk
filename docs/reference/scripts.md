@@ -5,10 +5,13 @@ description: The scripts of the repository - building the CRT, fetching models, 
 
 # Scripts
 
-Everything a contributor or CI runs is a POSIX shell script in <SourceLink path="scripts" />, but for
-two Python programs, `fuzz-diff.py` and `telemetry-stand-ins.py`, and one Python module that two of
-the scripts share, [`blood_decls.py`](#blood-decls). Each one says what it does and what it needs in the comment at
-its top. Run them from the root of the repository.
+Everything a contributor or CI runs is a script in <SourceLink path="scripts" />: POSIX shell, but
+for two Python programs, `fuzz-diff.py` and `telemetry-stand-ins.py`. From 1.5.0 four of them are
+written in Blood, in the package [`aws.tools`](#tools), and their scripts only start it:
+`check-surface.sh`, `check-models-update.sh`, `check-generator-compat.sh --coverage` and
+`crt-pins.sh`. [The tools in Blood](#tools) says which scripts stay in shell, and why. Each script
+says what it does and what it needs in the comment at its top. Run them from the root of the
+repository.
 
 | Script | What it does |
 |---|---|
@@ -40,7 +43,8 @@ its top. Run them from the root of the repository.
 | [`check-models-update.sh`](#check-models-update) | Says whether a models update only adds to the generated clients, or changes or removes |
 | [`watch-models.sh`](#watch-models) | Says whether AWS's models have moved past the pinned commit, and what the newer ones would do to the checked-in clients. Run daily by a workflow, which keeps one issue about it. New in 1.3.0 |
 | [`check-generator-compat.sh`](#check-generator-compat) | Builds clients written by the generators of earlier releases, and by the one of the commit under test, against this runtime |
-| [`blood_decls.py`](#blood-decls) | The reader of Blood declarations that `check-surface.sh`, `check-models-update.sh` and `check-generator-compat.sh` share |
+| [`tools/`](#tools) | No script: the package `aws.tools`, in Blood, which `check-surface.sh`, `check-models-update.sh`, `check-generator-compat.sh --coverage` and `crt-pins.sh` run. New in 1.5.0 |
+| [`check-tools-port.sh`](#check-tools-port) | Holds those tools against the Python of 1.4.0 they replace, byte for byte. New in 1.5.0, and for that release alone |
 | [`crt-pins.sh`](#crt-pins) | Writes the table of the CRT that `baws doctor` carries. New in 1.1.0 |
 | [`install-baws.sh`, `install-baws.ps1`](#install-baws) | Install `baws` from the program a release carries, without Blood and without a clone. New in 1.1.0 |
 | [`check-install-baws.sh`](#check-install-baws) | Checks `install-baws.sh` against releases made up in a temporary directory. New in 1.1.0 |
@@ -728,7 +732,10 @@ musl for aarch64 under the directory `LAMBDA_CHECK_ARM64_SYSROOT` names, and run
 `qemu-aarch64-static` or `qemu-aarch64` under the same emulator. Without one of the two that part
 is left out, and the script says so; with `--arm64` it has to run. CI runs it with `--arm64`, with
 the `musl-dev` package Ubuntu builds for arm64, unpacked and held against its SHA-256. On an arm64
-machine the script checks the function for arm64 alone; no job runs it there.
+machine the script checks the function for arm64 alone, as the machine runs it and under the
+emulator AWS publishes for arm64. From 1.5.0 a second leg of the same job does that, on
+`ubuntu-24.04-arm`, with the `musl-dev` of the machine: there is no QEMU between the emulator and
+the function there, which is how AWS Lambda runs a function for arm64.
 
 It needs Linux, `blood`, `curl`, `unzip`, for the extension `unshare`, and a musl to link with (`musl-dev` on Debian and
 Ubuntu). `LAMBDA_CHECK_PORT`, 9871 when it is not set, and the port after it must be free on
@@ -1172,7 +1179,7 @@ It needs Python 3.8 or later, and nothing outside its standard library.
 scripts/check-surface.sh              # compares, and fails with the difference
 scripts/check-surface.sh --update     # writes api/surface.txt from the sources
 scripts/check-surface.sh --print      # prints the surface, and changes nothing
-scripts/check-surface.sh --self-test  # checks the script itself on a small tree
+scripts/check-surface.sh --self-test  # checks the check itself on a small tree
 ```
 
 Checks that the public declarations [the compatibility promise covers](/project/compatibility#covered)
@@ -1235,14 +1242,19 @@ something a minor version may change. The fix is to cover the type, or to mark t
 checked-in generated client, such as `aws.s3.ChecksumAlgorithm` in `aws.s3transfer`, is no
 finding: [the promise for generated code](/project/compatibility#generated) covers it.
 
-`--self-test` writes a small tree with every form of declaration, compares what the script reads
+`--self-test` writes a small tree with every form of declaration, compares what the check reads
 of it with what it has to read, and then changes the tree one way after another, 89 cases in all,
-to see that each change is put in its class and each uncovered type is named.
+to see that each change is put in its class and each uncovered type is named. From 1.5.0 those are
+tests of the package [`aws.tools`](#tools), in <SourceLink path="tools/surface_tests.blood" />,
+with the tests of the reader beside them: `--self-test` runs the two files, and `blood test` runs
+them with every other test.
 
 The exit status is 0, 1 when it fails, and 2 when a source cannot be read by the script. The
 generated packages are not in the file. What a models update does to them is what the next script
-says. It needs `python3`, reads the sources with [`blood_decls.py`](#blood-decls) without building
-them, and its output does not depend on the locale.
+says. From 1.5.0 the check is written in Blood, [`surface` of `aws.tools`](#tools), and the
+script starts it: what it prints, the file it writes and its statuses are those of the Python it
+was. It needs Blood and nothing else, reads the sources without building them, and its output
+does not depend on the locale.
 
 ## `check-models-update.sh` {#check-models-update}
 
@@ -1277,7 +1289,9 @@ checks that each is put in its class. CI runs it on every push. CI also runs the
 itself, through [`check-generator-compat.sh`](#check-generator-compat): for each release listed in
 `api/generator-compat.txt`, the clients checked in at that release against those of the commit
 under test. When the pinned models move it is run by hand on every client, before the release is
-cut. It needs `python3`, and builds nothing.
+cut. From 1.5.0 the comparison is written in Blood, [`models-update` of `aws.tools`](#tools);
+`--self-test` is still the script's own, in shell, and runs the tool on the trees it writes. It
+needs Blood, and builds nothing of what it compares.
 
 ## `watch-models.sh` {#watch-models}
 
@@ -1392,7 +1406,8 @@ and each of the others brings a name the first ten do not use. `--coverage OUT` 
 it reads a workspace written by `generate.sh --all --test`, collects those names over every service
 and its test layer, 197 of them over the 457 models of today, 73 in `aws.internal`, and fails when the 26 clients reach
 one of them by none, naming it and a service that uses it. CI runs it in the job that generates
-every client.
+every client. From 1.5.0 it is written in Blood, [`coverage` of `aws.tools`](#tools); the rest of
+the script is shell, as it was.
 
 <SourceLink path="api/generator-compat.txt" /> lists the tags, one a line, under the rule itself:
 what generated code uses of the runtime only grows within a major version. It holds `v1.0.0`,
@@ -1421,11 +1436,13 @@ Writes <SourceLink path="baws/crt_pins.blood" />: the libraries of the table of
 `library:` and `patch:` lines, and [`baws doctor`](/reference/baws#doctor) holds the manifest of an
 installed CRT against them to tell the same CRT under another release's number from another CRT.
 With them it writes the SHA-256 of `scripts/build-crt.sh` itself, which a manifest has in its
-`build-script:` line: the same libraries built with other flags are another CRT. The script sorts
-and compares in the C locale (`LC_ALL=C`), so that it writes the same file on every machine. A
+`build-script:` line: the same libraries built with other flags are another CRT. The patches are
+listed in the order of their names as bytes, so that the same file is written on every machine. A
 program runs no script, so `baws` carries the table as a constant; this script keeps the two one.
 Run it after a pin or a patch changes. `check-add-client.sh` runs it with `--check`, and ends with
-status 1 and the difference when the file is stale.
+status 1 and the lines that differ when the file is stale. From 1.5.0 it is written in Blood,
+[`crt-pins` of `aws.tools`](#tools), and writes the file the shell script wrote, byte for byte;
+it still asks `build-crt.sh --pins` for the table, and so needs `sh` as well as Blood.
 
 `--check` also reads <SourceLink path="docs/data/crt-history.json" />, the file behind
 [the table of which CRT each release was built on](/project/compatibility#crt-releases): its first
@@ -1702,15 +1719,86 @@ This check does not run Homebrew itself. CI runs it in the Linux x86-64 job. Fro
 release workflow runs `brew style` on the formula of a release and of a dry run, and falls back
 on this check, with a warning, on a runner that has no Homebrew.
 
-## `blood_decls.py` {#blood-decls}
+## The tools in Blood {#tools}
 
-No script to run: the Python module that `check-surface.sh` and `check-models-update.sh` read the
-public declarations of Blood sources with, one fact a line, so that the two compare the same
-things. `check-generator-compat.sh --coverage` uses its reader of comments and strings. It reads
-the sources and builds nothing: it knows declarations on one line and on several, attributes,
-doc comments, strings with `${...}` in them and raw strings. A source it cannot read stops the
-script that asked, with status 2, and never gives half a list. The self-tests of the two scripts
-are its tests.
+*New in 1.5.0.*
+
+```sh
+blood run aws.tools.main -- surface [--update | --print]
+blood run aws.tools.main -- models-update [--adds] OLD_OUT NEW_OUT
+blood run aws.tools.main -- coverage OUT_DIR SERVICE...
+blood run aws.tools.main -- crt-pins [--check]
+blood run aws.tools.main -- decls [--every] ROOT DIR...
+blood test tools
+```
+
+No script: <SourceLink path="tools" /> is the package `aws.tools`, a member of the workspace as
+`conformance/` is, and no part of `baws`, which is for the users of the library and not for its
+contributors. It holds what four scripts did in Python or in shell up to 1.4.0:
+
+| Command | The script that runs it | What it was |
+|---|---|---|
+| `surface` | [`check-surface.sh`](#check-surface) | Python inside the script |
+| `models-update` | [`check-models-update.sh`](#check-models-update) | Python inside the script |
+| `coverage` | [`check-generator-compat.sh --coverage`](#check-generator-compat) | Python inside the script |
+| `crt-pins` | [`crt-pins.sh`](#crt-pins) | Shell, with `awk`, `sort` and `diff` |
+
+The scripts are kept, each a few lines that start the tool in the root of the repository: their
+names are in `api/surface.txt`, in `baws/crt_pins.blood`, in the messages and in what people have
+written down, and nothing that runs one has to change. A tool says what its script said, on the
+same stream and with the same status, and writes the same bytes. `decls` has no script: it prints
+the lines the reader gives for a directory, which is how to look at what `surface` and
+`models-update` compare.
+
+<SourceLink path="tools/decls.blood" /> is the reader of Blood declarations the first three
+share, which was the Python module `scripts/blood_decls.py`: it reads the sources and builds
+nothing, and knows declarations on one line and on several, attributes, doc comments, strings
+with `${...}` in them and raw strings. A source it cannot read stops the tool that asked, with
+status 2, and never gives half a list. Blood's standard library has no regular expressions, so
+what the Python matched with them is read byte by byte here.
+
+The package depends on Blood's standard library alone: it links no CRT and nothing of the
+runtime, so a job that has Blood and no CRT runs it. The first run builds it, which takes some
+seconds, and Blood keeps the build. Its tests, which `blood test` runs with the others, read and
+write an in-memory file system and no file of the checkout.
+
+What stays as it is, and why:
+
+| Script | Why it is not in Blood |
+|---|---|
+| `build-crt.sh`, `install-crt.sh`, `package-crt.sh` | They build and install what Blood links, with CMake and a C compiler, and run on a machine before anything of this repository is built |
+| `install-baws.sh`, `install-baws.ps1`, `add-client.sh` | People run them from a URL on a machine that may have no Blood, or to get what would run them |
+| `install-aws-emulator.sh`, `fetch-models.sh` | A download, a signature or a sum, and a package manager: programs of the system, called one after another |
+| `brew-formula.sh`, `package-baws.sh` | The release workflow runs them in jobs that have no Blood, and the first is run by hand in a clone of the tap |
+| The `check-*.sh` that make a project, a release or a machine up and run `blood`, `baws` or an installer in it; `integration.sh`, `fuzz.sh`, `generate.sh`, `telemetry.sh`, `watch-models.sh` | They start programs, mostly `blood` itself, and hold what those print and how they end against what is expected. That is what a shell is for, and a port would be the same calls with more words |
+| `fuzz-diff.py` | Its decoders are written apart from the library, in another language, on purpose: a reader in Blood held against a reader in Blood shares what it gets wrong |
+| `telemetry-stand-ins.py` | Two HTTP servers that stand in for a service and a collector, written against Python's own server so that they share nothing with the client under test |
+
+## `check-tools-port.sh` {#check-tools-port}
+
+*New in 1.5.0, and to be removed when 1.6.0 is prepared.*
+
+```sh
+scripts/check-tools-port.sh          # against the Python of v1.4.0
+scripts/check-tools-port.sh REF      # against that of another commit that has it
+```
+
+Holds [the tools in Blood](#tools) against the Python they replace. The Python is no longer in the
+checkout: the script reads it out of the tag `v1.4.0` with `git archive`, into a temporary
+directory, and has both read this checkout. What they print, on both streams, and how they end has
+to be the same, byte for byte, in nine runs: `check-surface.sh` and its `--print`;
+`check-models-update.sh`, with `--adds` and without, on the checked-in clients of `v1.3.0` and
+those of the checkout, in both orders, so that one is an update that only adds and the other one
+that removes; and `check-generator-compat.sh --coverage` on the checked-in clients, with a list of
+services that reaches everything, with one that does not, and with one that names a service that
+is not there.
+
+`crt-pins.sh` is not in it: [`check-add-client.sh`](#check-add-client) already holds the checked-in
+`baws/crt_pins.blood`, which the shell script of 1.4.0 wrote, against what the tool writes.
+
+It needs Blood, `git`, `python3` and `tar`. A clone without the two tags fetches them from
+`origin`, each alone. CI runs it on every push, in the job "Check, test, lint". The exit status is
+0, 1 when a run differs, with the difference, and 2 when it could not compare.
 
 ## Fuzzing weekly {#fuzz-weekly}
 

@@ -1,0 +1,127 @@
+/// The reader of declarations, piece by piece: what it takes for a comment, a string and a
+/// character, how it writes a signature on one line, and how it reads a line again.
+/// surface_tests.blood reads a whole tree with it.
+namespace aws.tools
+
+priv fn masked(text: str) -> (str, str) {
+    let (code, bare) = mask(std.bytes.of_str(text))
+    (std.text.from_utf8_lossy(code), std.text.from_utf8_lossy(bare))
+}
+
+test "a comment is blanked in both copies, a string and a character only in the bare one" {
+    let (code, bare) = masked("let a = \"x{\" // {\nlet b = '{'")
+    assert code == "let a = \"x{\"     \nlet b = '{'"
+    assert bare == "let a =          \nlet b =    "
+}
+
+test "the copies are as long as the source, whatever a string or a comment holds" {
+    let text = "let s = \"é → ü\" // ö\nlet c = 'é'\nlet d = '\\n'\n"
+    let (code, bare) = masked(text)
+    assert code.len() == text.len() && bare.len() == text.len()
+    assert code.starts_with("let s = \"é → ü\"   ") && code.ends_with("\nlet c = 'é'\nlet d = '\\n'\n")
+    let lines = bare.split("\n")
+    assert std.text.trim(lines[0]) == "let s =" && std.text.trim(lines[1]) == "let c =" && std.text.trim(lines[2]) == "let d ="
+}
+
+test "an interpolation may hold a string that holds a brace and a quote" {
+    let source = std.text.replace("let s = \"} #{ f(\"{\") } { \" + g(1)", "#", "$$")
+    let (code, bare) = masked(source)
+    assert code == source
+    assert bare.ends_with(" + g(1)") && !bare.contains("{") && !bare.contains("}")
+    let escaped = masked(std.text.replace("let s = \"##{\" + h(2)", "#", "$$"))
+    assert escaped.1.ends_with(" + h(2)")
+}
+
+test "a raw string ends at the quote with as many hashes, and a name that ends in r opens none" {
+    let raw = "let r = r#\"a \" quote and a { \"# + 1"
+    let (_, bare) = masked(raw)
+    assert bare.len() == raw.len() && bare.starts_with("let r =  ") && bare.ends_with("  + 1") && !bare.contains("{") && !bare.contains("quote")
+    let (_, plain) = masked("let var\"x\" = r\"{\"")
+    assert plain == "let var    =     "
+}
+
+test "a string of three quotes goes on over lines and single quotes" {
+    let (_, bare) = masked("let t = \"\"\"a \" {\nb\"\"\" + 2")
+    assert bare == "let t =         \n     + 2"
+}
+
+test "a lifetime-like quote that closes nothing is left alone" {
+    let (code, bare) = masked("a ' b { }")
+    assert code == "a ' b { }" && bare == "a ' b { }"
+}
+
+test "squeeze writes white space once, none at the ends, and none inside a bracket's ends" {
+    assert squeeze(std.bytes.of_str("  fn  f(\n    a: u64,\n    b: str,\n) -> [ u8 ]\n")) == "fn f(a: u64, b: str) -> [u8]"
+    assert squeeze(std.bytes.of_str("a\u{00A0}b\u{2003}c\u{3000}d")) == "a b c d"
+    assert squeeze(std.bytes.of_str("")) == ""
+}
+
+test "the head of a function keeps its clauses on however many lines, and knows a body" {
+    let one = std.bytes.of_str("(a: u64) -> u64 needs { Call }\n    fails { Error } {\n    a\n}\nnext")
+    let head = fn_head(one, 0, one.len())?
+    assert head.has_body
+    assert squeeze(one[0..head.stop]) == "(a: u64) -> u64 needs { Call } fails { Error }"
+    let none = std.bytes.of_str("(a: u64) -> u64\n    fn other()")
+    let bodiless = fn_head(none, 0, none.len())?
+    assert !bodiless.has_body && squeeze(none[0..bodiless.stop]) == "(a: u64) -> u64"
+}
+
+test "members are split at a line or a comma, but not inside brackets" {
+    let text = std.bytes.of_str(" a: Map<str, u64>, b: (u64, u64)\n c: Vec<u8> = [1, 2] ")
+    let found: Vec<str> = []
+    for piece in pieces(text, 0, text.len()) {
+        found.push(squeeze(text[piece.0..piece.1]))
+    }
+    assert found == ["a: Map<str, u64>", "b: (u64, u64)", "c: Vec<u8> = [1, 2]"]
+}
+
+test "the type parameters of a list, and the list itself" {
+    let read = type_parameters(std.bytes.of_str(" <K: Eq + Hash, V: Map<str, u64>>(m: Map<K, V>)"))
+    assert read.list == "<K: Eq + Hash, V: Map<str, u64>>"
+    assert read.names.len() == 2 && read.names.contains("K") && read.names.contains("V")
+    assert type_parameters(std.bytes.of_str("(a: u64)")).list == ""
+}
+
+test "the traits of a derive, each once, a comma inside one left alone" {
+    assert derived(["@derive(Copy, Eq)", "@json(name: \"x\")", "@derive(aws.Json(a, b), Default)"]) == ["Copy", "Eq", "aws.Json(a, b)", "Default"]
+}
+
+test "a line is read again: its kind, its name and what makes it one declaration" {
+    let field = parts_of("field aws.Policy.attempts: u32 = 3")
+    assert field.kind == "field" && field.name == "aws.Policy.attempts" && field.key == "field aws.Policy.attempts"
+    let service = parts_of("shareable extern service aws.crt.Native")
+    assert service.kind == "service" && service.name == "aws.crt.Native" && service.key == "service aws.crt.Native"
+    let derive = parts_of("derive aws.Kind: Eq")
+    assert derive.kind == "derive" && derive.key == "derive aws.Kind: Eq"
+    let implementation = parts_of("impl std.Json for aws.Header")
+    assert implementation.kind == "impl" && implementation.name == "" && implementation.key == "impl std.Json for aws.Header"
+    let op = parts_of("op aws.Call.send(req: Request) -> Header fails { Error }")
+    assert op.kind == "op" && op.name == "aws.Call.send"
+}
+
+test "the names of a clause, sorted, and none where there is no clause" {
+    let line = "fn aws.f() -> u64 needs { std.sys.Clock, Call } fails { Error }"
+    assert clause(line, "needs") == ["Call", "std.sys.Clock"]
+    assert clause(line, "fails") == ["Error"]
+    assert clause("fn aws.g()", "needs").is_empty()
+}
+
+priv fn lines_of_source(text: str, promise: bool) -> Vec<str> fails { Unreadable } {
+    let sources: Vec<Source> = [source_of("x.blood", std.bytes.of_str(text))]
+    surface_of(sources, Set.new(), promise)?.lines
+}
+
+test "without the promise every pub declaration is listed, Support or not, and values are kept" {
+    let text = "namespace aws\n\npub const VERSION: str = \"1.2.3\"\n\n/// Support. Plumbing.\npub struct Inner {\n    pub n: u64\n}\n\npriv fn hidden() {}\n"
+    assert lines_of_source(text, false)? == ["const aws.VERSION: str = \"1.2.3\"", "field aws.Inner.n: u64", "struct aws.Inner"]
+    assert lines_of_source(text, true)? == ["const aws.VERSION: str"]
+}
+
+test "what cannot be read is said with its file and its line, and gives no list" {
+    let unknown = try lines_of_source("namespace aws\n\nmacro thing {}\n", true)
+    assert unknown is .Err(e) && e.why == "x.blood:3: not a declaration this script knows: macro thing {}"
+    let open = try lines_of_source("namespace aws\n\npub fn f(\n", true)
+    assert open is .Err(e) && e.why == "x.blood: its brackets do not balance"
+    let twice = try lines_of_source("namespace aws\n\npub fn f() {}\n\npub fn f() {}\n", true)
+    assert twice is .Err(e) && e.why == "two declarations give the same line: fn aws.f()"
+}

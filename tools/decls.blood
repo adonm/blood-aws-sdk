@@ -1,0 +1,1247 @@
+/// Reads the public declarations of Blood sources, one fact a line.
+///
+/// `surface` (surface.blood, the hand-written packages) and `models-update` (models.blood,
+/// the generated ones) both use it, so that the two compare the same things: modifiers,
+/// derived traits, implementations, the types and defaults of fields, what variants hold,
+/// the values of constants, and whole signatures with their `needs` and `fails`.
+/// scripts/check-surface.sh describes the lines. It reads the sources and builds nothing.
+///
+/// It was written in Python up to 1.4.0 (`scripts/blood_decls.py`), and gives the lines that
+/// one gave, byte for byte: api/surface.txt was written by the Python and is held against
+/// this on every push.
+namespace aws.tools
+
+/// A source this reader cannot read. What asked ends with status 2, and never with half a list.
+priv struct Unreadable {
+    priv why: str
+}
+
+/// The value of these is expected to move, so only their type is kept: the version of the
+/// library with every release, and the version of the OpenTelemetry semantic conventions the
+/// spans of `aws.otel` are written by with the releases of those.
+priv const VALUE_FREE: [str; 3] = ["aws.VERSION", "aws.otel.SEMCONV_VERSION", "aws.otel.SCHEMA_URL"]
+
+/// Names every Blood program has without writing where they come from.
+priv const BUILTIN: [str; 19] = ["Option", "Vec", "Map", "Set", "Box", "Self", "Result", "Task", "Fn", "Copy", "Eq", "Default", "Shareable", "Show", "Ord", "Hash", "Clone", "Some", "None"]
+
+/// The packages of Blood's own repository whose types the hand-written packages name in what
+/// they promise: `aws.otel` takes an `otel.Tracer`, `aws.metrics` holds a `metrics.CounterVec`.
+priv const BLOOD_PACKAGES: [str; 2] = ["otel", "metrics"]
+
+priv const DECL_KINDS: [str; 9] = ["const", "fn", "layer", "struct", "enum", "trait", "service", "bundle", "impl"]
+priv const DECL_MODIFIERS: [str; 3] = ["shareable", "linear", "extern"]
+
+priv fn is_one_of(word: str, among: [str]) -> bool {
+    for w in among {
+        if w == word { return true }
+    }
+    false
+}
+
+/// A byte of a name: a letter, a digit or `_`.
+priv fn is_word(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+priv fn is_name_start(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+priv fn is_blank(c: u8) -> bool {
+    c == ' ' || (c >= 9 && c <= 13) || (c >= 28 && c <= 31)
+}
+
+priv fn is_open(c: u8) -> bool {
+    c == '(' || c == '[' || c == '{'
+}
+
+priv fn is_close(c: u8) -> bool {
+    c == ')' || c == ']' || c == '}'
+}
+
+/// How many bytes the white space at `i` takes, 0 when there is none: a blank of ASCII, or
+/// one of the spaces Unicode has beside them, which a string may hold.
+priv fn blank_width(b: [u8], i: u64) -> u64 {
+    let c = b[i]
+    if is_blank(c) { return 1 }
+    if c == 0xC2 && i + 1 < b.len() && (b[i + 1] == 0x85 || b[i + 1] == 0xA0) { return 2 }
+    if i + 2 >= b.len() { return 0 }
+    let d = b[i + 1]
+    let e = b[i + 2]
+    if c == 0xE1 && d == 0x9A && e == 0x80 { return 3 }
+    if c == 0xE2 && d == 0x80 && ((e >= 0x80 && e <= 0x8A) || e == 0xA8 || e == 0xA9 || e == 0xAF) { return 3 }
+    if c == 0xE2 && d == 0x81 && e == 0x9F { return 3 }
+    if c == 0xE3 && d == 0x80 && e == 0x80 { return 3 }
+    0
+}
+
+/// How many bytes the character that starts at `i` takes.
+priv fn char_width(b: [u8], i: u64) -> u64 {
+    let c = b[i]
+    if c < 0xC0 { return 1 }
+    if c < 0xE0 { return 2 }
+    if c < 0xF0 { return 3 }
+    4
+}
+
+priv fn starts_at(b: [u8], i: u64, lit: str) -> bool {
+    if i + lit.len() > b.len() { return false }
+    let k: u64 = 0
+    while k < lit.len() {
+        if b[i + k] != lit.byte(k) { return false }
+        k += 1
+    }
+    true
+}
+
+/// Where the byte `c` is in `b` from `from` and before `to`.
+priv fn find_byte(b: [u8], c: u8, from: u64, to: u64) -> Option<u64> {
+    let i = from
+    while i < to {
+        if b[i] == c { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// The bytes of `b` from `a` to `z` as text.
+priv fn text_of(b: [u8], a: u64, z: u64) -> str {
+    if a >= z { return "" }
+    std.text.from_utf8_lossy(b[a..z])
+}
+
+/// `a` moved past the blanks in front of `b[a..z]`.
+priv fn skip_blanks(b: [u8], a: u64, z: u64) -> u64 {
+    let i = a
+    while i < z && is_blank(b[i]) { i += 1 }
+    i
+}
+
+/// `z` moved before the blanks that end `b[a..z]`.
+priv fn drop_blanks(b: [u8], a: u64, z: u64) -> u64 {
+    let i = z
+    while i > a && is_blank(b[i - 1]) { i -= 1 }
+    i
+}
+
+priv fn is_blank_range(b: [u8], a: u64, z: u64) -> bool {
+    skip_blanks(b, a, z) >= z
+}
+
+// ---- comments and strings ----------------------------------------------------------------
+
+/// `i` is at the quote that opens a string: the index after the one that closes it.
+priv fn string_end(src: [u8], i: u64) -> u64 {
+    let n = src.len()
+    let triple = starts_at(src, i, "\"\"\"")
+    let close: u64 = if triple { 3 } else { 1 }
+    let j = i + close
+    while j < n {
+        let c = src[j]
+        if c == '\\' {
+            j += 2
+        } else if c == 36 {
+            if j + 1 < n && src[j + 1] == 36 {
+                j += 2
+            } else if j + 1 < n && src[j + 1] == '{' {
+                j = expression_end(src, j + 2)
+            } else {
+                j += 1
+            }
+        } else if c == '"' {
+            if !triple || starts_at(src, j, "\"\"\"") { return j + close }
+            j += 1
+        } else {
+            j += 1
+        }
+    }
+    n
+}
+
+/// Inside the braces of an interpolation: the index after the `}` that closes it.
+priv fn expression_end(src: [u8], from: u64) -> u64 {
+    let n = src.len()
+    let depth: u64 = 1
+    let j = from
+    while j < n {
+        let c = src[j]
+        if c == '"' {
+            j = string_end(src, j)
+            continue
+        }
+        if c == '{' {
+            depth += 1
+        } else if c == '}' {
+            depth -= 1
+            if depth == 0 { return j + 1 }
+        }
+        j += 1
+    }
+    n
+}
+
+priv fn push_range(mut out: Vec<u8>, b: [u8], a: u64, z: u64) {
+    let i = a
+    while i < z {
+        out.push(b[i])
+        i += 1
+    }
+}
+
+/// Blanks in place of `b[a..z]`, its newlines kept.
+priv fn push_blanks(mut out: Vec<u8>, b: [u8], a: u64, z: u64) {
+    let i = a
+    while i < z {
+        if b[i] == '\n' { out.push('\n') } else { out.push(' ') }
+        i += 1
+    }
+}
+
+/// Two copies of `src` of the same length: one without comments, one without comments,
+/// strings and character literals (blanks in their place, newlines kept).
+priv fn mask(src: [u8]) -> (Vec<u8>, Vec<u8>) {
+    let n = src.len()
+    let code: Vec<u8> = Vec.with_capacity(n)
+    let bare: Vec<u8> = Vec.with_capacity(n)
+    let done: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let c = src[i]
+        let j: u64 = 0
+        let comment = false
+        if c == '/' && i + 1 < n && src[i + 1] == '/' {
+            comment = true
+            j = find_byte(src, '\n', i, n) ?? n
+        } else if c == '"' {
+            j = string_end(src, i)
+        } else if c == '\'' {
+            if i + 2 < n && src[i + 1] == '\\' && i + 2 + char_width(src, i + 2) < n && src[i + 2 + char_width(src, i + 2)] == '\'' {
+                j = i + 2 + char_width(src, i + 2) + 1
+            } else if i + 1 < n && i + 1 + char_width(src, i + 1) < n && src[i + 1 + char_width(src, i + 1)] == '\'' {
+                j = i + 1 + char_width(src, i + 1) + 1
+            } else {
+                i += 1
+                continue
+            }
+        } else if c == 'r' && (i == 0 || !is_word(src[i - 1])) {
+            let q = i + 1
+            while q < n && src[q] == '#' { q += 1 }
+            if q >= n || src[q] != '"' {
+                i += 1
+                continue
+            }
+            let hashes = q - i - 1
+            // The quote that closes it has as many `#` behind it.
+            let at = q + 1
+            j = n
+            while at < n {
+                if src[at] == '"' {
+                    let h: u64 = 0
+                    while h < hashes && at + 1 + h < n && src[at + 1 + h] == '#' { h += 1 }
+                    if h == hashes {
+                        j = at + 1 + hashes
+                        break
+                    }
+                }
+                at += 1
+            }
+        } else {
+            i += 1
+            continue
+        }
+        push_range(mut code, src, done, i)
+        push_range(mut bare, src, done, i)
+        if comment { push_blanks(mut code, src, i, j) } else { push_range(mut code, src, i, j) }
+        push_blanks(mut bare, src, i, j)
+        done = j
+        i = j
+    }
+    push_range(mut code, src, done, n)
+    push_range(mut bare, src, done, n)
+    (code, bare)
+}
+
+/// `text` with each run of white space as one blank, none at its ends, and none inside a
+/// bracket's ends: `( a, b, )` is `(a, b)`.
+priv fn squeeze(b: [u8]) -> str {
+    let out: Vec<u8> = Vec.with_capacity(b.len())
+    let i: u64 = 0
+    let pending = false
+    while i < b.len() {
+        let w = blank_width(b, i)
+        if w > 0 {
+            pending = true
+            i += w
+            continue
+        }
+        if pending && out.len() > 0 { out.push(' ') }
+        pending = false
+        out.push(b[i])
+        i += 1
+    }
+    let text = std.text.from_utf8_lossy(out)
+    text = std.text.replace(text, "( ", "(")
+    text = std.text.replace(text, ", )", ")")
+    text = std.text.replace(text, " )", ")")
+    text = std.text.replace(text, "[ ", "[")
+    text = std.text.replace(text, ", ]", "]")
+    std.text.replace(text, " ]", "]")
+}
+
+priv fn squeeze_range(b: [u8], a: u64, z: u64) -> str {
+    if a >= z { return "" }
+    squeeze(b[a..z])
+}
+
+// ---- brackets, signatures, members -------------------------------------------------------
+
+/// The index of the bracket that closes the one at `i`.
+priv fn close_of(bare: [u8], i: u64) -> u64 fails { Unreadable } {
+    let depth: i64 = 0
+    let j = i
+    while j < bare.len() {
+        let c = bare[j]
+        if is_open(c) {
+            depth += 1
+        } else if is_close(c) {
+            depth -= 1
+            if depth == 0 { return j }
+        }
+        j += 1
+    }
+    fail Unreadable { why: "a bracket is never closed" }
+}
+
+/// What reading the head of a function gave.
+priv struct FnHead {
+    /// Where its signature ends.
+    priv stop: u64
+    priv has_body: bool
+    /// Where it ends.
+    priv end: u64
+}
+
+/// Whether the word that ends `bare[start..i]`, blanks behind it left out, is `needs` or `fails`.
+priv fn after_clause_word(bare: [u8], start: u64, i: u64) -> bool {
+    let z = drop_blanks(bare, start, i)
+    let a = z
+    while a > start && is_word(bare[a - 1]) { a -= 1 }
+    if a == z { return false }
+    let word = text_of(bare, a, z)
+    word == "needs" || word == "fails"
+}
+
+/// Whether what follows a line break, blanks left out, goes on with the signature.
+priv fn continues_signature(bare: [u8], from: u64, limit: u64) -> bool {
+    let a = skip_blanks(bare, from, limit)
+    if a >= limit { return false }
+    let rest = bare[a..limit]
+    starts_at(rest, 0, "needs") || starts_at(rest, 0, "fails") || starts_at(rest, 0, "->") || starts_at(rest, 0, "{") || starts_at(rest, 0, "=") || starts_at(rest, 0, "where")
+}
+
+/// A function or a layer from `start`. The signature keeps its `needs` and `fails` clauses
+/// whole, on however many lines they are written.
+priv fn fn_head(bare: [u8], start: u64, limit: u64) -> FnHead fails { Unreadable } {
+    let depth: i64 = 0
+    let i = start
+    while i < limit {
+        let c = bare[i]
+        if c == '(' || c == '[' {
+            depth += 1
+        } else if c == ')' || c == ']' {
+            depth -= 1
+        } else if c == '{' {
+            let end = close_of(bare, i)?
+            if depth == 0 && !after_clause_word(bare, start, i) { return FnHead { stop: i, has_body: true, end: end + 1 } }
+            i = end
+        } else if c == '\n' && depth == 0 {
+            if !continues_signature(bare, i + 1, limit) { return FnHead { stop: i, has_body: false, end: i } }
+        }
+        i += 1
+    }
+    FnHead { stop: limit, has_body: false, end: limit }
+}
+
+/// The members between `start` and `end`, split where a line or a comma ends one. A comma
+/// inside brackets, `Map<str, T>` included, splits nothing.
+priv fn pieces(bare: [u8], start: u64, end: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let depth: i64 = 0
+    let angle: i64 = 0
+    let begin = start
+    let i = start
+    while i < end {
+        let c = bare[i]
+        if is_open(c) {
+            depth += 1
+        } else if is_close(c) {
+            depth -= 1
+        } else if c == '<' && i > 0 && is_word(bare[i - 1]) {
+            angle += 1
+        } else if c == '>' && angle > 0 && i > 0 && bare[i - 1] != '-' && bare[i - 1] != '=' {
+            angle -= 1
+        } else if c == '\n' && depth == 0 {
+            if !is_blank_range(bare, begin, i) { out.push((begin, i)) }
+            begin = i + 1
+            angle = 0
+        } else if c == ',' && depth == 0 && angle == 0 {
+            if !is_blank_range(bare, begin, i) { out.push((begin, i)) }
+            begin = i + 1
+        }
+        i += 1
+    }
+    if !is_blank_range(bare, begin, end) { out.push((begin, end)) }
+    out
+}
+
+/// The names a `<...>` list at the front of `text` introduces, and the list itself.
+priv struct TypeParameters {
+    priv names: Set<str>
+    priv list: str
+}
+
+priv fn type_parameters(whole: [u8]) -> TypeParameters {
+    let from = skip_blanks(whole, 0, whole.len())
+    let names: Set<str> = Set.new()
+    if from >= whole.len() || whole[from] != '<' { return TypeParameters { names, list: "" } }
+    let text = whole[from..whole.len()]
+    let depth: i64 = 0
+    let j: u64 = 0
+    let k: u64 = 0
+    while k < text.len() {
+        j = k
+        let c = text[k]
+        if c == '<' {
+            depth += 1
+        } else if c == '>' && text[k - 1] != '-' {
+            depth -= 1
+            if depth == 0 { break }
+        }
+        k += 1
+    }
+    // `inner` is what stands between the two angle brackets; a `,` is read behind it.
+    depth = 0
+    let begin: u64 = 1
+    k = 1
+    while k <= j {
+        let c: u8 = if k < j { text[k] } else { ',' }
+        if c == '<' || c == '(' || c == '[' {
+            depth += 1
+        } else if c == '>' || c == ')' || c == ']' {
+            depth -= 1
+        } else if c == ',' && depth == 0 {
+            let a = skip_blanks(text, begin, k)
+            let z = a
+            while z < k && is_word(text[z]) { z += 1 }
+            if z > a {
+                let _ = names.insert(text_of(text, a, z))
+            }
+            begin = k + 1
+        }
+        k += 1
+    }
+    TypeParameters { names, list: text_of(text, 0, j + 1) }
+}
+
+priv fn union_of(a: Set<str>, b: Set<str>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for x in a.items_view() {
+        let _ = out.insert(x.clone())
+    }
+    for x in b.items_view() {
+        let _ = out.insert(x.clone())
+    }
+    out
+}
+
+// ---- one file ----------------------------------------------------------------------------
+
+/// One source, with what is read of it once.
+priv struct Source {
+    /// Its path as a message names it.
+    priv shown: str
+    priv src: Vec<u8>
+    /// `src` without its comments.
+    priv code: Vec<u8>
+    /// `src` without its comments, strings and character literals.
+    priv bare: Vec<u8>
+    /// Where each line starts, and one entry more for where a line after the last would.
+    priv starts: Vec<u64>
+    /// How many brackets are open where each line starts.
+    priv depth: Vec<i64>
+    /// How many are open at its end: 0 in a source that can be read.
+    priv balance: i64
+}
+
+priv fn source_of(shown: str, src: Vec<u8>) -> Source {
+    let (code, bare) = mask(src)
+    let starts: Vec<u64> = [0]
+    let depth: Vec<i64> = []
+    let open: i64 = 0
+    depth.push(0)
+    let i: u64 = 0
+    while i < bare.len() {
+        let c = bare[i]
+        if is_open(c) {
+            open += 1
+        } else if is_close(c) {
+            open -= 1
+        } else if c == '\n' {
+            starts.push(i + 1)
+            depth.push(open)
+        }
+        i += 1
+    }
+    starts.push(bare.len() + 1)
+    Source { shown: shown.clone(), src: src.clone(), code, bare, starts, depth, balance: open }
+}
+
+priv fn line_count(f: Source) -> u64 {
+    f.starts.len() - 1
+}
+
+/// Where line `k` starts and ends, its newline left out.
+priv fn line_start(f: Source, k: u64) -> u64 {
+    f.starts[k]
+}
+
+priv fn line_end(f: Source, k: u64) -> u64 {
+    f.starts[k + 1] - 1
+}
+
+/// The line the byte at `offset` is on.
+priv fn line_of(f: Source, offset: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = f.starts.len() - 1
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if f.starts[mid] <= offset { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// What is written over a line.
+priv struct Above {
+    priv doc: Vec<str>
+    priv attrs: Vec<str>
+}
+
+priv fn reversed(v: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let i = v.len()
+    while i > 0 {
+        i -= 1
+        out.push(v[i].clone())
+    }
+    out
+}
+
+/// The doc comment and the attributes written over line `k`, which is at depth `base`.
+priv fn above(f: Source, k: u64, base: i64) -> Above {
+    let doc: Vec<str> = []
+    let attrs: Vec<str> = []
+    let j: i64 = k.to_i64() - 1
+    while j >= 0 {
+        let line = j.to_u64()
+        let a = skip_blanks(f.src, line_start(f, line), line_end(f, line))
+        let z = drop_blanks(f.src, a, line_end(f, line))
+        if z - a >= 3 && starts_at(f.src, a, "///") {
+            let from = skip_blanks(f.src, a + 3, z)
+            doc.push(text_of(f.src, from, z))
+            j -= 1
+            continue
+        }
+        if !doc.is_empty() { break }
+        if z > a && f.src[a] == '@' && f.depth[line] == base {
+            attrs.push(squeeze_range(f.code, line_start(f, line), line_end(f, line)))
+            j -= 1
+            continue
+        }
+        if z > a && (f.src[a] == ')' || f.src[a] == ']') && f.depth[line] == base + 1 {
+            // The last line of an attribute written on several lines.
+            let top = j
+            while top >= 0 && f.depth[top.to_u64()] != base { top -= 1 }
+            if top < 0 { break }
+            let first = top.to_u64()
+            let at = skip_blanks(f.src, line_start(f, first), line_end(f, first))
+            if at >= line_end(f, first) || f.src[at] != '@' { break }
+            attrs.push(squeeze_range(f.code, line_start(f, first), line_end(f, line)))
+            j = top - 1
+            continue
+        }
+        break
+    }
+    Above { doc: reversed(doc), attrs: reversed(attrs) }
+}
+
+/// One thing a source declares at its top: its `namespace` line, or a declaration.
+priv struct Decl {
+    /// Which source it is in.
+    priv file: u64
+    priv is_namespace: bool
+    priv ns: str
+    priv hidden: bool = false
+    priv modifiers: Vec<str> = []
+    priv kind: str = ""
+    priv doc: Vec<str> = []
+    priv attrs: Vec<str> = []
+    /// Behind its kind, where its name is.
+    priv at: u64 = 0
+    priv end: u64 = 0
+}
+
+/// The word at `i`, which ends where no letter, digit or `_` follows, before `end`.
+priv fn word_end(b: [u8], i: u64, end: u64) -> u64 {
+    let z = i
+    while z < end && is_word(b[z]) { z += 1 }
+    z
+}
+
+/// What a declaration starts with.
+priv struct DeclHead {
+    priv hidden: bool
+    priv modifiers: Vec<str>
+    priv kind: str
+    priv end: u64
+}
+
+/// The head of the declaration at `start`: `pub` or `priv`, the modifiers, and the kind.
+priv fn decl_head(bare: [u8], start: u64, end: u64) -> Option<DeclHead> {
+    let i = start
+    let hidden = false
+    let z = word_end(bare, i, end)
+    let first = text_of(bare, i, z)
+    if (first == "pub" || first == "priv") && z < end && bare[z] == ' ' {
+        hidden = first == "priv"
+        i = z + 1
+    }
+    let modifiers: Vec<str> = []
+    while true {
+        z = word_end(bare, i, end)
+        let word = text_of(bare, i, z)
+        if is_one_of(word, DECL_MODIFIERS) && z < end && bare[z] == ' ' {
+            modifiers.push(word)
+            i = z + 1
+            continue
+        }
+        if is_one_of(word, DECL_KINDS) { return .Some(DeclHead { hidden, modifiers, kind: word, end: z }) }
+        return .None
+    }
+    .None
+}
+
+/// The `namespace` line and the declarations of `f`, in the order they are written.
+priv fn decls_of(f: Source, file: u64) -> Vec<Decl> fails { Unreadable } {
+    let out: Vec<Decl> = []
+    let ns = ""
+    let k: u64 = 0
+    let count = line_count(f)
+    while k < count {
+        let a = line_start(f, k)
+        let z = line_end(f, k)
+        if f.depth[k] != 0 || is_blank_range(f.src, a, z) || f.src[a] == ' ' || f.src[a] == '\t' || starts_at(f.src, a, "//") || f.src[a] == '@' {
+            k += 1
+            continue
+        }
+        let last = k
+        while last + 1 < count {
+            let na = line_start(f, last + 1)
+            let nz = line_end(f, last + 1)
+            let indented = nz > na && (f.src[na] == ' ' || f.src[na] == '\t') && !is_blank_range(f.bare, na, nz)
+            if f.depth[last + 1] > 0 || indented { last += 1 } else { break }
+        }
+        let end = line_end(f, last)
+        let over = above(f, k, 0)
+        if z - a >= 10 && starts_at(f.src, a, "namespace ") {
+            let from = skip_blanks(f.src, a + 10, z)
+            ns = text_of(f.src, from, drop_blanks(f.src, from, z))
+            out.push(Decl { file, is_namespace: true, ns: ns.clone(), doc: over.doc })
+        } else {
+            let .Some(head) = decl_head(f.bare, a, end) else {
+                fail Unreadable { why: "${f.shown}:${k + 1}: not a declaration this script knows: ${text_of(f.src, a, z)}" }
+            }
+            out.push(Decl { file, is_namespace: false, ns: ns.clone(), hidden: head.hidden, modifiers: head.modifiers, kind: head.kind, doc: over.doc, attrs: over.attrs, at: head.end, end })
+        }
+        k = last + 1
+    }
+    if f.balance != 0 { fail Unreadable { why: "${f.shown}: its brackets do not balance" } }
+    out
+}
+
+/// A name, dotted or not, each part with or without `r#`, behind the blanks at `from`: where
+/// it ends, and none when there is no name there.
+priv fn name_end(bare: [u8], from: u64, end: u64) -> Option<(u64, u64)> {
+    let a = skip_blanks(bare, from, end)
+    let .Some(z) = name_part_end(bare, a, end) else { return .None }
+    let i = z
+    while i < end && bare[i] == '.' {
+        let .Some(next) = name_part_end(bare, i + 1, end) else { break }
+        i = next
+    }
+    .Some((a, i))
+}
+
+/// One part of a name at `a`: `r#` or not, then letters, digits and `_`.
+priv fn name_part_end(bare: [u8], a: u64, end: u64) -> Option<u64> {
+    if a + 2 < end && bare[a] == 'r' && bare[a + 1] == '#' && is_word(bare[a + 2]) { return .Some(word_end(bare, a + 2, end)) }
+    let z = word_end(bare, a, end)
+    if z > a { .Some(z) } else { .None }
+}
+
+priv fn without_raw(name: str) -> str {
+    std.text.replace(name, "r#", "")
+}
+
+/// The traits of the `@derive(...)` among `attrs`.
+priv fn derived(attrs: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for attr in attrs {
+        if !attr.starts_with("@derive(") || !attr.ends_with(")") { continue }
+        let inner = std.bytes.of_str(attr[8..attr.len() - 1].clone())
+        let begin: u64 = 0
+        let i: u64 = 0
+        while i <= inner.len() {
+            let splits = i == inner.len()
+            if !splits && inner[i] == ',' {
+                // A comma inside the brackets of one trait splits nothing: none where a `)`
+                // comes before the next `(`.
+                let q = i + 1
+                while q < inner.len() && inner[q] != '(' && inner[q] != ')' { q += 1 }
+                splits = !(q < inner.len() && inner[q] == ')')
+            }
+            if splits {
+                if !is_blank_range(inner, begin, i) { out.push(squeeze_range(inner, begin, i)) }
+                begin = i + 1
+            }
+            i += 1
+        }
+    }
+    out
+}
+
+// ---- the surface -------------------------------------------------------------------------
+
+/// A promised signature that names a type no program is promised.
+priv struct Finding {
+    /// `kind NAME -> TYPE`.
+    priv key: str
+    /// The line, and what is wrong with the type.
+    priv line: str
+}
+
+/// The public declarations of some sources.
+priv struct Surface {
+    /// One fact a line, sorted, each once.
+    priv lines: Vec<str>
+    priv findings: Vec<Finding>
+}
+
+/// What is known of all the sources before a line is written.
+priv struct Known {
+    priv promise: bool
+    /// Each type by its full name: `promised`, `support` or `private`.
+    priv types: Map<str, str>
+    priv consts: Set<str>
+    priv type_params: Map<str, Set<str>>
+    /// The checked-in generated packages, as `aws.s3`.
+    priv generated: Set<str>
+    priv support_namespaces: Set<str>
+}
+
+priv fn is_support(known: Known, doc: Vec<str>) -> bool {
+    known.promise && !doc.is_empty() && doc[0].starts_with("Support.")
+}
+
+priv fn split_dots(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in name.split(".") {
+        out.push(part.clone())
+    }
+    out
+}
+
+/// What stands before the last `.` of `name`; all of it when it has none.
+priv fn before_last_dot(name: str) -> str {
+    let at = name.rfind(".") catch { NotFound { .. } => return name.clone() }
+    name[0..at].clone()
+}
+
+priv fn before_first_dot(name: str) -> str {
+    let at = name.find(".") catch { NotFound { .. } => return name.clone() }
+    name[0..at].clone()
+}
+
+/// The types `text` names that a program is not promised: (name, why).
+priv fn named(known: Known, ns: str, text: [u8], parameters: Set<str>) -> Vec<(str, str)> {
+    let bad: Vec<(str, str)> = []
+    let n = text.len()
+    let i: u64 = 0
+    while i < n {
+        let c = text[i]
+        let behind_ok = i == 0 || !(is_word(text[i - 1]) || text[i - 1] == '.' || text[i - 1] == '#')
+        if !behind_ok || !is_name_start(c) {
+            i += 1
+            continue
+        }
+        // A chain of names: `r#` or not, a name, and as many `.name` as follow.
+        let z = chain_part_end(text, i, n) ?? i + 1
+        while z < n && text[z] == '.' {
+            let .Some(next) = chain_part_end(text, z + 1, n) else { break }
+            z = next
+        }
+        let parts = split_dots(without_raw(text_of(text, i, z)))
+        i = z
+        let upper: Option<u64> = .None
+        let p: u64 = 0
+        while p < parts.len() {
+            if !parts[p].is_empty() && parts[p].byte(0) >= 'A' && parts[p].byte(0) <= 'Z' {
+                upper = .Some(p)
+                break
+            }
+            p += 1
+        }
+        let .Some(last) = upper else { continue }
+        let full = ""
+        if last == 0 {
+            let name = parts[0].clone()
+            if parameters.contains(name) { continue }
+            full = "${ns}.${name}"
+            if known.consts.contains(full) { continue }
+            if !known.types.contains(full) {
+                if !is_one_of(name, BUILTIN) { bad.push((name, "is declared nowhere this script reads")) }
+                continue
+            }
+        } else {
+            full = std.text.join(parts.slice(0, last + 1), ".")
+            if parts[0] == "std" || is_one_of(parts[0], BLOOD_PACKAGES) || known.consts.contains(full) { continue }
+            if known.generated.contains(std.text.join(parts.slice(0, last), ".")) { continue }
+            if !known.types.contains(full) {
+                bad.push((full, "is declared nowhere this script reads"))
+                continue
+            }
+        }
+        let how = known.types.lookup(full) ?? ""
+        if how != "promised" { bad.push((full, if how == "support" { "is Support" } else { "is private" })) }
+    }
+    bad
+}
+
+/// One part of a chain at `a`: `r#` or not, a letter or `_`, then letters, digits and `_`.
+priv fn chain_part_end(text: [u8], a: u64, n: u64) -> Option<u64> {
+    if a + 2 < n && text[a] == 'r' && text[a + 1] == '#' && is_name_start(text[a + 2]) { return .Some(word_end(text, a + 2, n)) }
+    if a < n && is_name_start(text[a]) { return .Some(word_end(text, a, n)) }
+    .None
+}
+
+/// What a finding is known by: the modifiers, the kind and the name its line starts with.
+priv fn finding_key(line: str) -> str {
+    let b = std.bytes.of_str(line)
+    let n = b.len()
+    let i: u64 = 0
+    while true {
+        let z = word_end(b, i, n)
+        if is_one_of(text_of(b, i, z), DECL_MODIFIERS) && z < n && b[z] == ' ' {
+            // A modifier is the kind itself when no name follows the word after it.
+            let after = word_end(b, z + 1, n)
+            if after > z + 1 && after < n && b[after] == ' ' {
+                i = z + 1
+                continue
+            }
+        }
+        break
+    }
+    let z = word_end(b, i, n)
+    let e = z + 1
+    while e < n && (is_word(b[e]) || b[e] == '.') { e += 1 }
+    text_of(b, 0, e)
+}
+
+/// Adds to `findings` the types `text`, which is of the declaration `line`, names and no
+/// program is promised.
+priv fn check_names(known: Known, mut findings: Vec<Finding>, line: str, ns: str, text: [u8], parameters: Set<str>) {
+    if !known.promise { return }
+    let seen: Set<str> = Set.new()
+    for pair in named(known, ns, text, parameters) {
+        let (name, why) = pair
+        if seen.insert(name.clone()) {
+            findings.push(Finding { key: "${finding_key(line)} -> ${name}", line: "${line}   <-- ${name} ${why}" })
+        }
+    }
+}
+
+/// What stands before the first ` = ` of `text`; all of it when it has none.
+priv fn before_equals(text: str) -> str {
+    let at = text.find(" = ") catch { NotFound { .. } => return text.clone() }
+    text[0..at].clone()
+}
+
+/// A path of the runtime as a line names a type: `aws.Call` for `Call` in the namespace
+/// `aws` when that is a type the sources declare.
+priv fn full_of(known: Known, ns: str, name: str) -> str {
+    let b = std.bytes.of_str(name)
+    let z: u64 = 0
+    while z < b.len() && (is_word(b[z]) || b[z] == '.' || b[z] == '#') { z += 1 }
+    let base = without_raw(text_of(b, 0, z))
+    if base.contains(".") { return base }
+    let here = "${ns}.${base}"
+    if known.types.contains(here) { here } else { base }
+}
+
+/// How many bytes the path that starts `name` takes.
+priv fn path_len(name: str) -> u64 {
+    let z: u64 = 0
+    while z < name.len() && (is_word(name.byte(z)) || name.byte(z) == '.' || name.byte(z) == '#') { z += 1 }
+    z
+}
+
+priv fn is_promised(known: Known, full: str) -> bool {
+    (known.types.lookup(full) ?? "") == "promised"
+}
+
+priv fn is_outside(full: str) -> bool {
+    full.starts_with("std.") || !full.contains(".")
+}
+
+/// The line of an `impl Trait for Type`, when it is one the surface holds.
+priv fn impl_line(known: Known, f: Source, d: Decl) -> Option<str> {
+    let brace = find_byte(f.bare, '{', d.at, d.end) ?? d.end
+    let head = squeeze_range(f.code, d.at, brace)
+    let generics = type_parameters(std.bytes.of_str(head)).list
+    let rest = std.text.trim(head[generics.len()..].clone())
+    // The first ` for ` that has something before it. Methods of a type have none: each is
+    // a declaration of its own.
+    let at = rest.find_from(" for ", 1) catch { NotFound { .. } => return .None }
+    if at + 5 >= rest.len() { return .None }
+    let trait_text = rest[0..at].clone()
+    let target = rest[at + 5..].clone()
+    let trait_full = full_of(known, d.ns, trait_text)
+    let target_full = full_of(known, d.ns, target)
+    if !(is_promised(known, trait_full) || is_outside(trait_full)) { return .None }
+    if !(is_promised(known, target_full) || (is_outside(target_full) && is_promised(known, trait_full))) { return .None }
+    let shown_trait = "${trait_full}${trait_text[path_len(trait_text)..].clone()}"
+    let shown_target = "${target_full}${target[path_len(target)..].clone()}"
+    .Some(squeeze(std.bytes.of_str("impl${generics} ${shown_trait} for ${shown_target}")))
+}
+
+/// A field as a structure writes it: `pub name: type = default`.
+priv struct Field {
+    priv hidden: bool
+    priv name: str
+    priv ty: str
+    priv default: Option<str>
+}
+
+/// Reads `text`, a member of a structure squeezed, from `from`, where its name is.
+priv fn field_from(text: str, from: u64, hidden: bool) -> Option<Field> {
+    let b = std.bytes.of_str(text)
+    let a = if from + 2 < b.len() && b[from] == 'r' && b[from + 1] == '#' && is_word(b[from + 2]) { from + 2 } else { from }
+    let z = word_end(b, a, b.len())
+    if z == a || !starts_at(b, z, ": ") { return .None }
+    let rest = text[z + 2..].clone()
+    let at = rest.find(" = ") catch { NotFound { .. } => return .Some(Field { hidden, name: text_of(b, a, z), ty: rest, default: .None }) }
+    let ty = rest[0..at].clone()
+    let default = rest[at + 3..].clone()
+    .Some(Field { hidden, name: text_of(b, a, z), ty, default: .Some(default) })
+}
+
+priv fn field_of(text: str) -> Option<Field> {
+    if text.starts_with("pub ") {
+        if field_from(text, 4, false) is .Some(f) { return .Some(f) }
+    }
+    if text.starts_with("priv ") {
+        if field_from(text, 5, true) is .Some(f) { return .Some(f) }
+    }
+    field_from(text, 0, false)
+}
+
+/// Where the first `fn` of a trait or a service is from `from` and before `close`.
+priv struct OpStart {
+    priv start: u64
+    priv hidden: bool
+    priv name: str
+    /// Behind its name.
+    priv end: u64
+}
+
+/// `fn`, blanks and a name at `q`: the name and where it ends.
+priv fn fn_at(bare: [u8], q: u64, close: u64) -> Option<(str, u64)> {
+    if q + 2 >= close || bare[q] != 'f' || bare[q + 1] != 'n' || !is_blank(bare[q + 2]) { return .None }
+    let a = skip_blanks(bare, q + 2, close)
+    if a + 2 < close && bare[a] == 'r' && bare[a + 1] == '#' && is_word(bare[a + 2]) {
+        let z = word_end(bare, a + 2, close)
+        return .Some((text_of(bare, a + 2, z), z))
+    }
+    let z = word_end(bare, a, close)
+    if z == a { return .None }
+    .Some((text_of(bare, a, z), z))
+}
+
+priv fn next_op(bare: [u8], from: u64, close: u64) -> Option<OpStart> {
+    let p = from
+    while p < close {
+        if starts_at(bare, p, "pub ") {
+            if fn_at(bare, p + 4, close) is .Some(found) { return .Some(OpStart { start: p, hidden: false, name: found.0, end: found.1 }) }
+        }
+        if starts_at(bare, p, "priv ") {
+            if fn_at(bare, p + 5, close) is .Some(found) { return .Some(OpStart { start: p, hidden: true, name: found.0, end: found.1 }) }
+        }
+        if fn_at(bare, p, close) is .Some(found) { return .Some(OpStart { start: p, hidden: false, name: found.0, end: found.1 }) }
+        p += 1
+    }
+    .None
+}
+
+/// The doc comment of the member whose text starts, blanks left out, in `bare[a..b]`.
+priv fn member_doc(f: Source, a: u64, b: u64) -> Vec<str> {
+    above(f, line_of(f, skip_blanks(f.bare, a, b)), 1).doc
+}
+
+/// The lines of the declaration `d`, added to `out`.
+priv fn declare(known: Known, f: Source, d: Decl, mut out: Vec<str>, mut findings: Vec<Finding>) fails { Unreadable } {
+    let ns = d.ns.clone()
+    if d.kind == "impl" {
+        if impl_line(known, f, d) is .Some(line) { out.push(line) }
+        return
+    }
+    if d.hidden || known.support_namespaces.contains(ns) || is_support(known, d.doc) { return }
+    let .Some(span) = name_end(f.bare, d.at, d.end) else {
+        fail Unreadable { why: "${f.shown}:${line_of(f, d.at) + 1}: a ${d.kind} without a name" }
+    }
+    let name = without_raw(text_of(f.bare, span.0, span.1))
+    let full = "${ns}.${name}"
+    let after = span.1
+    let lead_words = d.modifiers.clone()
+    lead_words.push(d.kind.clone())
+    let lead = std.text.join(lead_words, " ")
+    let none: Set<str> = Set.new()
+    if d.kind == "const" {
+        let text = squeeze_range(f.code, after, d.end)
+        let unreadable = Unreadable { why: "${f.shown}:${line_of(f, d.at) + 1}: a constant this script cannot read" }
+        if !text.starts_with(":") { fail unreadable }
+        let from: u64 = if text.starts_with(": ") { 2 } else { 1 }
+        let at = text.find_from(" = ", from) catch { NotFound { .. } => fail unreadable }
+        let ty = text[from..at].clone()
+        let value = text[at + 3..].clone()
+        let line = "const ${full}: ${ty}"
+        check_names(known, mut findings, line, ns, std.bytes.of_str(before_equals(squeeze_range(f.bare, after, d.end))), none)
+        if known.promise && ns == "aws.error" {
+            let mark = if !d.doc.is_empty() && d.doc[0].starts_with("Stable.") { "stable" } else { "diagnostic" }
+            line = "${line} = ${value} ${mark}"
+        } else if !(known.promise && is_one_of(full, VALUE_FREE)) {
+            line = "${line} = ${value}"
+        }
+        out.push(line)
+        return
+    }
+    if d.kind == "bundle" {
+        out.push(std.text.replace("${lead} ${full}${squeeze_range(f.code, after, d.end)}", "${full}=", "${full} ="))
+        return
+    }
+    if d.kind == "fn" || d.kind == "layer" {
+        let dotted = name.contains(".")
+        if dotted && (known.types.lookup("${ns}.${before_first_dot(name)}") ?? "") == "support" { return }
+        let head = fn_head(f.bare, after, d.end)?
+        let line = "${lead} ${full}${squeeze_range(f.code, after, head.stop)}"
+        let own = type_parameters(f.bare[after..head.stop]).names
+        let parameters = own.clone()
+        if dotted {
+            if known.type_params.get_view("${ns}.${before_last_dot(name)}") is .Some(of_owner) { parameters = union_of(own, of_owner) }
+        }
+        check_names(known, mut findings, line, ns, f.bare[after..head.stop], parameters)
+        out.push(line)
+        return
+    }
+    let brace = find_byte(f.bare, '{', after, d.end)
+    let head_end = brace ?? d.end
+    let parameters = type_parameters(f.bare[after..head_end]).names
+    let line = "${lead} ${full}${squeeze_range(f.code, after, head_end)}"
+    check_names(known, mut findings, line, ns, f.bare[after..head_end], parameters)
+    out.push(line)
+    for name_of_trait in derived(d.attrs) {
+        out.push("derive ${full}: ${name_of_trait}")
+    }
+    let .Some(open) = brace else { return }
+    let close = close_of(f.bare, open)?
+    if d.kind == "struct" {
+        let hidden: u64 = 0
+        let support: u64 = 0
+        for piece in pieces(f.bare, open + 1, close) {
+            let (a, b) = piece
+            if f.bare[skip_blanks(f.bare, a, b)] == '@' { continue }
+            let text = squeeze_range(f.code, a, b)
+            let .Some(field) = field_of(text) else {
+                fail Unreadable { why: "${f.shown}:${line_of(f, a) + 1}: a field this script cannot read: ${text}" }
+            }
+            let doc = member_doc(f, a, b)
+            if field.hidden {
+                if field.default.is_none() { hidden += 1 }
+            } else if is_support(known, doc) {
+                if field.default.is_none() { support += 1 }
+            } else {
+                let field_line = "field ${full}.${field.name}: ${field.ty}"
+                if field.default is .Some(value) { field_line = "${field_line} = ${value}" }
+                let typed = before_equals(squeeze_range(f.bare, a, b))
+                let colon = typed.find(": ") catch { NotFound { .. } => typed.len() }
+                let ty = if colon + 2 <= typed.len() { typed[colon + 2..].clone() } else { "" }
+                check_names(known, mut findings, field_line, ns, std.bytes.of_str(ty), parameters)
+                out.push(field_line)
+            }
+        }
+        if hidden > 0 { out.push("private ${full}: has private fields without a default, so no program writes a literal of it") }
+        if support > 0 { out.push("support ${full}: ${support} Support field(s) without a default") }
+    } else if d.kind == "enum" {
+        for piece in pieces(f.bare, open + 1, close) {
+            let (a, b) = piece
+            if f.bare[skip_blanks(f.bare, a, b)] == '@' { continue }
+            let text = squeeze_range(f.code, a, b)
+            let z = word_end(std.bytes.of_str(text), 0, text.len())
+            if z == 0 { fail Unreadable { why: "${f.shown}:${line_of(f, a) + 1}: a variant this script cannot read: ${text}" } }
+            if is_support(known, member_doc(f, a, b)) {
+                // Out of the promise: a `match` ends with `_` anyway, so it asks nothing.
+                continue
+            }
+            let variant_line = "variant ${full}.${text}"
+            let held = squeeze_range(f.bare, a, b)
+            check_names(known, mut findings, variant_line, ns, std.bytes.of_str(if z <= held.len() { held[z..].clone() } else { "" }), parameters)
+            out.push(variant_line)
+        }
+    } else {
+        let support: u64 = 0
+        let i = open + 1
+        while i < close {
+            let op = next_op(f.bare, i, close)
+            let gap_end = if op is .Some(found) { found.start } else { close }
+            for piece in pieces(f.bare, i, gap_end) {
+                let (a, b) = piece
+                if f.bare[skip_blanks(f.bare, a, b)] != '@' { out.push("member ${full}: ${squeeze_range(f.code, a, b)}") }
+            }
+            let .Some(found) = op else { break }
+            let head = fn_head(f.bare, found.end, close)?
+            i = head.end
+            if found.hidden { continue }
+            if is_support(known, above(f, line_of(f, found.start), 1).doc) {
+                if !head.has_body { support += 1 }
+                continue
+            }
+            let op_line = "op ${full}.${found.name}${squeeze_range(f.code, found.end, head.stop)}"
+            let own = type_parameters(f.bare[found.end..head.stop]).names
+            check_names(known, mut findings, op_line, ns, f.bare[found.end..head.stop], union_of(parameters, own))
+            out.push(if head.has_body { "${op_line} { .. }" } else { op_line })
+        }
+        if support > 0 { out.push("support ${full}: ${support} Support operation(s) without a body") }
+    }
+}
+
+priv fn by_key_then_line(a: Finding, b: Finding) -> Ordering {
+    let first = std.text.cmp(a.key, b.key)
+    if first != .Equal { return first }
+    std.text.cmp(a.line, b.line)
+}
+
+/// The lines of the surface of `sources`, and the promised signatures that name a type that
+/// is not promised.
+///
+/// With `promise`, `Support.` markers and `aws.internal` take declarations out, and the
+/// signatures that stay are checked for the types they name. The marker is the first word
+/// of a doc comment: of a namespace, of a declaration, or of one member (a field, a variant,
+/// a function of a trait or service), which then leaves alone. A type of a checked-in
+/// generated package (`aws.s3.X`, one of `generated`) is neither listed nor a finding: the
+/// promise for generated code covers it, and `models-update` compares it. Nor is a type of
+/// one of Blood's own packages (`BLOOD_PACKAGES`), which is Blood's to keep, as std is.
+/// Without `promise` every `pub` declaration is listed, as for a generated package.
+priv fn surface_of(sources: Vec<Source>, generated: Set<str>, promise: bool) -> Surface fails { Unreadable } {
+    let decls: Vec<Decl> = []
+    let file: u64 = 0
+    while file < sources.len() {
+        for d in decls_of(sources[file], file)? {
+            decls.push(d.clone())
+        }
+        file += 1
+    }
+    let known = Known { promise, types: Map.new(), consts: Set.new(), type_params: Map.new(), generated: generated.clone(), support_namespaces: Set.new() }
+    if promise {
+        let _ = known.support_namespaces.insert("aws.internal")
+    }
+    for d in decls {
+        if d.is_namespace && is_support(known, d.doc) {
+            let _ = known.support_namespaces.insert(d.ns.clone())
+        }
+    }
+    for d in decls {
+        if d.is_namespace { continue }
+        let f = sources[d.file]
+        let .Some(span) = name_end(f.bare, d.at, d.end) else { continue }
+        let name = text_of(f.bare, span.0, span.1)
+        if d.kind == "struct" || d.kind == "enum" || d.kind == "trait" || d.kind == "service" {
+            let full = "${d.ns}.${without_raw(name)}"
+            let how = if d.hidden { "private" } else if known.support_namespaces.contains(d.ns) || is_support(known, d.doc) { "support" } else { "promised" }
+            known.types.insert(full.clone(), how)
+            let names = type_parameters(f.bare[span.1..d.end]).names
+            known.type_params.insert(full, move names)
+        } else if d.kind == "const" {
+            let _ = known.consts.insert("${d.ns}.${name}")
+        }
+    }
+    let out: Vec<str> = []
+    let findings: Vec<Finding> = []
+    for d in decls {
+        if d.is_namespace { continue }
+        declare(known, sources[d.file], d, mut out, mut findings)?
+    }
+    let seen: Set<str> = Set.new()
+    for line in out {
+        if !seen.insert(line.clone()) { fail Unreadable { why: "two declarations give the same line: ${line}" } }
+    }
+    out.sort()
+    findings.sort_by(by_key_then_line)
+    let once: Vec<Finding> = []
+    for finding in findings {
+        if once.len() > 0 && once[once.len() - 1].key == finding.key && once[once.len() - 1].line == finding.line { continue }
+        once.push(finding.clone())
+    }
+    Surface { lines: out, findings: once }
+}
+
+// ---- reading the lines again ---------------------------------------------------------------
+
+/// What a line of a surface is of. Two lines with one key are one declaration, before and
+/// after a change.
+priv struct LineParts {
+    priv kind: str
+    priv name: str
+    priv key: str
+}
+
+priv fn parts_of(line: str) -> LineParts {
+    let words = line.split(" ")
+    let w: u64 = 0
+    while w + 1 < words.len() && is_one_of(words[w], DECL_MODIFIERS) { w += 1 }
+    let kind = words[w].clone()
+    if kind == "impl" { return LineParts { kind, name: "", key: line.clone() } }
+    let name = ""
+    if w + 1 < words.len() {
+        let next = words[w + 1].clone()
+        let z: u64 = 0
+        while z < next.len() && (is_word(next.byte(z)) || next.byte(z) == '.') { z += 1 }
+        name = next[0..z].clone()
+    }
+    if kind == "derive" || kind == "member" { return LineParts { kind, name, key: line.clone() } }
+    let key = "${kind} ${name}"
+    LineParts { kind, name, key }
+}
+
+/// The names in the `needs` or the `fails` clause of a line, sorted, each once.
+priv fn clause(line: str, word: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let open = " ${word} {"
+    let at = line.find(open) catch { NotFound { .. } => return out }
+    let inner = at + open.len()
+    let close = line.find_from("}", inner) catch { NotFound { .. } => return out }
+    let inside = line[inner..close].clone()
+    for t in inside.split(",") {
+        let name = std.text.trim(t)
+        if !name.is_empty() && !out.contains(name) { out.push(name) }
+    }
+    out.sort()
+    out
+}

@@ -66,94 +66,15 @@ export PATH
 if [ "${1:-}" = --coverage ]; then
     [ "$#" -eq 2 ] || { echo "usage: scripts/check-generator-compat.sh [REF... | --coverage OUT_DIR]" >&2; exit 2; }
     [ -d "$2/aws" ] || { echo "check-generator-compat.sh: no generated workspace at $2" >&2; exit 2; }
-    command -v python3 >/dev/null 2>&1 || { echo "check-generator-compat.sh --coverage needs python3" >&2; exit 2; }
-    LC_ALL=C
-    PYTHONUTF8=1
-    PYTHONDONTWRITEBYTECODE=1
-    PYTHONPATH=$root/scripts
-    export LC_ALL PYTHONUTF8 PYTHONDONTWRITEBYTECODE PYTHONPATH
+    command -v blood >/dev/null 2>&1 || { echo "check-generator-compat.sh --coverage needs Blood: no \`blood\` on the PATH or in $HOME/.blood/bin" >&2; exit 2; }
+    # `coverage` of the repository's tools (tools/coverage.blood; Python up to 1.4.0). It is
+    # started in the root of the repository, and told where this was started: OUT_DIR is
+    # named from here.
+    AWS_TOOLS_START=$(pwd -P)
+    export AWS_TOOLS_START
+    cd "$root"
     # shellcheck disable=SC2086
-    exec python3 - "$2" $SERVICES <<'PY'
-import glob, os, re, sys
-
-from blood_decls import mask
-
-REFERENCE = re.compile(r'(?<![\w.])aws\.(\w+)(?:\.(\w+))?')
-ATTRIBUTE = re.compile(r'@(aws\.\w+)\(')
-KEY = re.compile(r'[(,]\s*(\w+):')
-# The keys whose value picks a path of the runtime.
-VALUED = ('protocol', 'format', 'time', 'auth')
-
-
-def sources(directory):
-    return [f for f in sorted(glob.glob(os.path.join(directory, '*.blood')))
-            if not f.endswith(('_tests.blood', '/package.blood'))]
-
-
-def names_of(directory, packages):
-    """What the package in `directory` uses of the runtime."""
-    out = set()
-    for path in sources(directory):
-        code, bare = mask(open(path, encoding='utf8').read())
-        for m in REFERENCE.finditer(bare):
-            first, second = m.group(1), m.group(2)
-            if first in packages:
-                continue        # its own declarations, or another client's
-            if second and (first[0].islower() or second[0].islower()):
-                out.add(f'aws.{first}.{second}')
-            else:
-                out.add(f'aws.{first}')
-        for m in ATTRIBUTE.finditer(bare):
-            depth, end = 1, m.end()
-            while depth and end < len(bare):
-                depth += (bare[end] in '([{') - (bare[end] in ')]}')
-                end += 1
-            for k in KEY.finditer(bare, m.end() - 1, end - 1):
-                out.add(f'@{m.group(1)}({k.group(1)})')
-                value = re.match(r'\s*"([^"]*)"', code[k.end():end - 1])
-                if value and k.group(1) in VALUED:
-                    out.add(f'@{m.group(1)}({k.group(1)}: "{value.group(1)}")')
-    return out
-
-
-root = os.path.join(sys.argv[1], 'aws')
-listed = [s.replace('-', '') for s in sys.argv[2:]]
-packages = {d for d in os.listdir(root) if os.path.isfile(os.path.join(root, d, 'service.blood'))}
-absent = [p for p in listed if p not in packages]
-if absent:
-    sys.exit(f'check-generator-compat.sh: SERVICES names what {sys.argv[1]} does not hold: {" ".join(absent)}')
-# The package of a client's test layer is beside it, `sqstest` beside `sqs`, and what it uses of
-# the runtime is counted with the client: the two are written by the same run.
-def names_with_layer(package):
-    out = names_of(os.path.join(root, package), packages)
-    layer = os.path.join(root, package + 'test')
-    if os.path.isfile(os.path.join(layer, 'test.blood')):
-        out |= names_of(layer, packages)
-    return out
-
-
-uses = {p: names_with_layer(p) for p in sorted(packages)}
-every = set().union(*uses.values())
-reached = set().union(*(uses[p] for p in listed))
-internal = {n for n in every if n.startswith('aws.internal.')}
-print(f'The clients of SERVICES ({len(listed)} of the {len(packages)} generated) reach {len(reached)} of the '
-      f'{len(every)} names generated code uses of the runtime ({len(reached & internal)} of {len(internal)} in aws.internal).')
-if reached == every:
-    print('ok: check-generator-compat.sh type-checks a client for every one of them')
-    sys.exit(0)
-size = lambda p: sum(os.path.getsize(f) for f in sources(os.path.join(root, p)) if not f.endswith('endpoint_rules.blood'))
-print('Reached by no client of SERVICES:', file=sys.stderr)
-for name in sorted(every - reached):
-    users = sorted((p for p in uses if name in uses[p]), key=lambda p: (size(p), p))
-    print(f'  {name}    used by {len(users)}, the smallest: {users[0]}', file=sys.stderr)
-more = []
-while reached != every:
-    best = max(sorted(uses), key=lambda p: (len(uses[p] - reached), -size(p)))
-    more.append(best)
-    reached |= uses[best]
-print(f'Add to SERVICES in scripts/check-generator-compat.sh (by the name of the model\'s directory): {" ".join(more)}', file=sys.stderr)
-sys.exit(1)
-PY
+    exec blood run aws.tools.main -- coverage "$2" $SERVICES
 fi
 if [ "$#" -gt 0 ]; then
     refs=$*

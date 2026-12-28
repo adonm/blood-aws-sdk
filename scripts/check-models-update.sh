@@ -16,7 +16,7 @@
 # generator, not of the models, and every renamed declaration would be reported here.
 #
 # It compares the public declarations as scripts/check-surface.sh writes them (the reader is
-# the same, scripts/blood_decls.py): types with their modifiers (`linear`, `shareable`) and
+# the same, tools/decls.blood): types with their modifiers (`linear`, `shareable`) and
 # their `@derive` lists, the implementations of traits, members with their type and their
 # default, variants with what they hold, constants with their type and their value (the value
 # of an enum's constant is what goes on the wire), the operations of the service and the
@@ -43,7 +43,12 @@
 #   2  it could not compare: a directory is missing or holds no generated package, or a
 #      source is not what the reader knows.
 #
-# It reads the sources and builds nothing. It needs python3. CI runs --self-test, and, for
+# The comparison is written in Blood: `models-update` of the repository's tools
+# (tools/models.blood), which this script runs in the root of the repository. It was Python
+# up to 1.4.0; what is printed and the statuses are what they were. --self-test, below, is
+# still this script's: it runs the tool on trees it writes.
+#
+# It reads the sources and builds nothing. It needs Blood. CI runs --self-test, and, for
 # each release listed in api/generator-compat.txt, compares the checked-in clients of that
 # release with those of the commit under test (the job "Clients written by an earlier
 # generator still build"). When the pinned models move (codegen/index.blood) it is run by
@@ -55,10 +60,11 @@ usage() {
     exit 2
 }
 
-command -v python3 >/dev/null 2>&1 || { echo "scripts/check-models-update.sh needs python3" >&2; exit 2; }
+PATH="$HOME/.blood/bin:$PATH"
+export PATH
+command -v blood >/dev/null 2>&1 || { echo "scripts/check-models-update.sh needs Blood: no \`blood\` on the PATH or in $HOME/.blood/bin" >&2; exit 2; }
 
 self=$0
-adds=no
 if [ "${1:-}" = --self-test ]; then
     [ "$#" -eq 1 ] || usage
     dir=$(mktemp -d)
@@ -352,167 +358,10 @@ BLOOD
     echo "ok: check-models-update.sh tells additions from changes ($compared comparisons)"
     exit 0
 fi
-if [ "${1:-}" = --adds ]; then
-    adds=yes
-    shift
-fi
-[ "$#" -eq 2 ] || usage
-for dir in "$1" "$2"; do
-    [ -d "$dir/aws" ] || { echo "check-models-update.sh: no generated packages at $dir (no aws/ in it)" >&2; exit 2; }
-done
-
+# The tool is started in the root of the repository, and told where this was started: the
+# two directories are named from here.
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
-LC_ALL=C
-PYTHONUTF8=1
-PYTHONDONTWRITEBYTECODE=1
-PYTHONPATH=$here
-export LC_ALL PYTHONUTF8 PYTHONDONTWRITEBYTECODE PYTHONPATH
-
-ADDS=$adds python3 - "$1" "$2" <<'PY'
-import collections, os, re, sys
-
-from blood_decls import Unreadable, parts_of, surface
-
-TYPES = ('struct', 'enum', 'trait', 'service')
-WORD = {'field': 'member', 'variant': 'variant', 'const': 'constant', 'op': 'operation', 'fn': 'function',
-        'layer': 'layer', 'bundle': 'bundle', 'derive': 'derived trait', 'impl': 'implementation',
-        'member': 'member of a trait or service'}
-
-
-def packages(root):
-    """The generated packages: a client has a service.blood, and the package of its test
-    layer, beside it, a test.blood."""
-    base = os.path.join(root, 'aws')
-    return {d: os.path.join(base, d) for d in sorted(os.listdir(base))
-            if os.path.isfile(os.path.join(base, d, 'service.blood'))
-            or os.path.isfile(os.path.join(base, d, 'test.blood'))}
-
-
-def rest(line, name):
-    """What a line says after the name of its declaration."""
-    return line[line.index(name) + len(name):].lstrip(': ') if name else line
-
-
-def owner_of(kind, name, line):
-    """The type a line belongs to: the lines of a type that came or went are said with it."""
-    if kind in ('field', 'variant', 'op', 'const', 'fn', 'layer'):
-        return name.rsplit('.', 1)[0]
-    if kind == 'impl':
-        return re.match(r'[\w.]+', line.rsplit(' for ', 1)[1]).group(0)
-    return name
-
-
-def compare(old, new, adds, breaks):
-    before = {parts_of(line)[2]: line for line in old}
-    after = {parts_of(line)[2]: line for line in new}
-    types = lambda lines: {parts_of(line)[1] for line in lines if parts_of(line)[0] in TYPES}
-    gone, fresh = types(old) - types(new), types(new) - types(old)
-    for key in sorted(set(before) | set(after)):
-        was, now = before.get(key), after.get(key)
-        if was == now:
-            continue
-        kind, name, _ = parts_of(was or now)
-        shown = name if kind != 'impl' else (was or now)[len('impl '):]
-        if kind == 'derive':
-            shown = (was or now)[len('derive '):]
-        word = WORD.get(kind, kind)
-        if was and now:
-            a, b = rest(was, name), rest(now, name)
-            if kind in TYPES:
-                breaks['type changed'].append(f'{was}  =>  {now}')
-            elif kind == 'field':
-                (ty, _, default), (new_ty, _, new_default) = a.partition(' = '), b.partition(' = ')
-                if new_ty == f'Option<{ty}>':
-                    breaks['required member became optional'].append(f'{name}: {ty}')
-                elif ty == f'Option<{new_ty}>':
-                    breaks['optional member became required'].append(f'{name}: {new_ty}')
-                elif new_ty != ty:
-                    breaks['member changed type'].append(f'{name}: {ty}  =>  {new_ty}')
-                elif default and not new_default:
-                    breaks['member lost its default'].append(name)
-                elif new_default and not default:
-                    adds['member gained a default'].append(name)
-                else:
-                    breaks['default of a member changed'].append(f'{name}: {default}  =>  {new_default}')
-            elif kind == 'op' and b == a + ' { .. }':
-                adds['operation gained a default body'].append(name)
-            elif kind == 'private':
-                continue
-            else:
-                breaks[f'{word} changed'].append(f'{name}: {a}  =>  {b}')
-        elif was:
-            if kind in TYPES:
-                breaks['type removed'].append(name)
-            elif owner_of(kind, name, was) in gone:
-                continue
-            elif kind == 'private':
-                adds['structure lost its private members without a default'].append(name)
-            else:
-                breaks[f'{word} removed'].append(shown)
-        else:
-            if kind in TYPES:
-                adds['new type'].append(name)
-            elif owner_of(kind, name, now) in fresh:
-                continue
-            elif kind == 'field':
-                if ' = ' in now:
-                    adds['new member with a default'].append(name)
-                else:
-                    breaks['new member without a default'].append(f'{name}: {rest(now, name)}')
-            elif kind == 'op' and not now.endswith(' { .. }'):
-                breaks['new operation without a default body'].append(f'{name}{rest(now, name)}')
-            elif kind == 'private':
-                breaks['structure gained a private member without a default'].append(name)
-            elif kind in ('support', 'member'):
-                breaks[f'new {word}'].append(now)
-            else:
-                adds[f'new {word}'].append(shown)
-
-
-old_root, new_root = sys.argv[1], sys.argv[2]
-old_packages, new_packages = packages(old_root), packages(new_root)
-if not old_packages or not new_packages:
-    empty = old_root if not old_packages else new_root
-    sys.stderr.write(f'check-models-update.sh: no generated package (a directory with a service.blood) under {empty}/aws\n')
-    sys.exit(2)
-
-adds = collections.defaultdict(list)
-breaks = collections.defaultdict(list)
-for name in old_packages:
-    if name not in new_packages:
-        breaks['package removed'].append(f'aws.{name}')
-for name in new_packages:
-    if name not in old_packages:
-        adds['new package'].append(f'aws.{name}')
-for name in old_packages:
-    if name in new_packages:
-        try:
-            compare(surface(old_packages[name], ('*.blood',), promise=False)[0],
-                    surface(new_packages[name], ('*.blood',), promise=False)[0], adds, breaks)
-        except Unreadable as e:
-            sys.stderr.write(f'check-models-update.sh: aws/{name}: {e}\n')
-            sys.exit(2)
-
-added = sum(len(v) for v in adds.values())
-broken = sum(len(v) for v in breaks.values())
-plural = lambda n, word: f'{n} {word}' + ('' if n == 1 else 's')
-if added == 0 and broken == 0:
-    print(f'ok: nothing changed in {plural(len(old_packages), "package")}')
-    sys.exit(0)
-if added:
-    print(f'Adds ({added}):')
-    for kind in sorted(adds):
-        if os.environ.get('ADDS') == 'yes':
-            for item in sorted(adds[kind]):
-                print(f'  {kind}: {item}')
-        else:
-            print(f'  {kind}: {len(adds[kind])}')
-if broken:
-    print(f'Changes or removes ({broken}):')
-    for kind in sorted(breaks):
-        for item in sorted(breaks[kind]):
-            print(f'  {kind}: {item}')
-    print(f'The update changes or removes {plural(broken, "declaration")}: it needs a minor release, and its notes list them.')
-    sys.exit(1)
-print(f'ok: the update only adds ({plural(added, "addition")}): a patch release may carry it')
-PY
+AWS_TOOLS_START=$(pwd -P)
+export AWS_TOOLS_START
+cd "$here/.."
+exec blood run aws.tools.main -- models-update "$@"

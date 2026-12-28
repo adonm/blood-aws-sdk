@@ -1,0 +1,406 @@
+/// `surface`: checks that the public surface the compatibility promise covers is the one
+/// written down in api/surface.txt, and that it names no type a program is not promised.
+/// scripts/check-surface.sh runs it, and says at its top what the surface is, what a line of
+/// it holds, and what each difference means.
+///
+/// It was Python inside that script up to 1.4.0. What it prints, what it writes and how it
+/// ends are what they were.
+namespace aws.tools
+
+/// The directories whose sources, tests and `package.blood` left out, are the hand-written
+/// packages: `aws`, `aws.crt`, `aws.s3transfer`, `aws.lambda_runtime`, `aws.otel`, `aws.metrics`.
+priv const SURFACE_DIRS: [str; 6] = ["aws", "aws/crt", "aws/s3transfer", "aws/lambda_runtime", "telemetry/otel", "telemetry/metrics"]
+
+priv const SURFACE_FILE: str = "api/surface.txt"
+
+priv const SURFACE_HEADER: str = "# The public surface the compatibility promise covers: see scripts/check-surface.sh, which
+# writes this file (--update) and which CI runs to compare it with the sources."
+
+/// What a command printed, and how it ended.
+priv struct Said {
+    priv status: u8 = 0
+    /// The lines for the standard output.
+    priv out: Vec<str> = []
+    /// The lines for the standard error.
+    priv err: Vec<str> = []
+}
+
+// ---- reading a tree ----------------------------------------------------------------------
+
+priv fn path_in(root: str, child: str) -> str {
+    if root.is_empty() { return child.clone() }
+    if root.ends_with("/") { "${root}${child}" } else { "${root}/${child}" }
+}
+
+/// Whether `path` is a file, or a link, which is read as the file it names.
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let stat = try std.sys.Fs.stat(path)
+    if stat is .Ok(s) { return s.kind == .File || s.kind == .Symlink }
+    false
+}
+
+/// The names in the directory `dir`, sorted by their bytes; none when it cannot be listed.
+priv fn names_in(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
+    let entries = (try std.sys.Fs.list(dir)).ok() ?? []
+    entries.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    entries
+}
+
+/// The sources of the directories `dirs` of `root`, each `*.blood` that is not a test and not
+/// a `package.blood`, read, in the order of their paths. A directory that is not there has none.
+priv fn sources_in(root: str, dirs: [str]) -> Vec<Source> needs { std.sys.Fs } fails { Unreadable } {
+    let paths: Vec<str> = []
+    for dir in dirs {
+        for entry in names_in(path_in(root, dir)) {
+            let name = entry.name.clone()
+            if entry.kind == .Dir || !name.ends_with(".blood") || name.starts_with(".") { continue }
+            if name.ends_with("_tests.blood") || name == "package.blood" { continue }
+            paths.push(path_in(dir, name))
+        }
+    }
+    paths.sort()
+    let out: Vec<Source> = []
+    for shown in paths {
+        let bytes = std.sys.Fs.read(path_in(root, shown)) catch {
+            std.sys.IoError { kind, .. } => fail Unreadable { why: "${shown}: cannot be read: ${kind.message()}" },
+        }
+        out.push(source_of(shown, bytes))
+    }
+    out
+}
+
+/// The checked-in generated packages of `root`, as `aws.s3`: each directory of `aws` that
+/// holds a `service.blood`.
+priv fn generated_in(root: str) -> Set<str> needs { std.sys.Fs } {
+    let out: Set<str> = Set.new()
+    let base = path_in(root, "aws")
+    for entry in names_in(base) {
+        if entry.name.starts_with(".") { continue }
+        if is_file(path_in(path_in(base, entry.name), "service.blood")) {
+            let _ = out.insert("aws.${entry.name}")
+        }
+    }
+    out
+}
+
+/// The surface of the hand-written packages of the tree at `root`.
+priv fn promised_surface(root: str) -> Surface needs { std.sys.Fs } fails { Unreadable } {
+    surface_of(sources_in(root, SURFACE_DIRS)?, generated_in(root), true)?
+}
+
+// ---- what a difference means -------------------------------------------------------------
+
+priv const MAJOR: str = "major"
+priv const RULES: str = "rules"
+priv const ADDS: str = "adds"
+
+priv fn title_of(rank: str) -> str {
+    if rank == MAJOR { return "Breaking: only a major version may carry it" }
+    if rank == RULES { return "Breaks only a program that does not follow \"What your code has to do\" (docs/project/compatibility.md): a minor version may carry it" }
+    "Additive: a minor version may carry it"
+}
+
+/// One difference between two surfaces.
+priv struct Difference {
+    /// `MAJOR`, `RULES` or `ADDS`.
+    priv rank: str
+    priv what: str
+    /// The lines to show: `- ` what the file says, `+ ` what the sources say.
+    priv lines: Vec<str>
+}
+
+priv fn difference(rank: str, what: str, lines: Vec<str>) -> Difference {
+    Difference { rank: rank.clone(), what: what.clone(), lines: lines.clone() }
+}
+
+/// `text` in three: before its first ` = `, whether it has one, and behind it.
+priv struct Halves {
+    priv head: str
+    priv split: bool
+    priv tail: str
+}
+
+priv fn halves_of(text: str) -> Halves {
+    let at = text.find(" = ") catch { NotFound { .. } => return Halves { head: text.clone(), split: false, tail: "" } }
+    let head = text[0..at].clone()
+    let tail = text[at + 3..].clone()
+    Halves { head, split: true, tail }
+}
+
+/// The names of `a` that `b` does not have.
+priv fn without(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in a {
+        if !b.contains(x) { out.push(x.clone()) }
+    }
+    out
+}
+
+priv fn same_names(a: Vec<str>, b: Vec<str>) -> bool {
+    a.len() == b.len() && without(a, b).is_empty()
+}
+
+/// (class, what happened) for a declaration whose line changed.
+priv fn changed(kind: str, old: str, new: str) -> (str, str) {
+    if kind == "const" && old.starts_with("const aws.error.") && old.ends_with(" diagnostic") && new.ends_with(" diagnostic") {
+        return (RULES, "a diagnostic error code was renamed")
+    }
+    if kind == "field" {
+        let o = halves_of(old)
+        let n = halves_of(new)
+        if o.head == n.head {
+            if o.split && !n.split { return (MAJOR, "a field lost its default: a literal that left it out stops compiling") }
+            if !o.split && n.split { return (ADDS, "a field gained a default") }
+            return (RULES, "a default changed: allowed in a minor only when it follows the AWS SDKs, with a line in the notes")
+        }
+        return (MAJOR, "the type of a field changed")
+    }
+    if kind == "fn" || kind == "op" || kind == "layer" {
+        let gained = without(clause(new, "needs"), clause(old, "needs"))
+        if !gained.is_empty() { return (MAJOR, "gained a need (${std.text.join(gained, ", ")}): every caller has to provide it") }
+        if !same_names(clause(new, "needs"), clause(old, "needs")) { return (MAJOR, "its needs changed (they are frozen in both directions)") }
+        if !same_names(clause(new, "fails"), clause(old, "fails")) { return (MAJOR, "its fails changed (they are frozen in both directions)") }
+        if kind == "op" && old.ends_with(" { .. }") && !new.ends_with(" { .. }") { return (MAJOR, "an operation lost its body: every layer has to write it") }
+        if kind == "op" && new == "${old} { .. }" { return (ADDS, "an operation gained a body") }
+        return (MAJOR, "the signature changed")
+    }
+    if kind == "support" { return (MAJOR, "the number of Support members a literal or a layer has to give changed") }
+    if kind == "struct" || kind == "enum" || kind == "trait" || kind == "service" { return (MAJOR, "a modifier (shareable, linear, extern), a bound or a type parameter changed") }
+    (MAJOR, "changed")
+}
+
+priv fn is_type_kind(kind: str) -> bool {
+    kind == "struct" || kind == "enum" || kind == "trait" || kind == "service"
+}
+
+/// Each line of a surface by its key; of two with one key, the later.
+priv fn by_key(lines: Vec<str>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for line in lines {
+        let key = parts_of(line).key
+        out.insert(move key, line.clone())
+    }
+    out
+}
+
+/// The differences between two surfaces.
+priv fn compare_surfaces(old: Vec<str>, new: Vec<str>) -> Vec<Difference> {
+    let old_keys = by_key(old)
+    let new_keys = by_key(new)
+    let fresh: Set<str> = Set.new()
+    let keys: Vec<str> = []
+    for key in old_keys.keys_view() {
+        keys.push(key.clone())
+    }
+    for key in new_keys.keys_view() {
+        if old_keys.contains(key) { continue }
+        keys.push(key.clone())
+        let parts = parts_of(new_keys.lookup(key) ?? "")
+        if is_type_kind(parts.kind) {
+            let _ = fresh.insert(parts.name)
+        }
+    }
+    keys.sort()
+    let out: Vec<Difference> = []
+    for key in keys {
+        let before = old_keys.lookup(key)
+        let after = new_keys.lookup(key)
+        if before is .Some(was) {
+            if after is .Some(now) {
+                if was == now { continue }
+                let (rank, what) = changed(parts_of(was).kind, was, now)
+                out.push(difference(rank, what, ["- ${was}", "+ ${now}"]))
+                continue
+            }
+            let kind = parts_of(was).kind
+            let gone: Vec<str> = ["- ${was}"]
+            if kind == "private" {
+                out.push(difference(ADDS, "a structure lost its private fields without a default: a literal of it can now be written", gone))
+            } else if kind == "const" && was.ends_with(" diagnostic") {
+                out.push(difference(RULES, "a diagnostic error code went", gone))
+            } else if kind == "derive" {
+                out.push(difference(MAJOR, "a type lost a derived trait", gone))
+            } else if kind == "impl" {
+                out.push(difference(MAJOR, "an implementation of a trait went", gone))
+            } else {
+                out.push(difference(MAJOR, "removed", gone))
+            }
+            continue
+        }
+        let .Some(now) = after else { continue }
+        let parts = parts_of(now)
+        let kind = parts.kind.clone()
+        let owner = if kind == "field" || kind == "variant" || kind == "op" { before_last_dot(parts.name) } else { parts.name.clone() }
+        let came: Vec<str> = ["+ ${now}"]
+        if fresh.contains(owner) && kind != "struct" {
+            out.push(difference(ADDS, "part of a new type", came))
+        } else if kind == "field" && !now.contains(" = ") {
+            out.push(difference(MAJOR, "added field without a default: every literal of the structure stops compiling", came))
+        } else if kind == "op" && !now.ends_with(" { .. }") {
+            out.push(difference(MAJOR, "added operation without a body: every layer of it stops compiling", came))
+        } else if kind == "variant" {
+            out.push(difference(RULES, "added variant: a `match` that names every variant stops compiling (the rule is to end with `_`)", came))
+        } else if kind == "private" {
+            out.push(difference(MAJOR, "added private field without a default to a structure that had none: every literal of it stops compiling", came))
+        } else if kind == "support" {
+            out.push(difference(MAJOR, "added Support member that a literal or a layer has to give", came))
+        } else if kind == "member" {
+            out.push(difference(MAJOR, "added member of a trait or service that is not a function", came))
+        } else {
+            out.push(difference(ADDS, "added", came))
+        }
+    }
+    out
+}
+
+/// What is said of `differences`: each class with its lines, and which release the whole needs.
+priv fn report_differences(differences: Vec<Difference>, mut to: Vec<str>) {
+    let major = false
+    for rank in [MAJOR, RULES, ADDS] {
+        let mine: u64 = 0
+        for d in differences {
+            if d.rank == rank { mine += 1 }
+        }
+        if mine == 0 { continue }
+        if rank == MAJOR { major = true }
+        to.push("${title_of(rank)} (${mine}):")
+        for d in differences {
+            if d.rank != rank { continue }
+            to.push("  ${d.what}")
+            for line in d.lines {
+                to.push("      ${line}")
+            }
+        }
+        to.push("")
+    }
+    if major {
+        to.push("This needs a MAJOR version. If a declaration was never meant for programs, start its doc comment")
+        to.push("with 'Support.' instead. If the difference is meant, run scripts/check-surface.sh --update and")
+        to.push("commit api/surface.txt with the change, so that the review sees both.")
+    } else {
+        to.push("This needs a MINOR version (a patch adds nothing to the covered declarations). Run")
+        to.push("scripts/check-surface.sh --update and commit api/surface.txt with the change.")
+    }
+}
+
+/// Says the promised signatures that name a type no program is promised. True when there is
+/// one: nothing is tolerated.
+priv fn report_unpromised(findings: Vec<Finding>, mut to: Vec<str>) -> bool {
+    if findings.is_empty() { return false }
+    to.push("${findings.len()} promised signature(s) name a type that is neither promised nor from std:")
+    for finding in findings {
+        to.push("  ${finding.line}")
+    }
+    to.push("A program that uses such a declaration depends on a type that may change in a minor version.")
+    to.push("Promise the type (drop 'Support.' from its doc comment), or take the member out of the promise")
+    to.push("(start the doc comment of the field, the variant, the operation or the function with 'Support.').")
+    true
+}
+
+/// The lines api/surface.txt of `root` holds; none when there is no such file.
+priv fn recorded_surface(root: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let path = path_in(root, SURFACE_FILE)
+    if !is_file(path) { return .None }
+    let bytes = (try std.sys.Fs.read(path)).ok() ?? []
+    let out: Vec<str> = []
+    for line in std.text.from_utf8_lossy(bytes).split("\n") {
+        if !line.is_empty() && !line.starts_with("#") { out.push(line.clone()) }
+    }
+    .Some(out)
+}
+
+/// What `surface` does in the tree at `root`: `mode` is `check`, `update` or `print`.
+priv fn run_surface(mode: str, root: str) -> Said needs { std.sys.Fs } {
+    let said = Said {}
+    let read = try promised_surface(root)
+    let .Ok(surface) = read else {
+        if read is .Err(e) { said.err.push("scripts/check-surface.sh: ${e.why}") }
+        said.status = 2
+        return said
+    }
+    if mode == "print" {
+        said.out.push(std.text.join(surface.lines, "\n"))
+        let _ = report_unpromised(surface.findings, mut said.err)
+        return said
+    }
+    if mode == "update" {
+        let text = "${SURFACE_HEADER}\n${std.text.join(surface.lines, "\n")}\n"
+        let wrote = try std.sys.Fs.write_atomic(path_in(root, SURFACE_FILE), std.bytes.of_str(text))
+        if wrote is .Err(e) {
+            said.err.push("scripts/check-surface.sh: api/surface.txt could not be written: ${e.kind.message()}")
+            said.status = 1
+            return said
+        }
+        said.out.push("ok: api/surface.txt has ${surface.lines.len()} lines")
+        if report_unpromised(surface.findings, mut said.err) { said.status = 1 }
+        return said
+    }
+    let .Some(before) = recorded_surface(root) else {
+        said.err.push("api/surface.txt is missing: scripts/check-surface.sh --update writes it")
+        said.status = 1
+        return said
+    }
+    let failed = report_unpromised(surface.findings, mut said.err)
+    let differences = compare_surfaces(before, surface.lines)
+    if !differences.is_empty() {
+        said.err.push("The public surface differs from api/surface.txt (- what the file says, + what the sources say).")
+        said.err.push("")
+        report_differences(differences, mut said.err)
+        failed = true
+    }
+    if failed {
+        said.status = 1
+        return said
+    }
+    said.out.push("ok: the public surface is api/surface.txt (${surface.lines.len()} lines)")
+    said
+}
+
+priv const SURFACE_USAGE: str = "usage: scripts/check-surface.sh [--update | --print | --self-test]"
+
+/// `surface [--update | --print]`, in the tree at `root`.
+priv fn surface_command(args: Vec<str>, root: str) -> Said needs { std.sys.Fs } {
+    if args.len() > 1 { return Said { status: 2, err: [SURFACE_USAGE] } }
+    let mode = if args.is_empty() { "check" } else { match args[0] {
+        "--update" => "update",
+        "--print" => "print",
+        _ => "",
+    } }
+    if mode.is_empty() { return Said { status: 2, err: [SURFACE_USAGE] } }
+    run_surface(mode, root)
+}
+
+priv fn listed(root: str, dirs: Vec<str>, promise: bool) -> Surface needs { std.sys.Fs } fails { Unreadable } {
+    surface_of(sources_in(root, dirs)?, generated_in(root), promise)?
+}
+
+/// `decls [--every] ROOT DIR...`: the lines the reader gives for the sources of the
+/// directories `DIR` of `ROOT`, as `surface --print` gives them for the hand-written
+/// packages; with `--every`, every `pub` declaration, as for a generated package. For
+/// looking at what the reader reads of a tree, and for holding it against another reader.
+priv fn decls_command(args: Vec<str>) -> Said needs { std.sys.Fs } {
+    let promise = true
+    let from: u64 = 0
+    if !args.is_empty() && args[0] == "--every" {
+        promise = false
+        from = 1
+    }
+    if args.len() < from + 2 { return Said { status: 2, err: ["usage: blood run aws.tools.main -- decls [--every] ROOT DIR..."] } }
+    let root = args[from].clone()
+    let dirs = args.slice(from + 1, args.len())
+    let said = Said {}
+    let read = try listed(root, dirs, promise)
+    match read {
+        .Ok(surface) => {
+            said.out.push(std.text.join(surface.lines, "\n"))
+            for finding in surface.findings {
+                said.err.push(finding.line.clone())
+            }
+        },
+        .Err(e) => {
+            said.err.push(e.why.clone())
+            said.status = 2
+        },
+    }
+    said
+}

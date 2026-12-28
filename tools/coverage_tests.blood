@@ -1,0 +1,77 @@
+/// `coverage` on a workspace of three clients written for it.
+namespace aws.tools
+
+priv fn write_package(root: str, name: str, file: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = path_in(path_in(root, "aws"), name)
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write(path_in(dir, file), std.bytes.of_str("namespace aws.${name}\n\n${body}"))?
+}
+
+/// Three clients: `one` uses a function of `aws.internal`, a type and a protocol; `two`
+/// what `one` uses and, in the package of its test layer, one function more and that
+/// package's own name, which is no client's; `tiny` a second protocol, in a comment a name
+/// that is none, and in a string another.
+priv fn write_workspace() needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_package("/w", "one", "service.blood", "@aws.Json(protocol: \"json1\", name: \"A\")\npub struct A {\n    pub at: aws.Timestamp\n    pub other: aws.two.B\n}\n\npub fn f() -> u64 { aws.internal.call_json(1) }\n")?
+    write_package("/w", "one", "one_tests.blood", "test \"x\" { aws.internal.only_a_test() }\n")?
+    write_package("/w", "two", "service.blood", "@aws.Json(protocol: \"json1\")\npub struct B {\n    pub at: aws.Timestamp\n}\n\npub fn g() -> u64 { aws.internal.call_json(2) }\n")?
+    write_package("/w", "twotest", "test.blood", "pub fn h() -> u64 { aws.internal.fake(3) }\n")?
+    write_package("/w", "tiny", "service.blood", "// aws.internal.in_a_comment\n@aws.Json(\n    protocol: \"query\",\n)\npub struct C {\n    pub text: str = \"aws.internal.in_a_string\"\n}\n")?
+    write_package("/w", "notaclient", "types.blood", "pub fn z() { aws.internal.never_counted() }\n")?
+}
+
+test "what a client uses of the runtime: names, the keys of an attribute, and the values that pick a path" {
+    provide { std.sys.MemFs } {
+        write_workspace()?
+        let packages: Set<str> = Set.new()
+        let _ = packages.insert("one")
+        let _ = packages.insert("two")
+        let uses: Set<str> = Set.new()
+        let size = package_use("/w/aws/one", packages, mut uses)?
+        assert sorted_set(uses) == ["@aws.Json(name)", "@aws.Json(protocol)", "@aws.Json(protocol: \"json1\")", "aws.Json", "aws.Timestamp", "aws.internal.call_json"]
+        assert size == std.sys.Fs.read("/w/aws/one/service.blood")?.len()
+    }
+}
+
+test "the listed services reach every name, or the names they miss are said with the smallest client that has each" {
+    provide { std.sys.MemFs } {
+        write_workspace()?
+        let all = coverage_command(["/w", "one", "two", "tiny"], "")
+        assert all.status == 0 && all.err.is_empty()
+        assert all.out == ["The clients of SERVICES (3 of the 3 generated) reach 9 of the 9 names generated code uses of the runtime (2 of 2 in aws.internal).", "ok: check-generator-compat.sh type-checks a client for every one of them"]
+        let some = coverage_command(["/w", "one"], "")
+        assert some.status == 1
+        assert some.out == ["The clients of SERVICES (1 of the 3 generated) reach 6 of the 9 names generated code uses of the runtime (1 of 2 in aws.internal)."]
+        assert some.err == [
+            "Reached by no client of SERVICES:",
+            "  @aws.Json(protocol: \"query\")    used by 1, the smallest: tiny",
+            "  aws.internal.fake    used by 1, the smallest: two",
+            "  aws.twotest    used by 1, the smallest: two",
+            "Add to SERVICES in scripts/check-generator-compat.sh (by the name of the model's directory): two tiny",
+        ]
+    }
+}
+
+test "a service is named as its model's directory is, and one the workspace does not hold is said" {
+    provide { std.sys.MemFs } {
+        write_workspace()?
+        write_package("/w", "bedrockruntime", "service.blood", "pub struct D {}\n")?
+        assert coverage_command(["/w", "one", "two", "tiny", "bedrock-runtime"], "").status == 0
+        let absent = coverage_command(["/w", "one", "no-such"], "")
+        assert absent.status == 1 && absent.out.is_empty()
+        assert absent.err == ["check-generator-compat.sh: SERVICES names what /w does not hold: nosuch"]
+        let nowhere = coverage_command(["/nowhere", "one"], "")
+        assert nowhere.status == 2 && nowhere.err == ["check-generator-compat.sh: no generated workspace at /nowhere"]
+        assert coverage_command([], "").err == [COVERAGE_USAGE]
+    }
+}
+
+test "a directory is named from where the script was started, and said as it was given" {
+    provide { std.sys.MemFs } {
+        write_workspace()?
+        assert from_start("/w", "out") == "/w/out" && from_start("/w", "/abs") == "/abs" && from_start("", "out") == "out"
+        std.sys.Fs.make_dir_all("/start")?
+        let relative = coverage_command(["../w", "one", "no-such"], "/start")
+        assert relative.err == ["check-generator-compat.sh: SERVICES names what ../w does not hold: nosuch"]
+    }
+}

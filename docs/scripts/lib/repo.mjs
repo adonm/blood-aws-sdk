@@ -187,6 +187,8 @@ export function repoFacts() {
   // The function for AWS Lambda and the extension are packages of their own under examples/, and are counted with them.
   const examplesAll = [...files('examples', isBlood), ...files('examples/lambda_function', isBlood), ...(exists('examples/lambda_extension/package.blood') ? files('examples/lambda_extension', isBlood) : [])]
   const bawsAll = exists('baws/package.blood') ? files('baws', isBlood) : []
+  // The repository's own tools, which scripts/ runs. New in 1.5.0.
+  const toolsAll = exists('tools/package.blood') ? files('tools', isBlood) : []
   const runtime = awsAll.filter((p) => !isTest(p) && !p.endsWith('/package.blood'))
   const codegen = codegenAll.filter((p) => !isTest(p) && !p.endsWith('/package.blood'))
   const generated = clients()
@@ -200,6 +202,7 @@ export function repoFacts() {
     'aws.codegen': testsIn(codegenAll),
     examples: testsIn(examplesAll),
     baws: testsIn(bawsAll),
+    'aws.tools': testsIn(toolsAll),
   }
   // The tests of the telemetry workspace are not among those `blood test` runs at the root, and
   // so not in the total: scripts/check-telemetry.sh runs them.
@@ -233,6 +236,7 @@ export function repoFacts() {
       conformance: linesOf(conformanceAll.filter((p) => !isTest(p) && !p.endsWith('/package.blood'))),
       generator_tests: linesOf(codegenAll.filter(isTest)),
       baws: linesOf(bawsAll.filter((p) => !isTest(p) && !p.endsWith('/package.blood'))),
+      tools: linesOf(toolsAll.filter((p) => !isTest(p) && !p.endsWith('/package.blood'))),
       clients: generated.reduce((sum, c) => sum + c.lines, 0),
       examples: linesOf(examples().map((e) => e.path)),
     },

@@ -1,0 +1,296 @@
+/// `models-update`: says what an update of AWS's Smithy models does to programs written
+/// against the generated clients, and so which kind of release may carry it.
+/// scripts/check-models-update.sh runs it, and says at its top what is compared, what
+/// "adds" is and what each exit status means.
+///
+/// It was Python inside that script up to 1.4.0. What it prints and how it ends are what
+/// they were; the script's own `--self-test` still runs it on trees written for it.
+namespace aws.tools
+
+priv const MODELS_USAGE: str = "usage: scripts/check-models-update.sh [--adds] OLD_OUT NEW_OUT | --self-test"
+
+/// What a line is called in what is printed.
+priv fn word_of(kind: str) -> str {
+    match kind {
+        "field" => "member",
+        "variant" => "variant",
+        "const" => "constant",
+        "op" => "operation",
+        "fn" => "function",
+        "layer" => "layer",
+        "bundle" => "bundle",
+        "derive" => "derived trait",
+        "impl" => "implementation",
+        "member" => "member of a trait or service",
+        _ => kind.clone(),
+    }
+}
+
+/// What a line says after the name of its declaration.
+priv fn rest_of(line: str, name: str) -> str {
+    if name.is_empty() { return line.clone() }
+    let at = line.find(name) catch { NotFound { .. } => return line.clone() }
+    let from = at + name.len()
+    while from < line.len() && (line.byte(from) == ':' || line.byte(from) == ' ') { from += 1 }
+    line[from..].clone()
+}
+
+/// The type a line belongs to: the lines of a type that came or went are said with it.
+priv fn owner_of(kind: str, name: str, line: str) -> str {
+    if kind == "field" || kind == "variant" || kind == "op" || kind == "const" || kind == "fn" || kind == "layer" { return before_last_dot(name) }
+    if kind == "impl" {
+        let at = line.rfind(" for ") catch { NotFound { .. } => return name.clone() }
+        let target = line[at + 5..].clone()
+        let z: u64 = 0
+        while z < target.len() && (is_word(target.byte(z)) || target.byte(z) == '.') { z += 1 }
+        return target[0..z].clone()
+    }
+    name.clone()
+}
+
+/// What was found, by what it is: `new type`, `member changed type`.
+priv struct Tally {
+    priv kinds: Map<str, Vec<str>>
+}
+
+priv fn tally() -> Tally {
+    Tally { kinds: Map.new() }
+}
+
+priv fn note(mut t: Tally, kind: str, item: str) {
+    let items = t.kinds.lookup(kind) ?? []
+    items.push(item.clone())
+    t.kinds.insert(kind.clone(), move items)
+}
+
+priv fn total(t: Tally) -> u64 {
+    let n: u64 = 0
+    for kind in t.kinds.keys_view() {
+        n += (t.kinds.lookup(kind) ?? []).len()
+    }
+    n
+}
+
+priv fn sorted_kinds(t: Tally) -> Vec<str> {
+    let out: Vec<str> = []
+    for kind in t.kinds.keys_view() {
+        out.push(kind.clone())
+    }
+    out.sort()
+    out
+}
+
+priv fn sorted_items(t: Tally, kind: str) -> Vec<str> {
+    let out = t.kinds.lookup(kind) ?? []
+    out.sort()
+    out
+}
+
+/// The names of the types among `lines`.
+priv fn types_among(lines: Vec<str>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for line in lines {
+        let parts = parts_of(line)
+        if is_type_kind(parts.kind) {
+            let _ = out.insert(parts.name)
+        }
+    }
+    out
+}
+
+/// What the lines `new` of a package add to its lines `old`, and what they change or remove.
+priv fn compare_package(old: Vec<str>, new: Vec<str>, mut adds: Tally, mut breaks: Tally) {
+    let before = by_key(old)
+    let after = by_key(new)
+    let old_types = types_among(old)
+    let new_types = types_among(new)
+    let keys: Vec<str> = []
+    for key in before.keys_view() {
+        keys.push(key.clone())
+    }
+    for key in after.keys_view() {
+        if !before.contains(key) { keys.push(key.clone()) }
+    }
+    keys.sort()
+    for key in keys {
+        let was = before.lookup(key) ?? ""
+        let now = after.lookup(key) ?? ""
+        if was == now { continue }
+        let either = if was.is_empty() { now.clone() } else { was.clone() }
+        let parts = parts_of(either)
+        let kind = parts.kind.clone()
+        let name = parts.name.clone()
+        let shown = if kind == "impl" { either[5..].clone() } else if kind == "derive" { either[7..].clone() } else { name.clone() }
+        let word = word_of(kind)
+        if !was.is_empty() && !now.is_empty() {
+            let a = rest_of(was, name)
+            let b = rest_of(now, name)
+            if is_type_kind(kind) {
+                note(mut breaks, "type changed", "${was}  =>  ${now}")
+            } else if kind == "field" {
+                let o = halves_of(a)
+                let n = halves_of(b)
+                if n.head == "Option<${o.head}>" {
+                    note(mut breaks, "required member became optional", "${name}: ${o.head}")
+                } else if o.head == "Option<${n.head}>" {
+                    note(mut breaks, "optional member became required", "${name}: ${n.head}")
+                } else if n.head != o.head {
+                    note(mut breaks, "member changed type", "${name}: ${o.head}  =>  ${n.head}")
+                } else if !o.tail.is_empty() && n.tail.is_empty() {
+                    note(mut breaks, "member lost its default", name)
+                } else if !n.tail.is_empty() && o.tail.is_empty() {
+                    note(mut adds, "member gained a default", name)
+                } else {
+                    note(mut breaks, "default of a member changed", "${name}: ${o.tail}  =>  ${n.tail}")
+                }
+            } else if kind == "op" && b == "${a} { .. }" {
+                note(mut adds, "operation gained a default body", name)
+            } else if kind == "private" {
+                continue
+            } else {
+                note(mut breaks, "${word} changed", "${name}: ${a}  =>  ${b}")
+            }
+        } else if !was.is_empty() {
+            if is_type_kind(kind) {
+                note(mut breaks, "type removed", name)
+            } else if !new_types.contains(owner_of(kind, name, was)) && old_types.contains(owner_of(kind, name, was)) {
+                continue
+            } else if kind == "private" {
+                note(mut adds, "structure lost its private members without a default", name)
+            } else {
+                note(mut breaks, "${word} removed", shown)
+            }
+        } else {
+            if is_type_kind(kind) {
+                note(mut adds, "new type", name)
+            } else if !old_types.contains(owner_of(kind, name, now)) && new_types.contains(owner_of(kind, name, now)) {
+                continue
+            } else if kind == "field" {
+                if now.contains(" = ") {
+                    note(mut adds, "new member with a default", name)
+                } else {
+                    note(mut breaks, "new member without a default", "${name}: ${rest_of(now, name)}")
+                }
+            } else if kind == "op" && !now.ends_with(" { .. }") {
+                note(mut breaks, "new operation without a default body", "${name}${rest_of(now, name)}")
+            } else if kind == "private" {
+                note(mut breaks, "structure gained a private member without a default", name)
+            } else if kind == "support" || kind == "member" {
+                note(mut breaks, "new ${word}", now)
+            } else {
+                note(mut adds, "new ${word}", shown)
+            }
+        }
+    }
+}
+
+/// The generated packages of the tree at `root`, sorted: a client has a `service.blood`,
+/// and the package of its test layer, beside it, a `test.blood`.
+priv fn generated_packages(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let base = path_in(root, "aws")
+    for entry in names_in(base) {
+        let dir = path_in(base, entry.name)
+        if is_file(path_in(dir, "service.blood")) || is_file(path_in(dir, "test.blood")) { out.push(entry.name.clone()) }
+    }
+    out
+}
+
+priv fn counted(n: u64, word: str) -> str {
+    if n == 1 { "${n} ${word}" } else { "${n} ${word}s" }
+}
+
+/// Every `pub` declaration of the generated package in `dir`.
+priv fn package_lines(dir: str) -> Vec<str> needs { std.sys.Fs } fails { Unreadable } {
+    let none: Set<str> = Set.new()
+    surface_of(sources_in(dir, [""])?, none, false)?.lines
+}
+
+/// The lines of the package in `old_dir`, and those of the one in `new_dir`.
+priv fn package_pair(old_dir: str, new_dir: str) -> (Vec<str>, Vec<str>) needs { std.sys.Fs } fails { Unreadable } {
+    let old = package_lines(old_dir)?
+    let new = package_lines(new_dir)?
+    (old, new)
+}
+
+/// Compares the generated packages of the trees `old_root` and `new_root`, which are named
+/// from the directory `start`. With `named`, what was added is named too, and not only counted.
+priv fn run_models_update(old_root: str, new_root: str, start: str, named: bool) -> Said needs { std.sys.Fs } {
+    let said = Said {}
+    let old_at = from_start(start, old_root)
+    let new_at = from_start(start, new_root)
+    let old_packages = generated_packages(old_at)
+    let new_packages = generated_packages(new_at)
+    if old_packages.is_empty() || new_packages.is_empty() {
+        let empty = if old_packages.is_empty() { old_root.clone() } else { new_root.clone() }
+        said.err.push("check-models-update.sh: no generated package (a directory with a service.blood) under ${empty}/aws")
+        said.status = 2
+        return said
+    }
+    let adds = tally()
+    let breaks = tally()
+    for name in old_packages {
+        if !new_packages.contains(name) { note(mut breaks, "package removed", "aws.${name}") }
+    }
+    for name in new_packages {
+        if !old_packages.contains(name) { note(mut adds, "new package", "aws.${name}") }
+    }
+    for name in old_packages {
+        if !new_packages.contains(name) { continue }
+        let read = try package_pair(path_in(path_in(old_at, "aws"), name), path_in(path_in(new_at, "aws"), name))
+        let .Ok(pair) = read else {
+            if read is .Err(e) { said.err.push("check-models-update.sh: aws/${name}: ${e.why}") }
+            said.status = 2
+            return said
+        }
+        compare_package(pair.0, pair.1, mut adds, mut breaks)
+    }
+    let added = total(adds)
+    let broken = total(breaks)
+    if added == 0 && broken == 0 {
+        said.out.push("ok: nothing changed in ${counted(old_packages.len(), "package")}")
+        return said
+    }
+    if added > 0 {
+        said.out.push("Adds (${added}):")
+        for kind in sorted_kinds(adds) {
+            if named {
+                for item in sorted_items(adds, kind) {
+                    said.out.push("  ${kind}: ${item}")
+                }
+            } else {
+                said.out.push("  ${kind}: ${sorted_items(adds, kind).len()}")
+            }
+        }
+    }
+    if broken > 0 {
+        said.out.push("Changes or removes (${broken}):")
+        for kind in sorted_kinds(breaks) {
+            for item in sorted_items(breaks, kind) {
+                said.out.push("  ${kind}: ${item}")
+            }
+        }
+        said.out.push("The update changes or removes ${counted(broken, "declaration")}: it needs a minor release, and its notes list them.")
+        said.status = 1
+        return said
+    }
+    said.out.push("ok: the update only adds (${counted(added, "addition")}): a patch release may carry it")
+    said
+}
+
+priv fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let stat = try std.sys.Fs.stat(path)
+    if stat is .Ok(s) { return s.kind == .Dir }
+    false
+}
+
+/// `models-update [--adds] OLD_OUT NEW_OUT`, started in the directory `start`.
+priv fn models_command(args: Vec<str>, start: str) -> Said needs { std.sys.Fs } {
+    let named = !args.is_empty() && args[0] == "--adds"
+    let dirs = if named { args.slice(1, args.len()) } else { args.clone() }
+    if dirs.len() != 2 { return Said { status: 2, err: [MODELS_USAGE] } }
+    for dir in dirs {
+        if !is_dir(path_in(from_start(start, dir), "aws")) { return Said { status: 2, err: ["check-models-update.sh: no generated packages at ${dir} (no aws/ in it)"] } }
+    }
+    run_models_update(dirs[0], dirs[1], start, named)
+}

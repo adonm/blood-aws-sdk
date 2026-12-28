@@ -1,0 +1,51 @@
+/// The repository's own tools, as one program. Each is what a script of scripts/ did in
+/// Python or in sh up to 1.4.0, and that script still runs it, from the root of the
+/// repository, under the name and with the options it had:
+///
+///     blood run aws.tools.main -- surface [--update | --print]            scripts/check-surface.sh
+///     blood run aws.tools.main -- models-update [--adds] OLD_OUT NEW_OUT   scripts/check-models-update.sh
+///     blood run aws.tools.main -- coverage OUT_DIR SERVICE...              scripts/check-generator-compat.sh --coverage
+///     blood run aws.tools.main -- crt-pins [--check]                       scripts/crt-pins.sh
+///     blood run aws.tools.main -- decls [--every] ROOT DIR...              the reader's lines, for looking at them
+///
+/// A message names the script, since that is what a contributor ran. The tools link nothing
+/// of the runtime and no CRT: the package depends on Blood's std alone.
+namespace aws.tools
+
+priv const TOOLS_USAGE: str = "usage: blood run aws.tools.main -- surface [--update | --print]
+       blood run aws.tools.main -- models-update [--adds] OLD_OUT NEW_OUT
+       blood run aws.tools.main -- coverage OUT_DIR SERVICE...
+       blood run aws.tools.main -- crt-pins [--check]
+       blood run aws.tools.main -- decls [--every] ROOT DIR..."
+
+/// Prints what a command said, and gives its status.
+priv fn say(said: Said) -> u8 needs { std.sys.Stdio } {
+    let out = ""
+    for line in said.out {
+        out.push(line)
+        out.push("\n")
+    }
+    let printed = try std.sys.Stdio.write_out(out)
+    for line in said.err {
+        std.sys.Stdio.eprintln(line)
+    }
+    if printed.is_err() && said.status == 0 { return 1 }
+    said.status
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let args = std.os.args()
+    if args.is_empty() { return say(Said { status: 2, err: [TOOLS_USAGE] }) }
+    let rest = args.slice(1, args.len())
+    // Where the script that runs this was started: it starts this in the root of the
+    // repository, and the directories it was given are named from where it was.
+    let start = std.sys.Env.var("AWS_TOOLS_START") ?? ""
+    match args[0] {
+        "surface" => say(surface_command(rest, ".")),
+        "decls" => say(decls_command(rest)),
+        "models-update" => say(models_command(rest, start)),
+        "coverage" => say(coverage_command(rest, start)),
+        "crt-pins" => say(crt_pins_command(rest, ".")),
+        _ => say(Said { status: 2, err: [TOOLS_USAGE] }),
+    }
+}

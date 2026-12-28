@@ -16,6 +16,7 @@ description: The tests behind blood-aws - unit tests, SigV4 test vectors, fuzzin
 | `aws.codegen` (the generator, and the generated clients) | {{ $n($facts.tests['aws.codegen']) }} |
 | `examples` (the snippets of this site, and the function for AWS Lambda) | {{ $n($facts.tests.examples) }} |
 | `baws` (the command-line tool) | {{ $n($facts.tests.baws) }} |
+| `aws.tools` (the repository's own tools, new in 1.5.0) | {{ $n($facts.tests['aws.tools']) }} |
 
 The two packages of [the telemetry workspace](/project/contributing#telemetry-workspace), new in
 1.4.0, have {{ $n($facts.tests.telemetry) }} more, {{ $n($facts.tests['aws.otel']) }} of `aws.otel` and
@@ -27,7 +28,9 @@ among those of the runtime.
 1.3.0 adds is the tests of the Lambda runtime and of `baws lambda package`, of the generated test
 layers and `aws.Script`, of the tokens for a database and of S3 presigned POST. What 1.4.0 adds
 is the tests of `aws.Telemetry` and of the trace headers, of the events of six more sources and
-of an event with `null` members, and of response streaming.
+of an event with `null` members, and of response streaming. From 1.5.0 the count has the tests of
+[the repository's own tools](/reference/scripts#tools) in it: what `scripts/check-surface.sh
+--self-test` ran in Python up to 1.4.0 is among them.
 
 What is written for 1.5.0 so far adds the tests of the signer for Amazon CloudFront, of the
 tokens for Amazon ElastiCache and of `aws.Upload.discarding`.
@@ -57,7 +60,7 @@ With the other checks:
 | The bootstraps of `baws` | `scripts/check-install-baws.sh`, `scripts/check-install-baws-ps1.sh` | New in 1.1.0. `install-baws.sh` and `install-baws.ps1` against releases made up in a temporary directory: a good install, and every refusal, among them a changed program, changed sums, a version that is none and a system no release carries a `baws` for. Nothing is fetched |
 | The Homebrew formula | `scripts/check-brew-formula.sh` | New in 1.1.0. The formula `scripts/brew-formula.sh` writes from the sums of a release names each program with its SHA-256, and, where `ruby` is installed, is run against a stand-in for Homebrew that plays each system. Homebrew itself is not run by this check. From 1.4.0 the release workflow runs `brew style` on the formula of a release and of a dry run, and after a release `brew install` from the tap |
 | This site's snippets | `blood test examples` | Every snippet of the guide compiles, and the functions they show do what the pages say |
-| The public surface | `scripts/check-surface.sh` | New in 1.0.0. The public declarations [the compatibility promise covers](/project/compatibility#covered) are those written down in `api/surface.txt`. A declaration that is added, changed or removed fails the check until the file is updated in the same change, so no such change goes unseen |
+| The public surface | `scripts/check-surface.sh` | New in 1.0.0. The public declarations [the compatibility promise covers](/project/compatibility#covered) are those written down in `api/surface.txt`. A declaration that is added, changed or removed fails the check until the file is updated in the same change, so no such change goes unseen. Written in Blood from 1.5.0, in `tools/`: its own tests change a small tree one way after another, and each change has to be put in its class |
 | Clients of earlier generators | `scripts/check-generator-compat.sh` | New in 1.0.0. For each tag in `api/generator-compat.txt`, the generator of that tag writes the clients of 26 services, and they type-check against the runtime of the checkout. The list holds `v1.0.0` and `v1.1.0`, so the check builds the generators of those two releases; CI runs it for the commit under test as well |
 
 Two of those checks cover the

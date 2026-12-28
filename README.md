@@ -597,6 +597,7 @@ writes every one. A fake in a test writes those it needs.
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out |
 | `conformance/` | `aws.conformance` | Runs the endpoint tests AWS's models carry |
 | `baws/` | `baws` | The command-line tool: `baws add kinesis` in a project, `list`, `doctor`, `crt install`, `lambda package`. New in 1.1.0 |
+| `tools/` | `aws.tools` | The repository's own tools, which the scripts run: the check of the public surface and three more. New in 1.5.0 |
 | `examples/` | `examples` | Seventeen runnable programs, and the snippets the website shows |
 | `scripts/` | | Building the CRT, generating, fuzzing, and the checks below |
 | `api/` | | The public declarations the compatibility promise covers, written down, and the releases whose generated code is kept compiling |

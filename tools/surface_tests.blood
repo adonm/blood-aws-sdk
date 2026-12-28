@@ -1,0 +1,553 @@
+/// What `scripts/check-surface.sh --self-test` was up to 1.4.0, as tests: a small tree with
+/// every form of declaration, read, and then changed one way after another, to see that
+/// each change is put in its class and each uncovered type is named. The tree, the lines it
+/// has to give and the changes are those of the Python, to the byte. The trees are in
+/// memory (`std.sys.MemFs`), and `surface` reads and writes them as it does a checkout.
+namespace aws.tools
+
+/// The tree: every form of declaration the reader has to read.
+priv fn fixture() -> Vec<(str, str)> {
+    [
+        ("aws/runtime.blood", r##"/// The runtime of the fixture: every form of declaration the script has to read.
+namespace aws
+
+pub const VERSION: str = "1.2.3"
+pub const LIMIT: u64 = 10_000
+
+/// A structure written on one line.
+pub struct Point { pub x: u64, pub y: str }
+
+pub enum Colour { Red, Green(u64) }
+
+pub struct Header { pub name: str, pub value: str }
+
+/// How often to try.
+@derive(Copy, Eq)
+pub struct Policy {
+    /// Tries.
+    pub attempts: u32 = 3
+    pub name: str
+    pub r#type: Option<str> = .None
+    @json(name: "Opts")
+    pub options: Vec<Header> = [Header { name: "a,b", value: "}" }] // a comment, with a {
+}
+
+pub struct Sealed {
+    pub id: u64 = 0
+    priv handle: u64
+    priv spare: u64 = 0
+}
+
+pub linear struct Owner {
+    priv handle: u64
+}
+
+pub struct Plain {
+    pub id: u64 = 0
+    priv spare: u64 = 0
+}
+
+/// Support. Not for programs.
+pub struct Inner {
+    pub n: u64
+}
+
+priv struct Secret {
+    n: u64
+}
+
+pub struct Request {
+    pub method: str
+    /// Support. Which API it is for.
+    pub api: Inner
+    /// Support. With a default.
+    pub more: Option<Inner> = .None
+}
+
+@derive(Eq)
+pub enum Kind {
+    /// One.
+    Plain
+    Holding(u64, str)
+    Named { code: str }
+    /// Support. What the generated code alone makes.
+    Wrapped(Inner)
+}
+
+pub trait Shape {
+    fn area(s: Self) -> u64
+    fn name(s: Self) -> str { "shape" }
+}
+
+/// Support. A trait of the generated code.
+pub trait Hidden {
+    fn hide(s: Self)
+}
+
+impl Shape for Point {
+    fn area(s: Point) -> u64 { s.x }
+}
+
+impl Hidden for Point {
+    fn hide(s: Point) {}
+}
+
+impl std.Json for Header {
+    fn to_json(h: Header) -> str { "{\"name\": \"${h.name}\"}" }
+}
+
+impl<T: Shape> Shape for Vec<T> {
+    fn area(s: Vec<T>) -> u64 { 0 }
+}
+
+impl Shape for Inner {
+    fn area(s: Inner) -> u64 { 0 }
+}
+
+pub shareable service Call {
+    fn send(req: Request) -> Header fails { Error }
+    fn close() { }
+    fn sign(
+        req: Request,
+        key: str,
+    ) -> Header
+        needs { std.sys.Clock }
+        fails { Error }
+    /// Support. For the generated code.
+    fn frame(inner: Inner) -> Inner
+    /// Support. With a body.
+    fn unframe(inner: Inner) -> Inner { inner }
+    priv fn own()
+}
+
+pub layer Call.Live(policy: Policy): Call needs { std.sys.Clock } {
+    fn send(req: Request) -> Header fails { Error } {
+        Header { name: "{", value: "${req.method}" }
+    }
+    ..
+}
+
+pub fn one() -> u64 needs { Call } fails { Error } { 1 }
+
+pub fn split(
+    a: u64,
+    options: Policy = Policy { name: "x" },
+) -> u64 needs { Call }
+    fails { Error } {
+    let s = "} ${ f("{") } { "
+    let c = '{'
+    let q = '"'
+    let r = r#"a " quote and a { "#
+    a
+}
+
+pub fn Point.sum<T: Shape>(p: Point, other: T) -> u64 {
+    p.x
+}
+
+pub fn Inner.get(i: Inner) -> u64 { i.n }
+
+pub struct Error {
+    pub code: str
+}
+
+pub bundle Quiet = { Call.Live, std.sys.Clock.Fixed }
+
+priv fn helper() {}
+
+/// Support. For the generated code.
+pub fn support_function(i: Inner) -> Inner { i }
+"##),
+        ("aws/error.blood", r##"/// The codes.
+namespace aws.error
+
+/// Stable. The time ran out.
+pub const TIMEOUT: str = "Timeout"
+/// Something else.
+pub const BAD: str = "Bad"
+"##),
+        ("aws/query.blood", r##"/// Support. The form encoding.
+namespace aws.query
+
+pub struct Form {
+    pub n: u64
+}
+
+pub fn encode(f: Form) -> str { "" }
+"##),
+        ("aws/internal.blood", r##"namespace aws.internal
+
+pub fn call_json(req: aws.Request) -> u64 { 0 }
+"##),
+        ("aws/runtime_tests.blood", r##"namespace aws
+
+pub fn only_in_a_test() {}
+"##),
+        ("aws/crt/crt.blood", r##"namespace aws.crt
+
+pub shareable extern service Native {
+    fn start(
+        loops: u64,
+        name: std.ffi.Ptr<u8>,
+    ) -> u64 = "fixture_start"
+}
+
+pub layer Live(options: Options): aws.Call needs { Native } fails { aws.Error } {
+    ..
+}
+
+pub struct Options {
+    pub timeout_ms: u64 = 30_000
+    pub queue: aws.demo.Queue = aws.demo.Queue {}
+}
+"##),
+        ("aws/demo/service.blood", r##"namespace aws.demo
+
+pub struct Queue {}
+"##),
+    ]
+}
+
+/// The lines the tree has to give.
+priv const FIXTURE_SURFACE: str = r##"bundle aws.Quiet = { Call.Live, std.sys.Clock.Fixed }
+const aws.LIMIT: u64 = 10_000
+const aws.VERSION: str
+const aws.error.BAD: str = "Bad" diagnostic
+const aws.error.TIMEOUT: str = "Timeout" stable
+derive aws.Kind: Eq
+derive aws.Policy: Copy
+derive aws.Policy: Eq
+enum aws.Colour
+enum aws.Kind
+field aws.Error.code: str
+field aws.Header.name: str
+field aws.Header.value: str
+field aws.Plain.id: u64 = 0
+field aws.Point.x: u64
+field aws.Point.y: str
+field aws.Policy.attempts: u32 = 3
+field aws.Policy.name: str
+field aws.Policy.options: Vec<Header> = [Header { name: "a,b", value: "}" }]
+field aws.Policy.type: Option<str> = .None
+field aws.Request.method: str
+field aws.Sealed.id: u64 = 0
+field aws.crt.Options.queue: aws.demo.Queue = aws.demo.Queue {}
+field aws.crt.Options.timeout_ms: u64 = 30_000
+fn aws.Point.sum<T: Shape>(p: Point, other: T) -> u64
+fn aws.one() -> u64 needs { Call } fails { Error }
+fn aws.split(a: u64, options: Policy = Policy { name: "x" }) -> u64 needs { Call } fails { Error }
+impl aws.Shape for aws.Point
+impl std.Json for aws.Header
+impl<T: Shape> aws.Shape for Vec<T>
+layer aws.Call.Live(policy: Policy): Call needs { std.sys.Clock }
+layer aws.crt.Live(options: Options): aws.Call needs { Native } fails { aws.Error }
+linear struct aws.Owner
+op aws.Call.close() { .. }
+op aws.Call.send(req: Request) -> Header fails { Error }
+op aws.Call.sign(req: Request, key: str) -> Header needs { std.sys.Clock } fails { Error }
+op aws.Shape.area(s: Self) -> u64
+op aws.Shape.name(s: Self) -> str { .. }
+op aws.crt.Native.start(loops: u64, name: std.ffi.Ptr<u8>) -> u64 = "fixture_start"
+private aws.Owner: has private fields without a default, so no program writes a literal of it
+private aws.Sealed: has private fields without a default, so no program writes a literal of it
+shareable extern service aws.crt.Native
+shareable service aws.Call
+struct aws.Error
+struct aws.Header
+struct aws.Plain
+struct aws.Point
+struct aws.Policy
+struct aws.Request
+struct aws.Sealed
+struct aws.crt.Options
+support aws.Call: 1 Support operation(s) without a body
+support aws.Request: 1 Support field(s) without a default
+trait aws.Shape
+variant aws.Colour.Green(u64)
+variant aws.Colour.Red
+variant aws.Kind.Holding(u64, str)
+variant aws.Kind.Named { code: str }
+variant aws.Kind.Plain"##
+
+/// One change of the tree, and the class the check has to put it in.
+priv struct Mutation {
+    priv what: str
+    priv file: str
+    priv old: str
+    priv new: str
+    /// `MAJOR`, `RULES` or `ADDS`; empty where the change is no difference.
+    priv rank: str
+    /// Words the report has to hold.
+    priv words: str
+}
+
+priv fn mutations() -> Vec<Mutation> {
+    [
+        Mutation { what: "a service is no longer shareable", file: "aws/runtime.blood", old: "pub shareable service Call", new: "pub service Call", rank: "major", words: "a modifier" },
+        Mutation { what: "a structure becomes linear", file: "aws/runtime.blood", old: "pub struct Header {", new: "pub linear struct Header {", rank: "major", words: "a modifier" },
+        Mutation { what: "a derived trait goes", file: "aws/runtime.blood", old: "@derive(Copy, Eq)", new: "@derive(Copy)", rank: "major", words: "lost a derived trait" },
+        Mutation { what: "a derived trait comes", file: "aws/runtime.blood", old: "@derive(Copy, Eq)", new: "@derive(Copy, Eq, Default)", rank: "adds", words: "added" },
+        Mutation { what: "an implementation goes", file: "aws/runtime.blood", old: "impl Shape for Point", new: "impl Hidden2 for Point", rank: "major", words: "an implementation of a trait went" },
+        Mutation { what: "an implementation comes", file: "aws/runtime.blood", old: "impl Hidden for Point", new: "impl std.Json for Point", rank: "adds", words: "added" },
+        Mutation { what: "a first private field without a default", file: "aws/runtime.blood", old: "    pub name: str\n", new: "    pub name: str\n    priv extra: u64\n", rank: "major", words: "added private field without a default" },
+        Mutation { what: "a private field with a default", file: "aws/runtime.blood", old: "    pub name: str\n", new: "    pub name: str\n    priv extra: u64 = 0\n", rank: "", words: "" },
+        Mutation { what: "one more private field where there is one", file: "aws/runtime.blood", old: "    priv handle: u64\n    priv spare", new: "    priv handle: u64\n    priv other: str\n    priv spare", rank: "", words: "" },
+        Mutation { what: "a default changes", file: "aws/runtime.blood", old: "pub attempts: u32 = 3", new: "pub attempts: u32 = 5", rank: "rules", words: "a default changed" },
+        Mutation { what: "a default goes", file: "aws/runtime.blood", old: "pub attempts: u32 = 3", new: "pub attempts: u32", rank: "major", words: "lost its default" },
+        Mutation { what: "the type of a field changes", file: "aws/runtime.blood", old: "pub attempts: u32 = 3", new: "pub attempts: u64 = 3", rank: "major", words: "the type of a field changed" },
+        Mutation { what: "a field without a default", file: "aws/runtime.blood", old: "    pub name: str\n", new: "    pub name: str\n    pub size: u64\n", rank: "major", words: "added field without a default" },
+        Mutation { what: "a field with a default", file: "aws/runtime.blood", old: "    pub name: str\n", new: "    pub name: str\n    pub size: u64 = 0\n", rank: "adds", words: "added" },
+        Mutation { what: "a field goes", file: "aws/runtime.blood", old: "    pub name: str\n", new: "", rank: "major", words: "removed" },
+        Mutation { what: "a field of a one-line structure", file: "aws/runtime.blood", old: "pub x: u64, pub y: str }", new: "pub x: u64, pub y: str, pub z: u64 }", rank: "major", words: "added field without a default" },
+        Mutation { what: "a variant of a one-line enum", file: "aws/runtime.blood", old: "{ Red, Green(u64) }", new: "{ Red, Green(u64), Blue }", rank: "rules", words: "added variant" },
+        Mutation { what: "a variant", file: "aws/runtime.blood", old: "    Holding(u64, str)\n", new: "    Holding(u64, str)\n    Other(u64)\n", rank: "rules", words: "added variant" },
+        Mutation { what: "what a variant holds", file: "aws/runtime.blood", old: "Holding(u64, str)", new: "Holding(u64)", rank: "major", words: "changed" },
+        Mutation { what: "a variant goes", file: "aws/runtime.blood", old: "    Holding(u64, str)\n", new: "", rank: "major", words: "removed" },
+        Mutation { what: "an operation without a body", file: "aws/runtime.blood", old: "    fn close() { }\n", new: "    fn close() { }\n    fn open(name: str) -> u64 fails { Error }\n", rank: "major", words: "added operation without a body" },
+        Mutation { what: "an operation with a body", file: "aws/runtime.blood", old: "    fn close() { }\n", new: "    fn close() { }\n    fn open(name: str) -> u64 fails { Error } { 0 }\n", rank: "adds", words: "added" },
+        Mutation { what: "an operation loses its body", file: "aws/runtime.blood", old: "    fn close() { }\n", new: "    fn close()\n", rank: "major", words: "lost its body" },
+        Mutation { what: "a method of a trait without a body", file: "aws/runtime.blood", old: "    fn area(s: Self) -> u64\n", new: "    fn area(s: Self) -> u64\n    fn edge(s: Self) -> u64\n", rank: "major", words: "added operation without a body" },
+        Mutation { what: "a Support operation without a body", file: "aws/runtime.blood", old: "    fn frame(inner: Inner) -> Inner\n", new: "    fn frame(inner: Inner) -> Inner\n    /// Support. One more.\n    fn reframe(inner: Inner) -> Inner\n", rank: "major", words: "Support members" },
+        Mutation { what: "a need on a one-line function", file: "aws/runtime.blood", old: "pub fn one() -> u64 needs { Call }", new: "pub fn one() -> u64 needs { Call, std.sys.Clock }", rank: "major", words: "gained a need (std.sys.Clock)" },
+        Mutation { what: "a first need", file: "aws/runtime.blood", old: "pub fn Point.sum<T: Shape>(p: Point, other: T) -> u64 {", new: "pub fn Point.sum<T: Shape>(p: Point, other: T) -> u64 needs { Call } {", rank: "major", words: "gained a need (Call)" },
+        Mutation { what: "a need goes", file: "aws/runtime.blood", old: "pub fn one() -> u64 needs { Call } fails", new: "pub fn one() -> u64 fails", rank: "major", words: "its needs changed" },
+        Mutation { what: "a fails on a line of its own", file: "aws/runtime.blood", old: "    fails { Error } {\n    let s", new: "    fails { Error, std.os.Errno } {\n    let s", rank: "major", words: "its fails changed" },
+        Mutation { what: "a need of an operation on a line of its own", file: "aws/runtime.blood", old: "        needs { std.sys.Clock }\n", new: "        needs { std.sys.Clock, std.sys.Random }\n", rank: "major", words: "gained a need (std.sys.Random)" },
+        Mutation { what: "a parameter", file: "aws/runtime.blood", old: "    a: u64,\n", new: "    a: u64,\n    b: u64,\n", rank: "major", words: "the signature changed" },
+        Mutation { what: "a bound", file: "aws/runtime.blood", old: "Point.sum<T: Shape>", new: "Point.sum<T: Shape + std.Json>", rank: "major", words: "the signature changed" },
+        Mutation { what: "what a layer needs", file: "aws/runtime.blood", old: "): Call needs { std.sys.Clock } {", new: "): Call needs { std.sys.Clock, std.sys.Random } {", rank: "major", words: "gained a need (std.sys.Random)" },
+        Mutation { what: "a function goes", file: "aws/runtime.blood", old: "pub fn one()", new: "priv fn one()", rank: "major", words: "removed" },
+        Mutation { what: "a function comes", file: "aws/runtime.blood", old: "priv fn helper() {}", new: "pub fn helper() {}", rank: "adds", words: "added" },
+        Mutation { what: "a new type with a field without a default", file: "aws/runtime.blood", old: "priv fn helper() {}", new: "pub struct New {\n    pub n: u64\n}", rank: "adds", words: "part of a new type" },
+        Mutation { what: "the value of a constant", file: "aws/runtime.blood", old: "pub const LIMIT: u64 = 10_000", new: "pub const LIMIT: u64 = 20_000", rank: "major", words: "changed" },
+        Mutation { what: "the type of a constant", file: "aws/runtime.blood", old: "pub const LIMIT: u64 = 10_000", new: "pub const LIMIT: u32 = 10_000", rank: "major", words: "changed" },
+        Mutation { what: "the version", file: "aws/runtime.blood", old: "\"1.2.3\"", new: "\"1.3.0\"", rank: "", words: "" },
+        Mutation { what: "a bundle changes", file: "aws/runtime.blood", old: "{ Call.Live, std.sys.Clock.Fixed }", new: "{ Call.Live }", rank: "major", words: "changed" },
+        Mutation { what: "a bundle goes", file: "aws/runtime.blood", old: "pub bundle Quiet", new: "priv bundle Quiet", rank: "major", words: "removed" },
+        Mutation { what: "a stable code changes", file: "aws/error.blood", old: "\"Timeout\"", new: "\"TimedOut\"", rank: "major", words: "changed" },
+        Mutation { what: "a code is no longer stable", file: "aws/error.blood", old: "/// Stable. The time", new: "/// The time", rank: "major", words: "changed" },
+        Mutation { what: "a diagnostic code changes", file: "aws/error.blood", old: "\"Bad\"", new: "\"Worse\"", rank: "rules", words: "a diagnostic error code was renamed" },
+        Mutation { what: "the symbol of an extern operation", file: "aws/crt/crt.blood", old: "\"fixture_start\"", new: "\"fixture_begin\"", rank: "major", words: "the signature changed" },
+        Mutation { what: "a default in another package", file: "aws/crt/crt.blood", old: "30_000", new: "60_000", rank: "rules", words: "a default changed" },
+        Mutation { what: "a Support field changes", file: "aws/runtime.blood", old: "    pub more: Option<Inner> = .None", new: "    pub more: Vec<Inner> = []", rank: "", words: "" },
+        Mutation { what: "a Support field with a default comes", file: "aws/runtime.blood", old: "    pub more: Option<Inner> = .None", new: "    pub more: Option<Inner> = .None\n    /// Support. One more.\n    pub most: Option<Inner> = .None", rank: "", words: "" },
+        Mutation { what: "a Support field without a default comes", file: "aws/runtime.blood", old: "    pub more: Option<Inner> = .None", new: "    pub more: Option<Inner> = .None\n    /// Support. One more.\n    pub most: Inner", rank: "major", words: "the number of Support members" },
+        Mutation { what: "a field stops being Support", file: "aws/runtime.blood", old: "    /// Support. With a default.\n    pub more: Option<Inner> = .None", new: "    /// With a default.\n    pub more: Option<Header> = .None", rank: "adds", words: "added" },
+        Mutation { what: "a field becomes Support", file: "aws/runtime.blood", old: "    pub method: str\n", new: "    /// Support. Plumbing.\n    pub method: str\n", rank: "major", words: "removed" },
+        Mutation { what: "a Support variant changes", file: "aws/runtime.blood", old: "    Wrapped(Inner)", new: "    Wrapped(Inner, u64)", rank: "", words: "" },
+        Mutation { what: "a Support variant comes", file: "aws/runtime.blood", old: "    Wrapped(Inner)", new: "    Wrapped(Inner)\n    /// Support. One more.\n    Other(Inner)", rank: "", words: "" },
+        Mutation { what: "a variant becomes Support", file: "aws/runtime.blood", old: "    Holding(u64, str)\n", new: "    /// Support. Plumbing.\n    Holding(u64, str)\n", rank: "major", words: "removed" },
+        Mutation { what: "a Support operation changes", file: "aws/runtime.blood", old: "    fn unframe(inner: Inner) -> Inner { inner }", new: "    fn unframe(inner: Inner, n: u64) -> Inner { inner }", rank: "", words: "" },
+        Mutation { what: "a Support operation with a body comes", file: "aws/runtime.blood", old: "    fn unframe(inner: Inner) -> Inner { inner }", new: "    fn unframe(inner: Inner) -> Inner { inner }\n    /// Support. One more.\n    fn reframe(inner: Inner) -> Inner { inner }", rank: "", words: "" },
+        Mutation { what: "an operation becomes Support", file: "aws/runtime.blood", old: "    fn close() { }\n", new: "    /// Support. Plumbing.\n    fn close() { }\n", rank: "major", words: "removed" },
+        Mutation { what: "a method of a trait becomes Support", file: "aws/runtime.blood", old: "    fn name(s: Self) -> str { \"shape\" }", new: "    /// Support. Plumbing.\n    fn name(s: Self) -> str { \"shape\" }", rank: "major", words: "removed" },
+        Mutation { what: "\"Support.\" further down a doc comment marks nothing", file: "aws/runtime.blood", old: "    /// Tries.\n", new: "    /// Tries.\n    /// Support. is not the first word here.\n", rank: "", words: "" },
+        Mutation { what: "Support changes", file: "aws/query.blood", old: "pub n: u64", new: "pub n: u32", rank: "", words: "" },
+        Mutation { what: "aws.internal changes", file: "aws/internal.blood", old: "-> u64", new: "-> u32", rank: "", words: "" },
+        Mutation { what: "a Support declaration changes", file: "aws/runtime.blood", old: "pub fn support_function(i: Inner) -> Inner", new: "pub fn support_function() -> u64", rank: "", words: "" },
+        Mutation { what: "a body changes", file: "aws/runtime.blood", old: "    p.x\n", new: "    p.x + 1\n", rank: "", words: "" },
+    ]
+}
+
+/// One change of aws/runtime.blood after which a promised signature names a type that is
+/// not promised, and the finding that has to be named.
+priv struct Uncovering {
+    priv what: str
+    priv old: str
+    priv new: str
+    priv finding: str
+}
+
+priv fn uncoverings() -> Vec<Uncovering> {
+    [
+        Uncovering { what: "a field of a Support type", old: "    /// Support. Which API it is for.\n", new: "", finding: "field aws.Request.api -> aws.Inner" },
+        Uncovering { what: "an optional field of a Support type", old: "    /// Support. With a default.\n", new: "", finding: "field aws.Request.more -> aws.Inner" },
+        Uncovering { what: "an operation with a Support type", old: "    /// Support. For the generated code.\n    fn frame", new: "    fn frame", finding: "op aws.Call.frame -> aws.Inner" },
+        Uncovering { what: "a function with a Support type", old: "/// Support. For the generated code.\npub fn support_function", new: "pub fn support_function", finding: "fn aws.support_function -> aws.Inner" },
+        Uncovering { what: "a bound that is a Support trait", old: "Point.sum<T: Shape>", new: "Point.sum<T: Hidden>", finding: "fn aws.Point.sum -> aws.Hidden" },
+        Uncovering { what: "a need of a private type", old: "pub fn one() -> u64 needs { Call }", new: "pub fn one() -> u64 needs { Call, Secret }", finding: "fn aws.one -> aws.Secret" },
+        Uncovering { what: "a fails of a Support namespace", old: "pub fn one() -> u64 needs { Call } fails { Error }", new: "pub fn one() -> u64 needs { Call } fails { aws.query.Form }", finding: "fn aws.one -> aws.query.Form" },
+        Uncovering { what: "a variant that holds a Support type", old: "Holding(u64, str)", new: "Holding(u64, Inner)", finding: "variant aws.Kind.Holding -> aws.Inner" },
+        Uncovering { what: "a Support variant that loses its mark", old: "    /// Support. What the generated code alone makes.\n", new: "", finding: "variant aws.Kind.Wrapped -> aws.Inner" },
+        Uncovering { what: "a type of a generated package that is not checked in", old: "pub x: u64, pub y: str }", new: "pub x: u64, pub y: aws.gone.Queue }", finding: "field aws.Point.y -> aws.gone.Queue" },
+        Uncovering { what: "a type nobody declares", old: "pub x: u64, pub y: str }", new: "pub x: u64, pub y: Missing }", finding: "field aws.Point.y -> Missing" },
+    ]
+}
+
+/// Where the trees of these tests are.
+priv const TREE: str = "/tree"
+
+/// `text` with the first `old` in it replaced by `new`; none when it does not hold `old`.
+priv fn replaced_once(text: str, old: str, new: str) -> Option<str> {
+    let at = text.find(old) catch { NotFound { .. } => return .None }
+    .Some("${text[0..at].clone()}${new}${text[at + old.len()..].clone()}")
+}
+
+/// Writes the fixture, with `old` in `file` replaced by `new` where `file` is given, and an
+/// empty `api`. False when the file does not hold `old`: the change would then try nothing.
+priv fn write_tree(file: str, old: str, new: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let held = true
+    for pair in fixture() {
+        let (name, text) = pair
+        let body = text.clone()
+        if name == file {
+            match replaced_once(text, old, new) {
+                .Some(changed) => { body = changed },
+                .None => { held = false },
+            }
+        }
+        let path = path_in(TREE, name)
+        let slash = path.rfind("/") ?? 0
+        std.sys.Fs.make_dir_all(path[0..slash].clone())?
+        std.sys.Fs.write(path, std.bytes.of_str(body))?
+    }
+    std.sys.Fs.make_dir_all(path_in(TREE, "api"))?
+    held
+}
+
+priv fn all_said(said: Said) -> str {
+    let lines = said.out.clone()
+    for line in said.err {
+        lines.push(line.clone())
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn expected_lines() -> Vec<str> {
+    let out: Vec<str> = []
+    for line in FIXTURE_SURFACE.split("\n") {
+        out.push(line.clone())
+    }
+    out
+}
+
+/// api/surface.txt as `--update` writes it for the fixture.
+priv fn fixture_file() -> str {
+    "${SURFACE_HEADER}\n${FIXTURE_SURFACE}\n"
+}
+
+test "the fixture gives the lines it has to give, and names no type that is not promised" {
+    provide { std.sys.MemFs } {
+        assert write_tree("", "", "")?
+        let surface = promised_surface(TREE)?
+        assert std.text.join(surface.lines, "\n") == FIXTURE_SURFACE
+        assert surface.lines.len() == 59
+        assert surface.findings.is_empty()
+    }
+}
+
+test "without api/surface.txt the check fails, and after --update it passes on what was written" {
+    provide { std.sys.MemFs } {
+        assert write_tree("", "", "")?
+        let missing = run_surface("check", TREE)
+        assert missing.status == 1
+        assert all_said(missing).contains("api/surface.txt is missing")
+        let update = run_surface("update", TREE)
+        assert update.status == 0
+        assert all_said(update) == "ok: api/surface.txt has 59 lines"
+        assert std.text.from_utf8_lossy(std.sys.Fs.read(path_in(TREE, SURFACE_FILE))?) == fixture_file()
+        let check = run_surface("check", TREE)
+        assert check.status == 0
+        assert all_said(check) == "ok: the public surface is api/surface.txt (59 lines)"
+        let printed = run_surface("print", TREE)
+        assert printed.status == 0 && printed.err.is_empty()
+        assert std.text.join(printed.out, "\n") == FIXTURE_SURFACE
+    }
+}
+
+/// What is wrong with how the check takes the change `m`; empty when nothing is.
+priv fn mutation_fault(m: Mutation) -> str needs { std.sys.Fs } fails { std.sys.IoError, Unreadable } {
+    if !write_tree(m.file, m.old, m.new)? { return "${m.what}: the fixture ${m.file} does not hold what is changed" }
+    std.sys.Fs.write(path_in(TREE, SURFACE_FILE), std.bytes.of_str(fixture_file()))?
+    let said = run_surface("check", TREE)
+    let text = all_said(said)
+    if m.rank.is_empty() {
+        if said.status != 0 { return "${m.what}: the check ended with ${said.status}, not 0:\n${text}" }
+        return ""
+    }
+    if said.status != 1 { return "${m.what}: the check ended with ${said.status}, not 1" }
+    let found = false
+    for d in compare_surfaces(expected_lines(), promised_surface(TREE)?.lines) {
+        if d.rank == m.rank && d.what.contains(m.words) { found = true }
+    }
+    if !found { return "${m.what}: not reported as ${m.rank} with \"${m.words}\":\n${text}" }
+    let verdict = if m.rank == MAJOR { "MAJOR" } else { "MINOR" }
+    if !text.contains("This needs a ${verdict} version") { return "${m.what}: the report does not ask for a ${verdict} version:\n${text}" }
+    ""
+}
+
+test "each of the 63 changes of the fixture is put in its class, and no difference is seen where there is none" {
+    let faults: Vec<str> = []
+    let tried: u64 = 0
+    for m in mutations() {
+        provide { std.sys.MemFs } {
+            let fault = mutation_fault(m)?
+            if !fault.is_empty() { faults.push(fault) }
+            ()
+        }
+        tried += 1
+    }
+    assert std.text.join(faults, "\n") == ""
+    assert tried == 63
+}
+
+/// What is wrong with how the check takes the change `u`; empty when nothing is.
+priv fn uncovering_fault(u: Uncovering) -> str needs { std.sys.Fs } fails { std.sys.IoError, Unreadable } {
+    if !write_tree("aws/runtime.blood", u.old, u.new)? { return "${u.what}: the fixture does not hold what is changed" }
+    let _ = run_surface("update", TREE)
+    let said = run_surface("check", TREE)
+    let named = false
+    for finding in promised_surface(TREE)?.findings {
+        if finding.key == u.finding { named = true }
+    }
+    if said.status != 1 || !named || !all_said(said).contains("neither promised nor from std") {
+        return "${u.what}: the check ended with ${said.status} and does not name ${u.finding}:\n${all_said(said)}"
+    }
+    // Nothing is tolerated: a list of exceptions, were one written, is not read.
+    std.sys.Fs.write(path_in(TREE, "api/surface-unpromised.txt"), std.bytes.of_str("# known\n${u.finding}\n"))?
+    let again = run_surface("check", TREE)
+    if again.status != 1 || !all_said(again).contains("neither promised nor from std") {
+        return "${u.what}: a list of exceptions was written and the check ended with ${again.status}"
+    }
+    ""
+}
+
+test "each of the 11 uncovered types is named, with or without a list of exceptions" {
+    let faults: Vec<str> = []
+    let tried: u64 = 0
+    for u in uncoverings() {
+        provide { std.sys.MemFs } {
+            let fault = uncovering_fault(u)?
+            if !fault.is_empty() { faults.push(fault) }
+            ()
+        }
+        tried += 1
+    }
+    assert std.text.join(faults, "\n") == ""
+    assert tried == 11
+}
+
+test "a source that does not parse ends the check with 2, and with no list" {
+    provide { std.sys.MemFs } {
+        assert write_tree("aws/runtime.blood", "pub fn one()", "pub fn one(")?
+        let said = run_surface("check", TREE)
+        assert said.status == 2
+        assert said.out.is_empty()
+        assert said.err.len() == 1 && said.err[0].starts_with("scripts/check-surface.sh: aws/runtime.blood")
+        let printed = run_surface("print", TREE)
+        assert printed.status == 2 && printed.out.is_empty()
+    }
+}
+
+test "the arguments of surface: one mode at most, and a usage for anything else" {
+    provide { std.sys.MemFs } {
+        assert write_tree("", "", "")?
+        assert surface_command(["--update"], TREE).status == 0
+        assert surface_command([], TREE).status == 0
+        assert std.text.join(surface_command(["--print"], TREE).out, "\n") == FIXTURE_SURFACE
+        let two = surface_command(["--print", "--update"], TREE)
+        assert two.status == 2 && two.err == [SURFACE_USAGE]
+        let unknown = surface_command(["--self-test"], TREE)
+        assert unknown.status == 2 && unknown.err == [SURFACE_USAGE]
+    }
+}

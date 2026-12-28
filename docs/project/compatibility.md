@@ -564,7 +564,7 @@ That is what one maintainer can keep.
 | [`scripts/check-models-update.sh`](/reference/scripts#check-models-update) | By hand, when the pinned models move. In CI through the check above, and its own test on every push | Whether the update only adds, and so whether it may go in a patch |
 | The test of the names | In `blood test` | The rules that name generated code give the names they gave |
 | [`scripts/check-consumer.sh`](/reference/scripts#check-consumer) | In CI, on Linux and macOS | A program outside the workspace that depends on the packages from Git is built and run |
-| [`scripts/check-lambda.sh`](/reference/scripts#check-lambda), new in 1.3.0 | In CI, on Linux x86-64 | A function written with `aws.lambda_runtime` is packaged and answers under AWS's emulator of the Lambda Runtime API, for both processors; from 1.5.0 an extension beside it, for x86-64. Not on AWS Lambda |
+| [`scripts/check-lambda.sh`](/reference/scripts#check-lambda), new in 1.3.0 | In CI, on Linux x86-64 and, from 1.5.0, on Linux arm64 | A function written with `aws.lambda_runtime` is packaged and answers under AWS's emulator of the Lambda Runtime API, for both processors; from 1.5.0 an extension beside it, for x86-64. Not on AWS Lambda |
 
 What these do not see:
 

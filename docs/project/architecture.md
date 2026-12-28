@@ -35,8 +35,9 @@ each can be replaced without the others noticing.
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out | {{ $n($facts.lines.generator) }} |
 | `baws/` | `baws` | [The command-line tool](/reference/baws): `baws add kinesis` in a project of your own, `list`, `doctor`, `crt install`. It carries the generator. New in 1.1.0, and under the compatibility promise from 1.3.0 | {{ $n($facts.lines.baws) }} |
 | `conformance/` | `aws.conformance` | A program that runs the endpoint tests the models carry, on the models and on the generated packages | {{ $n($facts.lines.conformance) }} |
+| `tools/` | `aws.tools` | [The repository's own tools](/reference/scripts#tools), which the scripts run: the check of the public surface, the comparison of generated clients, and two more. No program depends on it. New in 1.5.0 | {{ $n($facts.lines.tools) }} |
 | `examples/` | `examples` | {{ $facts.examples.length }} runnable programs, and the snippets of this site | {{ $n($facts.lines.examples) }} |
-| `scripts/` | | Building the CRT, generating, fuzzing, and the checks | |
+| `scripts/` | | Building the CRT, generating, fuzzing, and the checks, in shell: those written in Blood are in `tools/` | |
 | `api/` | | `surface.txt`, the public declarations [the compatibility promise](/project/compatibility#covered) covers, and `generator-compat.txt`, the releases whose generated code the runtime keeps compiling. New in 1.0.0 | |
 | `docs/` | | This website | |
 

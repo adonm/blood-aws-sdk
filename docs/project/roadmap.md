@@ -56,7 +56,16 @@ and is not in it.
   parameter it adds is in no released code we could read. There is none for Amazon MemoryDB. It was planned for 1.3.0, and then for
   1.4.0.
 - **More of the repository's checks in Blood**, in place of the shell scripts, where Blood can do
-  it. It was planned for 1.3.0, and then for 1.4.0.
+  it. It was planned for 1.3.0, and then for 1.4.0. Four are, in a package of the workspace,
+  [`aws.tools`](/reference/scripts#tools): the check of the public surface, the comparison of
+  generated clients, the coverage of the generator check, and the table of the CRT that `baws`
+  carries. The first three were Python, and the reader of Blood declarations they shared is Blood
+  now, so no check behind the compatibility promise needs `python3`. Their scripts remain, and
+  start the tools; for this release
+  [a check](/reference/scripts#check-tools-port) holds the tools against the Python of 1.4.0, byte
+  for byte. [What stays in shell](/reference/scripts#tools) is said with them: what builds or
+  installs the CRT, what people run before they have Blood, and the checks that only start
+  programs and compare what they print.
 - **`aws.Upload.discarding`.** *Written, and in the repository; released with 1.5.0.* An
   upload that takes and discards what is written, and answers with the output it was given:
   what a layer that stands in for a client
@@ -74,7 +83,9 @@ and is not in it.
   the other triggers of Cognito.
 - **A native arm64 leg in CI** for what a push runs for arm64 under QEMU today: the Lambda
   function under AWS's emulator ([`scripts/check-lambda.sh`](/reference/scripts#check-lambda)).
-  It was planned for 1.4.0.
+  It was planned for 1.4.0. The job has two legs now: the one on x86-64, which still runs the
+  function for arm64 under QEMU, and one on `ubuntu-24.04-arm`, where the same script runs it as
+  the machine does.
 - **A run on AWS Lambda itself.** A function written with `aws.lambda_runtime` has met AWS's
   emulator of the Runtime API and nothing else. This needs an AWS account, which the project
   does not have.

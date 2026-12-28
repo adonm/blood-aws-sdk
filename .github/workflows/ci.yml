@@ -39,8 +39,11 @@ jobs:
         run: blood check
       - name: Run the unit tests
         run: blood test
-      # The check of the surface is itself checked first: on a small tree written for it,
-      # every kind of change a caller can meet has to be found and put in its class.
+      # The repository's tools (tools/) are a package of the workspace: the tests above ran
+      # theirs, and among them what was `scripts/check-surface.sh --self-test` up to 1.4.0,
+      # where every kind of change a caller can meet, made to a small tree written for it,
+      # has to be found and put in its class. The step is kept, and is quick: its verdicts
+      # are cached.
       - name: The check of the public surface finds what it has to find
         run: scripts/check-surface.sh --self-test
       - name: The public surface is the one written down in api/surface.txt
@@ -49,6 +52,12 @@ jobs:
       # "Clients written by an earlier generator still build"), on trees written for it.
       - name: The comparison of generated clients finds what it has to find
         run: scripts/check-models-update.sh --self-test
+      # The tools above were Python up to 1.4.0. For one release the Python of v1.4.0, read
+      # out of that tag, and the tools read this checkout, and have to say the same, byte
+      # for byte. The checkout is shallow: the script fetches the two tags it reads.
+      # Remove the step and the script when 1.6.0 is prepared.
+      - name: The tools in Blood say what the Python of 1.4.0 said
+        run: scripts/check-tools-port.sh
       # What looks for newer models once a day (.github/workflows/models.yml): its counting,
       # the text of its issue and what it asks of `gh`, on models and a `gh` written for it.
       - name: The watch of AWS's models counts, writes its issue and keeps one open
@@ -378,9 +387,20 @@ jobs:
     # aws-lambda-rie, the emulator of the Lambda Runtime API that AWS publishes, starts the
     # packaged function the way Lambda starts one. No Docker and no account: nothing here
     # runs on AWS Lambda.
-    name: A function under AWS's Lambda emulator
+    name: A function under AWS's Lambda emulator (${{ matrix.name }})
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The function for x86-64 as the machine runs it, and the one for arm64 under qemu.
+          - name: x86-64, and arm64 under qemu
+            runner: ubuntu-24.04
+          # The function for arm64 on a processor that is one, which is how Lambda runs it:
+          # no qemu between the emulator and the function, and AWS's emulator for arm64.
+          - name: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -388,11 +408,12 @@ jobs:
         with:
           crt: "false"
       # The function is a program without a C library: Blood links it with the musl of the
-      # machine. The one for arm64 is built here too, with the musl Ubuntu packs for arm64,
-      # unpacked beside the system and held against its SHA-256, and run by qemu. The
+      # machine. On x86-64 the one for arm64 is built too, with the musl Ubuntu packs for
+      # arm64, unpacked beside the system and held against its SHA-256, and run by qemu. The
       # linker also wants the compiler's own files for arm64 (crtbeginT.o, libgcc), which
       # Ubuntu packs as libgcc-13-dev-arm64-cross.
       - name: Install musl for both processors, and qemu
+        if: runner.arch == 'X64'
         env:
           MUSL_ARM64_DEB: https://ports.ubuntu.com/ubuntu-ports/pool/universe/m/musl/musl-dev_1.2.4-2_arm64.deb
           MUSL_ARM64_SHA256: 56e4fa8e6fcd2825ca9e262e8807d2038d4a0e91274bd51fce1653b219f5ae92
@@ -403,9 +424,17 @@ jobs:
             --output "$RUNNER_TEMP/musl-dev-arm64.deb" "$MUSL_ARM64_DEB"
           echo "$MUSL_ARM64_SHA256  $RUNNER_TEMP/musl-dev-arm64.deb" | sha256sum --check --strict -
           dpkg-deb --extract "$RUNNER_TEMP/musl-dev-arm64.deb" "$RUNNER_TEMP/musl-arm64"
+      # On arm64 the musl of the machine is the one for arm64, and nothing else is needed.
+      - name: Install musl
+        if: runner.arch == 'ARM64'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends musl-dev
+      # --arm64: the function for arm64 has to be checked, and not left out with a line
+      # that says why. On the arm64 machine it is the function the script checks first.
       - name: The function is packaged, started by the emulator, and answers as it has to
         env:
-          LAMBDA_CHECK_ARM64_SYSROOT: ${{ runner.temp }}/musl-arm64
+          LAMBDA_CHECK_ARM64_SYSROOT: ${{ runner.arch == 'X64' && format('{0}/musl-arm64', runner.temp) || '' }}
           # The extension has to run too (new in 1.5.0): a runner makes a mount namespace
           # through sudo.
           LAMBDA_CHECK_EXTENSION: require
