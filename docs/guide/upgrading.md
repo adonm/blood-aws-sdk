@@ -590,7 +590,15 @@ The compiler finds none of these.
 ### The models moved {#models-1-4-0}
 
 1.4.0 pins AWS's models of 23 December 2026: 457 services and
-20,849 operations, where 1.3.0 had 459 services. By
+20,849 operations, where 1.3.0 had 459 services and 20,978 operations.
+
+Both numbers went down because AWS took two services out of its models, and for no other reason.
+Amazon Lookout for Equipment had 49 operations and AWS Proton 87: 136 operations left with them.
+Amazon Cognito user pools gained 7. No other service has an operation more or less, so the count
+is 129 lower. Nothing was dropped by this library: every service of the models has a client and
+every operation of each is generated, as before.
+
+By
 [the rule for generated code](/project/compatibility#generated), an update that changes or
 removes is a minor release that lists each change. This one has seven:
 
