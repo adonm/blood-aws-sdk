@@ -19,8 +19,12 @@ system picks:
   `otelcol` of a release of opentelemetry-collector-releases (scripts/fetch-otelcol.sh
   fetches a pinned one). It is started here with an OTLP/HTTP receiver and its `file`
   exporter, which writes every batch it accepted as one line of OTLP/JSON, and the program
-  is run against it twice: once sending protobuf (`http/protobuf`, what an exporter sends
-  when it is told nothing), once sending JSON (`http/json`). The spans and the metrics that
+  is run against it four times: once sending protobuf (`http/protobuf`, what an exporter
+  sends when it is told nothing), once sending JSON (`http/json`), and once more in each
+  encoding told to send its metrics as deltas
+  (`OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`, `delta` and then `lowmemory`), new
+  in 1.7.0: the sum and the histogram the Collector wrote out then say
+  `AGGREGATION_TEMPORALITY_DELTA`. The spans and the metrics that
   are checked are then the ones the Collector decoded and wrote out, not the bytes the
   program sent: the metrics it took over OTLP go to a file of their own.
   The Collector is also given the metrics the program printed to scrape, with its
@@ -313,10 +317,13 @@ def series_of(documents, mine=lambda name: name.startswith('aws_call_')):
     return out
 
 
-def check_otlp_metrics(documents):
+def check_otlp_metrics(documents, temporality=2):
     """The findings on the metrics that were sent over OTLP, as OTLP/JSON documents: what
     the stand-in for a collector was posted, or what the Collector took and wrote out. They
-    are those of one call that needed two tries."""
+    are those of one call that needed two tries. `temporality` is the one the sum and the
+    histogram have to say: 2 for cumulative, 1 for delta. The program exports once, so its
+    deltas are what it counted since it started, the same numbers as its totals."""
+    named = {1: 'delta', 2: 'cumulative'}[temporality]
     wrong = []
 
     def expect(what, ok):
@@ -351,8 +358,8 @@ def check_otlp_metrics(documents):
         total = attempts.get('sum')
         expect('aws_call_attempts_total is a sum', total is not None)
         total = total or {}
-        expect('aws_call_attempts_total is cumulative and monotonic',
-               total.get('aggregationTemporality') == 2 and total.get('isMonotonic') is True)
+        expect('aws_call_attempts_total is %s and monotonic' % named,
+               total.get('aggregationTemporality') == temporality and total.get('isMonotonic') is True)
         points = total.get('dataPoints', [])
         expect('aws_call_attempts_total has one series, and there were %d' % len(points), len(points) == 1)
         for point in points:
@@ -366,7 +373,7 @@ def check_otlp_metrics(documents):
         expect('aws_call_duration_seconds is a histogram', histogram is not None)
         histogram = histogram or {}
         expect('aws_call_duration_seconds is in seconds, not %r' % duration.get('unit'), duration.get('unit') == 's')
-        expect('aws_call_duration_seconds is cumulative', histogram.get('aggregationTemporality') == 2)
+        expect('aws_call_duration_seconds is %s' % named, histogram.get('aggregationTemporality') == temporality)
         points = histogram.get('dataPoints', [])
         expect('aws_call_duration_seconds has one series, and there were %d' % len(points), len(points) == 1)
         for point in points:
@@ -410,9 +417,10 @@ def free_port():
         return probe.getsockname()[1]
 
 
-def run_program(program, aws_port, otlp_port, protocol):
+def run_program(program, aws_port, otlp_port, protocol, temporality=None):
     """Runs the program once, and gives its exit status and what it printed; None when it
-    did not end in time."""
+    did not end in time. `temporality` is what the program is told to send its metrics as
+    (`OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`); None leaves the variable out."""
     # The program is given only what it needs: no credentials, profile or proxy of this machine.
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(('AWS_', 'OTEL_')) and key.lower() not in ('http_proxy', 'https_proxy', 'all_proxy')}
@@ -429,6 +437,8 @@ def run_program(program, aws_port, otlp_port, protocol):
         'NO_PROXY': '127.0.0.1',
         'no_proxy': '127.0.0.1',
     })
+    if temporality is not None:
+        env['OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE'] = temporality
     try:
         ran = subprocess.run([program], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              timeout=PROGRAM_TIMEOUT, check=False)
@@ -629,25 +639,30 @@ def with_collector(program, otelcol):
         taken = 0
         taken_metrics = 0
         printed = ''
-        for protocol in ('http/protobuf', 'http/json'):
-            print('-- the program, sending %s' % protocol)
+        # The third run is told to send deltas: the sum and the histogram the Collector
+        # wrote out then have to say so.
+        for protocol, temporality in (('http/protobuf', None), ('http/json', None), ('http/protobuf', 'delta'),
+                                      ('http/json', 'lowmemory')):
+            run = protocol if temporality is None else '%s, %s' % (protocol, temporality)
+            print('-- the program, sending %s' % run)
             with received.lock:
                 received.aws = []
                 received.xray = []
-            printed = run_program(program, aws.server_address[1], otlp_port, protocol)
+            printed = run_program(program, aws.server_address[1], otlp_port, protocol, temporality)
             if printed is None:
                 return 1
             if not wait_for('the Collector wrote out the two spans it was sent as %s' % protocol,
                             lambda: span_count(lines_of(traces_file)[taken:]) >= 2):
                 return 1
             documents = lines_of(traces_file)
-            wrong.extend('%s: %s' % (protocol, what) for what in check(received, printed, documents[taken:]))
+            wrong.extend('%s: %s' % (run, what) for what in check(received, printed, documents[taken:]))
             taken = len(documents)
             if not wait_for('the Collector wrote out the two metrics it was sent as %s' % protocol,
                             lambda: metric_count(lines_of(otlp_metrics_file)[taken_metrics:]) >= 2):
                 return 1
             documents = lines_of(otlp_metrics_file)
-            wrong.extend('%s: %s' % (protocol, what) for what in check_otlp_metrics(documents[taken_metrics:]))
+            wrong.extend('%s: %s' % (run, what)
+                         for what in check_otlp_metrics(documents[taken_metrics:], 2 if temporality is None else 1))
             taken_metrics = len(documents)
 
         # The metrics of the last run, as the program printed them: everything from the first
@@ -663,9 +678,9 @@ def with_collector(program, otelcol):
                 wrong.extend(check_scraped(scraped(lines_of(metrics_file))))
             else:
                 return 1
-        return report(wrong, 'ok: with the OpenTelemetry Collector: 2 exports of 2 spans and 2 exports of 2 metrics, '
+        return report(wrong, 'ok: with the OpenTelemetry Collector: 4 exports of 2 spans and 4 exports of 2 metrics, '
                              'as protobuf and as JSON, each with the trace of its call, taken and written out, '
-                             'and the metrics of 1 call, scraped')
+                             '2 of them with the metrics as deltas, and the metrics of 1 call, scraped')
     finally:
         if collector is not None and collector.poll() is None:
             collector.terminate()

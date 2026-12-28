@@ -40,8 +40,8 @@ may still carry an older number in its title. This page is the plan.
 
 ## Planned: 1.7.0 {#planned-1-7-0}
 
-Nothing in it may change a program on 1.6.0. Nothing has a date. The first item is written
-and has not run; nothing else here is written yet.
+Nothing in it may change a program on 1.6.0. Nothing has a date. An item marked as written is
+in the repository and not released; the proof on AWS itself is written and has not run.
 
 - **Proof on AWS itself.** No request of this library has been accepted by AWS with real
   credentials, no function or extension written with it has run on AWS Lambda, no telemetry of
@@ -62,11 +62,24 @@ and has not run; nothing else here is written yet.
   X-Ray has taken the statistics it writes and it has read the quotas X-Ray assigns. That is
   part of the first item. Until then the package stays experimental,
   [outside the promise](/project/compatibility#xray-sampler).
-- **What 1.6.0 names as not done**, in [Limits](/project/limits#telemetry), and nothing of it
-  is promised for 1.7.0: the sampling boost of a rule of X-Ray; for the metrics over OTLP,
-  deltas, exemplars, exponential histograms and gRPC; for the Telemetry API, the protocol
-  `TCP`; an internal extension; and a structure for the event of a rule of AWS IoT, which is
-  what the rule selects.
+- **Three things 1.6.0 named as not done, written for 1.7.0**, each small, and none of which
+  has met AWS:
+  - **Metrics over OTLP as deltas.** `aws.otlp.Settings.from_env` reads
+    `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` as the specification has it,
+    `cumulative`, `delta` or `lowmemory`, and `Exporter.export_as` sends the one or the other:
+    [Deltas](/guide/telemetry#otlp-deltas). The OpenTelemetry Collector takes them in CI. An
+    exponential histogram is still refused, now by name and with the reason: the registry
+    keeps no values to make one from.
+  - **A function as an internal extension of itself.** `RuntimeApi.WithExtension` and
+    `run_then` give a function time after its answer, with one task:
+    [Work after the answer](/guide/lambda#after). AWS's emulator takes the registration.
+  - **The Telemetry API over TCP.** `TelemetryOptions { protocol: .Tcp }`, with a bound on
+    everything a stream can do: [Telemetry over TCP](/reference/lambda-runtime#telemetry-tcp).
+    Tested against a server of the tests alone, since no released emulator sends telemetry.
+- **What is still not done**, in [Limits](/project/limits#telemetry), and nothing of it is
+  promised for 1.7.0: the sampling boost of a rule of X-Ray; for the metrics over OTLP,
+  exemplars, exponential histograms and gRPC; and a structure for the event of a rule of AWS
+  IoT, which is what the rule selects.
 
 Not in the plan, because it is done: **ECDSA keys for Amazon CloudFront**, which were to be
 looked at "if CloudFront's documentation has them". It has them, and

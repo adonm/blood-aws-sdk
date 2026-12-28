@@ -1,0 +1,394 @@
+/// Telemetry over TCP, new in 1.7.0: the other protocol of a destination of the Telemetry
+/// API and of the Logs API. Lambda opens one connection to a port of the extension and
+/// writes its events on it, each as one line of JSON (newline delimited JSON):
+///
+/// "TCP – Lambda delivers telemetry to a TCP port in Newline delimited JSON (NDJSON) format."
+/// (https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html)
+///
+/// AWS says of it, on the same page: "We strongly recommend using HTTP rather than TCP. With
+/// TCP, the Lambda platform cannot acknowledge when it delivers telemetry to the application
+/// layer. Therefore, if your extension crashes, you might lose telemetry. HTTP does not have
+/// this limitation." Its page on the Logs API says the same of logs
+/// (https://docs.aws.amazon.com/lambda/latest/dg/runtimes-logs-api.html).
+///
+/// The destination of such a subscription names a port and no address,
+/// `{"protocol":"TCP","port":8080}`: that is what the schema AWS publishes for the request of
+/// the Logs API declares, with 1025 as the least port
+/// (https://docs.aws.amazon.com/lambda/latest/dg/samples/logs-api-request.zip), and what the
+/// emulator AWS publishes reads for the Telemetry API, where it also shows the framing: one
+/// connection, opened when the subscription is taken, and each event followed by a line feed
+/// (`internal/lambda-managed-instances/aws-lambda-rie/internal/telemetry/internal/client.go`
+/// of https://github.com/aws/aws-lambda-runtime-interface-emulator). The reference of the
+/// Telemetry API itself names `"TCP"` as a protocol and shows no destination for it
+/// (https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api-reference.html).
+///
+/// Nothing here has met Lambda, and the released emulator sends no telemetry: the reading of
+/// a stream is tested against a server of the tests that plays Lambda
+/// (`telemetry_tcp_tests.blood`).
+namespace aws.lambda_runtime
+
+/// New in 1.7.0. How Lambda delivers telemetry to the listener of `TelemetryApi.Live`.
+@derive(std.Eq, Copy)
+pub enum TelemetryProtocol {
+    /// Each batch as a `POST` with a JSON list, which the extension answers: what AWS
+    /// recommends, and what the layer does unless it is told otherwise.
+    Http,
+    /// One connection, on which Lambda writes each event as a line of JSON, and which the
+    /// extension cannot answer on. AWS recommends against it.
+    Tcp,
+}
+
+/// The most streams that are read at a time. Lambda opens one for a subscription, and an
+/// extension has one subscription; the rest is room for a connection Lambda opens anew
+/// while the one before it is not known to have ended.
+priv const MAX_STREAMS: u64 = 4
+
+/// The most bytes one line of a stream may have. An event is what Lambda buffers, and the
+/// most a subscription lets it buffer is 1,048,576 bytes (`maxBytes`,
+/// https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api-reference.html).
+priv const MAX_LINE: u64 = 1_048_576
+
+/// The most bytes one read takes off a stream.
+priv const STREAM_PIECE: u64 = 65_536
+
+/// The least port a destination of the protocol TCP may name, by AWS's schema of the
+/// subscription.
+priv const LEAST_TCP_PORT: u16 = 1025
+
+/// One connection Lambda writes lines on.
+priv struct TelemetryStream {
+    priv conn: std.os.Fd
+    /// What was read and is not taken yet: the start of a line that is not whole, or, where
+    /// the queue had no room, whole lines that wait for it.
+    priv seen: std.bytes.Bytes
+    /// It is inside a line longer than `MAX_LINE`: what comes is dropped up to its line feed.
+    priv skipping: bool = false
+    /// A whole line waits for room in the queue: the stream is not read until it has it.
+    priv waits: bool = false
+    /// Its other side closed it, or it failed.
+    priv ended: bool = false
+}
+
+priv struct TelemetryStreams {
+    priv open: Vec<TelemetryStream>
+}
+
+priv fn new_telemetry_streams() -> std.sync.Mutex<TelemetryStreams> {
+    std.sync.Mutex.new(TelemetryStreams { open: std.Vec.new_linear<TelemetryStream>() })
+}
+
+priv fn close_stream(move s: TelemetryStream) needs { std.sys.Net } {
+    let TelemetryStream { conn, .. } = s
+    std.sys.Net.close(move conn) ?? ()
+}
+
+/// Closes the streams that ended, or all of them.
+priv fn drop_streams(mut streams: TelemetryStreams, all: bool) needs { std.sys.Net } {
+    // Popped from the end and put back from the end: the order stays.
+    let back: Vec<TelemetryStream> = std.Vec.new_linear<TelemetryStream>()
+    loop {
+        let popped = try streams.open.pop_linear()
+        match move popped {
+            .Ok(s) => {
+                if all || s.ended {
+                    close_stream(move s)
+                } else {
+                    back.push_linear(move s)
+                }
+            },
+            .Err(_) => break,
+        }
+    }
+    loop {
+        let popped = try back.pop_linear()
+        match move popped {
+            .Ok(s) => streams.open.push_linear(move s),
+            .Err(_) => break,
+        }
+    }
+    std.Vec.drain_with(move back, close_stream)
+}
+
+priv fn close_streams(move streams: std.sync.Mutex<TelemetryStreams>) needs { std.sys.Net } {
+    let TelemetryStreams { open } = std.sync.Mutex.into_inner(move streams)
+    std.Vec.drain_with(move open, close_stream)
+}
+
+priv fn low_tcp_port(port: u16) -> aws.Error {
+    aws.Error { kind: .Config, code: aws.error.INVALID_INPUT, message: "`TelemetryOptions.port` is ${port}, and a destination of the protocol TCP names a port from ${LEAST_TCP_PORT} on: name one, or 0 for one the system chooses" }
+}
+
+/// What `options` ask for is something a listener can be opened for: for TCP, a port AWS's
+/// schema of the subscription takes.
+priv fn check_protocol(options: TelemetryOptions) fails { aws.Error } {
+    if options.protocol is .Tcp && options.port != 0 && options.port < LEAST_TCP_PORT { fail low_tcp_port(options.port) }
+}
+
+/// The destination of a subscription for a listener on `port`, as the member of its body.
+priv fn tcp_destination_json(port: u16) -> str {
+    "{\"protocol\":\"TCP\",\"port\":${port}}"
+}
+
+/// Takes the whole lines of `s.seen` into the queue, for as long as it has room: each line
+/// is one event, read as a delivery over HTTP is. Returns how many lines were taken.
+///
+/// - A line with nothing in it is passed over.
+/// - A line that alone is more than the queue ever holds is dropped, as a delivery over
+///   HTTP is answered 400.
+/// - A line the queue has no room for now stays where it is, with what follows it, and the
+///   stream is marked as waiting: it is not read again until `receive` made room. Lambda
+///   then finds its connection full, which is the one way a stream has to say so.
+/// - What stands after the last line feed is kept as the start of the next line, up to
+///   `MAX_LINE` bytes; a line longer than that is dropped up to its line feed.
+priv fn take_lines(mut s: TelemetryStream, queue: std.sync.Mutex<TelemetryQueue>) -> u64 {
+    let taken: u64 = 0
+    let from: u64 = 0
+    let end = s.seen.len()
+    s.waits = false
+    while from < end {
+        let at = std.bytes.find_byte(s.seen.view_of(), from, end, '\n')
+        if at == end { break }
+        if s.skipping {
+            // The line feed of the line that was too long: the next line starts behind it.
+            s.skipping = false
+            from = at + 1
+            continue
+        }
+        let to = if at > from && s.seen.view_of()[at - 1] == '\r' { at - 1 } else { at }
+        if to > from {
+            match keep_delivery(queue, s.seen.view_range(from, to)) {
+                .Taken => { taken += 1 },
+                .TooMuch => {},
+                .Full => {
+                    s.waits = true
+                    break
+                },
+            }
+        }
+        from = at + 1
+    }
+    if !s.waits && (s.skipping || end - from > MAX_LINE) {
+        // No line feed in more than a line may have: all of it is dropped, and so is what
+        // comes until there is one.
+        s.skipping = true
+        from = end
+    }
+    if from == end {
+        s.seen.clear()
+    } else if from > 0 {
+        let rest = std.bytes.Bytes.with_capacity(end - from)
+        rest.push_bytes(s.seen.view_range(from, end))
+        s.seen = rest
+    }
+    taken
+}
+
+/// Reads once off a stream that has bytes, `STREAM_PIECE` at most, and takes the lines that
+/// are whole with it. A stream whose other side closed it, or that failed, is marked as
+/// ended; what it left without a line feed is no event and is dropped with it.
+priv fn stream_read(mut s: TelemetryStream, queue: std.sync.Mutex<TelemetryQueue>) -> u64 needs { std.sys.Net } {
+    let got = try std.sys.Net.recv_upto(s.conn, mut s.seen, STREAM_PIECE)
+    match got {
+        .Ok(n) => {
+            if n == 0 { s.ended = true }
+        },
+        .Err(e) => {
+            if !(e.kind is .WouldBlock) { s.ended = true }
+        },
+    }
+    take_lines(mut s, queue)
+}
+
+/// Takes the connections that wait on the listener as streams, `MAX_PER_WAKE` at most. One
+/// that comes while `MAX_STREAMS` are open is closed at once. True where the listener
+/// failed, and not that no connection waits.
+priv fn accept_streams(listener: std.os.Fd, mut streams: TelemetryStreams) -> bool needs { std.sys.Net } {
+    let served: u64 = 0
+    while served < MAX_PER_WAKE {
+        let got = try std.sys.Net.accept_nonblocking(listener)
+        match got {
+            .Ok(conn) => {
+                if streams.open.len() < MAX_STREAMS {
+                    // It is read only when it has bytes, and then without waiting.
+                    std.sys.Net.set_nonblocking(conn, true) ?? ()
+                    streams.open.push_linear(TelemetryStream { conn, seen: std.bytes.Bytes.new() })
+                } else {
+                    std.sys.Net.close(move conn) ?? ()
+                }
+                served += 1
+            },
+            .Err(e) => return !(e.kind is .WouldBlock),
+        }
+    }
+    false
+}
+
+/// What one look at the listener and the streams found.
+priv struct StreamsWoke {
+    /// The connection that was watched beside them has bytes.
+    priv watched: bool = false
+    /// Something of the streams or the listener was ready.
+    priv any: bool = false
+    /// How many lines were taken.
+    priv lines: u64 = 0
+    /// The listener failed to hand over a connection.
+    priv fault: bool = false
+}
+
+priv const WATCH_TOKEN: u64 = 1
+priv const LISTENER_TOKEN: u64 = 2
+priv const STREAM_TOKEN: u64 = 16
+
+/// Waits `wait_ns` at most, or without an end where there is none, for the listener, the
+/// streams that are read and `watch` where there is one, and then serves what is ready: a
+/// stream is read once, and the connections that wait are taken as streams. `with_listener`
+/// is false while a listener that failed is left alone. The streams that ended are closed.
+///
+/// Before the wait, a stream that waited for room in the queue is asked again; one that
+/// still waits is not looked at, so that its bytes, which stay where they are, do not end
+/// the wait time after time.
+priv fn telemetry_streams_once(watch: Option<std.os.BorrowedFd>, listener: std.os.Fd, with_listener: bool, mut streams: TelemetryStreams, queue: std.sync.Mutex<TelemetryQueue>, wait_ns: Option<u64>) -> StreamsWoke needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let out = StreamsWoke {}
+    for i in 0..streams.open.len() {
+        if streams.open[i].waits { out.lines += take_lines(mut streams.open[i], queue) }
+    }
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    if watch is .Some(w) { std.sys.Poll.register_fd(mut poller, w, std.sys.Token { raw: WATCH_TOKEN }, std.sys.Interest.of(.Readable))? }
+    if with_listener { std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: LISTENER_TOKEN }, std.sys.Interest.of(.Readable))? }
+    for i in 0..streams.open.len() {
+        if !streams.open[i].waits && !streams.open[i].ended {
+            std.sys.Poll.register_fd(mut poller, streams.open[i].conn.borrow(), std.sys.Token { raw: STREAM_TOKEN + i }, std.sys.Interest.of(.Readable))?
+        }
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    let accepts = false
+    loop {
+        events.clear()
+        if std.sys.Poll.wait(mut poller, mut events, wait_ns)? > 0 { break }
+        // A signal ended the wait, and not the time: it is taken again.
+        if !poller.was_interrupted() { return out }
+    }
+    for e in events {
+        if e.token.raw == WATCH_TOKEN {
+            out.watched = true
+        } else if e.token.raw == LISTENER_TOKEN {
+            accepts = true
+            out.any = true
+        } else if e.token.raw >= STREAM_TOKEN && e.token.raw - STREAM_TOKEN < streams.open.len() {
+            out.lines += stream_read(mut streams.open[e.token.raw - STREAM_TOKEN], queue)
+            out.any = true
+        }
+    }
+    if accepts { out.fault = accept_streams(listener, mut streams) }
+    drop_streams(mut streams, false)
+    out
+}
+
+/// Reads what the streams hold now, without waiting for more: pass after pass until
+/// nothing is ready, and for `HURRY_NS` at most. A stream that sends a byte now and then
+/// ends it as soon as its byte is read, and one that never stops, at the time.
+priv fn telemetry_streams_hurry(listener: std.os.Fd, mut streams: TelemetryStreams, queue: std.sync.Mutex<TelemetryQueue>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let until = std.sys.Clock.now().saturating_add(HURRY_NS)
+    loop {
+        let woke = telemetry_streams_once(.None, listener, true, mut streams, queue, .Some(0))?
+        if !woke.any || woke.fault || std.sys.Clock.now() >= until { return }
+    }
+}
+
+/// Waits until `conn` has the answer of the Extensions API to read, and reads the streams
+/// of Lambda in the meantime. One task and one poller at a time, as for deliveries over
+/// HTTP.
+///
+/// No stream holds the answer back: a stream is read only when it has bytes, once, and the
+/// answer is looked for again. Once it is there, what the streams hold is read for
+/// `HURRY_NS` at most, since what Lambda wrote before the event belongs with it.
+priv fn answer_or_streams(conn: std.os.Fd, listener: std.os.Fd, mut streams: TelemetryStreams, queue: std.sync.Mutex<TelemetryQueue>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    // Until when a listener that failed is left alone, on the monotonic clock; 0 for not.
+    let alone_until: u64 = 0
+    loop {
+        let wait: Option<u64> = .None
+        if alone_until != 0 {
+            let now = std.sys.Clock.now()
+            if now >= alone_until {
+                alone_until = 0
+            } else {
+                wait = .Some(alone_until - now)
+            }
+        }
+        let woke = telemetry_streams_once(.Some(conn.borrow()), listener, alone_until == 0, mut streams, queue, wait)?
+        if woke.watched {
+            telemetry_streams_hurry(listener, mut streams, queue)?
+            return
+        }
+        if woke.fault { alone_until = std.sys.Clock.now().saturating_add(ACCEPT_BACKOFF_NS) }
+    }
+}
+
+/// `deliveries_within` for streams: reads what the streams hold, and waits `wait_ns` at
+/// most for a line that is taken. After one was taken it goes on for as long as another
+/// comes within `QUIET_NS`, and never past `wait_ns`. Bytes that are no whole line do not
+/// end the wait; a stream that has more to read when the time is over is read for as long
+/// as it has, and never past the time, or `HURRY_NS` where that is more.
+priv fn telemetry_streams_within(listener: std.os.Fd, mut streams: TelemetryStreams, queue: std.sync.Mutex<TelemetryQueue>, wait_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let start = std.sys.Clock.now()
+    let until = start.saturating_add(wait_ns)
+    // What waits at the end of the time is still read, as in a call that does not wait.
+    let hard = start.saturating_add(if wait_ns > HURRY_NS { wait_ns } else { HURRY_NS })
+    // Until when another line is waited for after one was taken; 0 before the first.
+    let quiet_until: u64 = 0
+    let alone_until: u64 = 0
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= hard { return }
+        let stop = if quiet_until != 0 && quiet_until < until { quiet_until } else { until }
+        let wait = if now >= stop { 0 } else { stop - now }
+        if alone_until != 0 && now >= alone_until { alone_until = 0 }
+        if alone_until != 0 && alone_until - now < wait { wait = alone_until - now }
+        let woke = telemetry_streams_once(.None, listener, alone_until == 0, mut streams, queue, .Some(wait))?
+        if woke.lines > 0 { quiet_until = std.sys.Clock.now().saturating_add(QUIET_NS) }
+        if woke.fault { alone_until = std.sys.Clock.now().saturating_add(ACCEPT_BACKOFF_NS) }
+        if !woke.any && woke.lines == 0 && std.sys.Clock.now() >= stop { return }
+    }
+}
+
+priv fn tcp_receive(listener: std.sync.Mutex<Option<std.os.Fd>>, streams: std.sync.Mutex<TelemetryStreams>, queue: std.sync.Mutex<TelemetryQueue>, wait_ms: u64) -> Vec<TelemetryEvent> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { aws.Error } {
+    let wait_ns = (if wait_ms > MAX_STALL_MS { MAX_STALL_MS } else { wait_ms }) * 1_000_000
+    let waited: Result<(), std.sys.IoError> = listener.with { mut l =>
+        if l is .Some(fd) { streams.with { mut s => try telemetry_streams_within(fd, mut s, queue, wait_ns) } } else { .Ok(()) }
+    }
+    if waited is .Err(e) { fail broken(e, "waiting for telemetry on a stream") }
+    queue.with { mut q =>
+        q.cost = 0
+        std.mem.take(mut q.events)
+    }
+}
+
+priv fn next_or_streams(conn: std.os.Fd, listener: std.sync.Mutex<Option<std.os.Fd>>, streams: std.sync.Mutex<TelemetryStreams>, queue: std.sync.Mutex<TelemetryQueue>, endpoint: str, extension_id: str) -> Answer needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { aws.Error } {
+    let path = extension_path("event/next")
+    let doing = "GET ${path}"
+    write_request(conn, endpoint, "GET", path, [aws.Header { name: EXTENSION_ID_HEADER, value: extension_id.clone() }], [])?
+    let waited: Result<(), std.sys.IoError> = listener.with { mut l =>
+        if l is .Some(fd) { streams.with { mut s => try answer_or_streams(conn, fd, mut s, queue) } } else { .Ok(()) }
+    }
+    if waited is .Err(e) { fail broken(e, doing) }
+    // No bound: Lambda answers when there is an event, and freezes the environment until then.
+    read_answer(conn, doing, 0)?
+}
+
+priv fn tcp_next_on(mut l: Option<std.os.Fd>, listener: std.sync.Mutex<Option<std.os.Fd>>, streams: std.sync.Mutex<TelemetryStreams>, queue: std.sync.Mutex<TelemetryQueue>, endpoint: str, extension_id: str) -> ExtensionEvent needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { aws.Error } {
+    let got: Result<Answer, aws.Error> = if l is .Some(conn) { try next_or_streams(conn, listener, streams, queue, endpoint, extension_id) } else { .Err(no_link()) }
+    let answer = got?
+    if says_close(answer) { renew(mut l, endpoint) }
+    extension_event_of(answer)?
+}
+
+/// `ExtensionsApi.next` of an extension that listens for streams: the next event, and
+/// while there is none, what Lambda writes.
+priv fn tcp_next(link: std.sync.Mutex<Option<std.os.Fd>>, listener: std.sync.Mutex<Option<std.os.Fd>>, streams: std.sync.Mutex<TelemetryStreams>, queue: std.sync.Mutex<TelemetryQueue>, endpoint: str, id: std.sync.Mutex<str>, asked: std.sync.Mutex<bool>) -> Option<ExtensionEvent> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { aws.Error } {
+    let extension_id = extension_id_of(id)
+    if extension_id.is_empty() { fail not_registered("asked for an event") }
+    mark_asked(asked)
+    let got: Result<ExtensionEvent, aws.Error> = link.with { mut l => try tcp_next_on(mut l, listener, streams, queue, endpoint, extension_id) }
+    .Some(got?)
+}

@@ -26,7 +26,14 @@
 #     error of its invocation; a stream that fails after its first bytes ends with the
 #     trailers that say so, and the function serves the next event on the same
 #     connection. The emulator hands over what was written before the failure and says
-#     nothing of the trailers: that Lambda reads them is not checked here.
+#     nothing of the trailers: that Lambda reads them is not checked here;
+#   - the same function as an internal extension of itself (GREETING_MODE=after,
+#     `RuntimeApi.WithExtension` and `run_then`, new in 1.7.0): the emulator takes its
+#     registration as that of an internal extension, for INVOKE; two events are answered
+#     by one process, and what the function does after each answer is in the log before
+#     the emulator says the invocation is over. That Lambda itself holds the freeze of the
+#     execution environment until then is what AWS documents, and is not checked here:
+#     the emulator freezes nothing.
 #
 # Then, new in 1.5.0, an external extension written with aws.lambda_runtime.ExtensionsApi,
 # examples/lambda_extension, beside that function, for this machine's processor:
@@ -227,11 +234,13 @@ beside() {
 }
 
 # start BOOTSTRAP [NAME=value...]: the emulator on that program, with those variables for
-# it. The emulator starts the program at the first event it is sent.
+# it. The emulator starts the program at the first event it is sent. It logs what
+# $LOG_LEVEL says: its warnings, but for the one check that reads what it says it did.
+LOG_LEVEL=warn
 start() {
   bootstrap=$1
   shift
-  beside env "$@" "$work/aws-lambda-rie" --log-level warn --runtime-api-address "127.0.0.1:$API_PORT" \
+  beside env "$@" "$work/aws-lambda-rie" --log-level "$LOG_LEVEL" --runtime-api-address "127.0.0.1:$API_PORT" \
     --runtime-interface-emulator-address "127.0.0.1:$PORT" "$bootstrap" >>"$work/emulator.log" 2>&1 &
   emulator=$!
   tries=0
@@ -408,6 +417,41 @@ this is '
   invoke_stream "$1: the function that streams goes on after both" "$(http_event / '' '')" 'hello world
 this is '
   stop_emulator
+
+  # The function as an internal extension of itself. The emulator says at the level
+  # `info` whose registration it took, and when an invocation is over for it.
+  : >"$work/emulator.log"
+  LOG_LEVEL=info
+  start "$2" GREETING=hello GREETING_MODE=after
+  LOG_LEVEL=warn
+  invoke "$(http_event /hello name=Ada '"queryStringParameters":{"name":"Ada"},')"
+  expect "$1: a function that is an internal extension answers an event" '"statusCode":200' 'hello Ada'
+  first=$(runtime_pid)
+  invoke "$(http_event / '' '')"
+  expect "$1: and the next one" '"statusCode":200' 'hello world'
+  if command -v pgrep >/dev/null 2>&1 && { [ -z "$first" ] || [ "$first" != "$(runtime_pid)" ]; }; then
+    cat "$work/emulator.log" >&2
+    fail "$1: the two events were not answered by one process"
+  fi
+  # The emulator writes its log when it has the lines: it is read once it ended.
+  stop_emulator
+  if ! grep -q 'Internal agent greeter-after ([0-9a-f-]*) registered, subscribed to \[INVOKE\]' "$work/emulator.log"; then
+    cat "$work/emulator.log" >&2
+    fail "$1: the emulator does not say it registered \`greeter-after\` as an internal extension for INVOKE"
+  fi
+  say "$1: the emulator registered it as an internal extension, for INVOKE"
+  # Each invocation: the line the function writes after its answer, then the end the
+  # emulator says of that invocation. A line after the END is one the emulator did not
+  # wait for.
+  order=$(awk '
+    /^\[after\] .* was answered/ { after++; if (after != ends + 1) bad = 1 }
+    /^END RequestId: / { ends++; if (after != ends) bad = 1 }
+    END { if (bad || after != 2 || ends != 2) print "after=" after " ends=" ends " bad=" bad + 0 }' "$work/emulator.log")
+  if [ -n "$order" ]; then
+    cat "$work/emulator.log" >&2
+    fail "$1: what the function does after an answer did not come before the end of its invocation, twice ($order)"
+  fi
+  say "$1: what it does after each answer comes before the emulator ends the invocation"
 }
 
 # logged WHAT TEXT: waits until the log of the emulator, which has what the function and

@@ -523,6 +523,12 @@ and it asks AWS X-Ray for its sampling rules, which the stand-in for SQS answers
 has to take the metrics, as protobuf and as JSON, and to write them out. No step was added, and
 the job of CI is the one it was.
 
+*New in 1.7.0.* The Collector is given the program four times in place of two: as protobuf and
+as JSON as before, then as protobuf with `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta`
+and as JSON with `lowmemory`. In the last two it has to write the sum and the histogram out as
+[deltas](/guide/telemetry#otlp-deltas), with the same two tries and the same one call, which
+is what a first export of deltas carries.
+
 ## `telemetry-stand-ins.py` {#telemetry-stand-ins}
 
 *New in 1.4.0.*
@@ -711,8 +717,12 @@ has to say:
 | The same for the path the handler fails after its first bytes | Those bytes and no more. The emulator says nothing of the trailers the stream ends with |
 | An event again | The greeting, streamed: the connection is in order after a stream that ended with trailers |
 
+| *New in 1.7.0.* Two events, to the function set to be [an internal extension of itself](/guide/lambda#after) (`GREETING_MODE=after`) | Both greetings, from one process. The log of the emulator, which is started at the level `info` for this, has to say that it registered `greeter-after` as an internal extension for `INVOKE`, and has to have the line the function writes after each answer before the `END` of that invocation |
+
 That it is one process, and the SIGTERM, need a `pgrep` to find the function with, and are left
-out without one. The SIGTERM is the script's, because the emulator sends none.
+out without one. The SIGTERM is the script's, because the emulator sends none. The emulator
+freezes no environment: that Lambda waits for an internal extension before it does is not
+something this script can show.
 
 *New in 1.5.0.* Then an [external extension](/guide/lambda#extensions),
 <SourceLink path="examples/lambda_extension" />, beside that function, for the processor of the

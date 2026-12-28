@@ -16,6 +16,9 @@
 /// The Logs API is the same under `PUT /2020-08-15/logs`, with its own types of events. AWS
 /// calls it superseded by the Telemetry API, and an extension subscribes to one of the two.
 ///
+/// From 1.7.0 the extension may ask for the protocol `TCP` instead, which AWS recommends
+/// against: `telemetry_tcp.blood` has it.
+///
 ///   https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html
 ///   https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api-reference.html
 ///   https://docs.aws.amazon.com/lambda/latest/dg/telemetry-schema-reference.html
@@ -496,6 +499,11 @@ priv fn nothing_to_subscribe() -> aws.Error {
 /// The body of a subscription, as Lambda is sent it. `schema` is the schema asked for where
 /// the subscription names none, `destination` where Lambda is to send the events.
 priv fn subscription_json(subscription: TelemetrySubscription, schema: str, destination: str) -> str fails { aws.Error } {
+    subscription_json_to(subscription, schema, "{\"protocol\":\"HTTP\",\"URI\":${std.json.encode(destination)}}")?
+}
+
+/// The body of a subscription whose destination is the JSON object `destination_json`.
+priv fn subscription_json_to(subscription: TelemetrySubscription, schema: str, destination_json: str) -> str fails { aws.Error } {
     let types: Vec<str> = []
     if subscription.types.platform { types.push("platform") }
     if subscription.types.function { types.push("function") }
@@ -511,7 +519,7 @@ priv fn subscription_json(subscription: TelemetrySubscription, schema: str, dest
         if b.timeout_ms > 0 { parts.push("${if parts.is_empty() { "" } else { "," }}\"timeoutMs\":${b.timeout_ms}") }
         out.push(",\"buffering\":{${parts}}")
     }
-    out.push(",\"destination\":{\"protocol\":\"HTTP\",\"URI\":${std.json.encode(destination)}}}")
+    out.push(",\"destination\":${destination_json}}")
     out
 }
 

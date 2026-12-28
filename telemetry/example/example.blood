@@ -84,16 +84,20 @@ priv fn export(spans: otel.SharedBatchProcessor) -> u64 needs { http.Client, std
 // #region telemetry-otlp-metrics
 /// Sends what the registry counted to the collector too, over OTLP/HTTP, to the address
 /// `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT` names, and returns
-/// how many metrics it took. `start_ns` is when the registry started to count. A program
-/// that runs for long does this from a task of its own too, every minute or so.
-priv fn export_metrics(registry: metrics.Registry, resource: otel.Resource, start_ns: u64) -> u64 needs { http.Client, std.sys.Clock, std.sys.Env } fails { otel.Error } {
+/// how many metrics it took. `start_ns` is when the registry started to count. The totals
+/// are sent, or, where `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` says `delta` or
+/// `lowmemory`, what was counted since the export before: `state` is what the exporter
+/// keeps between two of them. A program that runs for long does this from a task of its
+/// own too, every minute or so, with the same `state` every time.
+priv fn export_metrics(registry: metrics.Registry, resource: otel.Resource, start_ns: u64, mut state: aws.otlp.DeltaState) -> u64 needs { http.Client, std.sys.Clock, std.sys.Env } fails { otel.Error } {
+    let settings = aws.otlp.Settings.from_env()?
     let exporter = aws.otlp.Exporter {
-        config: aws.otlp.config_from_env()?,
+        config: settings.config,
         resource: resource.clone(),
         scope: otel.Scope.new("blood-aws", aws.VERSION),
         start_ns,
     }
-    exporter.export(registry)?.metrics
+    exporter.export_as(settings.temporality, registry, mut state)?.metrics
 }
 // #endregion telemetry-otlp-metrics
 
@@ -195,8 +199,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
         // agent on the same machine, or the next container. A program whose collector is
         // reached over HTTPS on a public address leaves the two as they are.
         let to_collector = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+        // What an exporter of deltas keeps between two exports; this program makes one.
+        let between = aws.otlp.DeltaState.new()
         let (sent, counted) = provide { http.DnsLookup, http.ClientFetch(to_collector) } {
-            (try export(spans), try export_metrics(registry, resource, started_ns))
+            (try export(spans), try export_metrics(registry, resource, started_ns, mut between))
         }
         // #endregion telemetry-collector
         match sent {

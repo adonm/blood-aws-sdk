@@ -1,0 +1,358 @@
+/// Telemetry over TCP, against a server of the tests that plays Lambda: it takes the
+/// subscription, opens a connection to the port it names and writes lines on it, as the
+/// emulator AWS publishes does. And against senders that are not Lambda: one that never
+/// ends a line, one whose line is more than is kept, one that sends a byte now and then.
+namespace aws.lambda_runtime
+
+test "a subscription over TCP names the port alone, as AWS's schema of the request has it" {
+    // docs.aws.amazon.com/lambda/latest/dg/samples/logs-api-request.zip: `Tcp destination`,
+    // with `port` and `protocol` required.
+    assert tcp_destination_json(8080) == "{\"protocol\":\"TCP\",\"port\":8080}"
+    assert (try subscription_json_to(TelemetrySubscription {}, TELEMETRY_SCHEMA_VERSION, tcp_destination_json(8080))).ok() == .Some("{\"schemaVersion\":\"2025-01-29\",\"types\":[\"platform\",\"function\"],\"destination\":{\"protocol\":\"TCP\",\"port\":8080}}")
+    // The least port of that schema is 1025; 0 asks the system for one.
+    assert (try check_protocol(TelemetryOptions { protocol: .Tcp, port: 1024 })) is .Err(e) && e.failed_as(aws.error.INVALID_INPUT) && std.text.contains(e.message, "from 1025 on")
+    assert (try check_protocol(TelemetryOptions { protocol: .Tcp, port: 1025 })).is_ok()
+    assert (try check_protocol(TelemetryOptions { protocol: .Tcp })).is_ok()
+    // Over HTTP the port is as it was in 1.6.0.
+    assert (try check_protocol(TelemetryOptions { port: 80 })).is_ok()
+    assert TelemetryOptions {}.protocol == TelemetryProtocol.Http
+}
+
+/// The port a subscription over TCP names.
+priv fn tcp_port_in(request: str) -> u16 {
+    let mark = "\"protocol\":\"TCP\",\"port\":"
+    let .Some(at) = (try request.find(mark)).ok() else { return 0 }
+    let from = at + mark.len()
+    let to = from
+    while to < request.len() && request.byte(to) >= '0' && request.byte(to) <= '9' { to += 1 }
+    (try std.num.parse_u16(request[from..to])).ok() ?? 0
+}
+
+priv fn tcp_listens(endpoint: str, logs: bool, last_wait_ms: u64) -> Heard needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { aws.Error } {
+    let heard = new_heard()
+    let ended: Result<(), aws.Error> = try {
+        provide { TelemetryApi.Live(endpoint, "watcher", TelemetryOptions { protocol: .Tcp }) } {
+            start_extension(ExtensionEvents {}, { _ => try hears(heard, logs, last_wait_ms) })?
+        }
+    }
+    let out = std.sync.Mutex.into_inner(move heard)
+    ended?
+    out
+}
+
+/// Writes `text` on `conn` in writes of `piece` bytes (0: in one).
+priv fn writes(conn: std.os.Fd, text: str, piece: u64) needs { std.sys.Net } fails { std.sys.IoError } {
+    let step = if piece == 0 { text.len() } else { piece }
+    let at: u64 = 0
+    while at < text.len() {
+        let end = if at + step < text.len() { at + step } else { text.len() }
+        std.sys.Net.send(conn, text[at..end])?
+        at = end
+    }
+}
+
+/// Lambda up to the first `next` of an extension that subscribed over TCP: the port.
+priv fn tcp_until_first_next(conn: std.os.Fd, mut out: Played) -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let .Some(register) = read_request(conn)? else { return 0 }
+    out.asked.push(register)
+    send_reply(conn, registered_reply("b1c2d3e4-0000-4000-8000-000000000001", "{}\n"))?
+    let .Some(subscribe) = read_request(conn)? else { return 0 }
+    let port = tcp_port_in(subscribe)
+    out.asked.push(subscribe)
+    send_reply(conn, Reply { body: "\"OK\"\n" })?
+    let .Some(first) = read_request(conn)? else { return 0 }
+    out.asked.push(first)
+    port
+}
+
+priv const TCP_START: str = "{\"time\":\"2022-10-12T00:00:15.064Z\",\"type\":\"platform.start\",\"record\":{\"requestId\":\"9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d\",\"version\":\"$$LATEST\"}}"
+priv const TCP_LINE: str = "{\"time\":\"2022-10-12T00:03:50.000Z\",\"type\":\"function\",\"record\":\"[INFO] Hello world, I am a function!\"}"
+priv const TCP_REPORT: str = "{\"time\":\"2022-10-12T00:01:16.000Z\",\"type\":\"platform.report\",\"record\":{\"requestId\":\"9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d\",\"status\":\"success\",\"metrics\":{\"durationMs\":101.51,\"billedDurationMs\":102,\"memorySizeMB\":512,\"maxMemoryUsedMB\":33}}}"
+priv const TCP_DROPPED: str = "{\"time\":\"2022-10-12T00:02:35.000Z\",\"type\":\"platform.logsDropped\",\"record\":{\"droppedBytes\":1,\"droppedRecords\":1,\"reason\":\"slow\"}}"
+
+priv fn streams_on(conn: std.os.Fd, mut out: Played) needs { std.sys.Net } fails { std.sys.IoError } {
+    let port = tcp_until_first_next(conn, mut out)?
+    // One connection for all there is to send, as the emulator of AWS opens one.
+    let stream: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer { std.sys.Net.close(move stream) ?? () }
+    // Two events before the first event of the Extensions API, in writes of 23 bytes.
+    writes(stream, "${TCP_START}\n${TCP_LINE}\n", 23)?
+    send_reply(conn, event_reply(INVOKE_EVENT))?
+    let .Some(second) = read_request(conn)? else { return }
+    out.asked.push(second)
+    // Before the shutdown: an event whose line ends as a line of HTTP does, a line with
+    // nothing in it, and the half of an event.
+    writes(stream, "${TCP_REPORT}\r\n\n{\"time\":\"2022-10-12T00:02:35.000Z\",\"type\":\"platform.logs", 0)?
+    send_reply(conn, event_reply(SHUTDOWN_EVENT))?
+    // After the shutdown, which is when the extension waits for the last: the other half.
+    writes(stream, "Dropped\",\"record\":{\"droppedBytes\":1,\"droppedRecords\":1,\"reason\":\"slow\"}}\n", 0)?
+    // What stands behind the last line feed when the connection ends is no event.
+    writes(stream, "{\"time\":\"2022-10-12T00:02:36.000Z\",\"type\":\"function\",\"rec", 0)?
+}
+
+priv fn plays_streams(listener: std.os.Fd) -> Played needs { std.sys.Net } {
+    let out = Played {}
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            let _ = try streams_on(conn, mut out)
+            std.sys.Net.close(move conn) ?? ()
+        },
+        .Err(_) => {},
+    }
+    out
+}
+
+test "the live Telemetry API over TCP subscribes with a port, and reads the lines Lambda writes on one connection" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let played = Played {}
+        let outcome = scope {
+            let client: std.tasks.Task<Heard, aws.Error> = fork { tcp_listens(endpoint, false, 10_000)? }
+            played = plays_streams(listener)
+            std.tasks.Task.join(move client)
+        }
+        let h = outcome?
+        assert played.asked.len() == 4 && played.asked[1].starts_with("PUT /2022-07-01/telemetry HTTP/1.1\r\n")
+        let port = tcp_port_in(played.asked[1])
+        assert port >= 1025 && played.asked[1].ends_with("\r\n\r\n{\"schemaVersion\":\"2025-01-29\",\"types\":[\"platform\",\"function\"],\"destination\":{\"protocol\":\"TCP\",\"port\":${port}}}")
+        assert h.subscribed.delivers && h.subscribed.destination == "tcp://localhost:${port}"
+        assert h.rounds.len() == 2 && h.rounds[0].event_type == "INVOKE" && h.rounds[1].event_type == "SHUTDOWN"
+        let first = h.rounds[0].telemetry.clone()
+        assert first.len() == 2 && (first[0].start() ?? TelemetryInvocation {}).request_id == "9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d"
+        assert first[1].log_line() == .Some("[INFO] Hello world, I am a function!")
+        // The report, and the event whose two halves came around the shutdown; the line
+        // with nothing in it is none, and neither is what no line feed ended.
+        let second = h.rounds[1].telemetry.clone()
+        assert second.len() == 2 && (second[0].report() ?? TelemetryInvocation {}).metrics.max_memory_used_mb == 33
+        assert (second[1].logs_dropped() ?? TelemetryDropped {}).reason == "slow"
+    }
+}
+
+priv fn logs_stream_on(conn: std.os.Fd, mut out: Played) needs { std.sys.Net } fails { std.sys.IoError } {
+    let port = tcp_until_first_next(conn, mut out)?
+    let stream: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer { std.sys.Net.close(move stream) ?? () }
+    writes(stream, "${TCP_LINE}\n", 0)?
+    send_reply(conn, event_reply(SHUTDOWN_EVENT))?
+}
+
+priv fn plays_logs_stream(listener: std.os.Fd) -> Played needs { std.sys.Net } {
+    let out = Played {}
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            let _ = try logs_stream_on(conn, mut out)
+            std.sys.Net.close(move conn) ?? ()
+        },
+        .Err(_) => {},
+    }
+    out
+}
+
+test "the live Logs API over TCP subscribes under its own path with the same destination" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let played = Played {}
+        let outcome = scope {
+            let client: std.tasks.Task<Heard, aws.Error> = fork { tcp_listens(endpoint, true, 0)? }
+            played = plays_logs_stream(listener)
+            std.tasks.Task.join(move client)
+        }
+        let h = outcome?
+        assert played.asked.len() == 3 && played.asked[1].starts_with("PUT /2020-08-15/logs HTTP/1.1\r\n")
+        let port = tcp_port_in(played.asked[1])
+        assert played.asked[1].ends_with("\r\n\r\n{\"schemaVersion\":\"2021-03-18\",\"types\":[\"platform\",\"function\"],\"destination\":{\"protocol\":\"TCP\",\"port\":${port}}}")
+        assert h.rounds.len() == 1 && h.rounds[0].event_type == "SHUTDOWN"
+        assert h.rounds[0].telemetry.len() == 1 && h.rounds[0].telemetry[0].log_line() == .Some("[INFO] Hello world, I am a function!")
+    }
+}
+
+// ---- Senders that are not Lambda
+
+/// Puts `text` behind what `s` has seen, as a read off its connection does, and takes the
+/// lines that are whole.
+priv fn sees(mut s: TelemetryStream, queue: std.sync.Mutex<TelemetryQueue>, text: str) -> u64 {
+    s.seen.push_bytes(std.bytes.of_str(text).view_of())
+    take_lines(mut s, queue)
+}
+
+priv fn queued(queue: std.sync.Mutex<TelemetryQueue>) -> u64 {
+    queue.with { mut q => q.events.len() }
+}
+
+test "a stream is bounded: a line that never ends, a line that is too much, and a queue that is full" {
+    provide { std.sys.Net.Live } {
+        // A stream is a connection: this one is to a listener of the test, and nothing is
+        // sent on it. What it has seen is put there by the test.
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let conn: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?), .None)?
+        let s = TelemetryStream { conn, seen: std.bytes.Bytes.new() }
+        defer close_stream(move s)
+        let queue = new_telemetry_queue()
+
+        // No line feed, ever: a megabyte and a piece are kept at most, and then nothing.
+        let piece = "x".repeat(65_536)
+        let most: u64 = 0
+        for _i in 0..40 {
+            assert sees(mut s, queue, piece) == 0
+            if s.seen.len() > most { most = s.seen.len() }
+        }
+        assert most <= MAX_LINE + STREAM_PIECE && s.skipping && s.seen.is_empty() && queued(queue) == 0
+        // Its line feed ends what is dropped, and the line behind it is an event again.
+        assert sees(mut s, queue, "tail of the long one\n${TCP_LINE}\n{\"type\":\"fun") == 1
+        assert !s.skipping && queued(queue) == 1 && s.seen.len() == 12
+
+        // A line that alone is more than the queue ever holds is dropped, and the one
+        // behind it is taken: the half that waited, made whole, is a line of its own first.
+        let many = "["
+        for _i in 0..200_000 { many.push("0,") }
+        many.push("0]")
+        assert many.len() < MAX_LINE && delivery_cost(std.bytes.of_str(many)) > MAX_KEPT
+        assert sees(mut s, queue, "ction\"}\n${many}\n${TCP_REPORT}\n") == 2
+        assert queued(queue) == 3 && s.seen.is_empty() && !s.waits
+
+        // A queue that has no room: the line stays in the stream with what follows it, and
+        // the stream waits. Once `receive` took what the queue held, it is taken.
+        let line = "{\"time\":\"2022-10-12T00:03:50.000Z\",\"type\":\"function\",\"record\":\"${"y".repeat(500_000)}\"}\n"
+        let taken: u64 = 0
+        while taken < 100 {
+            if sees(mut s, queue, line) == 0 { break }
+            taken += 1
+        }
+        assert taken >= 10 && taken < 40 && s.waits && s.seen.len() == line.len()
+        assert queue.with { mut q => q.cost <= MAX_KEPT }
+        // Asked again without room, nothing moves.
+        assert take_lines(mut s, queue) == 0 && s.waits && s.seen.len() == line.len()
+        let drained = queue.with { mut q =>
+            q.cost = 0
+            std.mem.take(mut q.events)
+        }
+        assert drained.len() == 3 + taken
+        assert take_lines(mut s, queue) == 1 && !s.waits && s.seen.is_empty() && queued(queue) == 1
+        let _ = std.sync.Mutex.into_inner(move queue)
+    }
+}
+
+/// What the server of a hostile test measured.
+priv struct Pressed {
+    priv asked: u64 = 0
+    /// How long the extension took to ask for its next event after the first was sent.
+    priv invoke_ns: u64 = 0
+    /// The fifth connection was closed by the extension.
+    priv fifth_closed: bool = false
+    /// How many bytes the sender that drips had sent when it was done.
+    priv dripped: u64 = 0
+}
+
+/// A sender that writes a byte every `gap_ns`, `most` of them, and never a line feed. It
+/// says in `connected` when its connection is open.
+priv fn drips_on(port: u16, most: u64, gap_ns: u64, connected: std.sync.Mutex<u64>) -> u64 needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let conn: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer { std.sys.Net.close(move conn) ?? () }
+    let sent: u64 = 0
+    while sent < most {
+        if (try std.sys.Net.send(conn, "a")) is .Err(_) { break }
+        sent += 1
+        connected.with { mut n => n = sent }
+        // The other side closed: it is done. Otherwise this is the pause.
+        if ready_within(conn, .Readable, gap_ns)? { break }
+    }
+    sent
+}
+
+priv fn presses_on(conn: std.os.Fd, mut out: Pressed, connected: std.sync.Mutex<u64>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let asked = Played {}
+    let port = tcp_until_first_next(conn, mut asked)?
+    out.asked = asked.asked.len()
+    // The stream of Lambda, and three that are not: one that wrote the start of a line and
+    // stops, one that writes a megabyte and a half without a line feed, and one that
+    // writes a byte every 20 ms, for 6 seconds at most.
+    let stream: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer { std.sys.Net.close(move stream) ?? () }
+    let half: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer { std.sys.Net.close(move half) ?? () }
+    std.sys.Net.send(half, "{\"time\":\"2022-10-12T00:03:50.000Z\",\"type\":\"func")?
+    let endless: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer { std.sys.Net.close(move endless) ?? () }
+    writes(endless, "z".repeat(1_572_864), 65_536)?
+    let dripped = scope {
+        let dripper: std.tasks.Task<u64, std.sys.IoError> = fork { drips_on(port, 300, 20_000_000, connected)? }
+        let done: Result<(), std.sys.IoError> = try {
+            // Until the fourth is open: nothing is ever written to `stream`, so this waits.
+            let tries: u64 = 0
+            while (connected.with { mut n => n == 0 }) && tries < 1000 {
+                let _ = ready_within(stream, .Readable, 10_000_000)?
+                tries += 1
+            }
+            // Four are open: a fifth is closed as it comes.
+            let fifth: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+            defer { std.sys.Net.close(move fifth) ?? () }
+            if ready_within(fifth, .Readable, 10_000_000_000)? {
+                let seen = std.bytes.Bytes.new()
+                out.fifth_closed = (try std.sys.Net.recv_upto(fifth, mut seen, 16)).ok() == .Some(0)
+            }
+            writes(stream, "${TCP_START}\n", 0)?
+            // The event of the Extensions API, while the bytes of the fourth still come.
+            let from = std.sys.Clock.now()
+            send_reply(conn, event_reply(INVOKE_EVENT))?
+            if read_request(conn)? is .Some(_) {
+                out.invoke_ns = std.sys.Clock.now() - from
+                out.asked += 1
+            }
+            writes(stream, "${TCP_LINE}\n", 0)?
+            send_reply(conn, event_reply(SHUTDOWN_EVENT))?
+        }
+        let _ = done
+        std.tasks.Task.join(move dripper)
+    }
+    out.dripped = dripped.ok() ?? 0
+}
+
+priv fn presses(listener: std.os.Fd, connected: std.sync.Mutex<u64>) -> Pressed needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    let out = Pressed {}
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            let _ = try presses_on(conn, mut out, connected)
+            std.sys.Net.close(move conn) ?? ()
+        },
+        .Err(_) => {},
+    }
+    out
+}
+
+test "streams that are not Lambda's do not hold the event of the Extensions API back, and a fifth is closed" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let pressed = Pressed {}
+        let connected = new_count()
+        let from = std.sys.Clock.now()
+        let outcome = scope {
+            // The last wait is 300 ms: the sender that drips is still at it then.
+            let client: std.tasks.Task<Heard, aws.Error> = fork { tcp_listens(endpoint, false, 300)? }
+            pressed = presses(listener, connected)
+            std.tasks.Task.join(move client)
+        }
+        let _ = std.sync.Mutex.into_inner(move connected)
+        let h = outcome?
+        assert pressed.asked == 4 && pressed.fifth_closed
+        // The extension asked for its next event while bytes still came: at once, and not
+        // after them.
+        assert pressed.invoke_ns < 2_000_000_000
+        assert h.rounds.len() == 2 && h.rounds[0].event_type == "INVOKE" && h.rounds[1].event_type == "SHUTDOWN"
+        // What Lambda wrote is there, each with its event, and nothing of the others is.
+        assert h.rounds[0].telemetry.len() == 1 && (h.rounds[0].telemetry[0].start() ?? TelemetryInvocation {}).request_id == "9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d"
+        assert h.rounds[1].telemetry.len() == 1 && h.rounds[1].telemetry[0].log_line() == .Some("[INFO] Hello world, I am a function!")
+        // The extension was done long before the sender that drips was: it ended it.
+        assert pressed.dripped >= 1 && pressed.dripped < 300
+        assert std.sys.Clock.now() - from < 5_000_000_000
+    }
+}

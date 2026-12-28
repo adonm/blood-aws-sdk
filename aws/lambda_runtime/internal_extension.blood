@@ -1,0 +1,195 @@
+/// An internal extension, new in 1.7.0: the function registers with the Extensions API from
+/// inside its own process, so that Lambda waits for it after each invocation, and what the
+/// function does after it answered is done before the execution environment is frozen.
+///
+/// What AWS documents of it
+/// (https://docs.aws.amazon.com/lambda/latest/dg/runtimes-extensions-api.html):
+///
+///   - "An internal extension runs as a separate thread in the runtime process. The runtime
+///     starts and stops the internal extension."
+///   - "Internal extensions are started and stopped by the runtime process, so they are not
+///     permitted to register for the Shutdown event."
+///   - "After receiving the function response from the runtime, Lambda returns the response
+///     to the client, even if extensions are still running."
+///   - "The Invoke phase ends after the runtime and all extensions signal that they are done
+///     by sending a Next API request."
+///   - "The function's timeout setting limits the duration of the entire Invoke phase": what
+///     an extension does after the answer counts against the time of the invocation.
+///
+/// This package has one task and starts no other (it has no `.Scheduler`). It needs none:
+/// the extension has nothing to do between two events but to say that it is done. So the
+/// layer below writes the request for the next event of the extension without waiting for
+/// its answer, and then asks for the next invocation, which is the one wait there is; the
+/// answer to the first, the `INVOKE` event Lambda sends with the invocation, is read when
+/// the function is done with that invocation.
+///
+/// It has run under the emulator AWS publishes (`scripts/check-lambda.sh`), which takes
+/// the registration of a name that is no program of `/opt/extensions` as that of an internal
+/// extension. Nothing here has run on AWS Lambda.
+namespace aws.lambda_runtime
+
+/// The connection of an internal extension to the Extensions API, and where it stands.
+priv struct InternalLink {
+    priv conn: Option<std.os.Fd>
+    /// The id Lambda gave the extension.
+    priv id: str = ""
+    /// A request for the next event was written, and its answer was not read yet.
+    priv pending: bool = false
+}
+
+/// Registers the extension `name` for `INVOKE` on `conn`, and gives the id Lambda answers.
+priv fn register_inside(conn: std.os.Fd, endpoint: str, name: str) -> str needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    if !header_text_ok(name) || std.text.contains(name, "/") || name.is_empty() { fail bad_internal_name(name) }
+    let headers: Vec<aws.Header> = [
+        aws.Header { name: EXTENSION_NAME_HEADER, value: name.clone() },
+        aws.Header { name: "Content-Type", value: "application/json" },
+    ]
+    // `INVOKE` alone: Lambda refuses an internal extension that asks for `SHUTDOWN`.
+    let asked = exchange(conn, endpoint, "POST", extension_path("register"), headers, std.bytes.of_str(events_json(ExtensionEvents { shutdown: false })), 0)?
+    registration_of(asked.answer)?.extension_id
+}
+
+priv fn bad_internal_name(name: str) -> aws.Error {
+    aws.Error {
+        kind: .Config,
+        code: aws.error.INVALID_INPUT,
+        message: "`${name}` is no name of an internal extension: it goes into a header, and is any name but that of a program in `/opt/extensions`",
+    }
+}
+
+/// Connects to the Extensions API and registers. What fails here fails the layer.
+priv fn open_internal(endpoint: str, name: str) -> std.sync.Mutex<InternalLink> needs { std.sys.Net } fails { aws.Error } {
+    let conn = connect(endpoint)?
+    let registered: Result<str, aws.Error> = provide { NoPoll } { try register_inside(conn, endpoint, name) }
+    match registered {
+        .Ok(id) => std.sync.Mutex.new(InternalLink { conn: .Some(conn), id }),
+        .Err(e) => {
+            std.sys.Net.close(move conn) ?? ()
+            fail e
+        },
+    }
+}
+
+priv fn close_internal(move link: std.sync.Mutex<InternalLink>) needs { std.sys.Net } {
+    let InternalLink { conn, .. } = std.sync.Mutex.into_inner(move link)
+    close_fd(move conn)
+}
+
+/// Says that the extension is done with the invocation before, and ready for the next:
+/// reads the event that was asked for, where one was, and writes the request for the next
+/// one. It does not wait for the answer to that: Lambda gives it with the next invocation.
+priv fn internal_ready_on(mut l: InternalLink, endpoint: str) needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    let path = extension_path("event/next")
+    let doing = "GET ${path}"
+    if l.pending {
+        // The `INVOKE` event of the invocation the function just served: Lambda sent it
+        // with the invocation, so it is there. What it says the function knows from its
+        // `Context`; that it is an answer the Extensions API gives in order is checked.
+        let got: Result<Answer, aws.Error> = if l.conn is .Some(conn) { try read_answer(conn, doing, 0) } else { .Err(no_link()) }
+        let answer = got?
+        l.pending = false
+        if says_close(answer) { renew(mut l.conn, endpoint) }
+        let _ = extension_event_of(answer)?
+    }
+    let headers: Vec<aws.Header> = [aws.Header { name: EXTENSION_ID_HEADER, value: l.id.clone() }]
+    let wrote: Result<(), aws.Error> = if l.conn is .Some(conn) { try write_request(conn, endpoint, "GET", path, headers, []) } else { .Err(no_link()) }
+    wrote?
+    l.pending = true
+}
+
+priv fn internal_ready(link: std.sync.Mutex<InternalLink>, endpoint: str) needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    let done: Result<(), aws.Error> = link.with { mut l => try internal_ready_on(mut l, endpoint) }
+    done?
+}
+
+/// New in 1.7.0. Makes the function an internal extension of itself: a layer around the
+/// `RuntimeApi` in scope, `Live` or `Graceful`, for a function that has work to do after
+/// it answered (`run_then`). Without it Lambda may freeze the execution environment as
+/// soon as the answer of an invocation is taken; with it Lambda waits until the extension
+/// says it is done, which this layer says when the function asks for its next invocation.
+///
+/// ```blood
+/// let at = aws.lambda_runtime.endpoint()?
+/// provide { aws.lambda_runtime.RuntimeApi.Graceful(at), aws.lambda_runtime.RuntimeApi.WithExtension(at, "flusher") } {
+///     aws.lambda_runtime.run_then<Order, Receipt>({ order, ctx => try handle(order, ctx) }, { ctx => try flush(ctx) })?
+/// }
+/// ```
+///
+/// When it is provided it opens a connection of its own to `endpoint` and registers the
+/// extension `name` for the event `INVOKE`; an internal extension may not ask for
+/// `SHUTDOWN`, and is told of none. `name` is any name that is not the file name of a
+/// program in `/opt/extensions`: Lambda takes a registration under such a name as that
+/// program's. A registration Lambda refuses fails the layer, so it is provided before the
+/// first invocation is asked for, which is also the only time Lambda takes one.
+///
+/// `next` first says that the extension is done: it reads the `INVOKE` event of the
+/// invocation before, where there was one, and writes the request for the next event of
+/// the extension without waiting for its answer. Then it asks the `RuntimeApi` around it
+/// for the next invocation. Everything else is passed on to that `RuntimeApi` as it is.
+/// The event of the extension says what the `Context` of the invocation says, and is not
+/// handed over.
+///
+/// What the function does between its answer and its next `next` counts against the time
+/// of the invocation: Lambda ends an invocation whose extension is not done at the
+/// deadline. `Context.remaining` says how long that is.
+pub layer RuntimeApi.WithExtension(endpoint: str, name: str): RuntimeApi needs { RuntimeApi, std.sys.Net } fails { aws.Error } {
+    let inside: std.sync.Mutex<InternalLink> = open_internal(endpoint, name)?
+    defer close_internal(move inside)
+
+    fn next() -> Option<Invocation> fails { aws.Error } {
+        provide { NoPoll } { internal_ready(inside, endpoint)? }
+        RuntimeApi.next()?
+    }
+
+    ..
+}
+
+/// New in 1.7.0. `run` with something to do after each invocation: `after` is called with
+/// the `Context` of an invocation once Lambda was given its answer, or its failure, and
+/// before the next invocation is asked for.
+///
+/// It is for work the caller of the function is not to wait for: sending what was counted
+/// or logged, closing what the invocation opened. On Lambda it needs the function to be an
+/// internal extension of itself, `RuntimeApi.WithExtension`: without that, Lambda may freeze
+/// the execution environment as soon as it has the answer, and `after` then runs when the
+/// environment is next thawed, or never.
+///
+/// An `after` that fails ends the loop with its failure, as a Runtime API that fails does:
+/// the invocation was answered already, so there is nothing left to report it as.
+pub fn run_then<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws.Error>, after: (Context) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error } {
+    loop {
+        let .Some(inv) = RuntimeApi.next()? else { break }
+        let id = inv.context.request_id.clone()
+        let read: Result<E, std.json.Bad> = try read_event<E>(inv.payload)
+        match read {
+            .Err(b) => RuntimeApi.report(id, Failure.of(invalid_event(b)))?,
+            .Ok(event) => {
+                match handler(event, inv.context) {
+                    .Ok(out) => answer(id, std.bytes.of_str(std.json.encode(out)))?,
+                    .Err(e) => RuntimeApi.report(id, Failure.of(e))?,
+                }
+            },
+        }
+        match after(inv.context) {
+            .Ok(_) => {},
+            .Err(e) => fail e,
+        }
+    }
+}
+
+/// New in 1.7.0. `run_raw` with something to do after each invocation, as `run_then` is to
+/// `run`.
+pub fn run_raw_then(handler: (Vec<u8>, Context) -> Result<Vec<u8>, aws.Error>, after: (Context) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error } {
+    loop {
+        let .Some(inv) = RuntimeApi.next()? else { break }
+        let id = inv.context.request_id.clone()
+        match handler(inv.payload, inv.context) {
+            .Ok(out) => answer(id, out)?,
+            .Err(e) => RuntimeApi.report(id, Failure.of(e))?,
+        }
+        match after(inv.context) {
+            .Ok(_) => {},
+            .Err(e) => fail e,
+        }
+    }
+}

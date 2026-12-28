@@ -85,6 +85,26 @@ priv fn serve_streaming() needs { aws.lambda_runtime.RuntimeApi, std.sys.Env } f
 }
 // #endregion streaming
 
+// #region after
+/// `serve` for a function that has work to do after it answered (new in 1.7.0): `after`
+/// is called once Lambda has the answer of an invocation, and before the next is asked
+/// for. Here it writes a line to the log; a function that counts or traces sends what it
+/// gathered. On Lambda it is the internal extension of `live` that gives it the time.
+priv fn serve_then() needs { aws.lambda_runtime.RuntimeApi, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    aws.lambda_runtime.start({ =>
+        try {
+            let settings = settings()?
+            aws.lambda_runtime.run_then<aws.lambda_runtime.events.ApiGatewayV2HttpRequest, aws.lambda_runtime.events.ApiGatewayV2HttpResponse>({ request, ctx =>
+                try answer(settings, request, ctx)
+            }, { ctx =>
+                std.sys.Stdio.eprintln("[after] ${ctx.request_id} was answered")
+                .Ok(())
+            })?
+        }
+    })?
+}
+// #endregion after
+
 // #region serve
 /// The whole function: what it sets up, then one invocation after the other until Lambda
 /// asks it to end. A failure before the first invocation is told to Lambda as a failure to
@@ -100,7 +120,15 @@ priv fn serve() needs { aws.lambda_runtime.RuntimeApi, std.sys.Env, std.sys.Cloc
     })?
 }
 
-priv fn live() needs { std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error } {
+priv fn live() needs { std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } fails { aws.Error } {
+    // GREETING_MODE=after: the function is an internal extension of itself, new in 1.7.0,
+    // so that Lambda waits for what it does after an answer.
+    if (std.sys.Env.var("GREETING_MODE") ?? "") == "after" {
+        let at = aws.lambda_runtime.endpoint()?
+        return provide { aws.lambda_runtime.RuntimeApi.Graceful.With(at, aws.lambda_runtime.LiveOptions {}), aws.lambda_runtime.RuntimeApi.WithExtension(at, "greeter-after") } {
+            serve_then()?
+        }
+    }
     // `Graceful.With`, new in 1.4.0: a Runtime API that takes or says nothing for 30 seconds is given up.
     provide { aws.lambda_runtime.RuntimeApi.Graceful.With(aws.lambda_runtime.endpoint()?, aws.lambda_runtime.LiveOptions {}) } {
         // GREETING_MODE=stream: the same greeting, as an answer that is streamed.

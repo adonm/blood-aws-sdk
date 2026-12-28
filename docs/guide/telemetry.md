@@ -456,19 +456,19 @@ the package opens no socket itself, and does not depend on the runtime.
 
 | In the registry | Over OTLP |
 |---|---|
-| A counter | A `Sum` that is monotonic and cumulative |
+| A counter | A `Sum` that is monotonic, and cumulative or, from 1.7.0, [a delta](#otlp-deltas) |
 | A gauge | A `Gauge` |
-| A histogram | A `Histogram` that is cumulative, with the bounds of its buckets, the count of each bucket by itself, and one more bucket for what is above the last bound |
+| A histogram | A `Histogram`, cumulative or a delta, with the bounds of its buckets, the count of each bucket by itself, and one more bucket for what is above the last bound |
 | The labels of a series | The attributes of its data point |
 | The name and the help text | The name, as it is, and the description. The unit is `s` for a name that ends in `_seconds`, `By` for `_bytes`, and none otherwise |
 
 - **The names stay.** `aws_call_duration_seconds` is `aws_call_duration_seconds` over OTLP, so
   that what a scrape reads and what a collector is sent are one series under one name. They
   are not names of the OpenTelemetry semantic conventions, which have none for an AWS SDK.
-- **Cumulative only.** Every export carries the totals since the exporter's `start_ns`, which
-  is what a registry keeps. So an export that fails loses nothing: the next one carries what
-  it would have. `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` is refused, with an
-  `otel.Error.InvalidConfig` that says why, and so is `lowmemory`.
+- **Cumulative, unless the program asks for deltas.** `Exporter.export` carries the totals
+  since the exporter's `start_ns`, which is what a registry keeps. So an export that fails
+  loses nothing: the next one carries what it would have. [Deltas](#otlp-deltas) are new in
+  1.7.0, and a program has them by calling `Exporter.export_as`, as the one above does.
 - **The values are doubles**, which is what `metrics.Registry.gather` gives: a counter that
   counted 2 is sent as `2.0`.
 - **Nothing exports by itself**, as with the spans: the program calls `Exporter.export`, from
@@ -477,9 +477,9 @@ the package opens no socket itself, and does not depend on the runtime.
 - **The resource and the scope are the program's.** Give the exporter the resource the spans
   have, so that a backend puts the two together.
 
-`aws.otlp.config_from_env()` reads the variables the specification of the OTLP exporters names,
-the ones `otel.OtlpHttpConfig.from_env` reads for the spans. A variable of the metrics signal
-goes before the one of every signal:
+`aws.otlp.Settings.from_env()`, new in 1.7.0, reads the variables the specification of the OTLP
+exporters names, the ones `otel.OtlpHttpConfig.from_env` reads for the spans, and the two of
+the metrics alone. A variable of the metrics signal goes before the one of every signal:
 
 | Variable | What it sets |
 |---|---|
@@ -489,7 +489,13 @@ goes before the one of every signal:
 | `OTEL_EXPORTER_OTLP_METRICS_COMPRESSION`, `OTEL_EXPORTER_OTLP_COMPRESSION` | `gzip` or `none` |
 | `OTEL_EXPORTER_OTLP_METRICS_HEADERS`, `OTEL_EXPORTER_OTLP_HEADERS` | `key=value` pairs between commas, sent with every export |
 | `OTEL_EXPORTER_OTLP_METRICS_TIMEOUT`, `OTEL_EXPORTER_OTLP_TIMEOUT` | How long one request may take, in milliseconds |
-| `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | `cumulative`, or nothing |
+| `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | `cumulative`, the default, `delta` or `lowmemory`, in any case of letters: `Settings.temporality`. [Below](#otlp-deltas) |
+| `OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION` | `explicit_bucket_histogram`, the default. `base2_exponential_bucket_histogram` is refused: [below](#otlp-deltas) |
+
+`aws.otlp.config_from_env()`, of 1.6.0, is as it was, so that no program changes what it
+sends: it gives the `Config` alone, refuses `delta` and `lowmemory` with the
+`otel.Error.InvalidConfig` it had, since `Exporter.export` sends totals, and does not read the
+last variable.
 
 An export that the collector answers with 429, 502, 503 or 504, or that does not reach it, is
 tried again, as often as `otel.OtlpHttpConfig.max_retries` says, after the pause the answer
@@ -497,6 +503,53 @@ names in `Retry-After` or the one of the settings, which doubles from one try to
 has jitter: each pause is between half of it and all of it. A collector that took the request and
 rejected some of its points says so in its answer, which is `Exported.rejected` and
 `Exported.message`.
+
+### Deltas {#otlp-deltas}
+
+*New in 1.7.0.* A delta is what was counted since the export before, in place of the total.
+[The specification of the OTLP metrics exporter](https://github.com/open-telemetry/opentelemetry-specification/blob/v1.56.0/specification/metrics/sdk_exporters/otlp.md)
+names three preferences, and `Settings.temporality` is the one the variable says:
+
+| Preference | What the specification says | Here |
+|---|---|---|
+| `cumulative` | "Choose cumulative aggregation temporality for all instrument kinds." | Totals: `Exporter.export` |
+| `delta` | "Choose Delta aggregation temporality for Counter, Asynchronous Counter and Histogram instrument kinds, choose Cumulative aggregation for UpDownCounter and Asynchronous UpDownCounter instrument kinds." | Deltas for counters and histograms: `Exporter.export_delta` |
+| `lowmemory` | "This configuration uses Delta aggregation temporality for Synchronous Counter and Histogram and uses Cumulative aggregation temporality for Synchronous UpDownCounter, Asynchronous Counter, and Asynchronous UpDownCounter instrument kinds." | The same as `delta`: a registry of Blood's `metrics` has counters, gauges and histograms, all synchronous, so the two differ in nothing it holds |
+
+`Exporter.export_as(temporality, registry, mut state)` calls the one or the other.
+`state` is an `aws.otlp.DeltaState`, made once with `DeltaState.new()` and given to every
+export: it holds the totals of the last export that was taken, which is what a delta is the
+difference to.
+
+- **A delta is made by the exporter, from two totals.** The registry counts totals and goes on
+  counting them, so a scrape of the same registry reads what it read before. So `lowmemory`
+  saves no memory here: the exporter keeps one more reading of the registry, where an SDK
+  that counts in deltas would keep less. It is accepted because a backend that asks for it is
+  sent what it expects.
+- **An export that fails loses nothing.** The state moves on only when the collector took the
+  request, so the next delta covers the time of the one that failed as well.
+- **The start of a point is the time of the export before**, and that of the first is the
+  exporter's `start_ns`. A gauge is sent as it is, with `start_ns`.
+- **A series that did not move is left out**, and so is a metric none of whose series moved; an
+  export in which nothing moved sends no request. A series that is new is sent whole. One
+  whose total is less than it was, or a histogram whose bounds changed, is sent whole too, as a
+  series that started anew.
+- **A histogram has no `min` and no `max`**, as before: the registry keeps neither.
+
+**No exponential histograms.** The specification has the variable honoured ["if it is
+implemented"](https://github.com/open-telemetry/opentelemetry-specification/blob/v1.56.0/specification/metrics/sdk_exporters/otlp.md),
+and it is not: a histogram of `metrics` keeps a count for each bound it was made with, and the
+buckets of a base-2 exponential histogram cannot be had from those counts without inventing
+where in a bucket each value lay. So `base2_exponential_bucket_histogram` is refused with an
+`otel.Error.InvalidConfig` that says so, rather than sent as something it is not. A collector
+can make the conversion itself, and says then what it assumed.
+
+The tests hold a request of deltas against the protobuf and the JSON of OTLP, read back field
+by field; the Python package `opentelemetry-proto` 1.46.2 decodes one to
+`AGGREGATION_TEMPORALITY_DELTA` sums and histograms with the same values, which was checked by
+hand and is no step of CI; and [`check-telemetry.sh`](/reference/scripts#check-telemetry)
+has the OpenTelemetry Collector take the metrics of the program of this page as deltas, as
+protobuf and as JSON. No backend has stored them.
 
 CI sends the metrics of [the program of this page](#example) to the OpenTelemetry Collector,
 as protobuf and as JSON, and reads what the Collector wrote out: the sum with its two tries,
@@ -679,12 +732,15 @@ the invocation, and since it came as an X-Ray header it goes on as one:
 
 Under `aws.Call.Observed` and `aws.otel.Tracing`, the span of each call is a child of Lambda's
 segment, and its context is sent in both headers. The function has to flush its spans before it
-answers: Lambda may freeze the program as soon as the answer is in.
+answers: Lambda may freeze the program as soon as the answer is in. From 1.7.0 a function
+that is [an internal extension of itself](/guide/lambda#after) can flush after it answered
+instead.
 
 ## What is not there {#missing}
 
-- **No logs over OTLP**, and no metrics as deltas or with exemplars:
-  [`aws.otlp`](#otlp-metrics) sends cumulative sums, gauges and histograms.
+- **No logs over OTLP**, and no metrics with exemplars or as exponential histograms, and none
+  over gRPC: [`aws.otlp`](#otlp-metrics) sends sums, gauges and histograms with explicit
+  bounds, cumulative or, from 1.7.0, [as deltas](#otlp-deltas).
 - **No span for a try**, no span for reading a streamed body, none for resolving credentials or
   an endpoint, and no attribute of one service: see [above](#hook-limits).
 - **No X-Ray id generator, and nothing that writes X-Ray segments**: a program that wants its

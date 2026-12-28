@@ -10,6 +10,12 @@ pub struct TelemetryOptions {
     /// The host the subscription names in its destination. On Lambda that is
     /// `sandbox.localdomain`, the one name AWS documents for an extension that listens.
     pub host: str = "sandbox.localdomain"
+    /// New in 1.7.0. How Lambda is asked to deliver: `.Http`, which AWS recommends, or
+    /// `.Tcp`, one connection with a line of JSON for each event, on which nothing can be
+    /// answered. With `.Tcp` the subscription names the port alone, `host` is not sent, and
+    /// a port from 1 to 1024 is refused: AWS's schema of the subscription has 1025 as the
+    /// least port of such a destination.
+    pub protocol: TelemetryProtocol = .Http
 }
 
 /// The port Lambda keeps for itself.
@@ -92,6 +98,7 @@ priv fn host_ok(host: str) -> bool {
 priv fn open_listener(options: TelemetryOptions) -> std.sync.Mutex<Option<std.os.Fd>> needs { std.sys.Net } fails { aws.Error } {
     if !host_ok(options.host) { fail bad_telemetry_host(options.host) }
     if options.port == RESERVED_PORT { fail reserved_port() }
+    check_protocol(options)?
     let got = try std.sys.Net.listen(std.sys.SocketAddr.unspecified(options.port), std.sys.ListenOptions {})
     match got {
         .Ok(fd) => {
@@ -509,11 +516,14 @@ priv fn telemetry_next(link: std.sync.Mutex<Option<std.os.Fd>>, listener: std.sy
 
 /// Sends a subscription: `api_path` is the path of the API asked, `schema` the schema asked
 /// for where the subscription names none.
-priv fn live_subscribe(link: std.sync.Mutex<Option<std.os.Fd>>, listener: std.sync.Mutex<Option<std.os.Fd>>, endpoint: str, host: str, id: std.sync.Mutex<str>, api_path: str, schema: str, subscription: TelemetrySubscription) -> TelemetrySubscribed needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+priv fn live_subscribe(link: std.sync.Mutex<Option<std.os.Fd>>, listener: std.sync.Mutex<Option<std.os.Fd>>, endpoint: str, options: TelemetryOptions, id: std.sync.Mutex<str>, api_path: str, schema: str, subscription: TelemetrySubscription) -> TelemetrySubscribed needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
     let extension_id = extension_id_of(id)
     if extension_id.is_empty() { fail not_registered("subscribed to telemetry") }
-    let destination = "http://${host}:${listener_port(listener)}"
-    let body = subscription_json(subscription, schema, destination)?
+    let port = listener_port(listener)
+    let tcp = options.protocol is .Tcp
+    // A stream has no address in its subscription: the port alone, on this machine.
+    let destination = if tcp { "tcp://localhost:${port}" } else { "http://${options.host}:${port}" }
+    let body = if tcp { subscription_json_to(subscription, schema, tcp_destination_json(port))? } else { subscription_json(subscription, schema, destination)? }
     let headers: Vec<aws.Header> = [
         aws.Header { name: EXTENSION_ID_HEADER, value: extension_id },
         aws.Header { name: "Content-Type", value: "application/json" },
@@ -530,9 +540,30 @@ priv fn live_subscribe(link: std.sync.Mutex<Option<std.os.Fd>>, listener: std.sy
 ///
 /// When it is provided it connects to the Runtime API and opens a listener on
 /// `options.port`, on every address of the machine. `subscribe` names
-/// `http://HOST:PORT` of that listener as the destination; this package asks for the
-/// protocol `HTTP`, and has none for `TCP`. Lambda then sends its batches there, each as a
-/// `POST` with a JSON list.
+/// `http://HOST:PORT` of that listener as the destination, with the protocol `HTTP`. Lambda
+/// then sends its batches there, each as a `POST` with a JSON list.
+///
+/// New in 1.7.0: with `options.protocol` set to `.Tcp` the subscription asks for the
+/// protocol `TCP` and names the port alone. Lambda then opens one connection to it and
+/// writes each event as a line of JSON, and what is said below of deliveries and their
+/// answers does not apply: nothing is answered on a stream. What bounds one:
+///
+/// - A line is one event, and may have 1,048,576 bytes, the most Lambda buffers
+///   (`maxBytes`). A longer one is dropped up to its line feed, and the line after it is
+///   read again; no more than that and one read of 65,536 bytes is ever kept of a line
+///   that does not end.
+/// - The queue is the same 16 MiB, counted the same way. A line it has no room for stays
+///   in its stream, and the stream is not read until `receive` made room: Lambda then finds
+///   the connection full. No line is dropped for want of room; one that alone is more than
+///   the queue ever holds is.
+/// - Four streams are read at most, and a fifth connection is closed as it comes. A stream
+///   that says nothing is kept open, and waits with the rest: Lambda writes when it has
+///   events. It takes no time from anything, and ends when its other side closes it or the
+///   layer does.
+/// - Bytes that are no whole line never end a wait, of `next` or of `receive`. Once the
+///   event of the Extensions API is there, the streams are read for a tenth of a second at
+///   most, as the connections of deliveries are.
+/// - What stands behind the last line feed when a stream ends is no event, and is dropped.
 ///
 /// The extension has one task, so the deliveries are taken where it waits: while `next`
 /// waits for an event, and in `receive`. Lambda sends while the environment runs, which
@@ -587,12 +618,15 @@ pub layer TelemetryApi.Live(endpoint: str, name: str, options: TelemetryOptions)
     let id: std.sync.Mutex<str> = new_extension_id()
     let asked: std.sync.Mutex<bool> = new_flag()
     let queue: std.sync.Mutex<TelemetryQueue> = new_telemetry_queue()
+    let streams: std.sync.Mutex<TelemetryStreams> = new_telemetry_streams()
+    defer close_streams(move streams)
 
     fn register(events: ExtensionEvents) -> Registration fails { aws.Error } {
         live_extension_register(link, endpoint, name, id, events)?
     }
 
     fn next() -> Option<ExtensionEvent> fails { aws.Error } {
+        if options.protocol is .Tcp { return tcp_next(link, listener, streams, queue, endpoint, id, asked)? }
         telemetry_next(link, listener, queue, endpoint, id, asked)?
     }
 
@@ -607,14 +641,15 @@ pub layer TelemetryApi.Live(endpoint: str, name: str, options: TelemetryOptions)
     }
 
     fn subscribe(subscription: TelemetrySubscription) -> TelemetrySubscribed fails { aws.Error } {
-        live_subscribe(link, listener, endpoint, options.host, id, "/${TELEMETRY_API_VERSION}/telemetry", TELEMETRY_SCHEMA_VERSION, subscription)?
+        live_subscribe(link, listener, endpoint, options, id, "/${TELEMETRY_API_VERSION}/telemetry", TELEMETRY_SCHEMA_VERSION, subscription)?
     }
 
     fn subscribe_logs(subscription: TelemetrySubscription) -> TelemetrySubscribed fails { aws.Error } {
-        live_subscribe(link, listener, endpoint, options.host, id, "/${LOGS_API_VERSION}/logs", LOGS_SCHEMA_VERSION, subscription)?
+        live_subscribe(link, listener, endpoint, options, id, "/${LOGS_API_VERSION}/logs", LOGS_SCHEMA_VERSION, subscription)?
     }
 
     fn receive(wait_ms: u64) -> Vec<TelemetryEvent> fails { aws.Error } {
+        if options.protocol is .Tcp { return tcp_receive(listener, streams, queue, wait_ms)? }
         live_receive(listener, queue, wait_ms)?
     }
 }

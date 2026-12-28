@@ -36,6 +36,18 @@ program under, and `RuntimeApi.Graceful` watches for SIGTERM; the package starts
 | `Function.from_env` | What Lambda says of the function in the environment |
 | `Invocation.of` | An invocation with that id and that event, for `RuntimeApi.Scripted` |
 
+*New in 1.7.0:*
+
+<<< @/.vitepress/excerpts/lambda-after.blood
+
+| Function | What it does |
+|---|---|
+| `run_then` | `run`, and after each invocation `after`, with the `Context` of that invocation: once Lambda was given its answer or its failure, whichever it was, and before the next invocation is asked for. An `after` that fails ends the loop with its failure |
+| `run_raw_then` | The same for `run_raw` |
+
+On Lambda `after` has its time when the function is [an internal extension of
+itself](#internal-extension). [The guide](/guide/lambda#after) goes through it.
+
 A handler answers with a `Result`: a closure cannot name the failure it fails with, so
 `{ event, ctx => try handle(event, ctx) }` is how a function that `fails { aws.Error }` becomes
 one.
@@ -141,6 +153,25 @@ compiles and serves `run`; one that wraps `RuntimeApi` passes them on by ending 
 | `RuntimeApi.Graceful(endpoint)` | `Live` that watches for SIGTERM: `next` then answers that there is no further invocation, in the middle of its wait too. Where the system gives no watcher for the signal it is `Live`. Like `Live`, it waits without a bound for every request |
 | `RuntimeApi.Graceful.With(endpoint, options)` | *New in 1.4.0.* `Graceful` that gives up a Runtime API that [stalls](#stall), after 30 seconds with `LiveOptions {}` |
 | `RuntimeApi.Scripted(events)` | A Runtime API in memory, for tests. It hands out `events` in order, then says the function is to end, and keeps what it was told. It also provides `Recorded` |
+
+### An internal extension {#internal-extension}
+
+*New in 1.7.0.* `RuntimeApi.WithExtension(endpoint, name)` is a layer around the `RuntimeApi`
+in scope, provided after `Live` or `Graceful` in the same `provide`. It needs `std.sys.Net`.
+
+| When | What it does |
+|---|---|
+| It is provided | Opens a connection of its own to `endpoint` and sends `POST /2020-01-01/extension/register` with `Lambda-Extension-Name: NAME` and `{"events":["INVOKE"]}`. A refusal fails the layer, as `RuntimeApiRefused` with Lambda's status; a name that is empty, has a `/` or cannot go into a header fails as `InvalidInput` and nothing is sent |
+| `next` | Reads the answer to the extension's last `GET /2020-01-01/extension/event/next`, where one is awaited: the `INVOKE` event of the invocation before, which has to be an event of the Extensions API and is not handed over. Writes that request again, without waiting for its answer. Then calls `next` of the `RuntimeApi` around it |
+| Every other operation | Passed on as it is |
+
+Lambda takes a registration only before the function asks for its first invocation, so the
+layer is provided before `start` and `run_then`, as [the guide](/guide/lambda#after) shows.
+[AWS documents](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-extensions-api.html) that
+an internal extension may not register for `SHUTDOWN`; the layer never asks for it, and the
+function hears of its end as it did, by SIGTERM under `Graceful`. Nothing bounds the read of
+the extension's event in time: Lambda sends it with the invocation, which the function has
+answered by then. A connection of the extension that breaks fails `next`, and `run_then` ends.
 
 The live layers speak HTTP/1.1 over `std.sys.Net`, on one connection that is kept open, to the
 version `2018-06-01` of the API (`aws.lambda_runtime.API_VERSION`). They read an answer with a
@@ -496,8 +527,9 @@ second after. `ExtensionsApi.Scripted(registration, events)` answers `register` 
 what it was told: `Told.what` is `register`, with the events asked for as `body`, `init-error`
 or `exit-error`.
 
-`ExtensionsApi` is for an external extension: nothing here registers one from inside the
-process of a function.
+`ExtensionsApi` is for an external extension. A function that registers from inside its own
+process, to have time after its answer, uses
+[`RuntimeApi.WithExtension`](#internal-extension), new in 1.7.0, which hands over no event.
 
 ### Telemetry {#telemetry}
 
@@ -599,14 +631,62 @@ reference](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-schema-referen
 | `platform.logsDropped` | `logs_dropped` | `TelemetryDropped` |
 | `function`, `extension`; `platform.fault` of the Logs API | `log_line` | The text, or the JSON of a line of a function whose log format is JSON |
 
+### Telemetry over TCP {#telemetry-tcp}
+
+*New in 1.7.0.* `TelemetryOptions.protocol` is `.Http` unless it is set; with `.Tcp` the
+subscription names a port and no address, and Lambda writes its events on one connection to
+it, each as one line of JSON.
+
+<<< @/.vitepress/excerpts/lambda-telemetry-protocol.blood
+
+| | Over HTTP | Over TCP |
+|---|---|---|
+| The destination in the subscription | `{"protocol":"HTTP","URI":"http://HOST:PORT"}` | `{"protocol":"TCP","port":PORT}`; `options.host` is not sent |
+| `TelemetrySubscribed.destination` | `http://HOST:PORT` | `tcp://localhost:PORT`, which is this package's way to write it and nothing Lambda says |
+| `options.port` | 0, or any port but 9001 | 0, or a port from 1025 on but 9001: a lower one fails as `InvalidInput` when the layer is provided |
+| What Lambda sends | A `POST` with a JSON list for each batch, each on a connection of its own | Lines of JSON, one event a line, on a connection that stays open |
+| What the extension answers | 200, 503, 408 or 400 | Nothing: there is no answer on a stream |
+
+Where this comes from: [AWS's page on the Telemetry
+API](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html) names the protocol and
+the format, "Lambda delivers telemetry to a TCP port in Newline delimited JSON (NDJSON)
+format", and [its reference](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api-reference.html)
+lists `"TCP"` beside `"HTTP"` and shows a destination for `HTTP` only. The destination with a
+port is what the [schema AWS publishes for the request of the Logs
+API](https://docs.aws.amazon.com/lambda/latest/dg/samples/logs-api-request.zip) declares for
+TCP, with `port` from 1025 to 65535, and what [AWS's
+emulator](https://github.com/aws/aws-lambda-runtime-interface-emulator) reads for the
+Telemetry API in the part of its source that serves it
+(`internal/lambda-managed-instances/aws-lambda-rie/internal/telemetry`), which also dials
+`127.0.0.1:PORT` once and writes each event followed by a line feed. The released emulator
+(1.38) does not serve the Telemetry API, so none of this has run against it.
+
+What bounds a stream:
+
+| | The bound |
+|---|---|
+| A line | 1,048,576 bytes, the most Lambda buffers (`maxBytes`). A longer one is dropped up to its line feed, and the line after it is read as an event again. Of a line that never ends, no more than that and one read of 65,536 bytes is kept at a time |
+| A line that is empty, or ends in a carriage return and a line feed | Passed over; read without the carriage return |
+| A line that is no JSON, or one object | Kept as one event, as a delivery over HTTP is |
+| The queue | The same 16 MiB, counted the same way. A line it has no room for stays in its stream, and the stream is not read until `receive` made room, so Lambda finds the connection full: that is the one thing a stream can say. A line that alone is more than the queue ever holds is dropped |
+| Streams | Four are read at a time. A fifth connection is closed as it comes |
+| A stream that says nothing | Kept open, for as long as its other side keeps it: Lambda writes when it has events. It holds nothing back and costs one file descriptor |
+| Bytes that are no whole line | Never end a wait, of `next` or of `receive(wait_ms)`. `receive` waits for a whole line as it waits for a delivery, and after one, for as long as another follows within a tenth of a second |
+| When the event of the Extensions API is there | The streams are read for a tenth of a second at most before it is handed over, as the connections of deliveries are |
+| What stands behind the last line feed when a stream ends | Dropped: it is no event |
+
+**Nothing is acknowledged.** A line this layer drops is gone, and Lambda is not told; an
+extension that ends with lines in its queue has lost them. That is the protocol, and why AWS
+recommends HTTP.
+
 `TelemetryApi.Scripted(batches)` hands out one batch for each `receive`, whatever the wait asked
 for, answers a subscription as Lambda answers one it takes, and records it:
 `TelemetryRecorded.subscriptions()` gives each as a `Told` whose `what` is `subscribe` or
 `subscribe-logs` and whose `body` is the subscription as JSON.
 
-What is not there: a destination of the protocol `TCP`, and a delivery over anything but the
-one listener of the layer. Lambda's emulator takes a subscription and sends nothing, so the
-reading of a delivery is tested against a server of the tests alone
+What is not there: a delivery over anything but the one listener of the layer, and both
+protocols at once. Lambda's emulator takes a subscription and sends nothing, so the reading of
+a delivery, and of a stream, is tested against a server of the tests alone
 ([limits](/project/limits#not-verified)).
 
 ## The environment {#environment}

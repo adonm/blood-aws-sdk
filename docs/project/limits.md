@@ -64,7 +64,19 @@ not run under QEMU for arm64, and never on AWS Lambda: that Lambda starts the pr
 next event, and gives it the time AWS documents at a shutdown, no run has shown. The
 registration asks for the account id (`Lambda-Extension-Accept-Feature: accountId`), which the
 emulator does not give: `Registration.account_id` has only been read from a server of the
-tests. An internal extension, registered from inside the process of a function, was not tried.
+tests.
+
+[An internal extension](/guide/lambda#after), new in 1.7.0, has met the emulator too:
+`RuntimeApi.WithExtension` registers the function from inside its own process, the emulator
+says it took the registration as that of an internal extension for `INVOKE`, and it ends each
+of two invocations only after what the function did after its answer, on x86-64 and under QEMU
+for arm64. The emulator freezes no environment, so the one thing the layer is for, that Lambda
+does not freeze the function between its answer and its next request, rests on [what AWS
+documents](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-extensions-api.html) and on no
+run. The layer is small on purpose: it hands over no event of the extension, takes no telemetry,
+and the package still has one task. What Lambda does with an internal extension at a shutdown,
+which AWS documents as 500 ms for the runtime to end, was not looked at: the function is told
+by SIGTERM, as before.
 
 [The Telemetry API and the Logs API](/guide/lambda#telemetry), new in 1.6.0, have met less than
 that. **The emulator does not serve them**: `aws-lambda-rie` 1.38 answers `PUT
@@ -82,8 +94,25 @@ of event is held against. What no run has shown: that Lambda reaches the listene
 chose; that Lambda takes an answer with `Connection: close` for each batch without complaint;
 that it sends a batch again after a 503 or a 408; what it sends after a `SHUTDOWN` event, and when; and
 the schema `2025-01-29`, which the subscription asks for by default and of which AWS's page
-shows fewer examples than of the two before it. The subscription asks for the protocol `HTTP`;
-there is nothing for `TCP`. The record of `platform.report` on [AWS's page of the Telemetry
+shows fewer examples than of the two before it. The subscription asks for the protocol `HTTP`
+unless it is told otherwise.
+
+[Telemetry over TCP](/reference/lambda-runtime#telemetry-tcp), new in 1.7.0, has met nothing
+of AWS that runs. AWS's pages name the protocol and its format (lines of JSON) and show no
+subscription for it; the destination this package sends, `{"protocol":"TCP","port":N}`, is the
+one of the schema AWS publishes for the Logs API and of the source of AWS's emulator, in a part
+of it that no release serves yet. The reading of a stream is tested against a server of the
+tests that writes what that source writes, and against senders that are not Lambda: a line
+that never ends, one that is too long, bytes that come one by one while an event waits, a
+fifth connection. Not shown: that Lambda takes the subscription, that it reaches a listener
+bound to every address on the port named, what it does when the extension stops reading
+because its queue is full (AWS documents that telemetry may be dropped, and not when), whether
+it opens a connection anew after one broke, and whether an event of Lambda ever has a line
+feed inside it, which would split it; JSON as Lambda writes it has none. With TCP an
+extension that ends with events in its queue has lost them, and Lambda does not know: that is
+the protocol, and [AWS recommends HTTP](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html).
+
+The record of `platform.report` on [AWS's page of the Telemetry
 API](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-schema-reference.html) is documented as a schema and not as
 an example, so its test reads the example of the Logs API and one written after that schema.
 
@@ -276,9 +305,27 @@ X-Ray has met a stand-in and no X-Ray:
   and one export a run. Not shown: a backend that stores and draws them, and what it makes of
   cumulative points from a program that restarts; a Collector that answers with a partial
   success, which is tested against a stubbed `http.Client` only; gzip against a Collector,
-  which is tested the same way; and anything of load. There are no deltas
-  (`OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` is refused), no exemplars, no
+  which is tested the same way; and anything of load. There are no exemplars, no
   exponential histograms, and no gRPC. The values are doubles, as Blood's `metrics` gives them.
+- **Deltas over OTLP are made by the exporter, and no backend has taken them.** *New in 1.7.0.*
+  [`Exporter.export_delta`](/guide/telemetry#otlp-deltas) sends what was counted since the
+  export before, by keeping the totals of that export and taking the difference: the registry
+  counts totals. So `lowmemory` is accepted and saves no memory, and is the same as `delta`
+  here, since Blood's `metrics` has no asynchronous instrument and no up-down counter. The
+  tests hold the request against OTLP by value; `opentelemetry-proto` 1.46.2 of Python decoded
+  one, by hand; and `otelcol` 0.167.0 takes the metrics of the program of the guide as deltas,
+  as protobuf and as JSON, one export each, and writes out `Delta` for the sum and the
+  histogram. Not shown: a backend that adds deltas up, what it makes of an export that was
+  lost after the collector took it (the exporter then counts it as sent), and of two
+  exporters that send deltas of one series. A program that restarts starts a new series of
+  deltas, as it starts new totals.
+- **An exponential histogram is refused, not made up.** *New in 1.7.0.*
+  `OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION=base2_exponential_bucket_histogram`
+  fails `Settings.from_env` as `otel.Error.InvalidConfig`. A histogram of Blood's `metrics`
+  keeps a count for each bound it was made with, and no value; the buckets of an exponential
+  histogram would have to be guessed from them. [The specification](https://github.com/open-telemetry/opentelemetry-specification/blob/v1.56.0/specification/metrics/sdk_exporters/otlp.md)
+  asks for the variable to be honoured "if it is implemented". `config_from_env` of 1.6.0 does
+  not read the variable, and still refuses `delta`: it is as it was.
 - **The sampler has never met AWS X-Ray, and is experimental until it has.** *New in 1.6.0.*
   `aws.xray_sampler` is [outside the compatibility promise](/project/compatibility#xray-sampler):
   its declarations and what it decides may change in a minor release.

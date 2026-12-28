@@ -479,3 +479,240 @@ test "a family without a series is left out of the request, in both encodings" {
     defer empty.close()
     assert metrics_with_points(empty.gather().view_of()) == 0
 }
+
+// ---- Deltas, new in 1.7.0
+
+priv const LATER: u64 = 1_700_000_120_000_000_000
+priv const LAST: u64 = 1_700_000_180_000_000_000
+
+priv fn settings_with(name: str, value: str) -> Result<Settings, str> {
+    let made = try std.sys.EnvMap.from_in(.Exact, [(name.clone(), value.clone())])
+    let .Ok(map) = made else { return .Err("the map of the test was not made") }
+    provide { std.sys.Env.Fixed(move map) } {
+        let read = try Settings.from_env()
+        match read {
+            .Ok(settings) => .Ok(settings),
+            .Err(otel.Error.InvalidConfig { detail }) => .Err(detail.clone()),
+            .Err(_) => .Err("another failure"),
+        }
+    }
+}
+
+priv fn refusal_of(name: str, value: str) -> str {
+    match settings_with(name, value) {
+        .Ok(_) => "accepted",
+        .Err(why) => why.clone(),
+    }
+}
+
+priv fn temporality_of(value: str) -> Option<Temporality> {
+    match settings_with("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", value) {
+        .Ok(settings) => .Some(settings.temporality),
+        .Err(_) => .None,
+    }
+}
+
+test "the temporality preference is read as the specification names it, in any case of the letters" {
+    assert temporality_of("cumulative") == .Some(Temporality.Cumulative)
+    assert temporality_of("Delta") == .Some(Temporality.Delta)
+    assert temporality_of(" LOWMEMORY ") == .Some(Temporality.LowMemory)
+    assert temporality_of("LowMemory") == .Some(Temporality.LowMemory)
+    assert temporality_of("deltas") == .None
+    assert refusal_of("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "sometimes") == "unsupported temporality preference: sometimes (cumulative, delta and lowmemory are the three there are)"
+    // Without the variable it is cumulative, and the rest is what `config_from_env` reads.
+    let plain = settings_with("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector.local:4318")
+    let .Ok(settings) = plain else { assert false }
+    assert settings.temporality == Temporality.Cumulative && !settings.temporality.is_delta()
+    assert settings.config.endpoint == "http://collector.local:4318/v1/metrics"
+    assert Temporality.Delta.is_delta() && Temporality.LowMemory.is_delta()
+}
+
+test "an exponential histogram is refused and said why, and an explicit one is what there is" {
+    assert settings_with("OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION", "explicit_bucket_histogram").is_ok()
+    assert settings_with("OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION", "Explicit_Bucket_Histogram").is_ok()
+    let why = refusal_of("OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION", "base2_exponential_bucket_histogram")
+    assert why.starts_with("unsupported histogram aggregation: base2_exponential_bucket_histogram (a histogram of `metrics` keeps counts for the bounds it was made with")
+    assert why.ends_with("this exporter writes explicit_bucket_histogram only)")
+    assert refusal_of("OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION", "summary") == "unsupported histogram aggregation: summary (this exporter writes explicit_bucket_histogram only)"
+    // `config_from_env` reads what it read in 1.6.0: not this variable.
+    assert refused("OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION", "base2_exponential_bucket_histogram") == "accepted"
+}
+
+priv fn counter_family(name: str, series: Vec<(str, f64)>) -> metrics.MetricFamily {
+    let samples: Vec<metrics.Sample> = []
+    for i in 0..series.len() {
+        let (operation, value): (str, f64) = series[i]
+        samples.push(metrics.Sample { labels: [metrics.Label { name: "operation", value: operation.clone() }], value })
+    }
+    metrics.MetricFamily { name: name.clone(), help: "", kind: .Counter, samples, histograms: [] }
+}
+
+priv fn histogram_family(bounds: Vec<f64>, cumulative_counts: Vec<u64>, count: u64, sum: f64) -> metrics.MetricFamily {
+    let snapshot = metrics.HistogramSnapshot { bounds: bounds.clone(), cumulative_counts: cumulative_counts.clone(), count, sum }
+    metrics.MetricFamily { name: "took_seconds", help: "", kind: .Histogram, samples: [], histograms: [metrics.HistogramSample { labels: [], snapshot }] }
+}
+
+test "a delta is what a counter counted since the reading before: a new series whole, one that took nothing left out" {
+    let before: Vec<metrics.MetricFamily> = [counter_family("calls_total", [("Get", 4.0), ("Put", 2.0), ("List", 7.0)])]
+    // `Put` took nothing, `List` began again, `Delete` is new, and the series changed places.
+    let now: Vec<metrics.MetricFamily> = [counter_family("calls_total", [("Delete", 1.0), ("Get", 9.0), ("Put", 2.0), ("List", 3.0)])]
+    let counted = deltas(before.view_of(), now.view_of())
+    assert counted == [counter_family("calls_total", [("Delete", 1.0), ("Get", 5.0), ("List", 3.0)])]
+    // The first reading is sent whole, and a reading in which nothing moved sends nothing.
+    assert deltas([], now.view_of()) == now
+    assert deltas(now.view_of(), now.view_of()).is_empty()
+    // A counter and a gauge of one name are not the same family.
+    let gauge: Vec<metrics.MetricFamily> = [metrics.MetricFamily { name: "calls_total", help: "", kind: .Gauge, samples: [metrics.Sample { labels: [], value: 5.0 }], histograms: [] }]
+    assert deltas(gauge.view_of(), now.view_of()) == now
+    // A gauge is what it is now, whatever it was.
+    assert deltas(gauge.view_of(), gauge.view_of()) == gauge
+}
+
+test "the delta of a histogram is the difference of its count, its sum and each bucket" {
+    let before: Vec<metrics.MetricFamily> = [histogram_family([0.1, 0.5], [1, 2], 3, 3.3)]
+    let now: Vec<metrics.MetricFamily> = [histogram_family([0.1, 0.5], [1, 4], 6, 5.3)]
+    let counted = deltas(before.view_of(), now.view_of())
+    assert counted.len() == 1
+    let snapshot = counted[0].histograms[0].snapshot
+    assert snapshot.count == 3 && snapshot.cumulative_counts == [0, 2] && snapshot.bounds == [0.1, 0.5]
+    assert std.f64.abs(snapshot.sum - 2.0) < 0.000_001
+    assert bucket_counts(snapshot) == [0, 2, 1]
+    // One that took nothing has no point.
+    assert deltas(now.view_of(), now.view_of()).is_empty()
+    // One that counts fewer than before, or has other bounds, began again: it is sent whole.
+    let fewer: Vec<metrics.MetricFamily> = [histogram_family([0.1, 0.5], [0, 1], 1, 0.3)]
+    assert deltas(now.view_of(), fewer.view_of()) == fewer
+    let other: Vec<metrics.MetricFamily> = [histogram_family([0.2, 0.5], [1, 4], 9, 9.0)]
+    assert deltas(now.view_of(), other.view_of()) == other
+}
+
+test "an export of deltas says so, and counts from the export before it" {
+    let stub = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Post, .Url { url: "http://collector.local:4318/v1/metrics" }, 200, ""))
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub) } {
+        let registry = metrics.Registry.new()
+        defer registry.close()
+        let attempts = registry.counter_vec("aws_call_attempts_total", "The tries.", ["operation"])?
+        defer attempts.close()
+        let took = registry.histogram_vec("aws_call_duration_seconds", "", ["operation"], [0.1, 0.5])?
+        defer took.close()
+        let open = registry.gauge("open_calls", "")?
+        defer open.close()
+        attempts.add(["Get"], 4)?
+        took.observe(["Get"], 0.25)?
+        open.set(2)
+        let exporter = Exporter { config: otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/v1/metrics" }, resource: resource(), scope: made_by(), start_ns: START }
+        let state = DeltaState.new()
+        assert state.since_ns() == 0
+        let first = exporter.export_delta_families(registry.gather().view_of(), NOW, mut state)?
+        assert first == Exported { metrics: 3, data_points: 3 }
+        assert state.since_ns() == NOW
+
+        attempts.add(["Get"], 2)?
+        attempts.add(["Put"], 1)?
+        took.observe(["Get"], 0.05)?
+        took.observe(["Get"], 3.0)?
+        open.set(1)
+        let second = exporter.export_delta_families(registry.gather().view_of(), LATER, mut state)?
+        assert second == Exported { metrics: 3, data_points: 4 }
+
+        // Nothing counted since: the gauge alone is sent.
+        let third = exporter.export_delta_families(registry.gather().view_of(), LAST, mut state)?
+        assert third == Exported { metrics: 1, data_points: 1 }
+
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 3
+        assert std.text.join(read_back(body_of(requests[0]).view_of())?, "\n") == std.text.join([
+            "resource service.name=orders",
+            "scope blood-aws 1.6.0",
+            "metric aws_call_attempts_total (The tries.)",
+            "sum temporality=1 monotonic=true",
+            "point start=1700000000000000000 time=1700000060000000000 value=4.0 {operation=Get}",
+            "metric aws_call_duration_seconds unit=s",
+            "histogram temporality=1",
+            "point start=1700000000000000000 time=1700000060000000000 count=1 sum=0.25 buckets=[0, 1, 0] bounds=[0.1, 0.5] {operation=Get}",
+            "metric open_calls",
+            "gauge",
+            "point start=1700000000000000000 time=1700000060000000000 value=2.0 {}",
+        ], "\n")
+        assert std.text.join(read_back(body_of(requests[1]).view_of())?, "\n") == std.text.join([
+            "resource service.name=orders",
+            "scope blood-aws 1.6.0",
+            "metric aws_call_attempts_total (The tries.)",
+            "sum temporality=1 monotonic=true",
+            "point start=1700000060000000000 time=1700000120000000000 value=2.0 {operation=Get}",
+            "point start=1700000060000000000 time=1700000120000000000 value=1.0 {operation=Put}",
+            "metric aws_call_duration_seconds unit=s",
+            "histogram temporality=1",
+            "point start=1700000060000000000 time=1700000120000000000 count=2 sum=3.05 buckets=[1, 0, 1] bounds=[0.1, 0.5] {operation=Get}",
+            "metric open_calls",
+            "gauge",
+            "point start=1700000000000000000 time=1700000120000000000 value=1.0 {}",
+        ], "\n")
+        assert std.text.join(read_back(body_of(requests[2]).view_of())?, "\n") == std.text.join([
+            "resource service.name=orders",
+            "scope blood-aws 1.6.0",
+            "metric open_calls",
+            "gauge",
+            "point start=1700000000000000000 time=1700000180000000000 value=1.0 {}",
+        ], "\n")
+    }
+}
+
+test "an export of deltas that fails leaves the state, and the next one sends what both counted" {
+    let stub = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Post, .Exact { path: "/bad" }, 400, "bad request"))
+        .with_route(http.StubRoute.text(.Post, .Exact { path: "/v1/metrics" }, 200, ""))
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub) } {
+        let registry = metrics.Registry.new()
+        defer registry.close()
+        let attempts = registry.counter_vec("aws_call_attempts_total", "", ["operation"])?
+        defer attempts.close()
+        let good = Exporter { config: otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/v1/metrics", protocol: .Json }, resource: resource(), scope: made_by(), start_ns: START }
+        let bad = Exporter { config: otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/bad", protocol: .Json }, resource: resource(), scope: made_by(), start_ns: START }
+        let state = DeltaState.new()
+        attempts.add(["Get"], 4)?
+        let _ = good.export_delta_families(registry.gather().view_of(), NOW, mut state)?
+        attempts.add(["Get"], 2)?
+        let failed = try bad.export_delta_families(registry.gather().view_of(), LATER, mut state)
+        assert failed is .Err(otel.Error.Http { status: 400, .. })
+        assert state.since_ns() == NOW
+        attempts.add(["Get"], 1)?
+        let sent = good.export_delta_families(registry.gather().view_of(), LAST, mut state)?
+        assert sent == Exported { metrics: 1, data_points: 1 }
+        assert state.since_ns() == LAST
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 3
+        let json = std.text.from_utf8(body_of(requests[2]))?
+        // From the export the collector took, to now: the 2 of the export that failed and the 1 since.
+        assert json.contains("\"startTimeUnixNano\":\"1700000060000000000\",\"timeUnixNano\":\"1700000180000000000\",\"asDouble\":3.0}],\"aggregationTemporality\":1,\"isMonotonic\":true}")
+        assert (try std.json.Doc.parse_bytes(json)).is_ok()
+        // A registry in which nothing moved sends nothing, and the deltas count from then.
+        let quiet = good.export_delta_families(registry.gather().view_of(), LAST + 5, mut state)?
+        assert quiet == Exported {}
+        assert http.ClientStubCtrl.request_count() == 3
+        assert state.since_ns() == LAST + 5
+    }
+}
+
+test "export_as sends totals for cumulative, and deltas for delta and for lowmemory" {
+    let stub = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Post, .Exact { path: "/v1/metrics" }, 200, ""))
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub) } {
+        let registry = metrics.Registry.new()
+        defer registry.close()
+        let attempts = registry.counter_vec("aws_call_attempts_total", "", ["operation"])?
+        defer attempts.close()
+        attempts.add(["Get"], 4)?
+        let exporter = Exporter { config: otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/v1/metrics", protocol: .Json }, resource: resource(), scope: made_by(), start_ns: START }
+        let state = DeltaState.new()
+        let _ = exporter.export_as(.Cumulative, registry, mut state)?
+        assert state.since_ns() == 0
+        let _ = exporter.export_as(.Delta, registry, mut state)?
+        attempts.add(["Get"], 1)?
+        let _ = exporter.export_as(.LowMemory, registry, mut state)?
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 3
+        assert std.text.from_utf8(body_of(requests[0]))?.contains("\"asDouble\":4.0}],\"aggregationTemporality\":2,")
+        assert std.text.from_utf8(body_of(requests[1]))?.contains("\"asDouble\":4.0}],\"aggregationTemporality\":1,")
+        assert std.text.from_utf8(body_of(requests[2]))?.contains("\"asDouble\":1.0}],\"aggregationTemporality\":1,")
+    }
+}

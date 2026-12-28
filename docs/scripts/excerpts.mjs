@@ -477,6 +477,11 @@ export const SOURCES = {
   // handler is given, the events, and the manifest of a function.
   'lambda-service.blood': [decl('aws/lambda_runtime/runtime.blood', 'service', 'RuntimeApi')],
   'lambda-functions.blood': [signatures('aws/lambda_runtime/runtime.blood', ['run', 'run_raw', 'start', 'endpoint', 'Context.remaining', 'Context.trace_parent', 'Failure.of', 'Function.from_env', 'Invocation.of'])],
+  'lambda-after.blood': [
+    signatures('aws/lambda_runtime/internal_extension.blood', ['run_then', 'run_raw_then']),
+    layerHeads('aws/lambda_runtime/internal_extension.blood', ['RuntimeApi.WithExtension']),
+  ],
+  'lambda-telemetry-protocol.blood': [decl('aws/lambda_runtime/telemetry_tcp.blood', 'enum', 'TelemetryProtocol')],
   'lambda-layers.blood': [
     layerHeads('aws/lambda_runtime/live.blood', ['RuntimeApi.Live', 'RuntimeApi.Live.Bounded', 'RuntimeApi.Graceful', 'RuntimeApi.Graceful.With']),
     layerHeads('aws/lambda_runtime/scripted.blood', ['RuntimeApi.Scripted']),

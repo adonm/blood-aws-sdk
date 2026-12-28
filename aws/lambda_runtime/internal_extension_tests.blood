@@ -1,0 +1,186 @@
+/// The internal extension: `run_then` against a scripted Runtime API, and the layer against
+/// a server of the tests that plays the two APIs of Lambda, each on its own connection.
+namespace aws.lambda_runtime
+
+priv fn new_log() -> std.sync.Mutex<Vec<str>> {
+    std.sync.Mutex.new([])
+}
+
+priv fn logs(log: std.sync.Mutex<Vec<str>>, line: str) {
+    log.with { mut l => l.push(line.clone()) }
+}
+
+test "run_then calls what comes after once Lambda was told of the invocation, whether it was answered or failed" {
+    let log = new_log()
+    let events: Vec<Invocation> = [Invocation.of("r1", "{\"name\":\"Ada\"}"), Invocation.of("r2", "{\"name\":\"nobody\"}"), Invocation.of("r3", "[1]")]
+    let ended: Result<u64, aws.Error> = provide { RuntimeApi.Scripted(events) } {
+        let ran = try run_then<Ask, Said>({ ask, ctx => try greet(ask, ctx) }, { ctx =>
+            // What Lambda was told so far: the invocation this follows is the last of it.
+            let told = Recorded.told()
+            logs(log, "${ctx.request_id} after ${told.len()}: ${told[told.len() - 1].what} ${told[told.len() - 1].request_id}")
+            .Ok(())
+        })
+        ran.map({ move _ => Recorded.told().len() })
+    }
+    let seen = std.sync.Mutex.into_inner(move log)
+    assert ended.ok() == .Some(3)
+    // An answer, a failure of the handler, an event that is not read: one call after each.
+    assert seen == ["r1 after 1: response r1", "r2 after 2: error r2", "r3 after 3: error r3"]
+}
+
+test "what comes after an invocation and fails ends the loop with its failure, and the next is not asked for" {
+    let log = new_log()
+    let events: Vec<Invocation> = [Invocation.of("r1", "one"), Invocation.of("r2", "two")]
+    let ended: Result<(), aws.Error> = provide { RuntimeApi.Scripted(events) } {
+        let ran = try run_raw_then({ payload, _ctx => .Ok(payload.clone()) }, { ctx =>
+            logs(log, ctx.request_id)
+            .Err(aws.Error { kind: .Transport, code: "FlushFailed", message: "nothing took it" })
+        })
+        // The first was answered before its `after` failed; the second was never handed out.
+        let told = Recorded.told()
+        assert told.len() == 1 && told[0].what == "response" && told[0].body == "one"
+        ran
+    }
+    assert ended is .Err(e) && e.code == "FlushFailed"
+    assert std.sync.Mutex.into_inner(move log) == ["r1"]
+}
+
+priv const INSIDE_ID: str = "c1d2e3f4-0000-4000-8000-000000000002"
+
+/// One request the server of the test took: on which of its two connections, and what.
+priv fn took(mut asked: Vec<str>, from: str, conn: std.os.Fd) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    let .Some(request) = read_request(conn)? else { return false }
+    let line = (try request.find("\r\n")).ok() ?? request.len()
+    asked.push("${from}: ${request[0..line]}")
+    if std.text.contains(request, "\r\n\r\n{\"events\"") { asked.push(request) }
+    true
+}
+
+/// Lambda for a function that is an internal extension of itself: the connection of the
+/// function, then that of the extension. It answers each request only when the one that
+/// has to come before it came, so that what `asked` has is the order they were sent in.
+priv fn plays_inside_on(function: std.os.Fd, extension: std.os.Fd, mut asked: Vec<str>) needs { std.sys.Net } fails { std.sys.IoError } {
+    // The registration, which Lambda answers at once.
+    if !took(mut asked, "extension", extension)? { return }
+    send_reply(extension, registered_reply(INSIDE_ID, "{\"functionName\":\"greeter\",\"functionVersion\":\"$$LATEST\",\"handler\":\"bootstrap\"}\n"))?
+    for id in ["r-1", "r-2"] {
+        // The extension says it is ready, and is not answered: then the function asks.
+        if !took(mut asked, "extension", extension)? { return }
+        if !took(mut asked, "function", function)? { return }
+        // An invocation: Lambda hands it to the function, and tells the extension.
+        send_reply(function, next_reply(id, "\"${id}\""))?
+        send_reply(extension, event_reply("{\"eventType\":\"INVOKE\",\"deadlineMs\":1542409706888,\"requestId\":\"${id}\",\"invokedFunctionArn\":\"arn:aws:lambda:us-east-2:123456789012:function:greeter\"}\n"))?
+        // The answer of the function. Nothing comes from the extension before it.
+        if !took(mut asked, "function", function)? { return }
+        send_reply(function, accepted_reply())?
+    }
+    if !took(mut asked, "extension", extension)? { return }
+    if !took(mut asked, "function", function)? { return }
+    // "Container error": the function is to end.
+    send_reply(function, Reply { status: 500, body: "{\"errorType\":\"InternalError\"}" })?
+}
+
+priv fn plays_inside(listener: std.os.Fd) -> Vec<str> needs { std.sys.Net } {
+    let asked: Vec<str> = []
+    let done: Result<(), std.sys.IoError> = try {
+        let function: std.os.Fd = std.sys.Net.accept(listener)?
+        defer { std.sys.Net.close(move function) ?? () }
+        let extension: std.os.Fd = std.sys.Net.accept(listener)?
+        defer { std.sys.Net.close(move extension) ?? () }
+        plays_inside_on(function, extension, mut asked)?
+    }
+    let _ = done
+    asked
+}
+
+priv fn serves_inside(endpoint: str, log: std.sync.Mutex<Vec<str>>) -> Result<(), aws.Error> needs { std.sys.Net } {
+    try {
+        provide { RuntimeApi.Live(endpoint), RuntimeApi.WithExtension(endpoint, "greeter-after") } {
+            run_raw_then({ payload, ctx =>
+                logs(log, "handler ${ctx.request_id}")
+                .Ok(payload.clone())
+            }, { ctx =>
+                logs(log, "after ${ctx.request_id}")
+                .Ok(())
+            })?
+        }
+    }
+}
+
+test "a function that is an internal extension registers for INVOKE alone, and says it is done only after what follows the answer" {
+    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let log = new_log()
+        let asked: Vec<str> = []
+        let outcome = scope {
+            let client: std.tasks.Task<Result<(), aws.Error>, std.tasks.NoError> = fork { serves_inside(endpoint, log) }
+            asked = plays_inside(listener)
+            std.tasks.Task.join(move client)
+        }
+        let seen = std.sync.Mutex.into_inner(move log)
+        let ended = outcome?
+        assert ended is .Err(e) && e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.status == 500
+        assert seen == ["handler r-1", "after r-1", "handler r-2", "after r-2"]
+        // The registration whole: the name, and `INVOKE` with no `SHUTDOWN`.
+        assert asked.len() == 10 && asked[0] == "extension: POST /2020-01-01/extension/register HTTP/1.1"
+        assert std.text.contains(asked[1], "\r\nLambda-Extension-Name: greeter-after\r\n") && asked[1].ends_with("\r\n\r\n{\"events\":[\"INVOKE\"]}")
+        // Then, each time: the extension is ready, the function asks, the function answers.
+        // The server waits for each of them in this order, so a function that said the
+        // extension is done before `after` ran would have `after r-1` come too late above,
+        // and one that waited for the event of the extension would never ask.
+        assert asked[2..] == [
+            "extension: GET /2020-01-01/extension/event/next HTTP/1.1",
+            "function: GET /2018-06-01/runtime/invocation/next HTTP/1.1",
+            "function: POST /2018-06-01/runtime/invocation/r-1/response HTTP/1.1",
+            "extension: GET /2020-01-01/extension/event/next HTTP/1.1",
+            "function: GET /2018-06-01/runtime/invocation/next HTTP/1.1",
+            "function: POST /2018-06-01/runtime/invocation/r-2/response HTTP/1.1",
+            "extension: GET /2020-01-01/extension/event/next HTTP/1.1",
+            "function: GET /2018-06-01/runtime/invocation/next HTTP/1.1",
+        ]
+    }
+}
+
+priv fn registers_inside(endpoint: str, name: str) -> Result<(), aws.Error> needs { std.sys.Net } {
+    try {
+        provide { RuntimeApi.Live(endpoint), RuntimeApi.WithExtension(endpoint, name) } {
+            ()
+        }
+    }
+}
+
+/// Lambda that refuses the registration of an internal extension, as it does one that
+/// comes after the function asked for its first invocation.
+priv fn refuses_inside(listener: std.os.Fd) -> Vec<str> needs { std.sys.Net } {
+    let asked: Vec<str> = []
+    let done: Result<(), std.sys.IoError> = try {
+        let function: std.os.Fd = std.sys.Net.accept(listener)?
+        defer { std.sys.Net.close(move function) ?? () }
+        let extension: std.os.Fd = std.sys.Net.accept(listener)?
+        defer { std.sys.Net.close(move extension) ?? () }
+        if took(mut asked, "extension", extension)? {
+            send_reply(extension, Reply { status: 403, body: "{\"errorMessage\":\"Extension services are disabled\",\"errorType\":\"Extension.RegistrationClosed\"}\n" })?
+        }
+    }
+    let _ = done
+    asked
+}
+
+test "a registration of an internal extension that Lambda refuses, and a name that is none, fail the layer" {
+    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let asked: Vec<str> = []
+        let outcome = scope {
+            let client: std.tasks.Task<Result<(), aws.Error>, std.tasks.NoError> = fork { registers_inside(endpoint, "greeter-after") }
+            asked = refuses_inside(listener)
+            std.tasks.Task.join(move client)
+        }
+        let ended = outcome?
+        assert asked.len() == 2
+        assert ended is .Err(e) && e.status == 403 && std.text.contains(e.message, "Extension.RegistrationClosed")
+    }
+}

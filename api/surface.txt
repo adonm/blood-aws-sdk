@@ -110,6 +110,7 @@ const aws.otel.SCHEMA_URL: str
 const aws.otel.SEMCONV_VERSION: str
 const aws.otlp.DEFAULT_METRICS_ENDPOINT: str = "http://localhost:4318/v1/metrics"
 const aws.otlp.TEMPORALITY_CUMULATIVE: i32 = 2
+const aws.otlp.TEMPORALITY_DELTA: i32 = 1
 const aws.s3transfer.MAX_PARTS: u64 = 10_000
 const aws.s3transfer.MAX_PART_SIZE: u64 = 5_368_709_120
 const aws.s3transfer.MIN_PART_SIZE: u64 = 5_242_880
@@ -137,6 +138,8 @@ derive aws.lambda_runtime.Failure: Default
 derive aws.lambda_runtime.Failure: std.Json
 derive aws.lambda_runtime.StreamedHttpHead: Default
 derive aws.lambda_runtime.StreamedHttpHead: std.Json
+derive aws.lambda_runtime.TelemetryProtocol: Copy
+derive aws.lambda_runtime.TelemetryProtocol: std.Eq
 derive aws.lambda_runtime.events.ActiveMqDestination: Default
 derive aws.lambda_runtime.events.ActiveMqEvent: Default
 derive aws.lambda_runtime.events.ActiveMqMessage: Default
@@ -287,6 +290,8 @@ derive aws.lambda_runtime.events.SqsMessageAttribute: Default
 derive aws.lambda_runtime.events.SqsMessageAttribute: std.Json
 derive aws.otel.Options: Copy
 derive aws.otlp.Exported: std.Eq
+derive aws.otlp.Temporality: Copy
+derive aws.otlp.Temporality: std.Eq
 derive aws.s3transfer.ObjectChecksum: Copy
 derive aws.s3transfer.ObjectChecksum: Eq
 enum aws.AccountIdEndpointMode
@@ -300,6 +305,8 @@ enum aws.Scripted<O>
 enum aws.ScriptedUpload<O>
 enum aws.XRaySampling
 enum aws.cloudfront_signer.Hash
+enum aws.lambda_runtime.TelemetryProtocol
+enum aws.otlp.Temporality
 enum aws.s3transfer.ObjectChecksum
 enum aws.s3transfer.UploadAnswer
 field aws.Api.auth: str = AUTH_SIGV4
@@ -521,6 +528,7 @@ field aws.lambda_runtime.TelemetryMetrics.produced_bytes: i64 = 0
 field aws.lambda_runtime.TelemetryMetrics.restore_duration_ms: f64 = 0.0
 field aws.lambda_runtime.TelemetryOptions.host: str = "sandbox.localdomain"
 field aws.lambda_runtime.TelemetryOptions.port: u16 = 0
+field aws.lambda_runtime.TelemetryOptions.protocol: TelemetryProtocol = .Http
 field aws.lambda_runtime.TelemetryPhase.error_type: str = ""
 field aws.lambda_runtime.TelemetryPhase.initialization_type: str = ""
 field aws.lambda_runtime.TelemetryPhase.metrics: TelemetryMetrics = TelemetryMetrics {}
@@ -1190,6 +1198,12 @@ field aws.otlp.Exporter.config: otel.OtlpHttpConfig
 field aws.otlp.Exporter.resource: otel.Resource
 field aws.otlp.Exporter.scope: otel.Scope
 field aws.otlp.Exporter.start_ns: u64
+field aws.otlp.Points.gauge_start_ns: u64 = 0
+field aws.otlp.Points.now_ns: u64 = 0
+field aws.otlp.Points.start_ns: u64 = 0
+field aws.otlp.Points.temporality: i32 = TEMPORALITY_CUMULATIVE
+field aws.otlp.Settings.config: otel.OtlpHttpConfig
+field aws.otlp.Settings.temporality: Temporality = .Cumulative
 field aws.s3transfer.DownloadOptions.concurrency: u64 = DEFAULT_CONCURRENCY
 field aws.s3transfer.DownloadOptions.range_size: u64 = DEFAULT_PART_SIZE
 field aws.s3transfer.DownloadOptions.verify: bool = true
@@ -1323,9 +1337,11 @@ fn aws.lambda_runtime.extension_name() -> str needs { std.sys.Env }
 fn aws.lambda_runtime.run<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws.Error>) needs { RuntimeApi } fails { aws.Error }
 fn aws.lambda_runtime.run_extension(handler: (ExtensionEvent) -> Result<(), aws.Error>) needs { ExtensionsApi } fails { aws.Error }
 fn aws.lambda_runtime.run_raw(handler: (Vec<u8>, Context) -> Result<Vec<u8>, aws.Error>) needs { RuntimeApi } fails { aws.Error }
+fn aws.lambda_runtime.run_raw_then(handler: (Vec<u8>, Context) -> Result<Vec<u8>, aws.Error>, after: (Context) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error }
 fn aws.lambda_runtime.run_streaming<E: std.Json>(handler: (E, Context, mut ResponseStream) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error }
 fn aws.lambda_runtime.run_streaming_raw(handler: (Vec<u8>, Context, mut ResponseStream) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error }
 fn aws.lambda_runtime.run_telemetry_extension(last_wait_ms: u64, handler: (ExtensionEvent, Vec<TelemetryEvent>) -> Result<(), aws.Error>) needs { ExtensionsApi, TelemetryApi } fails { aws.Error }
+fn aws.lambda_runtime.run_then<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws.Error>, after: (Context) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error }
 fn aws.lambda_runtime.start(body: () -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error }
 fn aws.lambda_runtime.start_extension(events: ExtensionEvents, body: (Registration) -> Result<(), aws.Error>) needs { ExtensionsApi } fails { aws.Error }
 fn aws.metrics.Instruments.close(move i: Instruments)
@@ -1334,15 +1350,27 @@ fn aws.metrics.error_type(result: aws.TelemetryResult) -> str
 fn aws.otel.error_type(result: aws.TelemetryResult) -> str
 fn aws.otel.span_name(call: aws.TelemetryCall) -> str
 fn aws.otel.start_decided(mut tracer: otel.Tracer, name: str, kind: otel.SpanKind, parent: Option<otel.TraceContext>, sampled: bool, start_time_unix_nano: u64) -> otel.Span
+fn aws.otlp.DeltaState.new() -> DeltaState
+fn aws.otlp.DeltaState.since_ns(s: DeltaState) -> u64
 fn aws.otlp.Exporter.export(e: Exporter, registry: metrics.Registry) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error }
+fn aws.otlp.Exporter.export_as(e: Exporter, temporality: Temporality, registry: metrics.Registry, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error }
+fn aws.otlp.Exporter.export_delta(e: Exporter, registry: metrics.Registry, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error }
+fn aws.otlp.Exporter.export_delta_families(e: Exporter, families: [metrics.MetricFamily], now_ns: u64, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error }
 fn aws.otlp.Exporter.export_families(e: Exporter, families: [metrics.MetricFamily], now_ns: u64) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error }
 fn aws.otlp.Exporter.new(config: otel.OtlpHttpConfig, resource: otel.Resource, scope: otel.Scope) -> Exporter needs { std.sys.Clock }
+fn aws.otlp.Settings.from_env() -> Settings needs { std.sys.Env } fails { otel.Error }
+fn aws.otlp.Temporality.from_env() -> Temporality needs { std.sys.Env } fails { otel.Error }
+fn aws.otlp.Temporality.is_delta(t: Temporality) -> bool
 fn aws.otlp.bucket_counts(snapshot: metrics.HistogramSnapshot) -> Vec<u64>
 fn aws.otlp.config_from_env() -> otel.OtlpHttpConfig needs { std.sys.Env } fails { otel.Error }
 fn aws.otlp.data_points(families: [metrics.MetricFamily]) -> u64
 fn aws.otlp.decode_response(body: [u8], protocol: otel.OtlpProtocol) -> Exported fails { otel.Error }
+fn aws.otlp.deltas(previous: [metrics.MetricFamily], families: [metrics.MetricFamily]) -> Vec<metrics.MetricFamily>
 fn aws.otlp.encode_json(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], start_ns: u64, now_ns: u64) -> str
+fn aws.otlp.encode_json_points(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], points: Points) -> str
 fn aws.otlp.encode_proto(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], start_ns: u64, now_ns: u64) -> Vec<u8>
+fn aws.otlp.encode_proto_points(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], points: Points) -> Vec<u8>
+fn aws.otlp.histogram_aggregation_from_env() needs { std.sys.Env } fails { otel.Error }
 fn aws.otlp.metrics_endpoint(base: str) -> str
 fn aws.otlp.metrics_with_points(families: [metrics.MetricFamily]) -> u64
 fn aws.otlp.unit_of(name: str) -> str
@@ -1509,6 +1537,7 @@ layer aws.lambda_runtime.RuntimeApi.Graceful.With(endpoint: str, options: LiveOp
 layer aws.lambda_runtime.RuntimeApi.Live(endpoint: str): RuntimeApi needs { std.sys.Net } fails { aws.Error }
 layer aws.lambda_runtime.RuntimeApi.Live.Bounded(endpoint: str, options: LiveOptions): RuntimeApi needs { std.sys.Net, std.sys.Poll } fails { aws.Error }
 layer aws.lambda_runtime.RuntimeApi.Scripted(events: Vec<Invocation>): RuntimeApi, Recorded
+layer aws.lambda_runtime.RuntimeApi.WithExtension(endpoint: str, name: str): RuntimeApi needs { RuntimeApi, std.sys.Net } fails { aws.Error }
 layer aws.lambda_runtime.TelemetryApi.Live(endpoint: str, name: str, options: TelemetryOptions): ExtensionsApi, TelemetryApi needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { aws.Error }
 layer aws.lambda_runtime.TelemetryApi.Scripted(batches: Vec<Vec<TelemetryEvent>>): TelemetryApi, TelemetryRecorded
 layer aws.metrics.Recorded(instruments: Instruments): aws.Telemetry needs { aws.Telemetry }
@@ -1778,8 +1807,11 @@ struct aws.lambda_runtime.events.SqsMessage
 struct aws.lambda_runtime.events.SqsMessageAttribute
 struct aws.metrics.Instruments
 struct aws.otel.Options
+struct aws.otlp.DeltaState
 struct aws.otlp.Exported
 struct aws.otlp.Exporter
+struct aws.otlp.Points
+struct aws.otlp.Settings
 struct aws.s3transfer.DownloadOptions
 struct aws.s3transfer.Downloaded
 struct aws.s3transfer.UploadOptions
@@ -1823,6 +1855,11 @@ variant aws.XRaySampling.Requested
 variant aws.XRaySampling.Unknown
 variant aws.cloudfront_signer.Hash.Sha1
 variant aws.cloudfront_signer.Hash.Sha256
+variant aws.lambda_runtime.TelemetryProtocol.Http
+variant aws.lambda_runtime.TelemetryProtocol.Tcp
+variant aws.otlp.Temporality.Cumulative
+variant aws.otlp.Temporality.Delta
+variant aws.otlp.Temporality.LowMemory
 variant aws.s3transfer.ObjectChecksum.Composite
 variant aws.s3transfer.ObjectChecksum.FullObject
 variant aws.s3transfer.ObjectChecksum.None

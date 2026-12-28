@@ -119,6 +119,56 @@ A test plays the signal. The emulator sends none, so [the check under the
 emulator](#emulator) sends one to the function while it waits for an event, and the function has
 to end with the status 0.
 
+### Work after the answer {#after}
+
+*New in 1.7.0.* Some work is not for the caller to wait for: sending what the invocation
+counted or traced, closing what it opened. AWS documents that ["after receiving the function
+response from the runtime, Lambda returns the response to the client, even if extensions are
+still running"](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-extensions-api.html), and
+that the invocation is over, and the environment may be frozen, only when "the runtime and all
+extensions signal that they are done by sending a Next API request". So a function that wants
+time after its answer registers as an extension of itself, an *internal extension*, and Lambda
+waits for it.
+
+`run_then` is `run` with a second closure, which is called once Lambda has the answer of an
+invocation, or its failure, and before the next is asked for. `RuntimeApi.WithExtension` is the
+layer that makes the function an internal extension, around the `RuntimeApi` of the function:
+
+<<< @/../examples/lambda_function/function.blood#after{blood}
+
+```blood
+let at = aws.lambda_runtime.endpoint()?
+provide { aws.lambda_runtime.RuntimeApi.Graceful.With(at, aws.lambda_runtime.LiveOptions {}), aws.lambda_runtime.RuntimeApi.WithExtension(at, "greeter-after") } {
+    serve_then()?
+}
+```
+
+- **The function has one task, and needs no second.** AWS describes an internal extension as
+  a thread of its own in the process of the runtime. This one has nothing to do between two
+  events but to say it is done, so the layer writes the extension's request for its next event
+  without waiting for the answer, and then asks for the next invocation: that is when the
+  function says, for both, that it is done. The answer to the first, the `INVOKE` event, is
+  read after the invocation it came with.
+- **It registers for `INVOKE` alone.** AWS documents that internal extensions "are not
+  permitted to register for the Shutdown event". The name is any that is not the file name of a
+  program in `/opt/extensions`.
+- **The time after the answer is the invocation's.** AWS documents that "the function's timeout
+  setting limits the duration of the entire Invoke phase", and it is billed. `Context.remaining`
+  says how much is left.
+- **What comes after may fail, and then the loop ends**, with that failure: the invocation was
+  answered, so there is nothing to report it as.
+- **Without the layer, `run_then` still runs what comes after**, when Lambda lets the program
+  run: at once under the emulator, and on Lambda perhaps only when the next invocation thaws
+  the environment.
+
+::: warning Run under AWS's emulator, never on AWS Lambda
+[`scripts/check-lambda.sh`](/reference/scripts#check-lambda) starts the function of this page
+with `GREETING_MODE=after`. The emulator says it registered `greeter-after` as an internal
+extension for `INVOKE`, answers two events, and ends each invocation only after the line the
+function writes after its answer. The emulator freezes nothing, so that Lambda holds the freeze
+for an internal extension is what AWS documents, and no run has shown it.
+:::
+
 ### Logs {#logs}
 
 A function writes its log to standard output and standard error: AWS documents that Lambda sends
@@ -535,6 +585,16 @@ them all, and what the listener answers.
 API](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-logs-api.html) instead, whose events are read by the same
 functions. An extension uses one of the two.
 
+*New in 1.7.0.* `TelemetryOptions { protocol: .Tcp }` asks Lambda for the other protocol AWS
+documents: ["Lambda delivers telemetry to a TCP port in Newline delimited JSON (NDJSON)
+format"](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html), one connection on
+which each event is a line. The rest of the extension is the same. AWS says on the same page:
+"We strongly recommend using HTTP rather than TCP. With TCP, the Lambda platform cannot
+acknowledge when it delivers telemetry to the application layer. Therefore, if your extension
+crashes, you might lose telemetry." So `.Http` stays what `TelemetryOptions {}` asks for, and
+`.Tcp` is for an extension that has a reason. [The reference](/reference/lambda-runtime#telemetry-tcp)
+has what bounds a stream.
+
 A test gives `TelemetryApi.Scripted` the batches, one for each event, beside
 `ExtensionsApi.Scripted`:
 
@@ -545,19 +605,21 @@ A test gives `TelemetryApi.Scripted` the batches, one for each event, beside
 telemetry. [`scripts/check-lambda.sh`](/reference/scripts#check-lambda) checks what it can:
 that the extension listens, that its subscription is one the emulator takes, and that it serves
 its events all the same. What the listener reads of a delivery is tested against a server of the
-package's tests that plays Lambda, with the examples of AWS's pages. No delivery of Lambda itself
-has reached an extension written with this package.
+package's tests that plays Lambda, with the examples of AWS's pages; so is what it reads of a
+stream over TCP. No delivery of Lambda itself has reached an extension written with this
+package.
 :::
 
 ## What is not there {#limits}
 
 - **A run on AWS Lambda.** See the top of this page.
-- **Telemetry over TCP, and telemetry from the emulator.** An [extension](#telemetry) asks for
-  the protocol `HTTP`; the package has nothing for a destination of the protocol `TCP`. The
-  emulator sends no telemetry at all, so no delivery of Lambda has been read outside the tests.
-- **An internal extension.** `ExtensionsApi` is for an external extension, a program of its own.
-  Nothing here registers an extension from inside the process of a function, and that was not
-  tried.
+- **Telemetry from the emulator.** The emulator sends no telemetry at all, over HTTP or, from
+  1.7.0, [over TCP](#telemetry), so no delivery of Lambda has been read outside the tests.
+- **An internal extension that does more than wait.** [`RuntimeApi.WithExtension`](#after), new
+  in 1.7.0, registers the function as an internal extension so that Lambda waits for what the
+  function does after its answer. It hands over no event of the extension, takes no telemetry,
+  and runs nothing beside the handler: `ExtensionsApi` and `TelemetryApi` are for an external
+  extension, a program of its own.
 - **The invocation id of an answer.** AWS's runtime for Rust reads a
   `Lambda-Runtime-Invocation-Id` header off an invocation and sends it back with the answer, so
   that Lambda can refuse an answer that comes too late. This package neither reads nor sends it.

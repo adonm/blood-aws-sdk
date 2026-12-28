@@ -12,9 +12,14 @@ namespace aws.otlp
 pub const DEFAULT_METRICS_ENDPOINT: str = "http://localhost:4318/v1/metrics"
 
 /// `AGGREGATION_TEMPORALITY_CUMULATIVE` of the OTLP metrics protocol: each point holds the
-/// total since `Exporter.start_ns`. It is the only temporality this package writes, since
-/// it is the only one a registry of `metrics` keeps.
+/// total since `Exporter.start_ns`. It is what a registry of `metrics` keeps, and what
+/// `Exporter.export` writes.
 pub const TEMPORALITY_CUMULATIVE: i32 = 2
+
+/// New in 1.7.0. `AGGREGATION_TEMPORALITY_DELTA` of the OTLP metrics protocol: each point
+/// holds what was counted since the point before it, from `start_time_unix_nano` to
+/// `time_unix_nano`. `Exporter.export_delta` writes it.
+pub const TEMPORALITY_DELTA: i32 = 1
 
 /// What `base`, the address of a collector, is with the path of the metrics signal, as the
 /// specification of the OTLP exporters derives it from `OTEL_EXPORTER_OTLP_ENDPOINT`:
@@ -69,13 +74,29 @@ priv fn same(a: str, b: str) -> bool {
 ///   between commas;
 /// - `OTEL_EXPORTER_OTLP_METRICS_TIMEOUT` or `OTEL_EXPORTER_OTLP_TIMEOUT`, in milliseconds;
 /// - `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`: `cumulative`, which is the default
-///   and all this exporter writes. `delta` and `lowmemory` are refused, so that a collector
-///   that was to get deltas is not sent totals under their name.
+///   and all `Exporter.export` writes. `delta` and `lowmemory` are refused here, so that a
+///   collector that was to get deltas is not sent totals under their name: `Settings.from_env`,
+///   new in 1.7.0, takes them, for `Exporter.export_as`.
 ///
 /// A variable of the metrics signal goes before the one of every signal, and a variable of
 /// the spans (`OTEL_EXPORTER_OTLP_TRACES_...`) is not read. A value this does not know
 /// fails as `otel.Error.InvalidConfig`.
 pub fn config_from_env() -> otel.OtlpHttpConfig needs { std.sys.Env } fails { otel.Error } {
+    let config = transport_from_env()?
+    if env_trimmed(TEMPORALITY_VARIABLE) is .Some(preference) {
+        if !same(preference, "cumulative") {
+            fail otel.Error.InvalidConfig { detail: "unsupported temporality preference: ${preference} (this exporter writes cumulative points only)" }
+        }
+    }
+    config
+}
+
+priv const TEMPORALITY_VARIABLE: str = "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE"
+priv const HISTOGRAM_VARIABLE: str = "OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION"
+
+/// Where the metrics go and how, from the environment: everything `config_from_env` reads
+/// but the temporality.
+priv fn transport_from_env() -> otel.OtlpHttpConfig needs { std.sys.Env } fails { otel.Error } {
     let config = otel.OtlpHttpConfig { endpoint: DEFAULT_METRICS_ENDPOINT }
     if env_trimmed("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT") is .Some(own) {
         config.endpoint = own
@@ -108,12 +129,88 @@ pub fn config_from_env() -> otel.OtlpHttpConfig needs { std.sys.Env } fails { ot
         let .Some(ms) = parsed else { fail otel.Error.InvalidConfig { detail: "invalid OTLP timeout: ${timeout}" } }
         config.timeout_ms = ms
     }
-    if env_trimmed("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE") is .Some(preference) {
-        if !same(preference, "cumulative") {
-            fail otel.Error.InvalidConfig { detail: "unsupported temporality preference: ${preference} (this exporter writes cumulative points only)" }
-        }
-    }
     config
+}
+
+/// New in 1.7.0. What `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` chooses, by the
+/// table of the specification of the OTLP metrics exporter
+/// (https://github.com/open-telemetry/opentelemetry-specification/blob/v1.56.0/specification/metrics/sdk_exporters/otlp.md#additional-environment-variable-configuration):
+///
+/// - `Cumulative`: "Choose cumulative aggregation temporality for all instrument kinds."
+/// - `Delta`: "Choose Delta aggregation temporality for Counter, Asynchronous Counter and
+///   Histogram instrument kinds, choose Cumulative aggregation for UpDownCounter and
+///   Asynchronous UpDownCounter instrument kinds."
+/// - `LowMemory`: "This configuration uses Delta aggregation temporality for Synchronous
+///   Counter and Histogram and uses Cumulative aggregation temporality for Synchronous
+///   UpDownCounter, Asynchronous Counter, and Asynchronous UpDownCounter instrument kinds."
+///
+/// A registry of `metrics` has three kinds: a counter, which only counts up and is counted
+/// where the program is (a synchronous Counter), a histogram, and a gauge, which is sent as
+/// an OTLP gauge and has no temporality. It has no UpDownCounter and nothing asynchronous.
+/// So `Delta` and `LowMemory` choose the same here: deltas for every counter and histogram.
+@derive(std.Eq, Copy)
+pub enum Temporality {
+    Cumulative,
+    Delta,
+    LowMemory,
+}
+
+/// New in 1.7.0. True where the counters and the histograms of a registry are sent as
+/// deltas: for `Delta` and for `LowMemory`.
+pub fn Temporality.is_delta(t: Temporality) -> bool {
+    !(t is .Cumulative)
+}
+
+/// New in 1.7.0. The temporality `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` names:
+/// `cumulative`, which it is without the variable, `delta` or `lowmemory`, in any case of
+/// the letters. Another value fails as `otel.Error.InvalidConfig`.
+pub fn Temporality.from_env() -> Temporality needs { std.sys.Env } fails { otel.Error } {
+    let .Some(preference) = env_trimmed(TEMPORALITY_VARIABLE) else { return .Cumulative }
+    if same(preference, "cumulative") { return .Cumulative }
+    if same(preference, "delta") { return .Delta }
+    if same(preference, "lowmemory") { return .LowMemory }
+    fail otel.Error.InvalidConfig { detail: "unsupported temporality preference: ${preference} (cumulative, delta and lowmemory are the three there are)" }
+}
+
+/// New in 1.7.0. Reads `OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION` and fails
+/// as `otel.Error.InvalidConfig` unless it is not set or names `explicit_bucket_histogram`,
+/// the aggregation this exporter writes.
+///
+/// `base2_exponential_bucket_histogram` is refused, and not written from what there is. A
+/// histogram of `metrics` keeps a count for each bound it was made with, the count of all
+/// and their sum. An exponential histogram needs the count of each bucket between two
+/// powers of its base, and of what was observed the smallest and the largest value. Neither
+/// can be had from counts between other bounds without placing observations where nobody
+/// saw them. So a collector that was to get exponential histograms is told at the start
+/// that it will not, and is not sent invented ones.
+pub fn histogram_aggregation_from_env() needs { std.sys.Env } fails { otel.Error } {
+    let .Some(aggregation) = env_trimmed(HISTOGRAM_VARIABLE) else { return }
+    if same(aggregation, "explicit_bucket_histogram") { return }
+    if same(aggregation, "base2_exponential_bucket_histogram") {
+        fail otel.Error.InvalidConfig { detail: "unsupported histogram aggregation: ${aggregation} (a histogram of `metrics` keeps counts for the bounds it was made with, from which the buckets of an exponential histogram cannot be had: this exporter writes explicit_bucket_histogram only)" }
+    }
+    fail otel.Error.InvalidConfig { detail: "unsupported histogram aggregation: ${aggregation} (this exporter writes explicit_bucket_histogram only)" }
+}
+
+/// New in 1.7.0. The settings of the exporter with the temporality the environment asks
+/// for: what `Settings.from_env` reads and `Exporter.export_as` takes.
+pub struct Settings {
+    /// Where the metrics go and how, as `config_from_env` reads it.
+    pub config: otel.OtlpHttpConfig
+    /// What `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` chose.
+    pub temporality: Temporality = .Cumulative
+}
+
+/// New in 1.7.0. The settings of the exporter from the environment: the variables
+/// `config_from_env` reads, with two differences. Every value of
+/// `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` is taken (`Temporality.from_env`),
+/// and `OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION` is read: anything but
+/// `explicit_bucket_histogram` fails (`histogram_aggregation_from_env` says why).
+pub fn Settings.from_env() -> Settings needs { std.sys.Env } fails { otel.Error } {
+    let config = transport_from_env()?
+    let temporality = Temporality.from_env()?
+    histogram_aggregation_from_env()?
+    Settings { config, temporality }
 }
 
 /// The unit of a metric, by the end of its name, in the notation OTLP asks for (UCUM): `s`
@@ -247,7 +344,9 @@ priv fn proto_number_points(mut w: proto.Writer, samples: [metrics.Sample], star
     }
 }
 
-priv fn proto_metric(mut w: proto.Writer, family: metrics.MetricFamily, start_ns: u64, now_ns: u64) {
+priv fn proto_metric(mut w: proto.Writer, family: metrics.MetricFamily, points: Points) {
+    let start_ns = points.start_ns
+    let now_ns = points.now_ns
     let metric = w.begin_message(2)
     w.string(1, family.name)
     w.string(2, family.help)
@@ -256,13 +355,13 @@ priv fn proto_metric(mut w: proto.Writer, family: metrics.MetricFamily, start_ns
         .Counter => {
             let sum = w.begin_message(7)
             proto_number_points(mut w, family.samples.view_of(), start_ns, now_ns)
-            w.present_enum_i32(2, TEMPORALITY_CUMULATIVE)
+            w.present_enum_i32(2, points.temporality)
             w.present_bool(3, true)
             w.end_message(7, sum)
         },
         .Gauge => {
             let gauge = w.begin_message(5)
-            proto_number_points(mut w, family.samples.view_of(), start_ns, now_ns)
+            proto_number_points(mut w, family.samples.view_of(), points.gauge_start_ns, now_ns)
             w.end_message(5, gauge)
         },
         .Histogram => {
@@ -280,7 +379,7 @@ priv fn proto_metric(mut w: proto.Writer, family: metrics.MetricFamily, start_ns
                 proto_labels(mut w, 9, family.histograms[i].labels.view_of())
                 w.end_message(1, point)
             }
-            w.present_enum_i32(2, TEMPORALITY_CUMULATIVE)
+            w.present_enum_i32(2, points.temporality)
             w.end_message(9, histogram)
         },
     }
@@ -295,6 +394,30 @@ priv fn proto_metric(mut w: proto.Writer, family: metrics.MetricFamily, start_ns
 /// series are the attributes of its point, and a family without a series is left out. The values are sent as doubles, which is what
 /// `metrics.Registry.gather` gives.
 pub fn encode_proto(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], start_ns: u64, now_ns: u64) -> Vec<u8> {
+    encode_proto_points(resource, scope, families, Points { start_ns, gauge_start_ns: start_ns, now_ns })
+}
+
+/// New in 1.7.0. The times and the temporality of the points of one request, for
+/// `encode_proto_points` and `encode_json_points`.
+pub struct Points {
+    /// The temporality of the sums and of the histograms: `TEMPORALITY_CUMULATIVE` or
+    /// `TEMPORALITY_DELTA`.
+    pub temporality: i32 = TEMPORALITY_CUMULATIVE
+    /// Since when the sums and the histograms count, in nanoseconds since 1970: for
+    /// cumulative points, since when the registry counts; for deltas, the time of the
+    /// export before this one.
+    pub start_ns: u64 = 0
+    /// Since when the gauges are what they are: since when the registry counts, whatever
+    /// the temporality, which a gauge has none of.
+    pub gauge_start_ns: u64 = 0
+    /// The time of every point.
+    pub now_ns: u64 = 0
+}
+
+/// New in 1.7.0. `encode_proto` with the times and the temporality `points` names:
+/// `families` are written as they are given, so for `TEMPORALITY_DELTA` they are what
+/// `deltas` made of two readings of a registry.
+pub fn encode_proto_points(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], points: Points) -> Vec<u8> {
     let w = proto.Writer.with_capacity(1024)
     let resource_metrics = w.begin_message(1)
     let about = w.begin_message(1)
@@ -314,7 +437,7 @@ pub fn encode_proto(resource: otel.Resource, scope: otel.Scope, families: [metri
     w.end_message(1, by)
     for i in 0..families.len() {
         if families[i].samples.is_empty() && families[i].histograms.is_empty() { continue }
-        proto_metric(mut w, families[i], start_ns, now_ns)
+        proto_metric(mut w, families[i], points)
     }
     w.string(3, scope.schema_url)
     w.end_message(2, scope_metrics)
@@ -455,7 +578,9 @@ priv fn json_number_points(mut out: std.bytes.Bytes, samples: [metrics.Sample], 
     out.push_str("]")
 }
 
-priv fn json_metric(mut out: std.bytes.Bytes, family: metrics.MetricFamily, start_ns: u64, now_ns: u64) {
+priv fn json_metric(mut out: std.bytes.Bytes, family: metrics.MetricFamily, points: Points) {
+    let start_ns = points.start_ns
+    let now_ns = points.now_ns
     out.push_str("{\"name\":")
     std.json.push_str(mut out, family.name)
     if !family.help.is_empty() {
@@ -471,11 +596,13 @@ priv fn json_metric(mut out: std.bytes.Bytes, family: metrics.MetricFamily, star
         .Counter => {
             out.push_str(",\"sum\":{")
             json_number_points(mut out, family.samples.view_of(), start_ns, now_ns)
-            out.push_str(",\"aggregationTemporality\":2,\"isMonotonic\":true}")
+            out.push_str(",\"aggregationTemporality\":")
+            out.push_i64(points.temporality.to_i64())
+            out.push_str(",\"isMonotonic\":true}")
         },
         .Gauge => {
             out.push_str(",\"gauge\":{")
-            json_number_points(mut out, family.samples.view_of(), start_ns, now_ns)
+            json_number_points(mut out, family.samples.view_of(), points.gauge_start_ns, now_ns)
             out.push_str("}")
         },
         .Histogram => {
@@ -503,7 +630,9 @@ priv fn json_metric(mut out: std.bytes.Bytes, family: metrics.MetricFamily, star
                 }
                 out.push_str("]}")
             }
-            out.push_str("],\"aggregationTemporality\":2}")
+            out.push_str("],\"aggregationTemporality\":")
+            out.push_i64(points.temporality.to_i64())
+            out.push_str("}")
         },
     }
     out.push_str("}")
@@ -513,6 +642,12 @@ priv fn json_metric(mut out: std.bytes.Bytes, family: metrics.MetricFamily, star
 /// writes, by the JSON mapping OTLP/HTTP asks for, where a 64-bit integer is a string and an
 /// enumeration a number.
 pub fn encode_json(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], start_ns: u64, now_ns: u64) -> str {
+    encode_json_points(resource, scope, families, Points { start_ns, gauge_start_ns: start_ns, now_ns })
+}
+
+/// New in 1.7.0. `encode_json` with the times and the temporality `points` names, as
+/// `encode_proto_points` is to `encode_proto`.
+pub fn encode_json_points(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], points: Points) -> str {
     let out = std.bytes.Bytes.with_capacity(1024)
     out.push_str("{\"resourceMetrics\":[{\"resource\":{\"attributes\":")
     json_attributes(mut out, resource.attributes.view_of())
@@ -540,7 +675,7 @@ pub fn encode_json(resource: otel.Resource, scope: otel.Scope, families: [metric
         if families[i].samples.is_empty() && families[i].histograms.is_empty() { continue }
         if !first { out.push_str(",") }
         first = false
-        json_metric(mut out, families[i], start_ns, now_ns)
+        json_metric(mut out, families[i], points)
     }
     out.push_str("]")
     if !scope.schema_url.is_empty() {
@@ -740,11 +875,16 @@ priv fn post(config: otel.OtlpHttpConfig, body: Vec<u8>) -> Exported needs { htt
 /// Sends `families` as they are at `now_ns`, and returns what the collector took. Nothing
 /// is sent when no family has a series.
 pub fn Exporter.export_families(e: Exporter, families: [metrics.MetricFamily], now_ns: u64) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error } {
+    send_points(e, families, Points { start_ns: e.start_ns, gauge_start_ns: e.start_ns, now_ns })?
+}
+
+/// Sends `families` as they are given, with the times and the temporality of `points`.
+priv fn send_points(e: Exporter, families: [metrics.MetricFamily], window: Points) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error } {
     let points = data_points(families)
     if points == 0 { return Exported {} }
     let encoded: Vec<u8> = match e.config.protocol {
-        .Protobuf => encode_proto(e.resource, e.scope, families, e.start_ns, now_ns),
-        .Json => std.bytes.of_str(encode_json(e.resource, e.scope, families, e.start_ns, now_ns)),
+        .Protobuf => encode_proto_points(e.resource, e.scope, families, window),
+        .Json => std.bytes.of_str(encode_json_points(e.resource, e.scope, families, window)),
     }
     let body: Vec<u8> = if e.config.compression is .Gzip { std.compress.gzip.compress(encoded.view_of()) } else { move encoded }
     let sent = post(e.config, body)?
@@ -769,4 +909,196 @@ pub fn Exporter.export_families(e: Exporter, families: [metrics.MetricFamily], n
 pub fn Exporter.export(e: Exporter, registry: metrics.Registry) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error } {
     let families = registry.gather()
     e.export_families(families.view_of(), wall_ns())?
+}
+
+// ---------------------------------------------------------------------------
+// Deltas, new in 1.7.0: what was counted between two exports.
+// ---------------------------------------------------------------------------
+
+priv fn same_labels(a: [metrics.Label], b: [metrics.Label]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].name != b[i].name || a[i].value != b[i].value { return false }
+    }
+    true
+}
+
+/// The family of `previous` that `family` was at the reading before: the one of its name
+/// and kind. A registry gathers its families in the same order every time, so the place
+/// `at` is looked at first.
+priv fn family_before(previous: [metrics.MetricFamily], family: metrics.MetricFamily, at: u64) -> Option<u64> {
+    if at < previous.len() && previous[at].name == family.name && previous[at].kind == family.kind { return .Some(at) }
+    for i in 0..previous.len() {
+        if previous[i].name == family.name && previous[i].kind == family.kind { return .Some(i) }
+    }
+    .None
+}
+
+priv fn sample_before(before: [metrics.Sample], labels: [metrics.Label], at: u64) -> Option<f64> {
+    if at < before.len() && same_labels(before[at].labels.view_of(), labels) { return .Some(before[at].value) }
+    for i in 0..before.len() {
+        if same_labels(before[i].labels.view_of(), labels) { return .Some(before[i].value) }
+    }
+    .None
+}
+
+priv fn histogram_before(before: [metrics.HistogramSample], labels: [metrics.Label], at: u64) -> Option<u64> {
+    if at < before.len() && same_labels(before[at].labels.view_of(), labels) { return .Some(at) }
+    for i in 0..before.len() {
+        if same_labels(before[i].labels.view_of(), labels) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn same_bounds(a: [f64], b: [f64]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+/// What a histogram took between `before` and `now`; nothing where it took no observation.
+/// One that counts fewer than before, in all or in a bucket, or has other bounds, is not
+/// the histogram that was read before: it is sent whole, as one that began.
+priv fn histogram_delta(before: metrics.HistogramSnapshot, now: metrics.HistogramSnapshot) -> Option<metrics.HistogramSnapshot> {
+    let began_again = now.count < before.count || !same_bounds(before.bounds.view_of(), now.bounds.view_of()) || before.cumulative_counts.len() != now.cumulative_counts.len()
+    if !began_again {
+        for i in 0..now.cumulative_counts.len() {
+            if now.cumulative_counts[i] < before.cumulative_counts[i] { began_again = true }
+        }
+    }
+    if began_again {
+        if now.count == 0 { return .None }
+        return .Some(now.clone())
+    }
+    if now.count == before.count { return .None }
+    let counts: Vec<u64> = []
+    for i in 0..now.cumulative_counts.len() {
+        counts.push(now.cumulative_counts[i] - before.cumulative_counts[i])
+    }
+    .Some(metrics.HistogramSnapshot { bounds: now.bounds.clone(), cumulative_counts: counts, count: now.count - before.count, sum: now.sum - before.sum })
+}
+
+/// New in 1.7.0. What `families`, a reading of a registry, counted since `previous`, the
+/// reading before it: the families to send as deltas.
+///
+/// - A counter is the difference of its two values. A series that was not there before is
+///   its whole value, and so is one whose value is smaller than before: a counter only
+///   counts up, so that one began again.
+/// - A histogram is the difference of its count, of its sum and of the count of each
+///   bucket; one that was not there before, that counts fewer than before or has other
+///   bounds is sent whole.
+/// - A gauge is what it is now: it has no temporality.
+///
+/// A counter and a histogram that took nothing in between have no point, and a family
+/// without a point is left out: a delta of nothing says nothing. The buckets stay as
+/// `metrics` has them, each with all that is under its bound, for `bucket_counts`.
+pub fn deltas(previous: [metrics.MetricFamily], families: [metrics.MetricFamily]) -> Vec<metrics.MetricFamily> {
+    let out: Vec<metrics.MetricFamily> = []
+    for f in 0..families.len() {
+        let family = families[f]
+        if family.kind is .Gauge {
+            if !family.samples.is_empty() { out.push(family.clone()) }
+            continue
+        }
+        let before = family_before(previous, family, f)
+        let samples: Vec<metrics.Sample> = []
+        let histograms: Vec<metrics.HistogramSample> = []
+        for i in 0..family.samples.len() {
+            let now = family.samples[i].value
+            let was: f64 = if before is .Some(b) { sample_before(previous[b].samples.view_of(), family.samples[i].labels.view_of(), i) ?? 0.0 } else { 0.0 }
+            let counted = if now < was { now } else { now - was }
+            if counted > 0.0 { samples.push(metrics.Sample { labels: family.samples[i].labels.clone(), value: counted }) }
+        }
+        for i in 0..family.histograms.len() {
+            let now = family.histograms[i].snapshot
+            let at: Option<u64> = if before is .Some(b) { histogram_before(previous[b].histograms.view_of(), family.histograms[i].labels.view_of(), i) } else { .None }
+            let counted: Option<metrics.HistogramSnapshot> = match (before, at) {
+                (.Some(b), .Some(h)) => histogram_delta(previous[b].histograms[h].snapshot, now),
+                _ => if now.count == 0 { .None } else { .Some(now.clone()) },
+            }
+            if counted is .Some(snapshot) { histograms.push(metrics.HistogramSample { labels: family.histograms[i].labels.clone(), snapshot }) }
+        }
+        if samples.is_empty() && histograms.is_empty() { continue }
+        out.push(metrics.MetricFamily { name: family.name.clone(), help: family.help.clone(), kind: family.kind, samples, histograms })
+    }
+    out
+}
+
+/// New in 1.7.0. What an exporter of deltas keeps between two exports: the reading of the
+/// registry the collector last took, and when it was made. `DeltaState.new()` is the state
+/// before the first export. It holds one value for each series of the registry, and the
+/// counts of each histogram, beside what the registry itself keeps.
+pub struct DeltaState {
+    priv previous: Vec<metrics.MetricFamily> = []
+    priv since_ns: u64 = 0
+    /// An export was taken: `since_ns` is its time, whatever the clock said.
+    priv taken: bool = false
+}
+
+/// New in 1.7.0. The state before the first export: nothing was sent yet, and the first
+/// deltas count from `Exporter.start_ns`.
+pub fn DeltaState.new() -> DeltaState {
+    DeltaState {}
+}
+
+/// New in 1.7.0. Since when the next deltas count, in nanoseconds since 1970: the time of
+/// the last export the collector took, or 0 before the first.
+pub fn DeltaState.since_ns(s: DeltaState) -> u64 {
+    s.since_ns
+}
+
+/// New in 1.7.0. Sends what `families`, a reading of a registry at `now_ns`, counted since
+/// the reading `state` holds, as deltas (`deltas`), and returns what the collector took.
+/// The sums and the histograms say `TEMPORALITY_DELTA`, and count from the time of the
+/// export before this one to `now_ns`; the first counts from `Exporter.start_ns`. Gauges
+/// are sent as in `export_families`.
+///
+/// `state` moves on only when the collector took the export. One that fails leaves it as
+/// it was, so the next one sends what both counted, from the same start: nothing is lost
+/// and nothing is sent twice by this exporter. What a collector did with a request whose
+/// answer never came is not known here, as for any request.
+///
+/// Nothing is sent when nothing was counted in between and the registry has no gauge.
+pub fn Exporter.export_delta_families(e: Exporter, families: [metrics.MetricFamily], now_ns: u64, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error } {
+    let counted = deltas(state.previous.view_of(), families)
+    let start_ns = if state.taken { state.since_ns } else { e.start_ns }
+    let sent = send_points(e, counted.view_of(), Points { temporality: TEMPORALITY_DELTA, start_ns, gauge_start_ns: e.start_ns, now_ns })?
+    let kept: Vec<metrics.MetricFamily> = []
+    for i in 0..families.len() { kept.push(families[i].clone()) }
+    state.previous = kept
+    state.since_ns = now_ns
+    state.taken = true
+    sent
+}
+
+/// New in 1.7.0. Sends what `registry` counted since the last export `state` holds, as
+/// deltas: `export_delta_families` of what the registry holds now. A program keeps one
+/// `DeltaState` for a registry and a collector, from `DeltaState.new()`, and hands it to
+/// every export:
+///
+/// ```blood
+/// let state = aws.otlp.DeltaState.new()
+/// // ... every minute or so, and once more before the program ends:
+/// exporter.export_delta(registry, mut state)?
+/// ```
+pub fn Exporter.export_delta(e: Exporter, registry: metrics.Registry, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error } {
+    let families = registry.gather()
+    e.export_delta_families(families.view_of(), wall_ns(), mut state)?
+}
+
+/// New in 1.7.0. Sends what `registry` holds the way `temporality` asks for: `export` for
+/// `Cumulative`, which leaves `state` alone, and `export_delta` for `Delta` and for
+/// `LowMemory`. With `Settings.from_env`:
+///
+/// ```blood
+/// let settings = aws.otlp.Settings.from_env()?
+/// let exporter = aws.otlp.Exporter.new(settings.config, resource, otel.Scope.new("blood-aws", aws.VERSION))
+/// let state = aws.otlp.DeltaState.new()
+/// exporter.export_as(settings.temporality, registry, mut state)?
+/// ```
+pub fn Exporter.export_as(e: Exporter, temporality: Temporality, registry: metrics.Registry, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error } {
+    if temporality.is_delta() { return e.export_delta(registry, mut state)? }
+    e.export(registry)?
 }
