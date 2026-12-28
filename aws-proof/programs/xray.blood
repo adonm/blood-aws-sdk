@@ -1,0 +1,192 @@
+/// AWS X-Ray, for the part `telemetry` of the proof: the sampler `aws.xray_sampler` against
+/// the rules and the targets of a real account, with a rule made for the run, and the trace
+/// a collector sent to X-Ray read back.
+///
+///     proof.xray.main -- create-rule RULE SERVICE   a rule that records every request of SERVICE
+///     proof.xray.main -- sample RULE SERVICE        the sampler decides by it, reports, takes its quota
+///     proof.xray.main -- traces SERVICE             a trace of SERVICE, read with BatchGetTraces
+///     proof.xray.main -- delete-rule RULE
+namespace proof.xray
+
+priv fn how_name(how: aws.xray_sampler.How) -> str {
+    match how {
+        .Reservoir => "from the quota of the reservoir",
+        .Borrowed => "borrowed from the reservoir",
+        .FixedRate => "by the fixed rate",
+        .NotSampled => "not recorded",
+    }
+}
+
+/// A rule of the first priority that matches the requests of one service and nothing else,
+/// and records all of them: one a second from its reservoir, the others by its rate.
+priv fn create_rule(rule: str, service_name: str) needs { aws.xray.XRay, std.sys.Stdio } fails { aws.Error } {
+    let made = aws.xray.XRay.create_sampling_rule(aws.xray.CreateSamplingRuleRequest {
+        sampling_rule: aws.xray.SamplingRule {
+            rule_name: .Some(rule.clone()),
+            resource_arn: "*",
+            priority: 1,
+            fixed_rate: 1.0,
+            reservoir_size: 1,
+            service_name: service_name.clone(),
+            service_type: "*",
+            host: "*",
+            http_method: "*",
+            url_path: "*",
+            version: 1,
+        },
+    })?
+    let .Some(record) = made.sampling_rule_record else { fail proof.unexpected("CreateSamplingRule answered without the rule") }
+    let .Some(saved) = record.sampling_rule else { fail proof.unexpected("CreateSamplingRule answered without the rule") }
+    proof.say("created the sampling rule ${saved.rule_name ?? "?"} for the service ${service_name}, with the rate ${saved.fixed_rate}")
+}
+
+priv fn delete_rule(rule: str) needs { aws.xray.XRay, std.sys.Stdio } fails { aws.Error } {
+    let _ = aws.xray.XRay.delete_sampling_rule(aws.xray.DeleteSamplingRuleRequest { rule_name: .Some(rule.clone()) })?
+    proof.say("deleted the sampling rule ${rule}")
+}
+
+/// Fails with what a `refresh` could not do.
+priv fn clean(refreshed: aws.xray_sampler.Refreshed, what: str) fails { aws.Error } {
+    if refreshed.failure is .Some(e) { fail e.clone() }
+    if !refreshed.unprocessed.is_empty() {
+        fail proof.unexpected("${what}: X-Ray did not take the statistics of ${std.text.join(refreshed.unprocessed, "; ")}")
+    }
+}
+
+/// Asks the sampler about `count` requests of the service, each of which the rule has to
+/// decide, and returns how many it recorded.
+priv fn decide(rule: str, service_name: str, count: u64) -> u64 needs { aws.xray_sampler.Sampler, std.sys.Stdio } fails { aws.Error } {
+    let recorded: u64 = 0
+    for i in 0..count {
+        let said = aws.xray_sampler.Sampler.decide(aws.xray_sampler.Request { service_name: service_name.clone(), http_method: "GET", url_path: "/proof/${i}" })
+        if said.rule != rule {
+            fail proof.unexpected("a request of ${service_name} was decided by `${said.rule}` (empty is the default), and the rule ${rule} was to decide it")
+        }
+        if said.sampled { recorded += 1 }
+        proof.say("  request ${i}: ${how_name(said.how)}, by the rule ${said.rule}")
+    }
+    recorded
+}
+
+/// The sampler against X-Ray itself: it fetches the rules of the account until the rule of
+/// the run decides, tells X-Ray what it decided, and takes the quota X-Ray answers with.
+priv fn sample(rule: str, service_name: str) needs { aws.xray_sampler.Sampler, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    // GetSamplingRules, until the rule of the run is among what it answers with.
+    let seen = for attempt in 0..20 {
+        let fetched = aws.xray_sampler.Sampler.refresh()
+        clean(fetched, "fetching the rules")?
+        let probe = aws.xray_sampler.Sampler.decide(aws.xray_sampler.Request { service_name: service_name.clone() })
+        proof.say("GetSamplingRules, try ${attempt + 1}: ${fetched.rules} rules (fetched now: ${fetched.fetched_rules}); a request of ${service_name} is decided by `${probe.rule}`")
+        if fetched.rules == 0 { fail proof.unexpected("X-Ray answered with no rule at all, and every account has the rule Default") }
+        if probe.rule == rule { break true }
+        std.sys.Clock.sleep(std.time.seconds(3))
+    } else {
+        false
+    }
+    if !seen { fail proof.unexpected("the rule ${rule} did not decide within a minute of being created") }
+
+    // Before a quota: the first request of a second is borrowed, and the rate of 1.0 takes
+    // the others.
+    let first = decide(rule, service_name, 5)?
+    if first != 5 { fail proof.unexpected("a rule with the rate 1.0 recorded ${first} of 5 requests") }
+
+    // GetSamplingTargets: twice, each when it is due. The first report tells X-Ray of the
+    // requests above and is answered with a quota; the second tells of those decided under it.
+    for round in 0..2 {
+        let reported = false
+        for _ in 0..30 {
+            let refreshed = aws.xray_sampler.Sampler.refresh()
+            clean(refreshed, "reporting")?
+            if refreshed.reported {
+                reported = true
+                proof.say("GetSamplingTargets, report ${round + 1}: X-Ray took the statistics, and something is due again in ${refreshed.wait_ms} ms")
+                break
+            }
+            std.sys.Clock.sleep(std.time.millis(std.num.min<u64>(std.num.max<u64>(refreshed.wait_ms, 1000), 5000).to_i64()))
+        }
+        if !reported { fail proof.unexpected("no report was due within the time X-Ray's interval allows") }
+        let after = decide(rule, service_name, 5)?
+        if after != 5 { fail proof.unexpected("under the quota of report ${round + 1} the rule recorded ${after} of 5 requests") }
+    }
+}
+
+/// A trace of the service from the last ten minutes: found with GetTraceSummaries, which
+/// knows of a trace some seconds after its segments arrived, and read with BatchGetTraces.
+priv fn traces(service_name: str) needs { aws.xray.XRay, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let found: Option<str> = .None
+    for attempt in 0..30 {
+        let now = aws.epoch_seconds(std.sys.Clock.wall())
+        let page = aws.xray.XRay.get_trace_summaries(aws.xray.GetTraceSummariesRequest {
+            start_time: aws.from_epoch_seconds(now - 600),
+            end_time: aws.from_epoch_seconds(now + 60),
+            filter_expression: .Some("service(\"${service_name}\")"),
+        })?
+        let summaries = page.trace_summaries ?? []
+        proof.say("GetTraceSummaries, try ${attempt + 1}: ${summaries.len()} traces of ${service_name}")
+        if summaries.len() > 0 {
+            if summaries[summaries.len() - 1].id is .Some(id) { found = .Some(id.clone()) }
+            break
+        }
+        std.sys.Clock.sleep(std.time.seconds(10))
+    }
+    let .Some(id) = found else {
+        // What X-Ray has at all says whether the trace never arrived or arrived under another name.
+        let now = aws.epoch_seconds(std.sys.Clock.wall())
+        let any = aws.xray.XRay.get_trace_summaries(aws.xray.GetTraceSummariesRequest {
+            start_time: aws.from_epoch_seconds(now - 600),
+            end_time: aws.from_epoch_seconds(now + 60),
+        })?
+        fail proof.unexpected("X-Ray shows no trace of ${service_name} five minutes after it was sent, and ${(any.trace_summaries ?? []).len()} traces of any service in those minutes")
+    }
+
+    let read = aws.xray.XRay.batch_get_traces(aws.xray.BatchGetTracesRequest { trace_ids: [id.clone()] })?
+    let got = read.traces ?? []
+    if got.len() != 1 { fail proof.unexpected("BatchGetTraces answered with ${got.len()} traces for one id") }
+    let segments = got[0].segments ?? []
+    proof.say("BatchGetTraces: the trace ${id} has ${segments.len()} segments")
+    let names_the_service = false
+    for segment in segments {
+        let document = segment.document ?? ""
+        proof.say("  segment ${segment.id ?? "?"}: ${document}")
+        if std.text.contains(document, service_name) { names_the_service = true }
+    }
+    if segments.is_empty() { fail proof.unexpected("the trace has no segment") }
+    if !names_the_service { fail proof.unexpected("no segment of the trace names ${service_name}") }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        let args = std.os.args()
+        let mode: str = if args.is_empty() { "" } else { args[0].clone() }
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            proof.Traced,
+            aws.Call.Retry(aws.RetryPolicy { max_attempts: 3 }),
+            aws.xray.XRay.Live,
+            // The rules are fetched again at every `refresh`, where a program that stays
+            // asks every five minutes: the rule of the run is seconds old.
+            aws.xray_sampler.Sampler.Live(aws.xray_sampler.Options { rules_interval_s: 2 }),
+        } {
+            if mode == "create-rule" && args.len() == 3 {
+                create_rule(args[1], args[2])?
+            } else if mode == "sample" && args.len() == 3 {
+                sample(args[1], args[2])?
+            } else if mode == "traces" && args.len() == 2 {
+                traces(args[1])?
+            } else if mode == "delete-rule" && args.len() == 2 {
+                delete_rule(args[1])?
+            } else {
+                fail proof.usage("proof.xray.main -- create-rule RULE SERVICE | sample RULE SERVICE | traces SERVICE | delete-rule RULE")
+            }
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

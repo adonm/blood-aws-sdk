@@ -1,0 +1,41 @@
+/// The token a database or a cache takes in place of a password, for the part `tokens` of
+/// the proof: signed with the credentials of the default chain, written to standard output
+/// and to nothing else. `aws-proof/parts/tokens.sh` hands it to a client as its password.
+///
+///     proof.tokens.main -- rds HOST PORT USER
+///     proof.tokens.main -- elasticache-serverless CACHE USER
+///     proof.tokens.main -- memorydb CLUSTER USER
+///
+/// The region the token is signed for is the one of the settings (`AWS_REGION`).
+namespace proof.tokens
+
+priv fn token(args: Vec<str>, signing_region: str) -> str needs { aws.Signer } fails { aws.Error } {
+    if args.len() == 4 && args[0] == "rds" {
+        let port = (try std.num.parse_u64(args[2])).ok() ?? 0
+        if port == 0 || port > 65_535 { fail proof.usage("proof.tokens.main -- rds HOST PORT USER, with a port from 1 to 65535") }
+        return aws.tokens.rds(args[1], port.to_u16(), args[3], signing_region)?
+    }
+    if args.len() == 3 && args[0] == "elasticache-serverless" {
+        return aws.tokens.elasticache_serverless(args[1], args[2], signing_region)?
+    }
+    if args.len() == 3 && args[0] == "memorydb" {
+        return aws.tokens.memorydb(args[1], args[2], signing_region)?
+    }
+    fail proof.usage("proof.tokens.main -- rds HOST PORT USER | elasticache-serverless CACHE USER | memorydb CLUSTER USER")
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        let made = provide { aws.crt.Native, aws.crt.Live(aws.crt.Options.from_env()) } {
+            token(std.os.args(), config.region_name)?
+        }
+        std.sys.Stdio.write_out("${made}\n") ?? ()
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

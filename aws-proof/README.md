@@ -1,0 +1,130 @@
+# The proof on AWS itself: the account
+
+What the proof is, part by part, is on the site: `docs/project/aws-proof.md`. This page is
+for whoever owns the AWS account: what to make in it once, what a run costs, and how to
+delete everything.
+
+**Nothing here has been run.** The template, the workflow and the scripts were written
+without an AWS account, and checked only by tools that read them (`cfn-lint`,
+`actionlint`, `shellcheck`, `blood check`).
+
+## Once: an account, a budget, one stack
+
+1. Make an AWS account for this and nothing else. Whatever goes wrong then goes wrong in an
+   account with nothing in it.
+
+2. A budget that writes to you, before anything can cost. In the console: Billing and Cost
+   Management, Budgets, Create budget, "Zero spend budget" or a monthly cost budget of
+   5 USD. Or in AWS CloudShell, with your address in place of `YOU@EXAMPLE.COM`:
+
+   ```sh
+   aws budgets create-budget --account-id "$(aws sts get-caller-identity --query Account --output text)" --budget '{"BudgetName":"blood-aws-proof","BudgetLimit":{"Amount":"5","Unit":"USD"},"TimeUnit":"MONTHLY","BudgetType":"COST"}' --notifications-with-subscribers '[{"Notification":{"NotificationType":"ACTUAL","ComparisonOperator":"GREATER_THAN","Threshold":20,"ThresholdType":"PERCENTAGE"},"Subscribers":[{"SubscriptionType":"EMAIL","Address":"YOU@EXAMPLE.COM"}]}]'
+   ```
+
+3. Deploy the one stack, `aws-proof/role.yaml`. In AWS CloudShell, which is signed in as
+   you and needs nothing installed, one command fetches the template and deploys it, and
+   prints the ARN of the role:
+
+   ```sh
+   curl -fsSL -o role.yaml https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/main/aws-proof/role.yaml && aws cloudformation deploy --region us-east-1 --stack-name blood-aws-proof --template-file role.yaml --capabilities CAPABILITY_NAMED_IAM && aws cloudformation describe-stacks --region us-east-1 --stack-name blood-aws-proof --query 'Stacks[0].Outputs' --output table
+   ```
+
+   From a clone of the repository, with credentials of an administrator of the account:
+
+   ```sh
+   aws cloudformation deploy --region us-east-1 --stack-name blood-aws-proof --template-file aws-proof/role.yaml --capabilities CAPABILITY_NAMED_IAM && aws cloudformation describe-stacks --region us-east-1 --stack-name blood-aws-proof --query 'Stacks[0].Outputs' --output table
+   ```
+
+   In the console instead: CloudFormation, Create stack, "With new resources", upload
+   `aws-proof/role.yaml`, name the stack `blood-aws-proof`, leave the parameters as they
+   are, tick "I acknowledge that AWS CloudFormation might create IAM resources with custom
+   names", and read `RoleArn` on the tab Outputs.
+
+   An account that already has GitHub as an identity provider
+   (`token.actions.githubusercontent.com`, under IAM, Identity providers) cannot have a
+   second: add `--parameter-overrides CreateOidcProvider=false` to the command.
+
+   IAM is the same in every region, so the region of the stack does not decide where a run
+   may work.
+
+4. In the repository on GitHub, make the environment `aws-proof` (Settings, Environments).
+   The role trusts the tokens of that environment of that repository and no other, so its
+   rules are what guards the account: allow the branch `main` alone, and add yourself as a
+   required reviewer if a run should wait for you.
+
+## A run
+
+Actions, "AWS proof", Run workflow, with the ARN of the role. Or:
+
+```sh
+gh workflow run aws-proof.yml --repo guizmaii-opensource/blood-aws -f role-arn=arn:aws:iam::123456789012:role/blood-aws-proof -f region=us-east-1 -f parts=quick
+```
+
+`parts` is `quick`, `all`, or names of parts separated by spaces. The first run should be
+`quick`.
+
+## What the stack makes
+
+Nothing that costs: IAM only.
+
+| What | Name | For |
+|---|---|---|
+| An identity provider | `token.actions.githubusercontent.com` | GitHub's tokens. No thumbprint: IAM trusts GitHub by its own list of certificate authorities. |
+| The role of the workflow | `blood-aws-proof` | Assumed with a token whose audience is `sts.amazonaws.com` and whose subject is exactly `repo:guizmaii-opensource/blood-aws:environment:aws-proof`. A session lasts an hour at most. Six managed policies, `blood-aws-proof-lambda`, `-events`, `-signing`, `-cloudfront`, `-tokens`, `-telemetry`. |
+| An execution role | `blood-aws-proof-function` | What a function of the proof runs as: its logs, and reading the queue and the streams that feed it. |
+| A role for EventBridge Scheduler | `blood-aws-proof-scheduler` | Invoking a function of the proof. |
+| A role to assume | `blood-aws-proof-session` | The proof of session credentials. It may do nothing. |
+| A permissions boundary | `blood-aws-proof-boundary` | On the three roles above: whatever is attached to them later, they stay inside it. |
+
+The role of the workflow may create, change and delete only what is named
+`blood-aws-proof-...` (and, for three services, `blood-aws-example...`, which the examples
+name), wherever the service lets a policy say so. Where it does not, the template says
+why beside the statement: Amazon CloudFront, HTTP APIs of API Gateway and security groups
+of Amazon EC2 have ids the service chooses. **The role cannot write IAM**: it creates no
+role, no user and no policy, and may hand to a service only the two roles above
+(`iam:PassRole`). The one exception is `iam:CreateServiceLinkedRole` for API Gateway, Amazon
+RDS, Amazon ElastiCache and Amazon MemoryDB, which make such a role for themselves the first
+time they are used in an account.
+
+## What a run costs
+
+Estimates for `us-east-1`, from AWS's price lists as they stood at the end of 2026: read
+them again before you rely on one. A new account's free tier covers some of it.
+
+| Parts | Lasts | Costs about |
+|---|---|---|
+| `quick`: lambda, events, signing, examples, telemetry | 20 to 40 minutes, the parts side by side | under 0.10 USD: requests by the hundred, one Kinesis shard for some minutes, log lines kept a day |
+| cloudfront | 15 to 40 minutes | under 0.01 USD |
+| elasticache | 10 to 25 minutes | about 0.01 USD: a serverless cache is billed for 100 MB at least while it exists |
+| rds | 20 to 35 minutes | about 0.02 USD: a `db.t4g.micro`, 20 GB and a public IPv4 address for half an hour |
+| memorydb | 45 to 90 minutes | about 0.10 USD: a `db.t4g.small` node for an hour |
+| mrap | 15 to 60 minutes | nothing to speak of |
+
+What would cost is something left running. Every job deletes what it made, also after a
+failure, and the last job of a run looks through the whole account for the prefix and
+fails when anything is left: its summary names it.
+
+## Deleting everything
+
+What runs left, if a run was killed before its last job: start the workflow once more with
+any part, since the last job deletes what any run made. Or, with credentials of an
+administrator, from a clone:
+
+```sh
+AWS_REGION=us-east-1 aws-proof/teardown.sh --all
+```
+
+The stack:
+
+```sh
+aws cloudformation delete-stack --region us-east-1 --stack-name blood-aws-proof && aws cloudformation wait stack-delete-complete --region us-east-1 --stack-name blood-aws-proof
+```
+
+What neither deletes, and what costs nothing: the service-linked roles that API Gateway,
+RDS, ElastiCache and MemoryDB made for themselves (IAM, Roles, names that begin with
+`AWSServiceRoleFor`), the default subnet group RDS made, and the environment `aws-proof` on
+GitHub. An event bus the example of EventBridgeV2 left, if it failed half-way, is named
+`blood-aws-example`: the AWS CLI may have no command for that service yet, and the console
+of EventBridge shows it.
+
+Closing the account ends all of it.

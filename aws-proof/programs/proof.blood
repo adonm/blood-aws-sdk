@@ -1,0 +1,117 @@
+namespace proof
+
+/// Writes one line to standard output.
+pub fn say(line: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("${line}\n") ?? ()
+}
+
+/// What a program of the proof fails with when AWS answered, and not as it had to.
+pub fn unexpected(what: str) -> aws.Error {
+    aws.Error { kind: .Service, code: "Unexpected", message: what.clone() }
+}
+
+/// What a program fails with when it was not started as `usage` says.
+pub fn usage(usage: str) -> aws.Error {
+    aws.Error { kind: .Config, code: "Usage", message: "run it as: ${usage}" }
+}
+
+/// The variable `name` of the environment, which has to be set.
+pub fn setting(name: str) -> str needs { std.sys.Env } fails { aws.Error } {
+    let .Some(value) = std.sys.Env.var_non_empty(name) else {
+        fail aws.Error { kind: .Config, code: "NotSet", message: "the variable ${name} is not set" }
+    }
+    value
+}
+
+/// Writes `text` to the file `path`, which only its owner can read once the shell that
+/// started the program has set its umask so.
+pub fn write_file(path: str, text: str) needs { std.sys.Fs } fails { aws.Error } {
+    try { std.sys.Fs.write(path, std.slice.to_vec(std.bytes.of_str(text)))? } catch {
+        std.sys.IoError { kind, .. } => fail aws.Error { kind: .Config, code: "CannotWrite", message: "cannot write ${path}: ${kind.message()}" },
+    }
+}
+
+/// The text of the file `path`.
+pub fn read_file(path: str) -> str needs { std.sys.Fs } fails { aws.Error } {
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { kind, .. } => fail aws.Error { kind: .Config, code: "CannotRead", message: "cannot read ${path}: ${kind.message()}" },
+    }
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// The addresses the requests of a stack went to, so that a program can say where a call
+/// was sent and not only that it was answered.
+pub shareable service Sent {
+    /// One more request, to `url`.
+    fn to(url: str)
+    /// The address of the last request, without its query, or nothing.
+    fn last() -> str
+    /// How many requests there were.
+    fn count() -> u64
+}
+
+priv struct Seen {
+    priv last: str = ""
+    priv count: u64 = 0
+}
+
+priv fn nothing_seen() -> std.sync.Mutex<Seen> {
+    std.sync.Mutex.new(Seen {})
+}
+
+/// `Sent` from nothing. `Watched` needs it.
+pub layer Sent.Kept: Sent {
+    let seen: std.sync.Mutex<Seen> = nothing_seen()
+
+    fn to(url: str) {
+        let text = url.clone()
+        seen.with { mut s =>
+            s.last = text.clone()
+            s.count += 1
+        }
+    }
+
+    fn last() -> str {
+        seen.with { mut s => s.last.clone() }
+    }
+
+    fn count() -> u64 {
+        seen.with { mut s => s.count }
+    }
+}
+
+/// `url` without its query string: the query of a signed request is its authority.
+pub fn without_query(url: str) -> str {
+    let found = (try std.text.find(url, "?")).ok()
+    if found is .Some(at) { url[0..at].clone() } else { url.clone() }
+}
+
+/// The transport with every request that is sent whole told to `Sent`: the method and the
+/// address, without the query. It stands right after `aws.crt.Live`, beneath `aws.Call.Live`.
+pub layer Watched: aws.Transport needs { aws.Transport, Sent } {
+    fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
+        Sent.to("${req.method} ${without_query(req.url)}")
+        aws.Transport.send(req)?
+    }
+    ..
+}
+
+/// Says on standard error what every try of every call was and how it ended, and counts
+/// the tries: the log of a run that failed then names the request that did it.
+pub layer Traced: aws.Call needs { aws.Call, std.sys.Stdio } {
+    fn send(req: aws.Request) -> aws.HttpResponse fails { aws.Error } {
+        let what = "${req.api.sdk_id} ${req.operation}"
+        let result = try aws.Call.send(req)
+        match result {
+            .Ok(resp) => {
+                std.sys.Stdio.eprintln("  ${what} -> HTTP ${resp.status}")
+                resp
+            },
+            .Err(e) => {
+                std.sys.Stdio.eprintln("  ${what} -> ${e.describe()}")
+                fail e
+            },
+        }
+    }
+    ..
+}

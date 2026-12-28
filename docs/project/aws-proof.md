@@ -1,0 +1,138 @@
+---
+title: Proof on AWS itself
+description: A workflow, started by hand, that runs blood-aws against a real AWS account - a function and an extension on AWS Lambda, real events of ten sources, signatures and credentials, signed URLs of Amazon CloudFront, tokens for a cache and a database, a trace in AWS X-Ray - what each part shows, what a run costs, and that it is written and has not run.
+---
+
+# Proof on AWS itself
+
+Everything on this site was held against AWS's published test vectors, AWS's emulators and
+AWS's documentation, and [nothing against AWS](/project/limits#not-verified). This page is
+about what closes that: a workflow of GitHub Actions that makes real things in a real
+account, asks them through the library, and deletes them.
+
+::: warning Written, and not run
+The project has no AWS account yet. The template, the workflow, the scripts and the
+programs were written without one, and nothing of them has met AWS. They type-check and
+pass the tools that read them (`blood check`, `cfn-lint`, `actionlint`, `shellcheck`),
+the programs were run as far as a program runs without credentials (AWS refused them, as
+it has to), and the scripts were run against stand-ins for the AWS CLI. The first run on
+AWS will find what those could not: [What the first run may trip over](#assumptions) lists
+what was taken from documentation alone. Until a run has passed, every "is not verified" of
+[Limits](/project/limits) stands.
+:::
+
+## How it is run {#run}
+
+Once, whoever owns the account deploys one CloudFormation stack and makes one environment
+on GitHub: <a :href="$facts.repository + '/blob/main/aws-proof/README.md'" target="_blank" rel="noreferrer">`aws-proof/README.md`</a>
+has the one command, what the stack makes, what a run costs and how to delete everything.
+The stack makes IAM roles and nothing that costs.
+
+Then the workflow "AWS proof" is started by hand, with the ARN of the role, a region and
+the parts to run:
+
+```sh
+gh workflow run aws-proof.yml -f role-arn=arn:aws:iam::123456789012:role/blood-aws-proof -f region=us-east-1 -f parts=quick
+```
+
+It is never started by a push or a pull request. No key of AWS is stored anywhere: each
+job asks GitHub for a token (OpenID Connect) and exchanges it for credentials of the role
+that last an hour, and the role trusts the tokens of the environment `aws-proof` of this
+repository alone.
+
+Each part is a job of its own, so one that fails says nothing about the others. A job
+makes what it needs under the name `blood-aws-proof-` and the number of the run, runs its
+checks, and then deletes what it made, whether or not the checks passed or the run was
+cancelled. A last job looks through the account for anything with the prefix, deletes it,
+and fails if something is still there. A run leaves nothing behind but log lines in
+GitHub: the result of every check in the summary of the run, and as an artifact the output
+of each check and the events AWS sent, with the id of the account replaced.
+
+## The parts {#parts}
+
+`quick` is the first five: minutes, and cents. `all` adds cloudfront, elasticache and rds.
+memorydb and mrap run only when they are named.
+
+| Part | What it makes | What it shows |
+|---|---|---|
+| `lambda` | Five functions from `baws lambda package`, a layer, a function URL | That AWS Lambda takes the archive and starts the program, on x86-64 and on arm64; a buffered answer; what a caller sees when the handler fails, when it cannot read the event, and when the function cannot start; a streamed answer through `InvokeWithResponseStream` and through a function URL, as it arrives, and a stream that is cut; a throttled `Invoke` sent three times. [The extension](/guide/lambda#extensions) from a layer: Lambda starts it, sends it `platform.report` with its metrics through the Telemetry API, and tells it of the shutdown |
+| `events` | A function for each source, and the source | A real event of Amazon SQS, Amazon SNS, an Amazon S3 notification, DynamoDB Streams, Kinesis Data Streams, an EventBridge rule, EventBridge Scheduler, a CloudWatch Logs subscription, an HTTP API of API Gateway and a function URL, each read by [the structure the runtime has for it](/guide/lambda#events). The events are kept as they came, to become fixtures of the tests |
+| `signing` | A bucket | The web identity provider of the CRT's default chain, with a token of GitHub; the credentials of a session (`AssumeRole`); Amazon S3 with the bucket in the host, which no emulator serves, and in the path; waiters and paginators; a presigned POST that `curl` sends, and one S3 refuses; restJson1 (AWS Lambda) and rpcv2Cbor (Amazon CloudWatch) |
+| `examples` | What ten [examples](/guide/examples) make | `list`, `handwritten`, `sqs`, `dynamodb`, `sns`, `s3`, `s3checks` with its presigned URLs sent by `curl`, `signatures` and `eventbridgev2`, as they are: streams up and down, multipart, the checksums of S3, what AWS makes of a signature that is wrong |
+| `telemetry` | A sampling rule of AWS X-Ray | [`aws.xray_sampler`](/guide/telemetry#xray-sampling) fetches the rules of the account, decides by the one of the run, reports its statistics and takes the quota X-Ray answers with. The program of the guide sends a trace through the AWS Distro for OpenTelemetry Collector, and it is read back from X-Ray with `BatchGetTraces` |
+| `cloudfront` | Two key pairs, a key group, a bucket, a distribution | [Signed URLs and cookies](/guide/cloudfront), canned and custom, SHA-1 and SHA-256, RSA and ECDSA: `curl` gets the file with each of the 16, and 403 with what is past its time, signed for another file or another site, or not signed. The private keys never leave the machine of the run |
+| `elasticache` | A user, a user group, a serverless cache of Valkey with a public endpoint | [The token](/guide/credentials#elasticache-tokens) signs the user in (`AUTH`, then `PING`), and one that was changed is refused |
+| `rds` | A `db.t4g.micro` of PostgreSQL, a security group for the address of the run | [The token](/guide/credentials#database-tokens) signs a database user in, with `psql` over TLS that is verified, and one that was changed is refused |
+| `memorydb` | A cluster of one node, a function inside its VPC | The same for [Amazon MemoryDB](/guide/credentials#memorydb-tokens), whose clusters have no public endpoint: the token is made by the library and tried by a function of Python inside the VPC. The slowest part |
+| `mrap` | A bucket and a Multi-Region Access Point | An object through the access point, which takes Signature Version 4A and nothing else |
+
+Left out, and why: an Application Load Balancer as a source of events, which bills from
+its first minute and takes minutes to come up; a REST API of API Gateway; the examples that
+make IAM roles or a VPC (`iam`, `session`, `lambda`, `scheduler`, `ec2`), since the role of
+the proof may not write IAM, and the parts `signing`, `lambda` and `events` stand in for
+them; `bedrock`, which needs access to a model; and `load`. Nothing here measures speed,
+and nothing runs for long: [what was never run under load](/project/limits) stays so.
+
+## Where it is {#files}
+
+| File | What it is |
+|---|---|
+| `aws-proof/role.yaml` | The CloudFormation template: the role of the workflow and what it may do |
+| `aws-proof/README.md` | For the owner of the account |
+| `.github/workflows/aws-proof.yml` | The workflow |
+| `aws-proof/run.sh`, `aws-proof/parts/` | A part: what it makes with the AWS CLI, and its checks |
+| `aws-proof/teardown.sh` | Deletes by the prefix, and lists what is left |
+| `aws-proof/programs/` | The package `proof`: the programs that ask AWS through the library (`proof.signing.main`, `proof.invoke.main`, `proof.cloudfront.main`, `proof.tokens.main`, `proof.xray.main`) |
+| `aws-proof/events_function/` | The function that reads an event with its structure and logs it as it came |
+
+The AWS CLI makes and deletes things, and reads the logs. Whatever is being proven goes
+through the library: a program of `aws-proof/programs`, an example, or a function built
+with `aws.lambda_runtime`. Where another program has to take what the library made (a
+presigned URL or form, a signed URL or cookie, a token), `curl`, `psql` or a few lines of
+Python take it.
+
+A part runs outside the workflow too, with credentials of the role in the environment:
+
+```sh
+AWS_REGION=us-east-1 PROOF_RUN=try1 aws-proof/run.sh signing
+AWS_REGION=us-east-1 PROOF_RUN=try1 aws-proof/teardown.sh
+```
+
+## What the first run may trip over {#assumptions}
+
+Each of these was read in AWS's documentation, or remembered, and not seen:
+
+- **A new account.** Amazon CloudFront may refuse a distribution until the account is
+  verified, and AWS Lambda gives a new account a small quota of concurrency: the check
+  that throttles a function sets its reserved concurrency to zero, which needs none.
+- **Function URLs.** One with the auth type `NONE` needs two statements in the policy of
+  the function since October 2025, `lambda:InvokeFunctionUrl` and `lambda:InvokeFunction`:
+  the scripts add both. That a function which fails before its first byte is answered
+  with 502, and that a stream that is cut ends in a way `curl` reports, is expected and
+  not documented in those words.
+- **The shutdown of an extension.** Lambda ends an execution environment when it likes.
+  The check changes the configuration of the function and waits twelve minutes for the
+  line the extension writes.
+- **Sources of events.** That Amazon S3 sends no test event to a function when a
+  notification is set; that a rule of EventBridge matches within 80 seconds; that a
+  one-time schedule fires within five minutes.
+- **Permissions.** The template grants what each call is documented to need. What a call
+  needs beside its own action is where a least-privilege policy is usually wrong first:
+  the VPC endpoints behind an ElastiCache serverless cache, the first database of an
+  account, the action names of EventBridgeV2. A refusal names the action, and the template
+  takes one more line.
+- **EventBridgeV2.** Its example is the one checked-in client that speaks rpcv2Cbor;
+  whether an account may call that service is not known. Amazon CloudWatch speaks the same
+  protocol and is asked in the part `signing`: it answered a request without valid
+  credentials with an error the client read from CBOR.
+- **ElastiCache with a public endpoint** needs Valkey 9 and a recent AWS CLI, which the
+  workflow updates when the runner's is older; where the cache says its endpoint is, is
+  read as `Endpoint.Address`.
+- **X-Ray.** That the Collector's exporter names the segment after `service.name`, so that
+  `service("blood-aws-example")` finds the trace; that a new sampling rule is among the
+  answers of `GetSamplingRules` within a minute.
+- **Times.** Every wait has a limit. One that is too short fails a check that would have
+  passed a minute later: the log of the check says what it waited for.
+
+A check that fails for one of these is a finding about the proof. A check that fails
+because AWS does not agree with the library is what the proof is for.

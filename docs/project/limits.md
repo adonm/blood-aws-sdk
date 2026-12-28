@@ -15,6 +15,10 @@ No signed request has been accepted by AWS itself with real credentials: the pro
 any. That holds for 1.6.0 as it did for 1.0.0. AWS Emulator, AWS's own local emulator, stands in for AWS: that is a
 decision of the project, and not a proof that AWS answers the same.
 
+What would show it is written and has not run: [Proof on AWS itself](/project/aws-proof), a
+workflow that needs an AWS account the project does not have yet. Until a run of it has
+passed, everything below stands as it is written.
+
 The signer is checked against AWS's published test vectors and against the emulator, which
 verifies every signature with the signer of the AWS SDK for Rust and
 [refuses the requests it has to refuse](/guide/examples#signatures). A read-only program,

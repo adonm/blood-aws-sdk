@@ -1,0 +1,170 @@
+/// AWS Lambda called through this library, for the part `lambda` of the proof: the
+/// functions are those of `examples/lambda_function`, which `aws-proof/parts/lambda.sh`
+/// packages with `baws lambda package` and creates with the AWS CLI.
+///
+///     proof.invoke.main -- buffered FUNCTION     an event of an HTTP API, answered whole
+///     proof.invoke.main -- failure FUNCTION      an invocation the handler fails
+///     proof.invoke.main -- invalid FUNCTION      an event the handler's structure does not read
+///     proof.invoke.main -- init FUNCTION         a function that cannot start
+///     proof.invoke.main -- stream FUNCTION       the answer as a stream of events
+///     proof.invoke.main -- stream-cut FUNCTION   a stream the function fails in the middle of
+///     proof.invoke.main -- throttle FUNCTION     429 three times, sent again by the retry layer
+namespace proof.invoke
+
+/// How many times the retry layer of `main` sends a call at most.
+priv const ATTEMPTS: u32 = 3
+
+/// The event an HTTP API of API Gateway, or a function URL, hands a function for
+/// `GET path?name=Blood`, with the members the function reads and a few more.
+priv fn event(path: str) -> aws.Blob {
+    aws.Blob.from_text("{\"version\":\"2.0\",\"routeKey\":\"$$default\",\"rawPath\":\"${path}\",\"rawQueryString\":\"name=Blood\",\"headers\":{\"accept\":\"*/*\"},\"queryStringParameters\":{\"name\":\"Blood\"},\"requestContext\":{\"accountId\":\"anonymous\",\"apiId\":\"proof\",\"domainName\":\"proof.invalid\",\"domainPrefix\":\"proof\",\"http\":{\"method\":\"GET\",\"path\":\"${path}\",\"protocol\":\"HTTP/1.1\",\"sourceIp\":\"192.0.2.1\",\"userAgent\":\"blood-aws-proof\"},\"requestId\":\"proof\",\"routeKey\":\"$$default\",\"stage\":\"$$default\",\"time\":\"28/Dec/2026:00:00:00 +0000\",\"timeEpoch\":1798416000000},\"isBase64Encoded\":false}")
+}
+
+priv fn said(payload: Option<aws.Blob>) -> str {
+    let .Some(blob) = payload else { return "" }
+    std.text.from_utf8_lossy(blob.bytes)
+}
+
+priv fn invoke(function: str, payload: aws.Blob) -> aws.lambda.InvocationResponse needs { aws.lambda.Lambda } fails { aws.Error } {
+    aws.lambda.Lambda.invoke(aws.lambda.InvocationRequest { function_name: function.clone(), payload: .Some(payload.clone()) })?
+}
+
+priv fn buffered(function: str) needs { aws.lambda.Lambda, std.sys.Stdio } fails { aws.Error } {
+    let answer = invoke(function, event("/hello"))?
+    let text = said(answer.payload)
+    proof.say("Invoke: HTTP ${answer.status_code ?? 0}, version ${answer.executed_version ?? "?"}: ${text}")
+    if answer.function_error is .Some(error) { fail proof.unexpected("the function failed: ${error}: ${text}") }
+    if (answer.status_code ?? 0) != 200 { fail proof.unexpected("Invoke answered the status ${answer.status_code ?? 0}") }
+    if !std.text.contains(text, "\"statusCode\":200") || !std.text.contains(text, "Hello Blood") || !std.text.contains(text, "requestId") {
+        fail proof.unexpected("the function did not answer with its greeting: ${text}")
+    }
+}
+
+/// An invocation that has to end as a failure of the function, whose answer names `type_name`.
+priv fn fails_as(function: str, payload: aws.Blob, type_name: str, what: str) needs { aws.lambda.Lambda, std.sys.Stdio } fails { aws.Error } {
+    let answer = invoke(function, payload)?
+    let text = said(answer.payload)
+    proof.say("${what}: HTTP ${answer.status_code ?? 0}, X-Amz-Function-Error ${answer.function_error ?? "none"}: ${text}")
+    if answer.function_error is .None { fail proof.unexpected("${what} was answered as if nothing had failed: ${text}") }
+    if !std.text.contains(text, type_name) { fail proof.unexpected("${what} failed, and not as ${type_name}: ${text}") }
+}
+
+/// The pieces of a streamed answer put together, and how the stream ended: the code of its
+/// failure, or nothing.
+priv fn streamed(function: str, path: str) -> (str, u64, Option<str>) needs { aws.lambda.Lambda, aws.Call } fails { aws.Error } {
+    let stream = aws.lambda.Lambda.invoke_with_response_stream(aws.lambda.InvokeWithResponseStreamRequest {
+        function_name: function.clone(),
+        payload: .Some(event(path)),
+    })?
+    defer stream.close()
+    let pieces: u64 = 0
+    let complete = false
+    let ended: Option<str> = .None
+    let bytes: Vec<u8> = []
+    loop {
+        let .Some(event) = stream.next()? else { break }
+        match event {
+            .PayloadChunk(chunk) => {
+                pieces += 1
+                if chunk.payload is .Some(blob) { bytes.append_cloned(blob.bytes) }
+            },
+            .InvokeComplete(end) => {
+                complete = true
+                if end.error_code is .Some(code) { ended = .Some("${code}: ${end.error_details ?? ""}") }
+            },
+            _ => {},
+        }
+    }
+    if !complete { fail proof.unexpected("InvokeWithResponseStream ended without its InvokeComplete event") }
+    // The head of an HTTP answer and the eight bytes of 0 behind it are part of what the
+    // function wrote: they are shown as dots.
+    let shown: Vec<u8> = []
+    for b in bytes {
+        if b == 0 { shown.push('.') } else { shown.push(b) }
+    }
+    (std.text.from_utf8_lossy(shown), pieces, ended)
+}
+
+priv fn stream(function: str) needs { aws.lambda.Lambda, aws.Call, std.sys.Stdio } fails { aws.Error } {
+    let (text, pieces, ended) = streamed(function, "/hello")?
+    proof.say("InvokeWithResponseStream, in ${pieces} pieces: ${text}")
+    if ended is .Some(why) { fail proof.unexpected("the stream ended with ${why}") }
+    if !std.text.contains(text, "Hello Blood") || !std.text.contains(text, "this is ") {
+        fail proof.unexpected("the stream is not the greeting of the function: ${text}")
+    }
+}
+
+priv fn stream_cut(function: str) needs { aws.lambda.Lambda, aws.Call, std.sys.Stdio } fails { aws.Error } {
+    let (text, pieces, ended) = streamed(function, "/cut")?
+    proof.say("InvokeWithResponseStream of a stream that is cut, in ${pieces} pieces: ${text}")
+    let .Some(why) = ended else { fail proof.unexpected("a stream the function failed in the middle of ended as if it were whole") }
+    proof.say("its InvokeComplete event says: ${why}")
+    if !std.text.contains(text, "Hello ") { fail proof.unexpected("what the function wrote before it failed did not arrive: ${text}") }
+}
+
+priv fn throttle(function: str) needs { aws.lambda.Lambda, proof.Sent, std.sys.Stdio } fails { aws.Error } {
+    // No concurrency: Lambda throttles every invocation, which is a failure the retry layer
+    // sends again. It gives up at the third try and hands the last answer over.
+    let _ = aws.lambda.Lambda.put_function_concurrency(aws.lambda.PutFunctionConcurrencyRequest { function_name: function.clone(), reserved_concurrent_executions: 0 })?
+    let before = proof.Sent.count()
+    let throttled = try invoke(function, event("/hello"))
+    let tries = proof.Sent.count() - before
+    let outcome: Result<(), aws.Error> = try {
+        match throttled {
+            .Ok(_) => fail proof.unexpected("a function without concurrency was invoked"),
+            .Err(e) => {
+                if !e.is(aws.lambda.error.TOO_MANY_REQUESTS_EXCEPTION) || e.status != 429 { fail e }
+                proof.say("without concurrency: ${e.code} (HTTP ${e.status}, retryable: ${e.retryable}) after ${tries} tries: ${e.message}")
+                if !e.retryable { fail proof.unexpected("${e.code} was not read as a failure to try again after") }
+            },
+        }
+        if tries != ATTEMPTS.to_u64() {
+            fail proof.unexpected("a throttled call was sent ${tries} times, and the retry layer was to send it ${ATTEMPTS} times")
+        }
+    }
+    // With its concurrency back, whatever came of that, the same call is answered.
+    let _ = aws.lambda.Lambda.delete_function_concurrency(aws.lambda.DeleteFunctionConcurrencyRequest { function_name: function.clone() })?
+    if outcome is .Err(e) { fail e.clone() }
+    let again = invoke(function, event("/hello"))?
+    if again.function_error is .Some(error) { fail proof.unexpected("with the limit gone the function failed: ${error}") }
+    proof.say("with the limit gone: ${said(again.payload)}")
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        let args = std.os.args()
+        if args.len() != 2 {
+            fail proof.usage("proof.invoke.main -- buffered|failure|invalid|init|stream|stream-cut|throttle FUNCTION")
+        }
+        let mode = args[0].clone()
+        let function = args[1].clone()
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            proof.Sent.Kept,
+            proof.Watched,
+            aws.Call.Live(config),
+            proof.Traced,
+            aws.Call.Retry(aws.RetryPolicy { max_attempts: ATTEMPTS }),
+            aws.lambda.Lambda.Live,
+        } {
+            match mode {
+                "buffered" => buffered(function)?,
+                "failure" => fails_as(function, event("/fail"), "AskedToFail", "an invocation the handler fails")?,
+                "invalid" => fails_as(function, aws.Blob.from_text("[1, 2, 3]"), "InvalidEvent", "an event that is no request of an HTTP API")?,
+                "init" => fails_as(function, event("/hello"), "NoGreeting", "a function that cannot start")?,
+                "stream" => stream(function)?,
+                "stream-cut" => stream_cut(function)?,
+                "throttle" => throttle(function)?,
+                _ => fail proof.usage("proof.invoke.main -- buffered|failure|invalid|init|stream|stream-cut|throttle FUNCTION"),
+            }
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

@@ -1,0 +1,92 @@
+/// Signed URLs and signed cookies for the distribution of the part `cloudfront` of the
+/// proof, made with `aws.cloudfront_signer` and one key pair. Nothing is sent from here:
+/// the program writes files of options for `curl --config`, and
+/// `aws-proof/parts/cloudfront.sh` has curl ask CloudFront with each.
+///
+///     proof.cloudfront.main -- DOMAIN KEY_PAIR_ID PRIVATE_KEY_FILE NAME DIR
+///
+/// `DOMAIN` is the domain name of the distribution, which serves `/private/hello.txt` and
+/// `/private/other.txt` to signed requests alone. `NAME` says which key it is (`rsa`,
+/// `ecdsa`) and is part of every file name. A file named `ok-...` has to be answered with
+/// 200 and the content of `hello.txt`; one named `refused-...` with 403.
+namespace proof.cloudfront
+
+priv fn hash_name(hash: aws.cloudfront_signer.Hash) -> str {
+    match hash {
+        .Sha1 => "sha1",
+        .Sha256 => "sha256",
+    }
+}
+
+/// The options for a signed URL.
+priv fn for_url(url: str) -> str {
+    "url = \"${url}\"\n"
+}
+
+/// The options for a plain URL asked with signed cookies.
+priv fn for_cookies(url: str, cookies: Vec<aws.Header>) -> str {
+    let line = ""
+    for cookie in cookies {
+        if !line.is_empty() { line.push("; ") }
+        line.push("${cookie.name}=${cookie.value}")
+    }
+    "url = \"${url}\"\ncookie = \"${line}\"\n"
+}
+
+priv fn write(dir: str, name: str, options: str, count: u64) -> u64 needs { std.sys.Fs } fails { aws.Error } {
+    proof.write_file("${dir}/${name}.curl", options)?
+    count + 1
+}
+
+priv fn all(domain: str, key: str, dir: str) -> u64 needs { aws.cloudfront_signer.KeyPair, std.sys.Clock, std.sys.Fs } fails { aws.Error } {
+    let now = aws.epoch_seconds(std.sys.Clock.wall())
+    let soon = aws.from_epoch_seconds(now + 900)
+    let gone = aws.from_epoch_seconds(now - 300)
+    let hello = "https://${domain}/private/hello.txt"
+    let other = "https://${domain}/private/other.txt"
+    let under_private = "https://${domain}/private/*"
+    let n: u64 = 0
+
+    for hash in [aws.cloudfront_signer.Hash.Sha1, aws.cloudfront_signer.Hash.Sha256] {
+        let h = hash_name(hash)
+        // A canned policy: this URL, until then.
+        n = write(dir, "ok-${key}-url-canned-${h}", for_url(aws.cloudfront_signer.url(hello, soon, hash)?), n)?
+        n = write(dir, "ok-${key}-cookies-canned-${h}", for_cookies(hello, aws.cloudfront_signer.cookies(hello, soon, hash)?), n)?
+        // A custom policy: everything under /private/, from five minutes ago until then.
+        let policy = aws.cloudfront_signer.Policy { resource: under_private.clone(), expires: soon, starts: .Some(gone) }
+        n = write(dir, "ok-${key}-url-custom-${h}", for_url(aws.cloudfront_signer.url_with_policy(hello, policy, hash)?), n)?
+        n = write(dir, "ok-${key}-cookies-custom-${h}", for_cookies(hello, aws.cloudfront_signer.cookies_with_policy(policy, hash)?), n)?
+
+        // What has to be refused. A URL and cookies whose time is over:
+        n = write(dir, "refused-${key}-url-expired-${h}", for_url(aws.cloudfront_signer.url(hello, gone, hash)?), n)?
+        n = write(dir, "refused-${key}-cookies-expired-${h}", for_cookies(hello, aws.cloudfront_signer.cookies(hello, gone, hash)?), n)?
+        // the parameters of a canned policy for one file, behind the URL of another:
+        let signed = aws.cloudfront_signer.url(hello, soon, hash)?
+        let moved = std.text.replace(signed, "/private/hello.txt", "/private/other.txt")
+        n = write(dir, "refused-${key}-url-of-another-file-${h}", for_url(moved), n)?
+        // cookies of a canned policy for one file, with the URL of another:
+        n = write(dir, "refused-${key}-cookies-of-another-file-${h}", for_cookies(other, aws.cloudfront_signer.cookies(hello, soon, hash)?), n)?
+        // and a custom policy for another part of the distribution.
+        let elsewhere = aws.cloudfront_signer.Policy { resource: "https://${domain}/elsewhere/*", expires: soon }
+        n = write(dir, "refused-${key}-url-custom-elsewhere-${h}", for_url(aws.cloudfront_signer.url_with_policy(hello, elsewhere, hash)?), n)?
+    }
+    n
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let args = std.os.args()
+        if args.len() != 5 { fail proof.usage("proof.cloudfront.main -- DOMAIN KEY_PAIR_ID PRIVATE_KEY_FILE NAME DIR") }
+        let pem = proof.read_file(args[2])?
+        let written = provide { aws.crt.Native, aws.crt.CloudFrontKey(args[1].clone(), pem) } {
+            all(args[0], args[3], args[4])?
+        }
+        proof.say("wrote ${written} files of curl options for the key ${args[3]} into ${args[4]}")
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

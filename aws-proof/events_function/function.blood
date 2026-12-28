@@ -1,0 +1,157 @@
+/// The function of the events part of the proof on AWS itself: `EVENT_KIND` in its
+/// environment says which source it is deployed behind, and with it which structure of
+/// `aws.lambda_runtime.events` the event is read as.
+///
+/// Two lines of its log are what `aws-proof/parts/events.sh` looks for:
+///
+///     PROOF-EVENT-RAW <kind> <the event as Lambda handed it over, on one line>
+///     PROOF-EVENT-TYPED <kind> <what the structure read of it>
+///
+/// The first is written by a layer around the Runtime API, before anything reads the
+/// event, so that the event is in the log whether or not the structure reads it. The second
+/// is written by the handler, which `aws.lambda_runtime.run` calls only with an event its
+/// structure read: an event it could not read is the failure `InvalidEvent` of that
+/// invocation, and the line is not there.
+namespace proof.events_function
+
+priv fn note(line: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("${line}\n") ?? ()
+}
+
+/// `bytes` as text on one line: a line end between two members of a JSON document is
+/// white space, and a space says the same.
+priv fn one_line(bytes: [u8]) -> str {
+    let out: Vec<u8> = []
+    for b in bytes {
+        if b == '\n' || b == '\r' { out.push(' ') } else { out.push(b) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The Runtime API with every event written to the log as it came.
+priv layer Logged(kind: str): aws.lambda_runtime.RuntimeApi needs { aws.lambda_runtime.RuntimeApi, std.sys.Stdio } {
+    fn next() -> Option<aws.lambda_runtime.Invocation> fails { aws.Error } {
+        let got = aws.lambda_runtime.RuntimeApi.next()?
+        if got is .Some(inv) {
+            note("PROOF-EVENT-RAW ${kind} ${one_line(inv.payload)}")
+        }
+        got
+    }
+    ..
+}
+
+/// What the function answers a source that reads no answer.
+@derive(std.Json, Default)
+priv struct Done {
+    priv read: str = ""
+}
+
+priv fn typed(kind: str, what: str) -> Done needs { std.sys.Stdio } {
+    note("PROOF-EVENT-TYPED ${kind} ${what}")
+    Done { read: what.clone() }
+}
+
+priv fn serve_sqs(kind: str) needs { aws.lambda_runtime.RuntimeApi, std.sys.Stdio } fails { aws.Error } {
+    aws.lambda_runtime.run<aws.lambda_runtime.events.SqsEvent, Done>({ event, _ctx =>
+        let first = if event.records.len() > 0 { "first messageId=${event.records[0].message_id} body=${event.records[0].body} eventSourceARN=${event.records[0].event_source_arn}" } else { "no record" }
+        .Ok(typed(kind, "SqsEvent records=${event.records.len()} ${first}"))
+    })?
+}
+
+priv fn serve_sns(kind: str) needs { aws.lambda_runtime.RuntimeApi, std.sys.Stdio } fails { aws.Error } {
+    aws.lambda_runtime.run<aws.lambda_runtime.events.SnsEvent, Done>({ event, _ctx =>
+        let first = if event.records.len() > 0 { "first messageId=${event.records[0].sns.message_id} message=${event.records[0].sns.message} topicArn=${event.records[0].sns.topic_arn}" } else { "no record" }
+        .Ok(typed(kind, "SnsEvent records=${event.records.len()} ${first}"))
+    })?
+}
+
+priv fn serve_s3(kind: str) needs { aws.lambda_runtime.RuntimeApi, std.sys.Stdio } fails { aws.Error } {
+    aws.lambda_runtime.run<aws.lambda_runtime.events.S3Event, Done>({ event, _ctx =>
+        let first = if event.records.len() > 0 { "first eventName=${event.records[0].event_name} bucket=${event.records[0].s3.bucket.name} key=${event.records[0].s3.object.key}" } else { "no record" }
+        .Ok(typed(kind, "S3Event records=${event.records.len()} ${first}"))
+    })?
+}
+
+priv fn serve_dynamodb(kind: str) needs { aws.lambda_runtime.RuntimeApi, std.sys.Stdio } fails { aws.Error } {
+    aws.lambda_runtime.run<aws.lambda_runtime.events.DynamoDbEvent, Done>({ event, _ctx =>
+        let first = if event.records.len() > 0 { "first eventName=${event.records[0].event_name} eventID=${event.records[0].event_id} eventSourceARN=${event.records[0].event_source_arn}" } else { "no record" }
+        .Ok(typed(kind, "DynamoDbEvent records=${event.records.len()} ${first}"))
+    })?
+}
+
+priv fn serve_kinesis(kind: str) needs { aws.lambda_runtime.RuntimeApi, std.sys.Stdio } fails { aws.Error } {
+    aws.lambda_runtime.run<aws.lambda_runtime.events.KinesisEvent, Done>({ event, _ctx =>
+        let first = if event.records.len() > 0 { "first eventID=${event.records[0].event_id} partitionKey=${event.records[0].kinesis.partition_key} data=${std.text.from_utf8_lossy(event.records[0].kinesis.data.bytes)}" } else { "no record" }
+        .Ok(typed(kind, "KinesisEvent records=${event.records.len()} ${first}"))
+    })?
+}
+
+priv fn serve_eventbridge(kind: str) needs { aws.lambda_runtime.RuntimeApi, std.sys.Stdio } fails { aws.Error } {
+    aws.lambda_runtime.run<aws.lambda_runtime.events.EventBridgeEvent, Done>({ event, _ctx =>
+        let detail = if event.detail is .Some(d) { std.json.encode(d) } else { "none" }
+        .Ok(typed(kind, "EventBridgeEvent id=${event.id} detail-type=${event.detail_type} source=${event.source} time-ns=${event.time.ns} resources=${event.resources.len()} detail=${detail}"))
+    })?
+}
+
+priv fn serve_logs(kind: str) needs { aws.lambda_runtime.RuntimeApi, std.sys.Stdio } fails { aws.Error } {
+    aws.lambda_runtime.run<aws.lambda_runtime.events.CloudWatchLogsEvent, Done>({ event, _ctx =>
+        try {
+            let data = event.awslogs.decode()?
+            let first = if data.log_events.len() > 0 { "first message=${data.log_events[0].message}" } else { "no log event" }
+            typed(kind, "CloudWatchLogsEvent logGroup=${data.log_group} logStream=${data.log_stream} messageType=${data.message_type} logEvents=${data.log_events.len()} ${first}")
+        }
+    })?
+}
+
+priv fn serve_http(kind: str) needs { aws.lambda_runtime.RuntimeApi, std.sys.Stdio } fails { aws.Error } {
+    aws.lambda_runtime.run<aws.lambda_runtime.events.ApiGatewayV2HttpRequest, aws.lambda_runtime.events.ApiGatewayV2HttpResponse>({ request, _ctx =>
+        let read = typed(kind, "ApiGatewayV2HttpRequest routeKey=${request.route_key} rawPath=${request.raw_path} rawQueryString=${request.raw_query_string} method=${request.request_context.http.method} domainName=${request.request_context.domain_name}")
+        let headers: Map<str, str> = Map.new()
+        headers.insert("content-type", "application/json")
+        .Ok(aws.lambda_runtime.events.ApiGatewayV2HttpResponse {
+            status_code: 200,
+            headers: .Some(headers),
+            body: .Some(std.json.encode(read)),
+        })
+    })?
+}
+
+priv fn serve(kind: str) needs { aws.lambda_runtime.RuntimeApi, std.sys.Stdio } fails { aws.Error } {
+    aws.lambda_runtime.start({ =>
+        try {
+            match kind {
+                "sqs" => serve_sqs(kind)?,
+                "sns" => serve_sns(kind)?,
+                "s3" => serve_s3(kind)?,
+                "dynamodb" => serve_dynamodb(kind)?,
+                "kinesis" => serve_kinesis(kind)?,
+                "eventbridge" => serve_eventbridge(kind)?,
+                "scheduler" => serve_eventbridge(kind)?,
+                "logs" => serve_logs(kind)?,
+                "httpapi" => serve_http(kind)?,
+                "furl" => serve_http(kind)?,
+                _ => fail aws.Error { kind: .Config, code: "NoEventKind", message: "EVENT_KIND is `${kind}`, and has to name a source: sqs, sns, s3, dynamodb, kinesis, eventbridge, scheduler, logs, httpapi or furl" },
+            }
+        }
+    })?
+}
+
+priv fn live() needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } fails { aws.Error } {
+    let kind = std.sys.Env.var("EVENT_KIND") ?? ""
+    provide { aws.lambda_runtime.RuntimeApi.Graceful.With(aws.lambda_runtime.endpoint()?, aws.lambda_runtime.LiveOptions {}) } {
+        provide { Logged(kind) } {
+            serve(kind)?
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } {
+    let served = try live()
+    match served {
+        .Ok(_) => 0,
+        .Err(e) => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

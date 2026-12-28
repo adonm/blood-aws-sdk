@@ -1,0 +1,746 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  blood-aws, the proof on AWS itself: the role a GitHub Actions workflow of one repository
+  assumes through OpenID Connect, with no stored key, and the three roles AWS services take
+  during a run. Nothing here costs money. docs/project/aws-proof.md says what the proof does.
+
+# Everything a run makes is named blood-aws-proof-..., and the role may touch nothing else
+# wherever the service lets a policy say so. Where a service does not (CloudFront, API
+# Gateway, the security groups of EC2, the listing calls), the statement says `*` and the
+# comment beside it says why. The proof creates no IAM role, user or policy: the roles
+# Lambda and EventBridge Scheduler need are made here, once, under a permissions boundary,
+# and the role of the workflow may only hand those to the two services.
+
+Parameters:
+  GitHubRepository:
+    Type: String
+    Default: guizmaii-opensource/blood-aws
+    AllowedPattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+    Description: The one repository whose workflows may assume the role, as owner/name.
+  GitHubEnvironment:
+    Type: String
+    Default: aws-proof
+    AllowedPattern: "^[A-Za-z0-9_.-]+$"
+    Description: >-
+      The GitHub environment a job has to run in to assume the role. Give that environment
+      required reviewers or a branch rule in the settings of the repository.
+  CreateOidcProvider:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      "false" when the account already has the identity provider
+      token.actions.githubusercontent.com: an account holds one provider for a URL.
+  ExamplePrefix:
+    Type: String
+    Default: blood-aws-example
+    AllowedPattern: "^[a-z0-9-]+$"
+    Description: >-
+      The names the example programs of the repository give what they make (a queue, a
+      table, a topic, an event bus). The part `examples` of the proof runs them as they are.
+
+Conditions:
+  MakeProvider: !Equals [!Ref CreateOidcProvider, "true"]
+
+Resources:
+  # https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html
+  # No thumbprint: IAM verifies GitHub's certificate against its own trusted authorities.
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: MakeProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList:
+        - sts.amazonaws.com
+
+  # What a role an AWS service takes during a run may do at the very most.
+  ServiceRoleBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: blood-aws-proof-boundary
+      Description: The most a role made for the blood-aws proof may do, whatever its own policies say.
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: Logs
+            Effect: Allow
+            Action:
+              - logs:CreateLogGroup
+              - logs:CreateLogStream
+              - logs:PutLogEvents
+            Resource: !Sub "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:/aws/lambda/blood-aws-proof-*"
+          - Sid: ReadTheSourcesOfEvents
+            Effect: Allow
+            Action:
+              - sqs:ReceiveMessage
+              - sqs:DeleteMessage
+              - sqs:GetQueueAttributes
+              - dynamodb:DescribeStream
+              - dynamodb:GetRecords
+              - dynamodb:GetShardIterator
+              - kinesis:DescribeStream
+              - kinesis:DescribeStreamSummary
+              - kinesis:GetRecords
+              - kinesis:GetShardIterator
+              - kinesis:ListShards
+            Resource:
+              - !Sub "arn:${AWS::Partition}:sqs:*:${AWS::AccountId}:blood-aws-proof-*"
+              - !Sub "arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/blood-aws-proof-*/stream/*"
+              - !Sub "arn:${AWS::Partition}:kinesis:*:${AWS::AccountId}:stream/blood-aws-proof-*"
+          - Sid: ListTheSourcesOfEvents
+            Effect: Allow
+            Action:
+              - dynamodb:ListStreams
+              - kinesis:ListStreams
+            Resource: "*"
+          - Sid: InvokeTheFunctionsOfTheProof
+            Effect: Allow
+            Action: lambda:InvokeFunction
+            Resource: !Sub "arn:${AWS::Partition}:lambda:*:${AWS::AccountId}:function:blood-aws-proof-*"
+          # A function in a VPC (the MemoryDB part): Lambda makes its network interfaces
+          # with the role of the function. EC2 has no resource to name for these.
+          - Sid: NetworkInterfacesOfAFunctionInAVpc
+            Effect: Allow
+            Action:
+              - ec2:CreateNetworkInterface
+              - ec2:DescribeNetworkInterfaces
+              - ec2:DescribeSubnets
+              - ec2:DeleteNetworkInterface
+              - ec2:AssignPrivateIpAddresses
+              - ec2:UnassignPrivateIpAddresses
+            Resource: "*"
+          - Sid: AskWhoItIs
+            Effect: Allow
+            Action: sts:GetCallerIdentity
+            Resource: "*"
+
+  # The execution role of every function of the proof.
+  FunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: blood-aws-proof-function
+      Description: The execution role of the Lambda functions of the blood-aws proof.
+      PermissionsBoundary: !Ref ServiceRoleBoundary
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                "aws:SourceAccount": !Ref AWS::AccountId
+      Policies:
+        - PolicyName: function
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:/aws/lambda/blood-aws-proof-*"
+              - Effect: Allow
+                Action:
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                  - dynamodb:DescribeStream
+                  - dynamodb:GetRecords
+                  - dynamodb:GetShardIterator
+                  - kinesis:DescribeStream
+                  - kinesis:DescribeStreamSummary
+                  - kinesis:GetRecords
+                  - kinesis:GetShardIterator
+                  - kinesis:ListShards
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:sqs:*:${AWS::AccountId}:blood-aws-proof-*"
+                  - !Sub "arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/blood-aws-proof-*/stream/*"
+                  - !Sub "arn:${AWS::Partition}:kinesis:*:${AWS::AccountId}:stream/blood-aws-proof-*"
+              - Effect: Allow
+                Action:
+                  - dynamodb:ListStreams
+                  - kinesis:ListStreams
+                  - ec2:CreateNetworkInterface
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:DescribeSubnets
+                  - ec2:DeleteNetworkInterface
+                  - ec2:AssignPrivateIpAddresses
+                  - ec2:UnassignPrivateIpAddresses
+                Resource: "*"
+
+  # The role EventBridge Scheduler takes to invoke the function of a schedule.
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: blood-aws-proof-scheduler
+      Description: The role EventBridge Scheduler takes to invoke a function of the blood-aws proof.
+      PermissionsBoundary: !Ref ServiceRoleBoundary
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                "aws:SourceAccount": !Ref AWS::AccountId
+      Policies:
+        - PolicyName: invoke
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !Sub "arn:${AWS::Partition}:lambda:*:${AWS::AccountId}:function:blood-aws-proof-*"
+
+  # A role the role of the workflow assumes with STS AssumeRole, to sign with the session
+  # it is handed. It may ask who it is, and nothing else.
+  SessionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: blood-aws-proof-session
+      Description: Assumed by the blood-aws proof to sign a call with the credentials of a session.
+      PermissionsBoundary: !Ref ServiceRoleBoundary
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !GetAtt ProofRole.Arn
+            Action: sts:AssumeRole
+
+  # The role of the workflow.
+  # https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html
+  # A job that names a GitHub environment gets the subject
+  # repo:OWNER/NAME:environment:ENVIRONMENT, whatever branch it runs on:
+  # https://docs.github.com/en/actions/reference/security/oidc#example-subject-claims
+  ProofRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: blood-aws-proof
+      Description: Assumed by the workflow "AWS proof" of the blood-aws repository, through GitHub's OpenID Connect.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If
+                - MakeProvider
+                - !Ref GitHubOidcProvider
+                - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                "token.actions.githubusercontent.com:aud": sts.amazonaws.com
+                "token.actions.githubusercontent.com:sub": !Sub "repo:${GitHubRepository}:environment:${GitHubEnvironment}"
+      ManagedPolicyArns:
+        - !Ref ProofLambdaPolicy
+        - !Ref ProofEventsPolicy
+        - !Ref ProofSigningPolicy
+        - !Ref ProofCloudFrontPolicy
+        - !Ref ProofTokensPolicy
+        - !Ref ProofTelemetryPolicy
+
+  # Part a, and the functions of parts b and e.
+  ProofLambdaPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: blood-aws-proof-lambda
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: FunctionsAndLayersOfTheProof
+            Effect: Allow
+            Action:
+              - lambda:CreateFunction
+              - lambda:DeleteFunction
+              - lambda:GetFunction
+              - lambda:GetFunctionConfiguration
+              - lambda:UpdateFunctionConfiguration
+              - lambda:InvokeFunction
+              - lambda:InvokeFunctionUrl
+              - lambda:CreateFunctionUrlConfig
+              - lambda:DeleteFunctionUrlConfig
+              - lambda:GetFunctionUrlConfig
+              - lambda:AddPermission
+              - lambda:RemovePermission
+              - lambda:GetPolicy
+              - lambda:PutFunctionConcurrency
+              - lambda:DeleteFunctionConcurrency
+              - lambda:GetFunctionConcurrency
+              - lambda:TagResource
+              - lambda:ListTags
+              - lambda:PublishLayerVersion
+              - lambda:DeleteLayerVersion
+              - lambda:GetLayerVersion
+              - lambda:ListLayerVersions
+            Resource:
+              - !Sub "arn:${AWS::Partition}:lambda:*:${AWS::AccountId}:function:blood-aws-proof-*"
+              - !Sub "arn:${AWS::Partition}:lambda:*:${AWS::AccountId}:layer:blood-aws-proof-*"
+          # An event source mapping has an id Lambda chooses: the function it feeds is what
+          # a policy can name.
+          - Sid: EventSourceMappingsOfTheProof
+            Effect: Allow
+            Action:
+              - lambda:CreateEventSourceMapping
+              - lambda:DeleteEventSourceMapping
+              - lambda:UpdateEventSourceMapping
+            Resource: "*"
+            Condition:
+              ArnLike:
+                "lambda:FunctionArn": !Sub "arn:${AWS::Partition}:lambda:*:${AWS::AccountId}:function:blood-aws-proof-*"
+          # Calls that list, which take no resource.
+          - Sid: List
+            Effect: Allow
+            Action:
+              - lambda:ListFunctions
+              - lambda:ListLayers
+              - lambda:ListEventSourceMappings
+              - lambda:GetEventSourceMapping
+              - lambda:GetAccountSettings
+            Resource: "*"
+          - Sid: HandTheRolesOfThisStackToTheirServices
+            Effect: Allow
+            Action: iam:PassRole
+            Resource:
+              - !GetAtt FunctionRole.Arn
+              - !GetAtt SchedulerRole.Arn
+            Condition:
+              StringEquals:
+                "iam:PassedToService":
+                  - lambda.amazonaws.com
+                  - scheduler.amazonaws.com
+          - Sid: LogsOfTheProof
+            Effect: Allow
+            Action:
+              - logs:CreateLogGroup
+              - logs:DeleteLogGroup
+              - logs:PutRetentionPolicy
+              - logs:TagResource
+              - logs:CreateLogStream
+              - logs:PutLogEvents
+              - logs:DescribeLogStreams
+              - logs:FilterLogEvents
+              - logs:GetLogEvents
+              - logs:PutSubscriptionFilter
+              - logs:DeleteSubscriptionFilter
+              - logs:DescribeSubscriptionFilters
+            Resource:
+              - !Sub "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:/aws/lambda/blood-aws-proof-*"
+              - !Sub "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:blood-aws-proof-*"
+          - Sid: ListLogGroups
+            Effect: Allow
+            Action: logs:DescribeLogGroups
+            Resource: "*"
+
+  # Part b: the sources of events.
+  ProofEventsPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: blood-aws-proof-events
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: Topics
+            Effect: Allow
+            Action:
+              - sns:CreateTopic
+              - sns:DeleteTopic
+              - sns:GetTopicAttributes
+              - sns:SetTopicAttributes
+              - sns:Subscribe
+              - sns:Unsubscribe
+              - sns:Publish
+              - sns:ListSubscriptionsByTopic
+              - sns:GetSubscriptionAttributes
+              - sns:TagResource
+            Resource:
+              - !Sub "arn:${AWS::Partition}:sns:*:${AWS::AccountId}:blood-aws-proof-*"
+              - !Sub "arn:${AWS::Partition}:sns:*:${AWS::AccountId}:${ExamplePrefix}*"
+          - Sid: Streams
+            Effect: Allow
+            Action:
+              - kinesis:CreateStream
+              - kinesis:DeleteStream
+              - kinesis:DescribeStream
+              - kinesis:DescribeStreamSummary
+              - kinesis:PutRecord
+              - kinesis:AddTagsToStream
+            Resource: !Sub "arn:${AWS::Partition}:kinesis:*:${AWS::AccountId}:stream/blood-aws-proof-*"
+          - Sid: RulesAndBuses
+            Effect: Allow
+            Action:
+              - events:PutRule
+              - events:DeleteRule
+              - events:DescribeRule
+              - events:PutTargets
+              - events:RemoveTargets
+              - events:ListTargetsByRule
+              - events:TagResource
+              - events:UntagResource
+              - events:ListTagsForResource
+              # Create, Delete, Describe, Get: the example of EventBridgeV2 asks for a bus
+              # by a call the first EventBridge does not have.
+              - events:*EventBus
+              - events:PutEvents
+            Resource:
+              - !Sub "arn:${AWS::Partition}:events:*:${AWS::AccountId}:rule/blood-aws-proof-*"
+              - !Sub "arn:${AWS::Partition}:events:*:${AWS::AccountId}:event-bus/default"
+              - !Sub "arn:${AWS::Partition}:events:*:${AWS::AccountId}:event-bus/blood-aws-proof-*"
+              - !Sub "arn:${AWS::Partition}:events:*:${AWS::AccountId}:event-bus/${ExamplePrefix}*"
+              - !Sub "arn:${AWS::Partition}:events:*:${AWS::AccountId}:event-busv2/${ExamplePrefix}*"
+          - Sid: Schedules
+            Effect: Allow
+            Action:
+              - scheduler:CreateSchedule
+              - scheduler:DeleteSchedule
+              - scheduler:GetSchedule
+            Resource: !Sub "arn:${AWS::Partition}:scheduler:*:${AWS::AccountId}:schedule/default/blood-aws-proof-*"
+          # An HTTP API has an id API Gateway chooses, so no name can be asked of it: the
+          # proof names the one it makes blood-aws-proof-..., and finds it by that to delete it.
+          - Sid: HttpApis
+            Effect: Allow
+            Action:
+              - apigateway:POST
+              - apigateway:GET
+              - apigateway:DELETE
+            Resource:
+              - !Sub "arn:${AWS::Partition}:apigateway:*::/apis"
+              - !Sub "arn:${AWS::Partition}:apigateway:*::/apis/*"
+          - Sid: ListTheSources
+            Effect: Allow
+            Action:
+              - sns:ListTopics
+              - kinesis:ListStreams
+              - events:ListRules
+              - events:ListEventBuses
+              - scheduler:ListSchedules
+            Resource: "*"
+          # The first HTTP API, the first database and the first cache of an account make
+          # the role their service works under. Only those four may be made.
+          - Sid: RolesTheServicesMakeForThemselves
+            Effect: Allow
+            Action: iam:CreateServiceLinkedRole
+            Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/*"
+            Condition:
+              StringEquals:
+                "iam:AWSServiceName":
+                  - ops.apigateway.amazonaws.com
+                  - rds.amazonaws.com
+                  - elasticache.amazonaws.com
+                  - memorydb.amazonaws.com
+
+  # Part c, and what parts b and d keep in S3, SQS and DynamoDB.
+  ProofSigningPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: blood-aws-proof-signing
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: BucketsOfTheProof
+            Effect: Allow
+            Action:
+              - s3:CreateBucket
+              - s3:DeleteBucket
+              - s3:ListBucket
+              - s3:ListBucketMultipartUploads
+              - s3:GetBucketLocation
+              - s3:GetBucketNotification
+              - s3:PutBucketNotification
+              - s3:GetBucketPolicy
+              - s3:PutBucketPolicy
+              - s3:DeleteBucketPolicy
+              - s3:GetBucketTagging
+              - s3:PutBucketTagging
+              - s3:GetBucketPublicAccessBlock
+              - s3:PutBucketPublicAccessBlock
+              - s3:GetObject
+              - s3:GetObjectAttributes
+              - s3:GetObjectTagging
+              - s3:PutObject
+              - s3:PutObjectTagging
+              - s3:DeleteObject
+              - s3:AbortMultipartUpload
+              - s3:ListMultipartUploadParts
+            Resource:
+              - !Sub "arn:${AWS::Partition}:s3:::blood-aws-proof-*"
+              - !Sub "arn:${AWS::Partition}:s3:::blood-aws-proof-*/*"
+          # A Multi-Region Access Point is asked for by a name of the proof, is addressed
+          # by an alias S3 chooses, and is made by a request of its own kind.
+          - Sid: MultiRegionAccessPoint
+            Effect: Allow
+            Action:
+              - s3:CreateMultiRegionAccessPoint
+              - s3:DeleteMultiRegionAccessPoint
+              - s3:DescribeMultiRegionAccessPointOperation
+              - s3:GetMultiRegionAccessPoint
+              - s3:GetMultiRegionAccessPointPolicy
+              - s3:GetMultiRegionAccessPointPolicyStatus
+              - s3:GetObject
+              - s3:PutObject
+              - s3:DeleteObject
+              - s3:ListBucket
+            Resource:
+              - !Sub "arn:${AWS::Partition}:s3::${AWS::AccountId}:accesspoint/*"
+              - !Sub "arn:${AWS::Partition}:s3::${AWS::AccountId}:accesspoint/*/object/*"
+              - !Sub "arn:${AWS::Partition}:s3:us-west-2:${AWS::AccountId}:async-request/mrap/*/*"
+          - Sid: Queues
+            Effect: Allow
+            Action:
+              - sqs:CreateQueue
+              - sqs:DeleteQueue
+              - sqs:GetQueueUrl
+              - sqs:GetQueueAttributes
+              - sqs:SetQueueAttributes
+              - sqs:SendMessage
+              - sqs:ReceiveMessage
+              - sqs:DeleteMessage
+              - sqs:PurgeQueue
+              - sqs:TagQueue
+            Resource:
+              - !Sub "arn:${AWS::Partition}:sqs:*:${AWS::AccountId}:blood-aws-proof-*"
+              - !Sub "arn:${AWS::Partition}:sqs:*:${AWS::AccountId}:${ExamplePrefix}*"
+          - Sid: Tables
+            Effect: Allow
+            Action:
+              - dynamodb:CreateTable
+              - dynamodb:DeleteTable
+              - dynamodb:DescribeTable
+              - dynamodb:UpdateTable
+              - dynamodb:PutItem
+              - dynamodb:GetItem
+              - dynamodb:UpdateItem
+              - dynamodb:DeleteItem
+              - dynamodb:Query
+              - dynamodb:Scan
+              - dynamodb:TagResource
+              - dynamodb:DescribeStream
+            Resource:
+              - !Sub "arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/blood-aws-proof-*"
+              - !Sub "arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/${ExamplePrefix}*"
+          - Sid: TheSessionRole
+            Effect: Allow
+            Action: sts:AssumeRole
+            Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/blood-aws-proof-session"
+          # Calls that list, KMS GenerateRandom of the example of a service written by hand
+          # and CloudWatch ListMetrics, which is asked over rpcv2Cbor: none takes a resource.
+          - Sid: List
+            Effect: Allow
+            Action:
+              - s3:ListAllMyBuckets
+              - s3:ListMultiRegionAccessPoints
+              - sqs:ListQueues
+              - dynamodb:ListTables
+              - dynamodb:ListStreams
+              - dynamodb:DescribeEndpoints
+              - kms:GenerateRandom
+              - kms:ListKeys
+              - cloudwatch:ListMetrics
+            Resource: "*"
+
+  # Part d. CloudFront names a distribution, a public key, a key group and an origin access
+  # control by ids of its own, so no name can be asked of them in a policy: the proof gives
+  # each the name or the comment blood-aws-proof-..., and deletes those it finds by it.
+  ProofCloudFrontPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: blood-aws-proof-cloudfront
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DistributionKeysAndOriginAccess
+            Effect: Allow
+            Action:
+              - cloudfront:CreateDistribution
+              - cloudfront:GetDistribution
+              - cloudfront:GetDistributionConfig
+              - cloudfront:UpdateDistribution
+              - cloudfront:DeleteDistribution
+              - cloudfront:ListDistributions
+              - cloudfront:TagResource
+              - cloudfront:ListTagsForResource
+              - cloudfront:CreatePublicKey
+              - cloudfront:GetPublicKey
+              - cloudfront:DeletePublicKey
+              - cloudfront:ListPublicKeys
+              - cloudfront:CreateKeyGroup
+              - cloudfront:GetKeyGroup
+              - cloudfront:DeleteKeyGroup
+              - cloudfront:ListKeyGroups
+              - cloudfront:CreateOriginAccessControl
+              - cloudfront:GetOriginAccessControl
+              - cloudfront:DeleteOriginAccessControl
+              - cloudfront:ListOriginAccessControls
+            Resource: "*"
+
+  # Part e.
+  ProofTokensPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: blood-aws-proof-tokens
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: CacheUserAndGroup
+            Effect: Allow
+            Action:
+              - elasticache:CreateServerlessCache
+              - elasticache:DeleteServerlessCache
+              - elasticache:CreateUser
+              - elasticache:DeleteUser
+              - elasticache:CreateUserGroup
+              - elasticache:DeleteUserGroup
+              - elasticache:AddTagsToResource
+              - elasticache:Connect
+            Resource:
+              - !Sub "arn:${AWS::Partition}:elasticache:*:${AWS::AccountId}:serverlesscache:blood-aws-proof-*"
+              - !Sub "arn:${AWS::Partition}:elasticache:*:${AWS::AccountId}:user:blood-aws-proof-*"
+              - !Sub "arn:${AWS::Partition}:elasticache:*:${AWS::AccountId}:usergroup:blood-aws-proof-*"
+          # A serverless cache is reached through VPC endpoints that ElastiCache makes in
+          # the name of whoever asks for the cache: only endpoints of that service, with
+          # the tag ElastiCache gives them.
+          - Sid: EndpointsOfAServerlessCache
+            Effect: Allow
+            Action: ec2:CreateVpcEndpoint
+            Resource: !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:vpc-endpoint/*"
+            Condition:
+              StringLike:
+                "ec2:VpceServiceName": "com.amazonaws.elasticache.serverless.*"
+          - Sid: WhereThoseEndpointsStand
+            Effect: Allow
+            Action: ec2:CreateVpcEndpoint
+            Resource:
+              - !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:vpc/*"
+              - !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:subnet/*"
+              - !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:security-group/*"
+          - Sid: TagThoseEndpoints
+            Effect: Allow
+            Action: ec2:CreateTags
+            Resource: !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:vpc-endpoint/*"
+            Condition:
+              StringEquals:
+                "ec2:CreateAction": CreateVpcEndpoint
+                "aws:RequestTag/AmazonElastiCacheManaged": "true"
+          - Sid: ClusterUserAndAcl
+            Effect: Allow
+            Action:
+              - memorydb:CreateCluster
+              - memorydb:DeleteCluster
+              - memorydb:CreateUser
+              - memorydb:DeleteUser
+              - memorydb:CreateACL
+              - memorydb:DeleteACL
+              - memorydb:CreateSubnetGroup
+              - memorydb:DeleteSubnetGroup
+              - memorydb:TagResource
+              - memorydb:Connect
+            Resource:
+              - !Sub "arn:${AWS::Partition}:memorydb:*:${AWS::AccountId}:cluster/blood-aws-proof-*"
+              - !Sub "arn:${AWS::Partition}:memorydb:*:${AWS::AccountId}:user/blood-aws-proof-*"
+              - !Sub "arn:${AWS::Partition}:memorydb:*:${AWS::AccountId}:acl/blood-aws-proof-*"
+              - !Sub "arn:${AWS::Partition}:memorydb:*:${AWS::AccountId}:subnetgroup/blood-aws-proof-*"
+              - !Sub "arn:${AWS::Partition}:memorydb:*:${AWS::AccountId}:parametergroup/default.*"
+          - Sid: Database
+            Effect: Allow
+            Action:
+              - rds:CreateDBInstance
+              - rds:DeleteDBInstance
+              - rds:AddTagsToResource
+            Resource:
+              - !Sub "arn:${AWS::Partition}:rds:*:${AWS::AccountId}:db:blood-aws-proof-*"
+              - !Sub "arn:${AWS::Partition}:rds:*:${AWS::AccountId}:subgrp:default"
+              - !Sub "arn:${AWS::Partition}:rds:*:${AWS::AccountId}:pg:default.*"
+              - !Sub "arn:${AWS::Partition}:rds:*:${AWS::AccountId}:og:default:*"
+          # The first database of an account in a region makes the subnet group `default`
+          # of the default VPC.
+          - Sid: DefaultSubnetGroup
+            Effect: Allow
+            Action: rds:CreateDBSubnetGroup
+            Resource: !Sub "arn:${AWS::Partition}:rds:*:${AWS::AccountId}:subgrp:default"
+          # The database user the token is for. The id of the instance in this ARN is one
+          # RDS chooses.
+          - Sid: SignInToTheDatabase
+            Effect: Allow
+            Action: rds-db:connect
+            Resource: !Sub "arn:${AWS::Partition}:rds-db:*:${AWS::AccountId}:dbuser:*/blood_aws_proof"
+          # A security group is asked for by a name of the proof and tagged when it is
+          # made; EC2 has no way to hold the making to a name. Changing and deleting are
+          # held to groups with the tag.
+          - Sid: MakeASecurityGroup
+            Effect: Allow
+            Action:
+              - ec2:CreateSecurityGroup
+              - ec2:CreateTags
+            Resource:
+              - !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:security-group/*"
+              - !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:vpc/*"
+          - Sid: ChangeAndDeleteASecurityGroupOfTheProof
+            Effect: Allow
+            Action:
+              - ec2:AuthorizeSecurityGroupIngress
+              - ec2:RevokeSecurityGroupIngress
+              - ec2:DeleteSecurityGroup
+            Resource: !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:security-group/*"
+            Condition:
+              StringEquals:
+                "aws:ResourceTag/blood-aws-proof": "true"
+          - Sid: ListAndDescribe
+            Effect: Allow
+            Action:
+              - elasticache:DescribeServerlessCaches
+              - elasticache:DescribeUsers
+              - elasticache:DescribeUserGroups
+              - memorydb:DescribeClusters
+              - memorydb:DescribeUsers
+              - memorydb:DescribeACLs
+              - memorydb:DescribeSubnetGroups
+              - rds:DescribeDBInstances
+              - rds:DescribeDBSubnetGroups
+              - ec2:DescribeVpcs
+              - ec2:DescribeSubnets
+              - ec2:DescribeSecurityGroups
+              - ec2:DescribeNetworkInterfaces
+              - ec2:DescribeAvailabilityZones
+              - ec2:DescribeVpcEndpoints
+            Resource: "*"
+
+  # Part f.
+  ProofTelemetryPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: blood-aws-proof-telemetry
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: SamplingRuleOfTheProof
+            Effect: Allow
+            Action:
+              - xray:CreateSamplingRule
+              - xray:DeleteSamplingRule
+            Resource: !Sub "arn:${AWS::Partition}:xray:*:${AWS::AccountId}:sampling-rule/blood-aws-proof-*"
+          # X-Ray has no resource for the rules as a whole, for the segments a collector
+          # sends or for the traces that are read back.
+          - Sid: SampleSendAndReadTraces
+            Effect: Allow
+            Action:
+              - xray:GetSamplingRules
+              - xray:GetSamplingTargets
+              - xray:PutTraceSegments
+              - xray:GetTraceSummaries
+              - xray:BatchGetTraces
+            Resource: "*"
+
+Outputs:
+  RoleArn:
+    Description: The value of the input "role-arn" of the workflow "AWS proof".
+    Value: !GetAtt ProofRole.Arn
+  Subject:
+    Description: The subject a token of GitHub has to carry to assume the role.
+    Value: !Sub "repo:${GitHubRepository}:environment:${GitHubEnvironment}"

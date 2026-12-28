@@ -40,8 +40,8 @@ may still carry an older number in its title. This page is the plan.
 
 ## Planned: 1.7.0 {#planned-1-7-0}
 
-Nothing in it may change a program on 1.6.0. Nothing here is written yet, and nothing has a
-date.
+Nothing in it may change a program on 1.6.0. Nothing has a date. The first item is written
+and has not run; nothing else here is written yet.
 
 - **Proof on AWS itself.** No request of this library has been accepted by AWS with real
   credentials, no function or extension written with it has run on AWS Lambda, no telemetry of
@@ -52,6 +52,12 @@ date.
   library was held against. **This needs an AWS account, which the project does not have**:
   it is first in the plan, and the one item that does not depend on the work alone. It was
   planned for 1.5.0, as "a run on AWS Lambda itself", and then for 1.6.0.
+  **Written, and not run**: a workflow that is started by hand makes what it needs in an
+  account, asks it through the library and deletes it, in ten parts, with a CloudFormation
+  template for the one role it assumes: [Proof on AWS itself](/project/aws-proof) says what
+  each part shows and what the first run may trip over. Nothing of it has met AWS, so
+  nothing on these pages is verified by it yet, and no result is claimed. What is left is
+  the account, a run, and whatever the run finds.
 - **`aws.xray_sampler` under the compatibility promise**, once it has met AWS X-Ray: once
   X-Ray has taken the statistics it writes and it has read the quotas X-Ray assigns. That is
   part of the first item. Until then the package stays experimental,

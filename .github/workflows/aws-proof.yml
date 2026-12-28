@@ -1,0 +1,279 @@
+name: AWS proof
+
+# The proof on AWS itself: docs/project/aws-proof.md says what it shows, what it costs and
+# how the account is prepared (aws-proof/README.md, one CloudFormation stack).
+#
+# It is started by hand and by nothing else: it makes things in an AWS account that cost
+# money while they exist. A push or a pull request never runs it. Its jobs name the GitHub
+# environment `aws-proof`, and the role they assume trusts the tokens of that environment
+# of this repository alone, so the rules of the environment decide who may start it and
+# from which branch.
+#
+# No key of AWS is stored anywhere: each job asks GitHub for a token of its own (OpenID
+# Connect) and exchanges it for credentials of the role that last an hour.
+on:
+  workflow_dispatch:
+    inputs:
+      role-arn:
+        description: "The role to assume: the output RoleArn of the stack of aws-proof/role.yaml"
+        required: true
+        type: string
+      region:
+        description: The region everything is made in
+        required: true
+        default: us-east-1
+        type: string
+      parts:
+        description: >-
+          Which parts, separated by spaces: lambda events signing examples telemetry
+          cloudfront elasticache rds memorydb mrap. Or `quick` (the first five: minutes,
+          cents), or `all` (those and cloudfront, elasticache, rds: up to an hour).
+        required: true
+        default: quick
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+# One run at a time, and a second one waits: they share an account, and the last job of a
+# run deletes whatever any run made.
+concurrency:
+  group: aws-proof
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Which parts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      parts: ${{ steps.plan.outputs.parts }}
+      region: ${{ steps.plan.outputs.region }}
+    steps:
+      # The inputs reach the script as values of its environment, never as text of it.
+      - name: Read the inputs
+        id: plan
+        env:
+          ROLE_ARN: ${{ inputs.role-arn }}
+          REGION: ${{ inputs.region }}
+          PARTS: ${{ inputs.parts }}
+        run: |
+          if ! [[ "$ROLE_ARN" =~ ^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]+$ ]]; then
+            echo "::error::role-arn is not the ARN of an IAM role"
+            exit 1
+          fi
+          if ! [[ "$REGION" =~ ^[a-z]{2}-[a-z]+-[0-9]$ ]]; then
+            echo "::error::region is not the name of a region"
+            exit 1
+          fi
+          case "$PARTS" in
+            quick) PARTS="lambda events signing examples telemetry" ;;
+            all) PARTS="lambda events signing examples telemetry cloudfront elasticache rds" ;;
+          esac
+          # For each part: two letters that name what it makes, and how many minutes it
+          # may run before it is stopped. Deleting comes after that, with its own limit,
+          # and `limit` is that of the whole job.
+          json='[]'
+          for part in $PARTS; do
+            case "$part" in
+              lambda) code=la minutes=40 ;;
+              events) code=ev minutes=30 ;;
+              signing) code=si minutes=15 ;;
+              examples) code=ex minutes=30 ;;
+              telemetry) code=te minutes=25 ;;
+              cloudfront) code=cf minutes=50 ;;
+              elasticache) code=ec minutes=35 ;;
+              rds) code=rd minutes=40 ;;
+              memorydb) code=md minutes=55 ;;
+              mrap) code=mr minutes=50 ;;
+              *)
+                echo "::error::there is no part \`$part\`"
+                exit 1
+                ;;
+            esac
+            json=$(jq -c --arg part "$part" --arg code "$code" --argjson minutes "$minutes" \
+              'if any(.[]; .part == $part) then . else . + [{part: $part, code: $code, minutes: $minutes, limit: ($minutes + 80)}] end' <<<"$json")
+          done
+          if [ "$json" = '[]' ]; then
+            echo "::error::no part was asked for"
+            exit 1
+          fi
+          echo "parts=$json" >> "$GITHUB_OUTPUT"
+          echo "region=$REGION" >> "$GITHUB_OUTPUT"
+
+  part:
+    name: ${{ matrix.part }}
+    needs: plan
+    runs-on: ubuntu-24.04
+    environment: aws-proof
+    # The part, then what deletes it, which waits for AWS: see the two steps.
+    timeout-minutes: ${{ matrix.limit }}
+    strategy:
+      # A part that fails says nothing about the others.
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.parts) }}
+    env:
+      AWS_REGION: ${{ needs.plan.outputs.region }}
+      # What this job makes is named blood-aws-proof-$PROOF_RUN-...: the number of the run,
+      # of its attempt, and the part, so that a job deletes its own things and no other's.
+      PROOF_RUN: r${{ github.run_number }}a${{ github.run_attempt }}${{ matrix.code }}
+      PART: ${{ matrix.part }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      # Outside the checkout, so that nothing of a run can be taken for a file of the repository.
+      - name: Where the results go
+        run: echo "PROOF_OUT=$RUNNER_TEMP/aws-proof" >> "$GITHUB_ENV"
+
+      # A function is a program without a C library: Blood links it with the musl of the
+      # machine, and for arm64 with the musl Ubuntu packs for arm64, unpacked beside the
+      # system and held against its SHA-256. The job `lambda` of ci.yml says more.
+      - name: Install musl for both processors
+        if: matrix.part == 'lambda' || matrix.part == 'events'
+        env:
+          MUSL_ARM64_DEB: https://ports.ubuntu.com/ubuntu-ports/pool/universe/m/musl/musl-dev_1.2.4-2_arm64.deb
+          MUSL_ARM64_SHA256: 56e4fa8e6fcd2825ca9e262e8807d2038d4a0e91274bd51fce1653b219f5ae92
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends musl-dev libgcc-13-dev-arm64-cross
+          curl -q --proto '=https' --tlsv1.2 --silent --show-error --fail --location --retry 3 \
+            --output "$RUNNER_TEMP/musl-dev-arm64.deb" "$MUSL_ARM64_DEB"
+          echo "$MUSL_ARM64_SHA256  $RUNNER_TEMP/musl-dev-arm64.deb" | sha256sum --check --strict -
+          dpkg-deb --extract "$RUNNER_TEMP/musl-dev-arm64.deb" "$RUNNER_TEMP/musl-arm64"
+      - name: Install psql
+        if: matrix.part == 'rds'
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q --no-install-recommends postgresql-client
+          fi
+      # A cache with a public endpoint is asked for with an option the AWS CLI has had
+      # since the end of 2025. The CLI of the machine is replaced only if it is older.
+      - name: Update the AWS CLI if it does not know of public endpoints
+        if: matrix.part == 'elasticache'
+        run: |
+          if ! aws elasticache create-serverless-cache help | grep -q -- --connection-type; then
+            curl -q --proto '=https' --tlsv1.2 --silent --show-error --fail --retry 3 \
+              --output "$RUNNER_TEMP/awscli.zip" https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
+            unzip -q "$RUNNER_TEMP/awscli.zip" -d "$RUNNER_TEMP/awscli"
+            sudo "$RUNNER_TEMP/awscli/aws/install" --update
+          fi
+          aws --version
+
+      # Before there are credentials: the hour they last is for AWS.
+      - name: Build baws and the programs of the proof
+        run: aws-proof/run.sh --build
+
+      - name: Assume the role, with a token of GitHub
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ inputs.role-arn }}
+          aws-region: ${{ needs.plan.outputs.region }}
+          role-session-name: blood-aws-proof-${{ matrix.part }}
+          role-duration-seconds: 3600
+          mask-aws-account-id: true
+
+      # The part `signing` exchanges a token itself, with the provider of the library: a
+      # token of its own, in a file only this user reads. It is good for five minutes.
+      - name: A token of GitHub for the web identity provider of the library
+        if: matrix.part == 'signing'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const fs = require('fs')
+            const path = require('path')
+            const token = await core.getIDToken('sts.amazonaws.com')
+            core.setSecret(token)
+            const file = path.join(process.env.RUNNER_TEMP, 'web-identity-token')
+            fs.writeFileSync(file, token, { mode: 0o600 })
+            core.exportVariable('PROOF_WEB_IDENTITY_TOKEN_FILE', file)
+
+      - name: Run the part
+        timeout-minutes: ${{ matrix.minutes }}
+        env:
+          PROOF_ROLE_ARN: ${{ inputs.role-arn }}
+          PROOF_ARM64_SYSROOT: ${{ matrix.part == 'lambda' && format('{0}/musl-arm64', runner.temp) || '' }}
+        run: aws-proof/run.sh "$PART"
+
+      # Whatever happened above, a failure and a cancelled run included: new credentials,
+      # since the first may be near their end, and everything this job made is deleted.
+      - name: Assume the role again, to delete
+        if: always()
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ inputs.role-arn }}
+          aws-region: ${{ needs.plan.outputs.region }}
+          role-session-name: blood-aws-proof-${{ matrix.part }}-teardown
+          role-duration-seconds: 3600
+          mask-aws-account-id: true
+      - name: Delete what the part made
+        if: always()
+        timeout-minutes: 55
+        run: |
+          rm -f "$RUNNER_TEMP/web-identity-token"
+          aws-proof/teardown.sh
+
+      - name: Results
+        if: always()
+        run: |
+          {
+            echo "### $PART"
+            echo
+            aws-proof/run.sh --summary
+          } >> "$GITHUB_STEP_SUMMARY"
+      # The results, the output of each check and the events as AWS sent them, with the id
+      # of the account replaced. Nothing else of the directory: it holds the private keys
+      # of the part `cloudfront`.
+      - name: Keep the results, the logs and the events
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aws-proof-${{ matrix.part }}
+          path: |
+            ${{ runner.temp }}/aws-proof/results.tsv
+            ${{ runner.temp }}/aws-proof/logs
+            ${{ runner.temp }}/aws-proof/events
+          if-no-files-found: ignore
+          retention-days: 30
+
+  sweep:
+    # After every part, whatever became of it: deletes what any run left under the prefix,
+    # and fails when something of it is still there.
+    name: Nothing is left
+    needs: [plan, part]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-24.04
+    environment: aws-proof
+    timeout-minutes: 75
+    env:
+      AWS_REGION: ${{ needs.plan.outputs.region }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Where the results go
+        run: echo "PROOF_OUT=$RUNNER_TEMP/aws-proof" >> "$GITHUB_ENV"
+      - name: Assume the role, with a token of GitHub
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ inputs.role-arn }}
+          aws-region: ${{ needs.plan.outputs.region }}
+          role-session-name: blood-aws-proof-sweep
+          role-duration-seconds: 3600
+          mask-aws-account-id: true
+      - name: Delete what is left, and say what could not be
+        timeout-minutes: 55
+        run: aws-proof/teardown.sh --all
+      - name: Results
+        if: always()
+        run: |
+          {
+            echo "### Nothing is left"
+            echo
+            aws-proof/run.sh --summary
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -179,6 +179,7 @@ const project = [
       { text: 'Research', link: '/research' },
       { text: 'What is tested', link: '/project/testing' },
       { text: 'Limits', link: '/project/limits' },
+      { text: 'Proof on AWS itself', link: '/project/aws-proof' },
       { text: 'Compatibility', link: '/project/compatibility' },
       { text: 'Roadmap', link: '/project/roadmap' },
       { text: 'Contributing and CI', link: '/project/contributing' },

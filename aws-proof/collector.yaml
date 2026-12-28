@@ -1,0 +1,29 @@
+# The configuration of the AWS Distro for OpenTelemetry Collector that the part `telemetry`
+# of the proof starts (aws-proof/parts/telemetry.sh): what arrives over OTLP/HTTP goes to
+# AWS X-Ray. @REGION@ is replaced by the region of the run.
+# https://aws-otel.github.io/docs/getting-started/x-ray
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch:
+    timeout: 2s
+
+exporters:
+  awsxray:
+    region: @REGION@
+  debug:
+    verbosity: basic
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [awsxray, debug]
+    metrics:
+      receivers: [otlp]
+      exporters: [debug]
