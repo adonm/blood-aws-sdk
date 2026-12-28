@@ -261,18 +261,26 @@ priv fn no_such_stream(request_id: str, open: str) -> aws.Error {
     }
 }
 
-/// Sends `bytes` of the streamed answer of `request_id` on the connection `l`.
+/// Sends `bytes` of the streamed answer of `request_id` on the connection `l`: the head of
+/// its request, or with `more` what follows the head.
 ///
 /// Lambda may answer a stream before it has it whole, and stop reading: 413 for one that
-/// grew too large. The bytes then cannot be sent, and what Lambda answered is read in their
-/// place (`send_or_answer`). The stream is over either way. A status from 400 to 499 is the
-/// refusal of this answer (`RuntimeApiRefused` with that status, as `respond` fails for the
-/// same answer), and the connection, which Lambda closed in the middle of the request, is
-/// opened anew for what is asked next. A status from 500 on is the Runtime API failing, and
-/// so is a connection that broke with no answer to read, and one that took none of the bytes
-/// for `stall_ns` (0: no bound; `RuntimeApiTimeout`), which is opened anew as well.
-priv fn stream_send(mut l: Option<std.os.Fd>, endpoint: str, stall_ns: u64, streaming: std.sync.Mutex<str>, bytes: [u8], doing: str) needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
-    let got: Result<Option<Answer>, aws.Error> = if l is .Some(conn) { try send_or_answer(conn, bytes, doing, stall_ns) } else { .Err(no_link()) }
+/// grew too large. What Lambda answered is then read in place of the bytes: before they are
+/// sent where the answer is there already (`send_more_or_answer`), and after they could not
+/// be sent where Lambda closed the connection first (`send_or_answer`). The stream is over
+/// either way. A status from 400 to 499 is the refusal of this answer (`RuntimeApiRefused`
+/// with that status, as `respond` fails for the same answer), and the connection, which is
+/// in the middle of a request Lambda takes no more of, is opened anew for what is asked
+/// next. A status from 500 on is the Runtime API failing, and so is an answer with a status
+/// under 400 to a stream that is not whole, a connection that broke with no answer to read,
+/// and one that took none of the bytes for `stall_ns` (0: no bound; `RuntimeApiTimeout`),
+/// which is opened anew as well.
+priv fn stream_send(mut l: Option<std.os.Fd>, endpoint: str, stall_ns: u64, streaming: std.sync.Mutex<str>, bytes: [u8], doing: str, more: bool) needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    let got: Result<Option<Answer>, aws.Error> = if l is .Some(conn) {
+        if more { try send_more_or_answer(conn, bytes, doing, stall_ns) } else { try send_or_answer(conn, bytes, doing, stall_ns) }
+    } else {
+        .Err(no_link())
+    }
     let early = match got {
         .Ok(.None) => return,
         .Ok(.Some(answer)) => answer,
@@ -294,7 +302,7 @@ priv fn stream_open_on(mut l: Option<std.os.Fd>, endpoint: str, stall_ns: u64, s
     if !header_text_ok(content_type) { fail bad_content_type() }
     let path = path_of(request_id, "response")?
     set_stream(streaming, request_id)
-    stream_send(mut l, endpoint, stall_ns, streaming, stream_request_head(endpoint, path, content_type), "POST ${path}")?
+    stream_send(mut l, endpoint, stall_ns, streaming, stream_request_head(endpoint, path, content_type), "POST ${path}", false)?
 }
 
 priv fn live_stream_open(link: std.sync.Mutex<Option<std.os.Fd>>, endpoint: str, stall_ns: u64, streaming: std.sync.Mutex<str>, request_id: str, content_type: str) needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
@@ -307,7 +315,7 @@ priv fn stream_write_on(mut l: Option<std.os.Fd>, endpoint: str, stall_ns: u64, 
     let open = stream_of(streaming)
     if open.is_empty() || open != request_id { fail no_such_stream(request_id, open) }
     if bytes.is_empty() { return }
-    stream_send(mut l, endpoint, stall_ns, streaming, chunk_bytes(bytes), "streaming the answer of the invocation ${request_id}")?
+    stream_send(mut l, endpoint, stall_ns, streaming, chunk_bytes(bytes), "streaming the answer of the invocation ${request_id}", true)?
 }
 
 priv fn live_stream_write(link: std.sync.Mutex<Option<std.os.Fd>>, endpoint: str, stall_ns: u64, streaming: std.sync.Mutex<str>, request_id: str, bytes: Vec<u8>) needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
@@ -320,7 +328,7 @@ priv fn stream_close_on(mut l: Option<std.os.Fd>, endpoint: str, stall_ns: u64, 
     let open = stream_of(streaming)
     if open.is_empty() || open != request_id { fail no_such_stream(request_id, open) }
     let doing = "the streamed answer of the invocation ${request_id}"
-    stream_send(mut l, endpoint, stall_ns, streaming, stream_end_bytes(failure), doing)?
+    stream_send(mut l, endpoint, stall_ns, streaming, stream_end_bytes(failure), doing, true)?
     // Whatever comes of it, this stream is over: the request ends here or the connection does.
     set_stream(streaming, "")
     let got: Result<Answer, aws.Error> = if l is .Some(conn) { try read_answer(conn, doing, stall_ns) } else { .Err(no_link()) }

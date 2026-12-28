@@ -248,7 +248,7 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   an answer as a stream (`run_streaming`); still never on AWS Lambda. Nothing changes for a
   program on 1.3.0. AWS's models took out two services and made three members of Amazon Cognito
   optional, which a client generated again shows: [From 1.3.0 to 1.4.0][site-upgrading-1-4-0].
-- **Tested.** 1,489 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,869 endpoint
+- **Tested.** 1,490 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,869 endpoint
   tests of AWS's models, 28 fuzz targets for everything that reads what a service sends, the C
   code under sanitizers, and seventeen example programs against AWS Emulator on every push, one of
   them a run under load.

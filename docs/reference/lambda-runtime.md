@@ -94,13 +94,21 @@ is one chunk; a stream that failed ends with those two trailers, the second the 
 from 400 to 499 is reported as the failure of its invocation, as `run` does for an answer.
 
 Lambda may also answer before the stream is over and stop reading, as a server does for a
-request that grew too large (413). The bytes of the next `write` then cannot be sent. `Live` and
-`Graceful` read the answer that is waiting on the connection in their place: a status from 400
-to 499 is the refusal of that answer, reported as above, and since Lambda closed the connection
-in the middle of the request, the report and everything after it go over a connection opened
-anew. A status from 500 on, and a connection that broke with no answer to read, end the loop.
-The same is done for an answer of `run` that could not be sent whole, and a connection is also
-opened anew after an answer that says `Connection: close`.
+request that grew too large (413). The bytes of the next `write` are then not sent, or cannot
+be. `Live` and `Graceful` read the answer that is waiting on the connection in their place,
+before a `write` where it is there already and after one that could not be sent: a status from
+400 to 499 is the refusal of that answer, reported as above, and since the connection is in the
+middle of a request Lambda takes no more of, the report and everything after it go over a
+connection opened anew. A status from 500 on, and a connection that broke with no answer to
+read, end the loop. The same is done for an answer of `run` that could not be sent whole, and a
+connection is also opened anew after an answer that says `Connection: close`.
+
+The read after a `write` that could not be sent takes what the connection holds and waits for
+nothing. On Linux, where a function runs, and on macOS that is the answer Lambda gave before it
+closed. Windows drops what a connection had received when the other side resets it, so a test
+there whose server answers and closes with the request unread sees the loop end with the
+connection: such a server has to end its side, read on until the function closes, and close
+then.
 
 Nothing bounds how long a request takes to be written or its answer to come under
 `RuntimeApi.Live` and `RuntimeApi.Graceful`, for a stream as for an answer sent whole.

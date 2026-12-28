@@ -555,11 +555,45 @@ test "run_streaming over the live Runtime API sends the HTTP head, the delimiter
 
 // ---- An answer Lambda refuses before it has it whole
 
+/// How long the server of these tests waits for what its client is to do next, in
+/// nanoseconds: long for a machine that is busy, and an end for a client that will not do
+/// it, which is then a test that fails where it shows and not one that runs out of time.
+priv const SERVER_WAIT_NS: u64 = 10_000_000_000
+
+/// True when `fd` has something to take within `SERVER_WAIT_NS`: a connection where it
+/// listens, bytes or the end of them where it is a connection. True also where the wait
+/// could not be made: the call that follows then waits itself.
+priv fn comes_soon(fd: std.os.Fd) -> bool needs { std.sys.Poll } {
+    (try ready_within(fd, .Readable, SERVER_WAIT_NS)).ok() ?? true
+}
+
+/// How a Runtime API ends the connection on which it answered a request it has not read
+/// whole, in the tests that follow: each of them runs once for each of these.
+priv enum Cut {
+    /// It closes at once, with the rest of the request unread, which resets the connection.
+    /// This is what Lambda does. The function then learns of the answer when a write fails,
+    /// and reads it where the system kept it.
+    Reset,
+    /// It ends its own side, reads what the function still sends until the function closes,
+    /// and closes then: nothing is reset, and the answer cannot be lost.
+    Drained,
+}
+
+/// On Linux and macOS both. On Windows `Drained` alone: there a connection that is reset
+/// drops what it had received and not yet handed over, the early answer with it, and the
+/// read after the reset fails. The function then knows of no answer, on any runtime, and
+/// its loop ends with the connection, which is another outcome than the one these tests
+/// are about. (That it ends, and does not wait, is what `read_pending` is for.)
+priv fn cuts() -> Vec<Cut> {
+    if std.os.windows() { [.Drained] } else { [.Reset, .Drained] }
+}
+
 /// A Runtime API that takes no more than the start of an answer: it hands over the
 /// invocation `id`, reads at most `reads` bytes of what the function sends for it, answers
-/// with `early` and closes, with the rest of the request unread, as a server does for a
-/// request that is too large. `reads` 0: it reads the request whole first.
-priv fn serve_cut(listener: std.os.Fd, id: str, reads: u64, early: Reply) needs { std.sys.Net } {
+/// with `early` and ends the connection as `cut` says, as a server does for a request that
+/// is too large. `reads` 0: it reads the request whole first, and then `.Reset` resets
+/// nothing, as nothing is unread.
+priv fn serve_cut(listener: std.os.Fd, id: str, reads: u64, early: Reply, cut: Cut) needs { std.sys.Net, std.sys.Poll } {
     let accepted = try std.sys.Net.accept(listener)
     match accepted {
         .Ok(conn) => {
@@ -572,10 +606,26 @@ priv fn serve_cut(listener: std.os.Fd, id: str, reads: u64, early: Reply) needs 
                 let _ = try std.sys.Net.recv_upto(conn, mut seen, reads)
             }
             let _ = try send_reply(conn, early)
+            if cut is .Drained {
+                let _ = try std.sys.Net.shutdown_write(conn)
+                let rest = std.bytes.Bytes.new()
+                while comes_soon(conn) {
+                    rest.clear()
+                    let got = try std.sys.Net.recv_upto(conn, mut rest, 65_536)
+                    if !(got is .Ok(n) && n > 0) { break }
+                }
+            }
             std.sys.Net.close(move conn) ?? ()
         },
         .Err(_) => {},
     }
+}
+
+/// `serve_script` for the connection a function opens after one it gave up: nothing was
+/// asked where that connection does not come.
+priv fn serve_next(listener: std.os.Fd, replies: Vec<Reply>) -> Vec<str> needs { std.sys.Net, std.sys.Poll } {
+    if !comes_soon(listener) { return [] }
+    serve_script(listener, replies)
 }
 
 priv fn too_large_reply() -> Reply {
@@ -631,41 +681,45 @@ priv fn streams_much(endpoint: str) -> Streamed needs { std.sys.Net } {
 }
 
 test "a stream Lambda refuses while it is written is the failure of its invocation, told on a new connection, and the next one is served" {
-    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
-        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
-        defer { std.sys.Net.close(move listener) ?? () }
-        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
-        let asked: Vec<str> = []
-        let outcome = scope {
-            let client: std.tasks.Task<Streamed, std.tasks.NoError> = fork { streams_much(endpoint) }
-            // Lambda reads a little of the stream, says 413 and closes: the writes that
-            // follow cannot be sent.
-            serve_cut(listener, "z-1", 1024, too_large_reply())
-            // The connection the function opens next: the failure of that invocation, the
-            // next invocation and its answer, and then the end.
-            asked = serve_script(listener, [accepted_reply(), next_reply("z-2", "\"small\""), accepted_reply()])
-            std.tasks.Task.join(move client)
-        }
-        let streamed = outcome?
-        // The loop went on until the server closed the second connection.
-        assert streamed.ended is .Err(_)
-        if streamed.ended is .Err(e) { assert e.kind == .Transport && e.failed_as(aws.error.CONNECTION_ERROR) }
-        assert asked.len() == 3
-        assert std.text.starts_with(asked[0], "POST /2018-06-01/runtime/invocation/z-1/error HTTP/1.1\r\n")
-        assert std.text.contains(asked[0], "\r\nLambda-Runtime-Function-Error-Type: Function.ResponseSizeTooLarge\r\n")
-        assert std.text.contains(asked[0], " bytes, and Lambda did not take the answer (HTTP 413): the Lambda Runtime API refused streaming the answer of the invocation z-1: ")
-        assert std.text.starts_with(asked[1], "GET /2018-06-01/runtime/invocation/next ")
-        assert std.text.starts_with(asked[2], "POST /2018-06-01/runtime/invocation/z-2/response HTTP/1.1\r\n") && std.text.ends_with(asked[2], "\r\n7\r\n\"small\"\r\n0\r\n\r\n")
-        // Every write after the refusal failed as the first did, with what Lambda said.
-        assert streamed.wrote.failed.len() == 3 && streamed.wrote.bytes < 400 * 65_536
-        for e in streamed.wrote.failed {
-            assert e.kind == .Service && e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.status == 413
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        for cut in cuts() {
+            let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+            defer { std.sys.Net.close(move listener) ?? () }
+            let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+            let asked: Vec<str> = []
+            let outcome = scope {
+                let client: std.tasks.Task<Streamed, std.tasks.NoError> = fork { streams_much(endpoint) }
+                // Lambda reads a little of the stream, says 413 and reads no more of it: the
+                // writes that follow are not sent, or cannot be.
+                serve_cut(listener, "z-1", 1024, too_large_reply(), cut)
+                // The connection the function opens next: the failure of that invocation, the
+                // next invocation and its answer, and then the end.
+                asked = serve_next(listener, [accepted_reply(), next_reply("z-2", "\"small\""), accepted_reply()])
+                std.tasks.Task.join(move client)
+            }
+            let streamed = outcome?
+            // The loop went on until the server closed the second connection.
+            assert streamed.ended is .Err(_)
+            if streamed.ended is .Err(e) { assert e.kind == .Transport && e.failed_as(aws.error.CONNECTION_ERROR) }
+            assert asked.len() == 3
+            assert std.text.starts_with(asked[0], "POST /2018-06-01/runtime/invocation/z-1/error HTTP/1.1\r\n")
+            assert std.text.contains(asked[0], "\r\nLambda-Runtime-Function-Error-Type: Function.ResponseSizeTooLarge\r\n")
+            assert std.text.contains(asked[0], " bytes, and Lambda did not take the answer (HTTP 413): the Lambda Runtime API refused streaming the answer of the invocation z-1: ")
+            assert std.text.starts_with(asked[1], "GET /2018-06-01/runtime/invocation/next ")
+            assert std.text.starts_with(asked[2], "POST /2018-06-01/runtime/invocation/z-2/response HTTP/1.1\r\n") && std.text.ends_with(asked[2], "\r\n7\r\n\"small\"\r\n0\r\n\r\n")
+            // Every write after the refusal failed as the first did, with what Lambda said,
+            // and the stream stopped there: the system holds far less than all of it, so the
+            // refusal was there to read before the last of it could be written.
+            assert streamed.wrote.failed.len() == 3 && streamed.wrote.bytes < 400 * 65_536
+            for e in streamed.wrote.failed {
+                assert e.kind == .Service && e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.status == 413
+            }
         }
     }
 }
 
 test "a stream Lambda refuses at its end with a connection it closes is told on a new connection" {
-    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
@@ -673,7 +727,7 @@ test "a stream Lambda refuses at its end with a connection it closes is told on 
         let outcome = scope {
             let client: std.tasks.Task<(), aws.Error> = fork { streams_all(endpoint)? }
             // The stream is read whole and refused, and the answer says the connection ends.
-            serve_cut(listener, "y-1", 0, too_large_reply())
+            serve_cut(listener, "y-1", 0, too_large_reply(), .Reset)
             asked = serve_script(listener, [accepted_reply(), next_reply("y-2", "two"), accepted_reply()])
             std.tasks.Task.join(move client)
         }
@@ -698,46 +752,90 @@ priv fn answers_much(endpoint: str) -> Result<(), aws.Error> needs { std.sys.Net
 }
 
 test "an answer sent whole that Lambda refuses before it has it is the failure of its invocation too, and one it fails at ends the loop" {
-    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
-        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
-        defer { std.sys.Net.close(move listener) ?? () }
-        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
-        let asked: Vec<str> = []
-        let outcome = scope {
-            let client: std.tasks.Task<Result<(), aws.Error>, std.tasks.NoError> = fork { answers_much(endpoint) }
-            serve_cut(listener, "x-1", 1024, too_large_reply())
-            asked = serve_script(listener, [accepted_reply(), next_reply("x-2", "\"small\""), accepted_reply()])
-            std.tasks.Task.join(move client)
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        for cut in cuts() {
+            let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+            defer { std.sys.Net.close(move listener) ?? () }
+            let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+            let asked: Vec<str> = []
+            let outcome = scope {
+                let client: std.tasks.Task<Result<(), aws.Error>, std.tasks.NoError> = fork { answers_much(endpoint) }
+                serve_cut(listener, "x-1", 1024, too_large_reply(), cut)
+                asked = serve_next(listener, [accepted_reply(), next_reply("x-2", "\"small\""), accepted_reply()])
+                std.tasks.Task.join(move client)
+            }
+            let ended = outcome?
+            assert ended is .Err(_)
+            if ended is .Err(e) { assert e.kind == .Transport && e.failed_as(aws.error.CONNECTION_ERROR) }
+            assert asked.len() == 3
+            assert std.text.starts_with(asked[0], "POST /2018-06-01/runtime/invocation/x-1/error HTTP/1.1\r\n")
+            assert std.text.contains(asked[0], "\r\nLambda-Runtime-Function-Error-Type: Function.ResponseSizeTooLarge\r\n")
+            assert std.text.contains(asked[0], "\"errorMessage\":\"the function answered with 26214400 bytes, and Lambda did not take the answer (HTTP 413): ")
+            assert std.text.starts_with(asked[2], "POST /2018-06-01/runtime/invocation/x-2/response ") && std.text.ends_with(asked[2], "\r\n\r\n\"small\"")
         }
-        let ended = outcome?
-        assert ended is .Err(_)
-        if ended is .Err(e) { assert e.kind == .Transport && e.failed_as(aws.error.CONNECTION_ERROR) }
-        assert asked.len() == 3
-        assert std.text.starts_with(asked[0], "POST /2018-06-01/runtime/invocation/x-1/error HTTP/1.1\r\n")
-        assert std.text.contains(asked[0], "\r\nLambda-Runtime-Function-Error-Type: Function.ResponseSizeTooLarge\r\n")
-        assert std.text.contains(asked[0], "\"errorMessage\":\"the function answered with 26214400 bytes, and Lambda did not take the answer (HTTP 413): ")
-        assert std.text.starts_with(asked[2], "POST /2018-06-01/runtime/invocation/x-2/response ") && std.text.ends_with(asked[2], "\r\n\r\n\"small\"")
     }
-    // A status from 500 on before the stream is whole, and a connection that ends with no
-    // answer: the loop ends, with what the Runtime API said where it said something.
+    // A status from 500 on before the stream is whole, and an answer that refuses nothing
+    // before the connection ends: the loop ends, with what the Runtime API said where it
+    // failed.
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        for cut in cuts() {
+            for status in [500u16, 0] {
+                let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+                defer { std.sys.Net.close(move listener) ?? () }
+                let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+                let outcome = scope {
+                    let client: std.tasks.Task<Streamed, std.tasks.NoError> = fork { streams_much(endpoint) }
+                    serve_cut(listener, "w-1", 1024, if status == 0 { Reply { raw: " " } } else { Reply { status, body: "{\"errorType\":\"InternalError\"}" } }, cut)
+                    std.tasks.Task.join(move client)
+                }
+                let streamed = outcome?
+                assert streamed.ended is .Err(_)
+                if streamed.ended is .Err(e) {
+                    if status == 500 {
+                        assert e.kind == .Service && e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.status == 500
+                    } else {
+                        assert e.kind == .Transport && e.failed_as(aws.error.CONNECTION_ERROR)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A Runtime API that is gone in the middle of an answer: it hands over the invocation `id`,
+/// reads at most `reads` bytes of what the function sends for it, and closes with the rest
+/// unread and nothing said.
+priv fn serve_gone(listener: std.os.Fd, id: str, reads: u64) needs { std.sys.Net } {
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            let _ = try read_request(conn)
+            let _ = try send_reply(conn, next_reply(id, "\"cut\""))
+            let seen = std.bytes.Bytes.new()
+            let _ = try std.sys.Net.recv_upto(conn, mut seen, reads)
+            std.sys.Net.close(move conn) ?? ()
+        },
+        .Err(_) => {},
+    }
+}
+
+test "a connection that is reset in the middle of an answer, with nothing said, ends the loop, and nothing waits for an answer" {
+    // What a function sees as well where the system dropped the answer with the reset, as
+    // Windows does: the write fails, there is no answer to read, and none is waited for.
     provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
-        for status in [500u16, 0] {
+        for stream in [true, false] {
             let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
             defer { std.sys.Net.close(move listener) ?? () }
             let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
             let outcome = scope {
-                let client: std.tasks.Task<Streamed, std.tasks.NoError> = fork { streams_much(endpoint) }
-                serve_cut(listener, "w-1", 1024, if status == 0 { Reply { raw: " " } } else { Reply { status, body: "{\"errorType\":\"InternalError\"}" } })
+                let client: std.tasks.Task<Result<(), aws.Error>, std.tasks.NoError> = fork { if stream { streams_much(endpoint).ended } else { answers_much(endpoint) } }
+                serve_gone(listener, "q-1", 1024)
                 std.tasks.Task.join(move client)
             }
-            let streamed = outcome?
-            assert streamed.ended is .Err(_)
-            if streamed.ended is .Err(e) {
-                if status == 500 {
-                    assert e.kind == .Service && e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.status == 500
-                } else {
-                    assert e.kind == .Transport && e.failed_as(aws.error.CONNECTION_ERROR)
-                }
+            let ended = outcome?
+            assert ended is .Err(_)
+            if ended is .Err(e) {
+                assert e.kind == .Transport && e.failed_as(aws.error.CONNECTION_ERROR) && !e.failed_as(aws.lambda_runtime.error.RUNTIME_API_TIMEOUT)
             }
         }
     }
@@ -747,6 +845,10 @@ test "an answer sent whole that Lambda refuses before it has it is the failure o
 
 /// The bound of these tests: short, so that a Runtime API that stalls is given up soon.
 priv const QUICK_STALL_MS: u64 = 200
+
+/// How much sooner than asked a wait of these tests may be seen to end, in milliseconds:
+/// the step of a system's clock (about 16 ms on Windows) and room beside it.
+priv const CLOCK_SLACK_MS: u64 = 40
 
 priv fn quick() -> LiveOptions {
     LiveOptions { stall_timeout_ms: QUICK_STALL_MS }
@@ -826,8 +928,9 @@ test "an answer the Runtime API does not answer, and one it stops reading, fail 
                 assert is_stall(e, if reads == 0 { "POST /2018-06-01/runtime/invocation/t-1/response: it sent no byte of its answer" } else { "POST /2018-06-01/runtime/invocation/t-1/response: it took no byte of the request" })
                 assert !refuses_this_one(e)
             }
-            // It waited as long as it was told to, and not for ever.
-            assert stalled.took_ms >= QUICK_STALL_MS - 10
+            // It waited as long as it was told to, and not for ever. Less a little: a system
+            // may end a wait some milliseconds before its time, by as much as its clock steps.
+            assert stalled.took_ms + CLOCK_SLACK_MS >= QUICK_STALL_MS
         }
     }
 }
@@ -965,7 +1068,7 @@ test "the bound is the time without a byte and not the time of the whole: a slow
             // the slow answer was no timeout.
             assert patient.ended is .Err(_)
             if patient.ended is .Err(e) { assert e.kind == .Transport && e.failed_as(aws.error.CONNECTION_ERROR) }
-            if stall_ms > 0 { assert patient.took_ms >= 3 * SLOW_PAUSE_MS.to_u64() - 10 && patient.took_ms > SLOW_STALL_MS }
+            if stall_ms > 0 { assert patient.took_ms + 3 * CLOCK_SLACK_MS >= 3 * SLOW_PAUSE_MS.to_u64() && patient.took_ms > SLOW_STALL_MS }
         }
     }
 }

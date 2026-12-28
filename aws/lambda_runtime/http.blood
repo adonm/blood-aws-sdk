@@ -207,12 +207,23 @@ priv fn ready_within(conn: std.os.Fd, flag: std.sys.InterestFlag, stall_ns: u64)
     }
 }
 
-/// Writes `bytes` to a connection that does not block, waiting `stall_ns` at most each time
-/// it takes no more. What the connection failed with when it did; nothing when all went out.
+/// The most bytes one write hands the system where the write is bounded in time.
+///
+/// A system may take all it is handed at once, however much that is, and keep it: Windows
+/// does for a connection that holds little yet. All of a large answer would then count as
+/// taken while the Runtime API reads none of it, and the wait for the connection to take
+/// more, which is the bound, would never be. In pieces of this size the system holds one
+/// piece more than it has room for at most, on every system.
+priv const SEND_PIECE: u64 = 65_536
+
+/// Writes `bytes` to a connection that does not block, `SEND_PIECE` at most at once, waiting
+/// `stall_ns` at most each time it takes no more. What the connection failed with when it
+/// did; nothing when all went out.
 priv fn send_pieces(conn: std.os.Fd, bytes: [u8], doing: str, stall_ns: u64) -> Option<std.sys.IoError> needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
     let at: u64 = 0
     while at < bytes.len() {
-        let sent = try std.sys.Net.send_vectored2(conn, bytes[at..bytes.len()], bytes[0..0])
+        let end = if bytes.len() - at > SEND_PIECE { at + SEND_PIECE } else { bytes.len() }
+        let sent = try std.sys.Net.send_vectored2(conn, bytes[at..end], bytes[0..0])
         let wait = match sent {
             .Ok(n) => {
                 at += n
@@ -264,8 +275,10 @@ priv fn write_request(conn: std.os.Fd, endpoint: str, method: str, path: str, he
     if sent is .Err(e) { fail broken(e, "${method} ${path}") }
 }
 
-priv fn read_more(conn: std.os.Fd, mut seen: std.bytes.Bytes, doing: str, stall_ns: u64) needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
-    if stall_ns > 0 {
+/// Reads more of an answer into `seen`. With `pending` the connection does not block, and
+/// what is read is what is there: no more there is the end of it, as a connection closed is.
+priv fn read_more(conn: std.os.Fd, mut seen: std.bytes.Bytes, doing: str, stall_ns: u64, pending: bool) needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    if stall_ns > 0 && !pending {
         let ready = try ready_within(conn, .Readable, stall_ns)
         match ready {
             .Ok(true) => {},
@@ -278,7 +291,10 @@ priv fn read_more(conn: std.os.Fd, mut seen: std.bytes.Bytes, doing: str, stall_
         .Ok(n) => {
             if n == 0 { fail ended(doing) }
         },
-        .Err(e) => fail broken(e, doing),
+        .Err(e) => {
+            if pending && e.kind is .WouldBlock { fail ended(doing) }
+            fail broken(e, doing)
+        },
     }
 }
 
@@ -288,41 +304,83 @@ priv fn read_more(conn: std.os.Fd, mut seen: std.bytes.Bytes, doing: str, stall_
 /// the middle of it, and then this fails as `RuntimeApiTimeout`: for the answer to what
 /// the function said of an invocation, which Lambda gives at once.
 priv fn read_answer(conn: std.os.Fd, doing: str, stall_ns: u64) -> Answer needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    read_answer_as(conn, doing, stall_ns, false)?
+}
+
+priv fn read_answer_as(conn: std.os.Fd, doing: str, stall_ns: u64, pending: bool) -> Answer needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
     let seen = std.bytes.Bytes.new()
     let end: u64 = loop {
         if head_end(seen.view_of()) is .Some(at) { break at }
         if seen.len() > MAX_HEAD { fail malformed("its headers are longer than ${MAX_HEAD} bytes") }
-        read_more(conn, mut seen, doing, stall_ns)?
+        read_more(conn, mut seen, doing, stall_ns, pending)?
     }
     let head = parse_head(std.text.from_utf8_lossy(seen.view_range(0, end)))?
     let from = end + 4
     if head.chunked {
         let chunks = Chunks { at: from }
         while !read_chunks(mut chunks, seen.view_of())? {
-            read_more(conn, mut seen, doing, stall_ns)?
+            read_more(conn, mut seen, doing, stall_ns, pending)?
         }
         return Answer { status: head.answer.status, headers: head.answer.headers.clone(), body: chunks.body }
     }
     while seen.len() < from + head.length {
-        read_more(conn, mut seen, doing, stall_ns)?
+        read_more(conn, mut seen, doing, stall_ns, pending)?
     }
     let out = Answer { status: head.answer.status, headers: head.answer.headers.clone() }
     out.body.push_bytes(seen.view_range(from, from + head.length))
     out
 }
 
+/// Reads the answer the connection holds already, and waits for nothing: what is not there
+/// when this is called is not read, and an answer that is not there whole is a failure.
+///
+/// For the answer the Runtime API gave before it ended the connection in the middle of a
+/// request. That answer came before the end did, so it is there by the time a write fails for
+/// that end, and nothing is to be waited for. Where the system drops what it had received
+/// when the other side resets the connection, as Windows does, there is none to read, and
+/// the read says so at once. Nor does this wait on a connection whose write failed for
+/// another reason and whose other side has sent nothing: that wait would have no end.
+priv fn read_pending(conn: std.os.Fd, doing: str) -> Answer needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    if (try std.sys.Net.set_nonblocking(conn, true)) is .Err(e) { fail broken(e, doing) }
+    let got = try read_answer_as(conn, doing, 0, true)
+    // Read as it was, whatever came of it: a connection that is kept waits in `next`.
+    std.sys.Net.set_nonblocking(conn, false) ?? ()
+    got?
+}
+
+/// What the Runtime API answered already to a request it has only the start of, where it
+/// did: nothing when the connection holds nothing to read.
+///
+/// Lambda answers a stream it takes no more of (413, one that grew too large) while the
+/// stream is written, and the answer is on the connection from then on. It is looked for
+/// before more of the stream is sent, and not only once a write failed: a write fails when
+/// the Runtime API closed the connection, and by then a system may have dropped the answer
+/// (`read_pending`), and until then megabytes would go to a Runtime API that reads none.
+/// How much there is to read is asked of the system, which waits for nothing; once some is
+/// there the answer is read as any other, within `stall_ns`.
+priv fn answered_already(conn: std.os.Fd, doing: str, stall_ns: u64) -> Option<Answer> needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    let there = (try std.sys.Net.readable(conn)).ok() ?? 0
+    if there == 0 { return .None }
+    .Some(read_answer(conn, doing, stall_ns)?)
+}
+
+/// The Runtime API answered a request it had only the start of with a status that refuses
+/// nothing: no answer to that request, and no connection to say more on.
+priv fn answered_early(doing: str, status: u16) -> aws.Error {
+    aws.Error { kind: .Transport, code: aws.error.CONNECTION_ERROR, message: "the Lambda Runtime API: ${doing}: it answered (HTTP ${status}) before it had the request whole" }
+}
+
 /// Sends `bytes` of a request. Where they cannot be sent because the Runtime API has
 /// answered already and stopped reading, as it does for an answer it takes no more of (413,
 /// a request too large), that answer is read and given back: a status from 400 on. Nothing
 /// when the bytes went out. It fails as the connection did where no such answer is there to
-/// read. The read does not wait: a connection that takes no more bytes was closed or reset
-/// by the other side, and gives what it holds and then its end.
+/// read. The read does not wait (`read_pending`): a connection that takes no more bytes was
+/// closed or reset by the other side, and holds the answer by then or never will.
 ///
-/// `stall_ns` bounds the write and that read as `send_within` and `read_answer` say; 0 is
-/// no bound.
+/// `stall_ns` bounds the write as `send_within` says; 0 is no bound.
 priv fn send_or_answer(conn: std.os.Fd, bytes: [u8], doing: str, stall_ns: u64) -> Option<Answer> needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
     let .Some(e) = send_within(conn, bytes, doing, stall_ns)? else { return .None }
-    let early = try read_answer(conn, doing, stall_ns)
+    let early = try read_pending(conn, doing)
     match early {
         .Ok(answer) => {
             if answer.status < 400 { fail broken(e, doing) }
@@ -330,6 +388,18 @@ priv fn send_or_answer(conn: std.os.Fd, bytes: [u8], doing: str, stall_ns: u64) 
         },
         .Err(_) => fail broken(e, doing),
     }
+}
+
+/// Sends `bytes` of a request the Runtime API has the start of: more of a stream, or its
+/// end. As `send_or_answer`, and what the Runtime API answered already is read before
+/// anything is sent (`answered_already`), in place of the bytes: a status from 400 on. An
+/// answer with another status to a request that is not whole is a failure of the connection.
+priv fn send_more_or_answer(conn: std.os.Fd, bytes: [u8], doing: str, stall_ns: u64) -> Option<Answer> needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    if answered_already(conn, doing, stall_ns)? is .Some(answer) {
+        if answer.status < 400 { fail answered_early(doing, answer.status) }
+        return .Some(answer)
+    }
+    send_or_answer(conn, bytes, doing, stall_ns)?
 }
 
 /// An answer of the Runtime API, and whether it came before the request was sent whole.
