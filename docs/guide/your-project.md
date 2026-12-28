@@ -301,7 +301,7 @@ exit statuses.
 - `curl`, which fetches the model from `raw.githubusercontent.com`. It is not needed with `--model`
   or `--models`, which read a model of this machine.
 
-### Four ways to run it {#any-service-ways}
+### Three ways to run it {#any-service-ways}
 
 **With `baws`**, the project's command-line tool, which
 [Getting started](/guide/getting-started#baws) installs: one program that carries the generator of
@@ -312,28 +312,19 @@ baws add kinesis
 ```
 
 `baws list kin` lists the services. `baws` is there from 1.1.0 on, and from 1.3.0 its command line is under
-[the compatibility promise](/project/compatibility#baws), as the three ways below are. [Its page](/reference/baws#add) has the options, the exit
+[the compatibility promise](/project/compatibility#baws), as the two ways below are. [Its page](/reference/baws#add) has the options, the exit
 statuses and [which release of the runtime it writes for](/reference/baws#version-rule).
 
-**With the script**, also without a clone: <SourceLink path="scripts/add-client.sh" />. Download it, read it, and
-run it in the project:
+Where the project has the runtime of another release than this `baws`, or of a commit that is no
+release, `baws add` builds the generator of that commit first, which needs `blood` and takes as long
+as a build; `--build-generator` asks for that whatever the project has.
 
-<div class="language-sh"><pre><code>curl -fsSLO {{ $facts.repository.replace('github.com', 'raw.githubusercontent.com') }}/v{{ $facts.library_version }}/scripts/add-client.sh
-sh add-client.sh kinesis</code></pre></div>
-
-The script reads the address and the commit of `aws` in the project's `package.lock`, makes a scratch
-project that depends on `aws` and on the generator, `aws.codegen`, at that commit, builds it with the
-Blood the project pins, and runs it. Before it builds anything it checks what the lock file says: the
-address has to be one of the forms Blood writes there, and the commit a full commit id. It stops with
-status 2 otherwise. When the generator does not build, the script shows Blood's own output and exits
-with status 1.
-
-Everything after the script's name goes to `add` as it is, and `sh add-client.sh list kin` lists the
-services. `list` needs the project's `package.lock` too: the generator is built the same way, and
-the services it prints are those of the release the project has. The scratch project is removed
-afterwards. The same in one line, for those who pipe a script into a shell:
-
-<div class="language-sh"><pre><code>curl -fsSL {{ $facts.repository.replace('github.com', 'raw.githubusercontent.com') }}/v{{ $facts.library_version }}/scripts/add-client.sh | sh -s -- kinesis</code></pre></div>
+::: info `scripts/add-client.sh` was removed in 1.7.0
+Up to 1.6.0 a script did the same without `baws`: it built the generator of the project's commit
+on each run. `baws add` does what it did, and `baws add --build-generator` builds the generator the
+way it did. The script is still in the tag `v1.6.0` and in the tags before it; from 1.7.0 on no
+check runs it.
+:::
 
 **From a clone of this repository**, at the release the project depends on. `--project` names the
 directory of your `package.blood`:
@@ -342,8 +333,8 @@ directory of your `package.blood`:
 blood run aws.codegen.main -- add kinesis --project ../app
 ```
 
-**By hand**, with a small project of your own next to the program. This is what the script
-does. The generator is a package like the others, and `aws.codegen.run` is its command line:
+**By hand**, with a small project of your own next to the program. This is what
+`baws add --build-generator` does. The generator is a package like the others, and `aws.codegen.run` is its command line:
 
 <div class="language-sh"><pre><code>blood new generator
 cd generator
@@ -463,10 +454,9 @@ To generate again after
 
 ```sh
 baws add kinesis          # with the baws of the new release
-sh add-client.sh kinesis  # or the script
 ```
 
-The script builds the generator of the release the lock file now names, and `baws` writes with
+`baws` writes with
 [the generator it carries](/reference/baws#version-rule). The second line of the output
 says what the new generator changed: `up to date, 7 files unchanged`, or the files it changed, added
 and removed. A change made by hand to a generated file is written over. A `.blood` file the generator
@@ -501,14 +491,14 @@ CI runs it on Windows for one service, KMS, in a clone.
 
 ### Limits {#any-service-limits}
 
-- **The script builds the generator on each run.** Measured on a Linux machine with 4 CPUs, with the
-  packages already in Blood's cache: about 7 seconds before `list` answers, and about 13 seconds for
-  `add kms` with its check. A generator built by hand, the fourth way, is built once.
-- **Fetching the generator from GitHub is not proven.** `scripts/check-add-client.sh`
-  runs the script against a copy of the checkout, committed and tagged in a scratch directory and
-  named by a `file://` address. No run has fetched `codegen` from GitHub yet.
-- **A project on `v0.6.0` has to move first.** The script then stops and says that `add` is part of
-  the generator since v0.7.0.
+- **Where `baws add` builds a generator, it builds it on each run.** That is the case for a project
+  whose runtime is [not of the release of that `baws`](/reference/baws#version-rule). A generator
+  built by hand, the third way, is built once.
+- **Fetching the generator from GitHub is not proven.** `scripts/check-add-client.sh --baws`
+  has `baws add --build-generator` build it from a copy of the checkout, committed and tagged in a
+  scratch directory and named by a `file://` address. No run has fetched `codegen` from GitHub yet.
+- **A project on `v0.6.0` has to move first.** `baws add` then stops and says that the generator
+  of that release has no `add` yet.
 
 ## Moving to another release {#moving}
 

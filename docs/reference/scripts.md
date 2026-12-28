@@ -34,7 +34,6 @@ repository.
 | [`check-shim.sh`](#check-shim) | Runs the C shim's own checks, plain and under sanitizers |
 | [`install-aws-emulator.sh`](#install-aws-emulator) | Installs AWS Emulator from AWS's Debian package |
 | [`integration.sh`](#integration) | Runs the examples end to end against AWS Emulator |
-| [`add-client.sh`](#add-client) | Generates the client of one service into a project of your own, without a clone. |
 | [`check-add-client.sh`](#check-add-client) | Makes such a project, generates a client into it, and checks, builds and runs it. |
 | [`index-models.sh`](#index-models) | Writes the catalog of the services the generator's `add` reads. |
 | [`fuzz.sh`](#fuzz) | Runs one fuzz target, or all of them, for as long as asked, and says how to get a failure again |
@@ -1025,38 +1024,11 @@ What it sets for each example is what a program of your own needs to reach an em
 
 ## `add-client.sh` {#add-client}
 
-```sh
-sh add-client.sh SERVICE [OPTIONS]
-sh add-client.sh list [TEXT]
-```
-
-Generates the client of one service into a project that already depends on the runtime from Git. It
-is the one script meant to be run outside this repository, from a copy of the file alone:
-[In a project of your own](/guide/your-project#any-service) says how.
-
-It looks for `package.lock` in the project, which is `--project DIR` or the current directory, and in
-the directories above it. There it reads the address and the commit of the package `aws`. In a
-scratch directory it makes a project with `blood new`, gives it the Blood the project pins, adds
-`aws` and `aws.codegen` at that commit with `blood pkg add --rev`, writes a `main` that calls
-`aws.codegen.run`, and builds it. Then it runs the program: with `list` as it is, and with `add`
-before the arguments otherwise. `list` is built the same way, and so needs the `package.lock` too.
-[Generating a service](/guide/generating#options) has the options and the exit statuses, which are
-the generator's.
-
-What the lock file says goes to commands, so the script checks it before it builds anything. The
-address has to be an `https://`, `ssh://`, `git@host:path` or `file:///` address, as Blood writes
-them, and the commit forty hexadecimal digits in lower case.
-
-What the build prints is shown only when it fails: Blood's own output, then one line of the script,
-which exits with status 1. It exits with status 2 when there is no `blood`, no project, no
-`package.lock`, no `aws` with an address and a commit in it, or an address or a commit that fails
-the check above. It also does so when there is no `curl` and the model would be downloaded: `list`,
-`--model` and `--models` download nothing. `help`, `-h` and `--help` print its usage and exit with
-status 0.
-
-The whole script is one function, called on its last line: a copy that was cut short on its way, as
-`curl ... | sh` can cut one, runs nothing. The scratch directory is removed at the end. Blood keeps
-what it fetched in its package cache.
+*Removed in 1.7.0.* Up to 1.6.0 this script generated the client of one service into a project of
+your own, without a clone: it built the generator at the commit of the project's `package.lock` and
+ran it. [`baws add`](/reference/baws#add) does that now, and
+[`baws add --build-generator`](/reference/baws#version-rule) builds the generator the way the
+script did. [In a project of your own](/guide/your-project#any-service) has the ways there are.
 
 ## `check-add-client.sh` {#check-add-client}
 
@@ -1071,7 +1043,8 @@ this workspace, and that the project then builds and runs. As in `check-consumer
 the project depends on is a copy of the checkout, committed and tagged in a scratch directory. The
 project adds the runtime and the binding from there. Then:
 
-- `add-client.sh kinesis` generates Amazon Kinesis into it, and the script checks the seven files,
+- the generator of the copy of the checkout, `blood run aws.codegen.main -- add kinesis --project DIR`,
+  generates Amazon Kinesis into it, and the script checks the seven files,
   the namespace `app.aws.kinesis`, and that `package.blood` and `package.lock` did not change;
 - a second run changes nothing, a run over an older client says what changed, and a directory with
   someone else's file in it is left alone, with status 4. So is one with a file that starts with the
@@ -1083,9 +1056,6 @@ project adds the runtime and the binding from there. Then:
   services picks none, and `aws` alone is no service and gets no suggestion;
 - the options: the usage with status 0, and with status 2 a value glued to `--no-check`, a
   `--models-url` without a host or with a user name, and the package's own namespace;
-- the refusals come through `add-client.sh` with the generator's statuses, 2, 5 and 4. The script's
-  own are checked too, both with status 2: no `package.lock`, and a lock file whose address would be
-  read as an option;
 - a program that calls the client is checked, built and run with made-up credentials against a local
   port nothing listens on. It has to end with a `ConnectionError`: no request is sent;
 - `blood run aws.codegen.main -- add kms` in the copy of the checkout writes the package `aws.kms`.
@@ -1102,14 +1072,15 @@ what `/usr/local/include/blood-aws-crt` and `/usr/local/lib/blood-aws-crt` hold,
 with status 1 when that changed.
 
 *New in 1.1.0.* With `--baws PROGRAM`, a [`baws`](/reference/baws) built from the checkout, every
-step that runs `add-client.sh` or the generator of the clone on the project runs `PROGRAM` in their
+step that runs the generator of the clone on the project runs `PROGRAM` in its
 place and has to come to the same. The scratch repository is then tagged as the release the checkout
 is, `v<aws.VERSION>`, so that the project is pinned as a user's is and `baws` writes with the
 generator it carries. One step has it build the generator from source, `--build-generator`, which
-has to write the same bytes. Three things differ and are checked as such: a project without a lock
-file is refused in the generator's words, a lock file whose address would be read as an option is
-refused where a generator would be built from it, and in the copy of the checkout `baws add` names
-the command to run and ends with status 2. `baws version` has to name the `VERSION` of
+has to write the same bytes. Four things are checked this way alone: `baws add` run inside the project, without
+`--project`, where the refusals come with the generator's statuses, 2, 5 and 4; a project without a
+lock file, which is refused in the generator's words; a lock file whose address would be read as an
+option, which is refused where a generator would be built from it; and in the copy of the checkout
+`baws add` names the command to run and ends with status 2. `baws version` has to name the `VERSION` of
 `aws/aws.blood`, the Blood `workspace.blood` pins and the commit of the catalog, `baws list` has to
 print the catalog of the checkout, and `baws doctor` has to find the project in order. CI runs the
 script both ways.
@@ -1434,7 +1405,7 @@ scripts/check-generator-compat.sh --coverage OUT   # whether its services still 
 ```
 
 Checks that the runtime of the checkout still compiles what the generators of earlier releases
-wrote, and that the checked-in clients still are what those releases promised. `add-client.sh`
+wrote, and that the checked-in clients still are what those releases promised. `baws add`
 writes generated code into a project, and that code stays as it was written when the project
 moves to a newer release:
 [A client in your project](/project/compatibility#generated-yours).
@@ -1823,7 +1794,7 @@ What stays as it is, and why:
 | Script | Why it is not in Blood |
 |---|---|
 | `build-crt.sh`, `install-crt.sh`, `package-crt.sh` | They build and install what Blood links, with CMake and a C compiler, and run on a machine before anything of this repository is built |
-| `install-baws.sh`, `install-baws.ps1`, `add-client.sh` | People run them from a URL on a machine that may have no Blood, or to get what would run them |
+| `install-baws.sh`, `install-baws.ps1` | People run them from a URL on a machine that may have no Blood, to get what would run them |
 | `install-aws-emulator.sh`, `fetch-models.sh` | A download, a signature or a sum, and a package manager: programs of the system, called one after another |
 | `brew-formula.sh`, `package-baws.sh` | The release workflow runs them in jobs that have no Blood, and the first is run by hand in a clone of the tap |
 | The `check-*.sh` that make a project, a release or a machine up and run `blood`, `baws` or an installer in it; `integration.sh`, `fuzz.sh`, `generate.sh`, `telemetry.sh`, `watch-models.sh` | They start programs, mostly `blood` itself, and hold what those print and how they end against what is expected. That is what a shell is for, and a port would be the same calls with more words |

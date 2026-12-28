@@ -7,7 +7,7 @@
 #   scripts/check-generator-compat.sh --coverage OUT   # whether SERVICES below still reaches
 #                                                      # everything generated code uses
 #
-# `scripts/add-client.sh` writes generated code into a user's project. That code calls
+# `baws add` writes generated code into a user's project. That code calls
 # `aws.internal` and the derive attributes of the runtime, and it stays as it was written
 # when the user moves to a newer release. So within a major version the runtime keeps
 # compiling what the generator of any earlier release of that major wrote (the rule is at

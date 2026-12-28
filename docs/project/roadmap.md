@@ -1,6 +1,6 @@
 ---
 title: Roadmap
-description: What 1.0.0 is and what it is not, what 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0 and 1.6.0 add, what 1.7.0 is to bring, what each release before held, and what remains - a request accepted by AWS itself, HTTP/2 against a service, and what waits on Blood and on aws-c-http.
+description: What 1.0.0 is and what it is not, what 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0 and 1.6.0 add, what 1.7.0 is to bring, what follows the last planned feature release, what each release before held, and what remains - a request accepted by AWS itself, HTTP/2 against a service, and what waits on Blood and on aws-c-http.
 ---
 
 # Roadmap
@@ -12,8 +12,8 @@ runtime for AWS Lambda and a test layer for each client, 1.4.0 adds telemetry, m
 Lambda and newer models of AWS, 1.5.0 adds what 1.4.0 left: signing for Amazon CloudFront,
 tokens for Amazon ElastiCache and Amazon MemoryDB, and the Lambda Extensions API, and 1.6.0 adds
 the Lambda Telemetry API, metrics over OTLP, a sampler by the rules of AWS X-Ray and test
-layers that script an upload. It is not the end
-of the list: [1.7.0](#planned-1-7-0) is planned, and
+layers that script an upload. [1.7.0](#planned-1-7-0) is planned, and it is the last feature release that is:
+[after it](#after-1-7-0) the library is kept up, not grown.
 [What remains](#what-remains) says what separates blood-aws from an SDK you would run in production
 without a second thought. Nothing to come has a date.
 
@@ -31,7 +31,7 @@ without a second thought. Nothing to come has a date.
 | 1.4.0 | Telemetry: a hook on every call, trace propagation, OpenTelemetry spans and metrics; more of Lambda: six more typed events and response streaming; the models of AWS of 23 December 2026 | <a :href="$facts.repository + '/issues/12'" target="_blank" rel="noreferrer">#12</a>, but for what moved to 1.5.0. Released. No program on 1.3.0 has anything to change, and an update of the models [changed seven declarations of generated clients](/guide/upgrading#models-1-4-0): [below](#released-1-4-0) |
 | 1.5.0 | What 1.4.0 left: a signer for Amazon CloudFront, tokens for Amazon ElastiCache and Amazon MemoryDB, the Lambda Extensions API and seven more typed events, checks written in Blood, CI on arm64 | Released, but for what moved to 1.6.0. No program on 1.4.0 has anything to change: [below](#released-1-5-0) |
 | 1.6.0 | The Lambda Telemetry and Logs APIs, the events that were left, test layers that script an upload, OpenTelemetry metrics over OTLP, X-Ray's sampling rules | Released, but for what moved to 1.7.0. No program on 1.5.0 has anything to change: [below](#released-1-6-0) |
-| 1.7.0 | Proof on AWS itself; the sampler of X-Ray under the promise, once it has met X-Ray | Planned: [below](#planned-1-7-0) |
+| 1.7.0 | Proof on AWS itself; the sampler of X-Ray under the promise, once it has met X-Ray; `scripts/add-client.sh` removed. The last feature release that is planned | Planned: [below](#planned-1-7-0) |
 
 The plan has fewer releases than it had. The issues were written when this work was planned as more
 versions, and what was left moved up twice: 0.5.0 was released as one version where four were
@@ -40,8 +40,9 @@ may still carry an older number in its title. This page is the plan.
 
 ## Planned: 1.7.0 {#planned-1-7-0}
 
-Nothing in it may change a program on 1.6.0. Nothing has a date. An item marked as written is
-in the repository and not released; the proof on AWS itself is written and has not run.
+1.7.0 is the last feature release that is planned: [After 1.7.0](#after-1-7-0) says what
+follows it. Nothing in it may change a program on 1.6.0, and nothing has a date. Each item says
+whether it is written.
 
 - **Proof on AWS itself.** No request of this library has been accepted by AWS with real
   credentials, no function or extension written with it has run on AWS Lambda, no telemetry of
@@ -62,6 +63,11 @@ in the repository and not released; the proof on AWS itself is written and has n
   X-Ray has taken the statistics it writes and it has read the quotas X-Ray assigns. That is
   part of the first item. Until then the package stays experimental,
   [outside the promise](/project/compatibility#xray-sampler).
+- **`scripts/add-client.sh` is removed.** Written. [`baws add`](/reference/baws#add) does what
+  the script did, and the project keeps one way to generate a client into a project without a
+  clone, not two. The script was covered by the compatibility promise, so this is a removal
+  the promise did not allow in a minor release:
+  [Removals](/project/compatibility#deprecation) says so, and what to run instead.
 - **Three things 1.6.0 named as not done, written for 1.7.0**, each small, and none of which
   has met AWS:
   - **Metrics over OTLP as deltas.** `aws.otlp.Settings.from_env` reads
@@ -81,10 +87,30 @@ in the repository and not released; the proof on AWS itself is written and has n
   exemplars, exponential histograms and gRPC; and a structure for the event of a rule of AWS
   IoT, which is what the rule selects.
 
-Not in the plan, because it is done: **ECDSA keys for Amazon CloudFront**, which were to be
+Not in the plan either, because it is done: **ECDSA keys for Amazon CloudFront**, which were to be
 looked at "if CloudFront's documentation has them". It has them, and
 [1.5.0 signs with a key of ECDSA on P-256](#released-1-5-0), beside RSA:
 [The key](/guide/cloudfront#key).
+
+## After 1.7.0 {#after-1-7-0}
+
+With 1.7.0 the library has the features it set out to have. No feature release is planned
+after it. What follows is upkeep:
+
+- **A minor release when a new Blood breaks source.** Blood is pre-alpha, and a new version of
+  it can refuse code the last one took: [When Blood moves](/project/compatibility#blood).
+- **A minor release when AWS's models bring something worth having.** A job looks at
+  [AWS's models](https://github.com/aws/api-models-aws) once a day, and says in an issue of the
+  repository when they have moved and what taking them would change:
+  [`watch-models.sh`](/reference/scripts#watch-models).
+- **A patch release for a bug.**
+- **A new feature only when a user asks for one.** <a :href="$facts.repository + '/issues'" target="_blank" rel="noreferrer">An issue</a>
+  is where to ask.
+
+[Only the latest release is maintained](/project/compatibility#maintained), as before, and how
+soon a release follows a bug, a new Blood or a request is not promised: the project has one
+maintainer. [What remains](#what-remains) stays written down, so that a reader knows what is
+missing.
 
 ## Released in 1.6.0 {#released-1-6-0}
 
@@ -682,7 +708,8 @@ checked-in clients are those of 0.6.0 but for the version they carry.
 - **All the clients.** <span class="capitalize">{{ $word($facts.clients.length) }}</span> are
   checked in, and [one command](/guide/your-project#any-service) generates the client of any of the
   {{ $n($t.services) }} services into a project: `blood run aws.codegen.main -- add kms` in a clone,
-  `scripts/add-client.sh` without one. The model is fetched at the pinned commit and checked by its
+  `scripts/add-client.sh` without one (`baws add` from 1.1.0, and the script was removed in
+  1.7.0). The model is fetched at the pinned commit and checked by its
   size and its SHA-256 against a [catalog](/guide/generating#catalog). Publishing every generated
   package, in a repository or a branch for each release, was the other way, and it is decided
   against: {{ $n($t.generated_lines) }} lines to host and to generate again at each release, for a
@@ -726,7 +753,8 @@ Two things that were planned for it are not in it, and neither is in this projec
 
 ## What remains
 
-In the order it would be taken up. None has a version.
+Most important first. None has a version, and after 1.7.0 none is planned: each is taken up
+when what its first line names comes, or [when a user asks](#after-1-7-0).
 
 ### A request accepted by AWS itself {#real-aws}
 

@@ -85,7 +85,7 @@ jobs:
         if: github.event_name == 'push' && github.ref_type == 'tag'
         run: scripts/check-consumer.sh "github:$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
       # The client of a service that is not checked in, generated into such a program by
-      # scripts/add-client.sh and by `add` from a clone. The models are served from a
+      # `add` from a clone. The models are served from a
       # checkout here, which also compares codegen/index.blood with what they give.
       - name: Fetch AWS's Smithy models at the pinned commit
         run: scripts/fetch-models.sh "$RUNNER_TEMP/api-models-aws"
@@ -93,8 +93,8 @@ jobs:
         run: scripts/check-add-client.sh "$RUNNER_TEMP/api-models-aws/models"
       # `baws`, the command-line tool (baws/): built as one static file, twice, and run where
       # there is nothing (./.github/actions/baws says what is checked). Then the steps above
-      # once more, with `baws add` where they run scripts/add-client.sh and the generator of
-      # the clone, and with `baws version`, `list` and `doctor` held against the checkout.
+      # once more, with `baws add` where they run the generator of the clone,
+      # and with `baws version`, `list` and `doctor` held against the checkout.
       - name: Build baws, and run it where there is nothing
         id: baws
         uses: ./.github/actions/baws
@@ -467,7 +467,7 @@ jobs:
         run: scripts/check-consumer-telemetry.sh "github:$GITHUB_REPOSITORY" "$GITHUB_REF_NAME"
 
   generator-compat:
-    # `scripts/add-client.sh` writes generated code into a user's project, where it stays as
+    # `baws add` writes generated code into a user's project, where it stays as
     # it was written when the user moves to a newer runtime. Within a major version the
     # runtime keeps compiling it, and the checked-in clients only grow within a minor.
     # api/generator-compat.txt lists the releases this holds for: v1.0.0 is the first. The

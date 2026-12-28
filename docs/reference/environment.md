@@ -124,7 +124,7 @@ library.
 | `CC` | `build-crt.sh`, `check-shim.sh` | The C compiler | the system's; `clang` in `check-shim.sh` |
 | `SHIM_CHECK_CACHE` | `check-shim.sh` | Where the sanitized copies of the CRT are kept | `~/.cache/blood-aws/sanitized` |
 | `XDG_CACHE_HOME` | `build-crt.sh`, `check-shim.sh` | The directory that stands in for `~/.cache` in the two defaults above | `~/.cache` |
-| `TMPDIR` | Every script that makes a scratch directory, `add-client.sh`, `install-crt.sh`, `install-baws.sh` and the `check-*.sh` among them, and [`baws`](/reference/baws) | Where each makes its scratch directory | `/tmp` |
+| `TMPDIR` | Every script that makes a scratch directory, `install-crt.sh`, `install-baws.sh` and the `check-*.sh` among them, and [`baws`](/reference/baws) | Where each makes its scratch directory | `/tmp` |
 | `MACOSX_DEPLOYMENT_TARGET` | `package-crt.sh` | The oldest macOS the archive for macOS arm64 is built for | `15.0` |
 | `BAWS_INSTALL_DIR` | `install-baws.sh`, `install-baws.ps1` | Where `baws` goes. The directory is made if it is not there | `$HOME/.local/bin`; on Windows `%LOCALAPPDATA%\blood-aws\bin` |
 | `BAWS_REPOSITORY` | `install-baws.sh`, `install-baws.ps1`, `brew-formula.sh` | `OWNER/NAME` of the repository whose release is taken | `guizmaii-opensource/blood-aws` |

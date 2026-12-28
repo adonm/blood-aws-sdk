@@ -39,6 +39,11 @@
 > request. Linux and macOS, and Windows inside a clone only. [Limits](#limits) has the rest, and
 > [Compatibility][site-compatibility] says what 1.0.0 promises and what it cannot.
 
+**1.7.0 is the last feature release that is planned.** After it the library is kept up, not
+grown: a minor release when a new Blood breaks source or when AWS's models bring something
+worth having, a patch release for a bug, and a new feature only when a user asks for one.
+[The roadmap][site-roadmap-after] says it in full.
+
 ## What it looks like
 
 A function says which services it needs and how it fails. What stands behind them is decided
@@ -205,7 +210,7 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   allow it, when `endpoint_discovery` asks for it. A twelfth checked-in client,
   `aws.s3control`, with the Outposts ARNs of S3 Control.
 - **Distribution.** The client of any of the 457 services in one command:
-  `blood run aws.codegen.main -- add <service>` in a clone, `scripts/add-client.sh` in a project
+  `blood run aws.codegen.main -- add <service>` in a clone, `baws add <service>` in a project
   of your own. The model is fetched at a pinned commit and checked by size and SHA-256 against
   a catalog. The AWS Common Runtime built with each release, for Linux x86-64 and arm64, macOS
   arm64 and Windows x86-64: `scripts/install-crt.sh --prebuilt --version v1.6.0` checks an
@@ -317,10 +322,10 @@ baws doctor
 `main.blood` and to run with `AWS_REGION=eu-west-1 blood run app.main`.
 
 From 1.3.0 the commands of `baws`, their options and their exit statuses are under the
-compatibility promise. The two scripts it stands
-for, [scripts/install-crt.sh](scripts/install-crt.sh) `--prebuilt` and
-[scripts/add-client.sh](scripts/add-client.sh), remain and are covered by it too:
-[In a project of your own](#in-a-project-of-your-own) has them. On Windows the bootstrap is
+compatibility promise. [scripts/install-crt.sh](scripts/install-crt.sh) `--prebuilt`, which
+`baws crt install` stands for, remains and is covered by it too:
+[In a project of your own](#in-a-project-of-your-own) has it. `scripts/add-client.sh`, the
+other script `baws` stood for, was removed in 1.7.0: `baws add` does what it did. On Windows the bootstrap is
 `install-baws.ps1`, and [`baws`][site-baws] has the line that fetches and runs it in PowerShell;
 a program outside a clone does not link on Windows yet. There is no `baws` for a Mac with an Intel
 processor: Blood has no toolchain for that system.
@@ -461,8 +466,7 @@ blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
 checks, builds and runs. Only the thirteen checked-in clients can be named this way.
 One command generates the client of any other of the 457 services into
 your project, as the namespace `<package>.aws.<name>` of your own package: `baws add kinesis` in
-the project. Without `baws` it is `sh add-client.sh kinesis` with
-[scripts/add-client.sh](scripts/add-client.sh), which builds the generator first, and from a clone
+the project, or from a clone
 `blood run aws.codegen.main -- add kinesis --project DIR`. The clients are
 not published generated.
 [In a project of your own][site-your-project] explains each step.
@@ -792,7 +796,7 @@ only reads, with real credentials would close that gap.
   of a release. No install from an archive has been run on macOS or Windows outside CI.
 
 [Limits][site-limits] has every one of them in detail, and the [roadmap][site-roadmap] says
-what comes next.
+what 1.7.0 is to bring and [what follows it][site-roadmap-after].
 
 ## Documentation
 
@@ -866,6 +870,7 @@ Made with 🩸 by <a href="https://github.com/guizmaii">Jules Ivanic</a>
 [site-contributing]: https://guizmaii-opensource.github.io/blood-aws/project/contributing
 [site-limits]: https://guizmaii-opensource.github.io/blood-aws/project/limits
 [site-roadmap]: https://guizmaii-opensource.github.io/blood-aws/project/roadmap
+[site-roadmap-after]: https://guizmaii-opensource.github.io/blood-aws/project/roadmap#after-1-7-0
 [site-zio-aws]: https://guizmaii-opensource.github.io/blood-aws/project/zio-aws
 [site-research]: https://guizmaii-opensource.github.io/blood-aws/research
 [site-compatibility]: https://guizmaii-opensource.github.io/blood-aws/project/compatibility

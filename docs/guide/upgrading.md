@@ -416,7 +416,8 @@ What is new:
   outside the compatibility promise: `add`, `list`, `doctor`, `crt install`, `crt verify`,
   `crt remove` and `version`. A release carries it for Linux x86-64 and arm64, macOS arm64 and
   Windows x86-64: [Getting it](/reference/baws#install). The scripts it stands beside,
-  `add-client.sh` and `install-crt.sh`, are unchanged and work as before.
+  `add-client.sh` and `install-crt.sh`, are unchanged and work as before. (`add-client.sh` was
+  removed later, in 1.7.0.)
 - **A generated client records its generator**, in the line named above.
 - **`add --project DIR` takes a link to a directory.** The generator of 1.0.0 answered that such
   a `DIR` is not a directory.

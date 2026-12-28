@@ -11,23 +11,22 @@
 # scratch directory and named by a file:// URL, as in scripts/check-consumer.sh. The project
 # depends on the runtime and the binding there, and then:
 #
-#   - scripts/add-client.sh, the way without a clone, generates Amazon Kinesis into it: the
-#     script builds the generator at the commit of the project's package.lock;
+#   - `blood run aws.codegen.main -- add --project DIR`, the generator of a clone, generates
+#     Amazon Kinesis into it;
 #   - a second run changes nothing, a run over an older client says what changed, and a
 #     directory with someone else's file or another service's client in it is left alone;
-#   - the refusals come with their exit statuses, from the generator and through
-#     scripts/add-client.sh, which must pass them on: an unknown service, a name several
-#     services answer to, a service that is checked in, a lock file whose address is none;
-#     and, with MODELS_DIR, a download that is not the model of the pinned commit, the model
-#     of another service, a model whose shape name is no identifier;
+#   - the refusals come with their exit statuses: an unknown service, a name several
+#     services answer to, a service that is checked in; and, with MODELS_DIR, a download
+#     that is not the model of the pinned commit, the model of another service, a model
+#     whose shape name is no identifier;
 #   - a model that was not checked against the catalog is said to be unchecked, and one that
 #     was is not;
 #   - a program that calls the client is checked and built, then run against a port nothing
 #     listens on: it must get as far as the connection and end with a ConnectionError. No
 #     request is sent, so nothing here shows that the client signs or parses one; the tests
 #     of codegen/ and scripts/check-integration.sh are where that is looked at;
-#   - `blood run aws.codegen.main -- add`, the way from a clone, generates into the project
-#     too, and into the clone itself, where the client is a package like the checked-in ones;
+#   - the same generator writes into the clone itself, where the client is a package like
+#     the checked-in ones;
 #   - `--test` writes the client's test layer: one more file of the client in the project,
 #     which a test of the project then provides, and a package beside the client in the clone.
 #
@@ -40,15 +39,19 @@
 # model file of this machine are left out, and the script says so.
 #
 # With --baws PROGRAM, a `baws` built from this checkout (`blood build baws.main -o PROGRAM`),
-# every step that runs scripts/add-client.sh or the generator of the clone on the project
-# runs PROGRAM in their place, and has to come to the same. The scratch repository is then
+# every step that runs the generator of the clone on the project runs PROGRAM in its place,
+# the way without a clone, and has to come to the same. The scratch repository is then
 # tagged as the release this checkout is (v<aws.VERSION>), so that the project is pinned as
 # a user's is and `baws` writes with the generator it carries; one step has it build the
-# generator from source (--build-generator), which must write the same bytes. What differs,
-# and is checked as such: a project without a lock file and one whose lock file is not to be
-# trusted are refused by the generator's words, not the script's, and in a clone `baws add`
-# names the command to run and ends with 2. `baws version`, `baws list` and `baws doctor`
-# are held against the checkout too.
+# generator from source (--build-generator), which must write the same bytes. What only
+# this way checks: `baws add` run inside the project, without --project; a project without
+# a lock file and one whose lock file is not to be trusted, which are refused before a
+# generator is built; and in a clone `baws add` names the command to run and ends with 2.
+# `baws version`, `baws list` and `baws doctor` are held against the checkout too.
+#
+# Up to 1.6.0 the way without a clone was also scripts/add-client.sh, and this script ran
+# it where it now runs the generator of the clone. 1.7.0 removed that script: `baws add`
+# is the way without a clone.
 set -eu
 
 baws=''
@@ -178,20 +181,16 @@ export BLOOD_PKG_ALLOW_LOCAL
 clone_generator() { (cd "$work/repo" && blood run aws.codegen.main -- "$@"); }
 
 # What is checked. `generator` is how a client is generated into the project from outside
-# it, and `no_clone` how someone without a clone does it, from inside the project.
+# it, and `first_client` how the first one is: by `baws add` inside the project, as someone
+# without a clone does it, or by the generator of the clone, told where the project is.
 if [ -n "$baws" ]; then
-  how=baws
+  how='baws add'
   generator() { "$baws" "$@"; }
-  no_clone() {
-    case $1 in
-      list | --help) "$baws" "$@" ;;
-      *) "$baws" add "$@" ;;
-    esac
-  }
+  first_client() { "$baws" add "$@"; }
 else
-  how=scripts/add-client.sh
+  how='the generator of a clone, add --project'
   generator() { clone_generator "$@"; }
-  no_clone() { sh "$ROOT/scripts/add-client.sh" "$@"; }
+  first_client() { clone_generator add "$@" --project "$work/app"; }
 fi
 
 say "the catalog agrees with the scripts"
@@ -249,8 +248,8 @@ blood pkg add "file://$work/repo" --tag "$tag" --path aws/crt --name aws.crt --c
 mkdir "$work/before"
 cp package.blood package.lock "$work/before/"
 
-say "$how kinesis: without a clone"
-expect 0 "app.aws.kinesis: service Kinesis" no_clone kinesis "$@"
+say "$how kinesis"
+expect 0 "app.aws.kinesis: service Kinesis" first_client kinesis "$@"
 cat "$work/said"
 grep -q -F "aws/kinesis: 7 files written" "$work/said" || fail "the run did not say what it wrote"
 grep -q -F "ok: check" "$work/said" || fail "the run did not check what it wrote"
@@ -380,35 +379,35 @@ expect 2 "it carries a user name or a password" \
 expect 2 "it is that of your package itself" \
   generator add kinesis --project "$work/app" --namespace app "$@"
 
-say "through $how: the refusals and their statuses are the generator's"
-expect 2 "no service \`kinesiss\` in the catalog" no_clone kinesiss "$@"
-expect 5 "--path aws/sqs --name aws.sqs --caps $CAPS" no_clone sqs "$@"
-grep -q -F "blood-aws@$tag --path aws/sqs" "$work/said" || [ -z "$baws" ] ||
-  fail "the package to depend on was not named at the release the project has"
-expect 4 "holds another generated client (" no_clone firehose --out aws/kinesis "$@"
-expect 0 "kinesis-video-media" no_clone list kinesis
-mkdir "$work/odd"
-sed 's|url: "file://[^"]*"|url: "--upload-pack=true"|' package.lock >"$work/odd/package.lock"
 if [ -n "$baws" ]; then
-  expect 0 "usage: baws add SERVICE" no_clone --help
+  say "baws, inside the project: the refusals and their statuses are the generator's"
+  in_project() {
+    case $1 in
+      list | --help) "$baws" "$@" ;;
+      *) "$baws" add "$@" ;;
+    esac
+  }
+  expect 2 "no service \`kinesiss\` in the catalog" in_project kinesiss "$@"
+  expect 5 "--path aws/sqs --name aws.sqs --caps $CAPS" in_project sqs "$@"
+  grep -q -F "blood-aws@$tag --path aws/sqs" "$work/said" ||
+    fail "the package to depend on was not named at the release the project has"
+  expect 4 "holds another generated client (" in_project firehose --out aws/kinesis "$@"
+  expect 0 "kinesis-video-media" in_project list kinesis
+  expect 0 "usage: baws add SERVICE" in_project --help
   # A project without a lock file is the generator's to refuse. A lock file whose address
   # would be read as an option goes to no command: where a generator would be built from
   # it, nothing is.
-  expect 2 "does not depend on the runtime yet" no_clone kinesis --project "$work/bare"
-  expect 2 "no package.lock in" no_clone kinesis --project "$work/bare" --build-generator
-  expect 2 "an address that is none" no_clone kinesis --project "$work/odd" --build-generator
+  mkdir "$work/odd"
+  sed 's|url: "file://[^"]*"|url: "--upload-pack=true"|' package.lock >"$work/odd/package.lock"
+  expect 2 "does not depend on the runtime yet" in_project kinesis --project "$work/bare"
+  expect 2 "no package.lock in" in_project kinesis --project "$work/bare" --build-generator
+  expect 2 "an address that is none" in_project kinesis --project "$work/odd" --build-generator
   # `crt` installs the CRT of a release since 1.1.0 (scripts/check-prebuilt.sh --baws is its
   # check). Here only that it is a command, with a version that is none: that is said before
   # anything is fetched, and nothing of this machine's CRT is touched.
   # (CRT_INSTALL_ROOT all the same: no line of this file runs `crt install` without it.)
   expect 2 "'later' is not a version" env CRT_INSTALL_ROOT="$work/no-crt" "$baws" crt install --version later
   [ ! -e "$work/no-crt" ] || fail "crt install with a version that is none made $work/no-crt"
-else
-  expect 0 "usage: add-client.sh SERVICE [OPTIONS]" no_clone --help
-  # And its own, before anything is built: no lock file, and a lock file whose address would
-  # be read as an option by the command it goes to.
-  expect 2 "no package.lock in" no_clone kinesis --project "$work/bare"
-  expect 2 "an address that is none" no_clone kinesis --project "$work/odd"
 fi
 
 if [ -n "$models" ]; then
@@ -505,7 +504,7 @@ if [ "$code" -ne 1 ] || ! printf '%s' "$out" | grep -q "ConnectionError"; then
   fail "expected exit 1 with a ConnectionError, got exit $code"
 fi
 
-say "$how kinesis --test: the client's test layer, one more file of the client, in a test of the project"
+say "add kinesis --test: the client's test layer, one more file of the client, in a test of the project"
 # The client as the catalog gives it first: with a directory of models, the steps above left
 # the one of a model that was not checked, which differs in one line of service.blood.
 expect 0 "aws/kinesis: " generator add kinesis --project "$work/app" --no-check "$@"

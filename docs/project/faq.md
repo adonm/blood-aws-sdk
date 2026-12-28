@@ -198,8 +198,9 @@ arm64, macOS arm64 and Windows x86-64. `baws add kinesis` writes the client of a
 project of your own, `baws list` reads the catalog, `baws doctor` says what the project needs on
 its machine, and `baws crt install` installs the CRT archive of a release. It was experimental in
 1.1.0 and 1.2.0. From 1.3.0 its commands, options and exit statuses are under
-[the compatibility promise](/project/compatibility#baws); the scripts
-`add-client.sh` and `install-crt.sh` stay through 1.x. [`baws`](/reference/baws) is its reference,
+[the compatibility promise](/project/compatibility#baws); the script
+`install-crt.sh` stays through 1.x, and `add-client.sh`, which `baws add` stands for, was
+[removed in 1.7.0](/project/compatibility#deprecation). [`baws`](/reference/baws) is its reference,
 and [Limits](/project/limits#baws) says what it does not do.
 
 ## How big is it?

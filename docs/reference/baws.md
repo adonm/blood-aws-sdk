@@ -5,8 +5,7 @@ description: The command-line tool of blood-aws - generating the client of a ser
 
 # `baws`
 
-*New in 1.1.0. Under the compatibility promise since 1.3.0.* `baws` is one program that does what
-[`scripts/add-client.sh`](/reference/scripts#add-client) does for a project outside this repository,
+*New in 1.1.0. Under the compatibility promise since 1.3.0.* `baws` is one program that generates the client of a service into a project outside this repository,
 without building a generator first, that looks at what such a project needs on its machine, and that
 installs the CRT archive of a release as [`scripts/install-crt.sh
 --prebuilt`](/reference/scripts#install-crt) does. It is written in Blood (<SourceLink path="baws"
@@ -28,8 +27,9 @@ exit statuses, as this page documents them, are under
 [the compatibility promise](/project/compatibility#baws): a minor release may add to them, and
 removes, renames and redefines none. What `baws` prints is for people and is not covered. It is
 built and run in CI on Linux x86-64 and arm64, macOS and Windows; the suite
-that generates a client into a project runs on Linux and macOS. The scripts it stands beside are
-unchanged, and they are covered: `add-client.sh` and `install-crt.sh` stay through 1.x.
+that generates a client into a project runs on Linux and macOS. Of the two scripts it stood beside, `install-crt.sh` is unchanged, covered, and stays through 1.x.
+`add-client.sh` was [removed in 1.7.0](/project/compatibility#deprecation): `baws add` does what
+it did.
 :::
 
 ## Getting it {#install}
@@ -160,7 +160,7 @@ Which row applies is read from the tag and the version of the entry, and not fro
 a fork of this repository that keeps the tag of a release gets the generator this `baws` carries,
 which is the generator of that release here, not the fork's. `--build-generator` builds the fork's.
 
-Building from source is what `add-client.sh` does: a scratch project that depends on `aws` and
+Building from source is what `scripts/add-client.sh` did up to 1.6.0: a scratch project that depends on `aws` and
 `aws.codegen` at the address and the commit of the lock file, built with the Blood the project pins,
 and removed afterwards. The scratch project is a directory only you can read, made under a name
 nobody could tell in the temporary directory, and never one that was there. A run that is
@@ -668,7 +668,7 @@ and the status is 2.
 - [`scripts/crt-pins.sh --check`](/reference/scripts#crt-pins) holds the table of the CRT that
   `doctor` carries against `build-crt.sh` and the patches; `check-add-client.sh` runs it.
 - [`scripts/check-add-client.sh --baws PROGRAM`](/reference/scripts#check-add-client) runs the
-  suite of `add-client.sh` with a built `baws` in its place, in CI on Linux and macOS.
+  suite of the generator of a clone with a built `baws` in its place, in CI on Linux and macOS.
 - [`scripts/check-prebuilt.sh --baws PROGRAM`](/reference/scripts#check-prebuilt) runs the suite
   of `install-crt.sh --prebuilt` with a built `baws` in its place: every archive the script has to
   refuse, the sums, the provenance with a `gh` that is played, the decisions about `sudo` with a

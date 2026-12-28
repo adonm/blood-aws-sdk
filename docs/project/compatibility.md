@@ -40,7 +40,7 @@ program written for 0.7.0 has to change.
 | The environment | The variables in [Environment variables](/reference/environment) that the library reads, and what each means |
 | The generator | Its commands, their options and their exit statuses |
 | `baws`, the command-line tool, from 1.3.0 | Its commands, their options and their exit statuses, as [its page](/reference/baws) documents them, and that a release carries it for four systems: [`baws`](#baws) |
-| The scripts a program's author runs | The names, the options and the exit statuses of `install-crt.sh`, `build-crt.sh`, `add-client.sh`, `fetch-models.sh` and `generate.sh` |
+| The scripts a program's author runs | The names, the options and the exit statuses of `install-crt.sh`, `build-crt.sh`, `fetch-models.sh` and `generate.sh`. `add-client.sh` was among them up to 1.6.0: [Removals](#deprecation) |
 | Where the CRT is installed | `/usr/local/include/blood-aws-crt` and `/usr/local/lib/blood-aws-crt` |
 
 Covered means two things:
@@ -79,7 +79,7 @@ checked-in clients. They are released together, at one commit.
 So a minor is not free of breaks. It breaks source in two cases and no other: AWS changed a model
 in a way that is no addition, or Blood refused code it took before. Both are listed in the notes
 of the release, each with what to write instead. blood-aws itself removes and renames nothing
-that is covered within a major version.
+that is covered within a major version, with [one exception, in 1.7.0](#deprecation).
 
 ### What a patch and a minor may do {#rules}
 
@@ -344,6 +344,17 @@ alias that keeps an old name for a type. So:
 
 Nothing is announced to go today.
 
+**One removal did not follow these rules.** `scripts/add-client.sh` was covered from 1.0.0, and
+this page said from 1.1.0 that it would stay through 1.x. 1.7.0 removed it, in a minor release
+and without an announcement in the release before. [`baws add`](/reference/baws#add) does what
+it did, and the project keeps one way to do it and not two. A script or a CI job that ran
+`sh add-client.sh SERVICE [OPTIONS]` runs `baws add SERVICE [OPTIONS]`: the options and the exit
+statuses are the generator's in both. Where the script built the generator of the project's
+commit on every run, `baws add --build-generator` does the same, and
+[`baws add` alone does it when it has to](/reference/baws#version-rule). `list` differs:
+`baws list` prints the catalog of its own release, and says so when the project has another.
+Nothing else that is covered was removed.
+
 ## Platforms {#platforms}
 
 | Platform | | What CI does for it on every push |
@@ -492,6 +503,11 @@ release carries a `baws`, is as its page says: the promise adds no system.
 
 **Only the latest release is maintained.**
 
+**1.7.0 is the last feature release that is planned.** After it a release is upkeep: a minor
+when a new Blood breaks source or when AWS's models bring something worth having, a patch for a
+bug, and a new feature only when a user asks for one.
+[After 1.7.0](/project/roadmap#after-1-7-0) says it in full.
+
 - A fix goes into a new release on top of the latest one. No earlier release gets one, a security
   fix included, and there is no window during which an older line is kept.
 - Moving up within a major is what the rest of this page is for.
@@ -546,8 +562,9 @@ That is what one maintainer can keep.
   `Front`, `RuntimeCheck`, `models_commit`, `client_note`, `ClientNote`, `generator_note` and
   `GeneratorNote`. Nor are the ways `baws` is installed: the bootstraps `scripts/install-baws.sh`
   and `scripts/install-baws.ps1`, and `scripts/brew-formula.sh` with the Homebrew formula it
-  writes. They may change in a minor release. The scripts `baws` stands beside are not affected:
-  `add-client.sh` and `install-crt.sh` are [covered](#covered) as before, and stay through 1.x.
+  writes. They may change in a minor release. `install-crt.sh`, which `baws crt install` stands beside, is not affected: it is
+  [covered](#covered) as before, and stays through 1.x. `add-client.sh` was
+  [removed in 1.7.0](#deprecation).
 - **The sampler of AWS X-Ray, package `aws.xray_sampler`.** <a id="xray-sampler"></a>*New in
   1.6.0, and experimental.* Nothing is promised for it until it has met AWS X-Ray: its
   declarations, the values of its constants and which requests a set of rules records may all

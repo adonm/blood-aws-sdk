@@ -58,11 +58,10 @@ baws version
 
 ::: info Under the promise from 1.3.0
 The commands of `baws`, their options and their exit statuses are under
-[the compatibility promise](/project/compatibility#baws) from 1.3.0; what it prints is not. The
-two scripts it stands for,
-[`scripts/install-crt.sh --prebuilt`](/reference/scripts#install-crt) and
-[`scripts/add-client.sh`](/reference/scripts#add-client), remain and are covered as well.
-[In a project of your own](/guide/your-project) shows the same steps with them.
+[the compatibility promise](/project/compatibility#baws) from 1.3.0; what it prints is not.
+[`scripts/install-crt.sh --prebuilt`](/reference/scripts#install-crt), the script `baws crt install`
+stands for, remains and is covered as well:
+[In a project of your own](/guide/your-project) shows the same step with it.
 :::
 
 ## 3. Install the AWS Common Runtime {#crt}

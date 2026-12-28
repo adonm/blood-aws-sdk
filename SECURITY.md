@@ -35,7 +35,7 @@ releases before 1.0.0 get none.
 - **The C shim**, `aws/crt/shim.c`: memory safety, and what it hands to the AWS Common Runtime.
 - **The release archives** of the AWS Common Runtime that a release carries, their `SHA256SUMS`
   and their attestations, and the scripts that build, check and install them
-  (`scripts/package-crt.sh`, `scripts/install-crt.sh`, `scripts/add-client.sh`).
+  (`scripts/package-crt.sh`, `scripts/install-crt.sh`).
 - **`baws`**, from 1.1.0: the programs a release carries, `baws/`, and the scripts that install
   them (`scripts/install-baws.sh`, `scripts/install-baws.ps1`, `scripts/brew-formula.sh`).
 

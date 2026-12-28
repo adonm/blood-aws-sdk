@@ -1,5 +1,7 @@
-/// The generator of another release, built from its sources: what `scripts/add-client.sh`
-/// does, for a project whose runtime is not that of this `baws`.
+/// The generator of another release, built from its sources, for a project whose runtime
+/// is not that of this `baws`: a scratch project that depends on `aws` and `aws.codegen` at
+/// the commit of the project's `package.lock`, and a five-line program that calls
+/// `aws.codegen.run`. `scripts/add-client.sh` did the same up to 1.6.0.
 namespace baws
 
 /// The capabilities the runtime is handed, as `blood pkg add` takes them.
@@ -101,7 +103,7 @@ priv fn scratch_dir(m: Machine) -> str needs { std.sys.Fs, std.sys.Env, std.sys.
 /// start with its command (`add`). Its output is its own, and so is the exit status.
 priv fn build_and_run(project: Project, why: str, args: Vec<str>, work: str) -> u8 needs { Tools, std.sys.Fs, std.sys.Stdio } fails { Halt } {
     let dep = runtime_pin(project)?
-    std.sys.Stdio.eprintln("baws: ${why}: building the generator of the project's runtime with `blood`, as scripts/add-client.sh does (${dep.url} at ${dep.commit})")
+    std.sys.Stdio.eprintln("baws: ${why}: building the generator of the project's runtime with `blood` (${dep.url} at ${dep.commit})")
     let built = try build_generator(dep, project.pin, work)
     let program = match built {
         .Ok(program) => program,

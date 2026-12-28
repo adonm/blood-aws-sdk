@@ -26,8 +26,7 @@ Worth knowing before reading the table:
   against AWS Emulator as well.
 - **Checked in** clients are in the repository, ready to depend on. Any other generated service
   [takes a moment to generate](/guide/generating). That is
-  [one command](/guide/your-project#any-service), `baws add` in a project of your own, or
-  `scripts/add-client.sh`. It takes the directory of the table below, the sdkId or the title.
+  [one command](/guide/your-project#any-service), `baws add` in a project of your own. It takes the directory of the table below, the sdkId or the title.
 - The numbers are those of AWS's models of {{ $facts.measured.models.date }}, the snapshot
   `scripts/fetch-models.sh` pins.
 

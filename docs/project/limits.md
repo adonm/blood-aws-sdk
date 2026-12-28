@@ -1305,8 +1305,9 @@ GitHub attestation of where each was built. `scripts/install-crt.sh --prebuilt`
 
 - **What it prints is outside the promise.** Its commands, its options and its exit statuses are
   [covered from 1.3.0](/project/compatibility#baws); its text is for people and can change in a
-  minor release, and so can the bootstraps and the Homebrew formula. The scripts it stands in
-  for, `add-client.sh` and `install-crt.sh`, stay through 1.x.
+  minor release, and so can the bootstraps and the Homebrew formula. Of the two scripts it stands in
+  for, `install-crt.sh` stays through 1.x, and `add-client.sh` was
+  [removed in 1.7.0](/project/compatibility#deprecation).
 - **The program for Windows is built with a toolchain Blood calls experimental.** From 1.3.0 a
   release is not published without `baws.exe`; what it does there is tested in CI and
   [has not been run on Windows by hand](/reference/baws#windows). `baws.exe` needs the Visual C++
@@ -1315,7 +1316,7 @@ GitHub attestation of where each was built. `scripts/install-crt.sh --prebuilt`
   system.
 - **A project on another release builds that generator from source.** `baws` carries the
   generator of its own release. For a project that depends on an earlier release, or on another
-  major version, it builds the generator of that one, as `add-client.sh` does, which needs Blood:
+  major version, it builds the generator of that one, which needs Blood:
   [Which generator writes the client](/reference/baws#version-rule).
 - **`baws add otel` reads what Blood prints.** It learns which grants a project needs from the
   lines of `blood pkg add otel --dry-run`, which are text for people. A Blood that words them
