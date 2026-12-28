@@ -1342,12 +1342,17 @@ pub layer Live.WithProvider(options: Options): aws.Transport, aws.Signer needs {
 priv const RSA_PKCS1: u32 = 1
 priv const RSA_PKCS8: u32 = 8
 
-/// The shortest and the longest key the layer signs with, in bits. 2048 is, as far as we
-/// know, what Amazon CloudFront asks of the RSA key of a signer: that is from memory of its
-/// Developer Guide, which could not be opened when this was written, and nothing here was
-/// tried against CloudFront. 4096 is the longest key the header of aws-c-cal names
-/// (`AWS_CAL_RSA_MAX_SUPPORTED_KEY_SIZE_IN_BITS`), and it is held to here, so that it is
-/// the same on every system.
+/// The shortest and the longest key the layer signs with, in bits. Both are this layer's
+/// own, and wider than what Amazon CloudFront documents. Its Developer Guide says the key
+/// pair of a signer "must be either an SSH-2 RSA 2048 or ECDSA 256 key pair", and that a
+/// CloudFront key pair of an AWS account, the older kind of signer, supports "1024, 2048,
+/// or 4096-bit keys" (https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-trusted-signers.html,
+/// read on 2026-12-28). So a key of 2048 bits is the one documented for a key group; one of
+/// 4096 bits is documented for an account's key pair only; one of 3072 bits is documented
+/// for neither and is signed with here all the same; and one of 1024 bits is refused here
+/// as too weak. Nothing here was tried against CloudFront. 4096 is the longest key the
+/// header of aws-c-cal names (`AWS_CAL_RSA_MAX_SUPPORTED_KEY_SIZE_IN_BITS`), and it is held
+/// to here, so that it is the same on every system.
 priv const RSA_BITS_MIN: u64 = 2048
 priv const RSA_BITS_MAX: u64 = 4096
 
@@ -1497,9 +1502,11 @@ priv fn cloudfront_key(pem: str) -> RsaKey needs { Native } fails { aws.Error } 
 /// The key is one of RSA, in PKCS#1 (`-----BEGIN RSA PRIVATE KEY-----`, what `openssl genrsa
 /// -traditional` writes) or in PKCS#8 (`-----BEGIN PRIVATE
 /// KEY-----`, what `openssl genrsa` of OpenSSL 3 writes), of 2048 to 4096 bits. Both bounds
-/// are this layer's: a shorter key is too weak to sign with, and 2048 bits is, as far as we
-/// know, what CloudFront asks of an RSA key (from memory of its Developer Guide, not checked
-/// against it or against CloudFront).
+/// are this layer's. CloudFront's Developer Guide asks for RSA 2048 or ECDSA 256 for a key
+/// in a key group, and names 1024, 2048 and 4096 bits for a CloudFront key pair of an
+/// account (https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-trusted-signers.html):
+/// make the key 2048 bits long unless you know your signer takes another. A key of ECDSA,
+/// which CloudFront documents, is not signed with here.
 ///
 /// The text may hold lines before its first block, and it may have lost its line ends on the
 /// way, as a key in an environment variable often has: spaces or tabs where they were, the

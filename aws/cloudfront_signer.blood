@@ -2,8 +2,9 @@
 /// viewer access takes as proof that a viewer may read a file. They are not signed with
 /// Signature Version 4 and not with the credentials of an account: the signature is
 /// RSASSA-PKCS1-v1_5 with SHA-1 over a policy statement, under the private key of a key pair
-/// whose public key CloudFront holds (in a key group or, the older way, as a key pair of the
-/// account: so its Developer Guide has it, as far as we remember).
+/// whose public key CloudFront holds: in a trusted key group, which its Developer Guide
+/// recommends, or as a CloudFront key pair of the AWS account
+/// (https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-trusted-signers.html).
 ///
 ///     let url = aws.cloudfront_signer.url("https://d111111abcdef8.cloudfront.net/a.jpg", expires)?
 ///
@@ -15,13 +16,19 @@
 ///
 /// What is written is what `CloudFrontSigner` of botocore writes, byte for byte: the policy
 /// statements, CloudFront's own form of Base64, and the parameters `Expires` or `Policy`,
-/// `Signature` and `Key-Pair-Id`. A key of ECDSA is not signed with, and no signature is made
-/// with SHA-256 (`Hash-Algorithm=SHA256`, which `@aws-sdk/cloudfront-signer` of the AWS SDK
-/// for JavaScript offers beside SHA-1).
+/// `Signature` and `Key-Pair-Id`.
 ///
-/// What the comments here say CloudFront does with a URL, a policy or a cookie is said from
-/// memory of its Developer Guide and from what botocore writes. The guide could not be
-/// opened when this was written, and nothing made here has been shown to CloudFront.
+/// CloudFront documents more than is made here: a key of ECDSA 256 beside one of RSA 2048,
+/// and SHA-256 beside SHA-1, which a URL says with `Hash-Algorithm=SHA256` and cookies with
+/// `CloudFront-Hash-Algorithm=SHA256`; without them it takes the signature as one of SHA-1.
+/// This library signs with RSA and SHA-1 only.
+///
+/// What the comments here say CloudFront does with a URL, a policy or a cookie is from the
+/// pages of its Developer Guide under "Serve private content with signed URLs and signed
+/// cookies", as they read on 2026-12-28, starting at
+/// https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-signed-urls.html and
+/// https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-signed-cookies.html.
+/// Nothing made here has been shown to CloudFront.
 namespace aws.cloudfront_signer
 
 /// The key pair signed URLs and signed cookies are made with: the id CloudFront knows its
@@ -41,20 +48,30 @@ pub shareable service KeyPair {
 pub struct Policy {
     /// The URL that may be read, or a pattern of URLs, as in
     /// `https://d111111abcdef8.cloudfront.net/images/*`. It is written into the statement as
-    /// it is. As far as we know, CloudFront reads `*` as any run of characters and `?` as
-    /// one, and compares the pattern with the URL of the request, its query string included:
-    /// that is from memory of its Developer Guide and has not been tried.
+    /// it is. The Developer Guide says CloudFront reads `*` as zero or more characters and
+    /// `?` as exactly one, and matches the pattern against the URL of the request as it was
+    /// sent, not decoded, its query string included. A wildcard matches within one part of
+    /// the URL (protocol, domain, path, query string), except that a `*` at the end of the
+    /// path also covers the query string, and one at the end of the domain the path and the
+    /// query string too. `*` alone is any URL. The resource begins with `http://`,
+    /// `https://` or `*://`. The guide lets a policy leave `Resource` out, which allows every
+    /// file of every distribution that trusts the key; this library always writes one, and
+    /// refuses an empty one
+    /// (https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-creating-signed-url-custom-policy.html).
     pub resource: str
     /// When access ends: `DateLessThan`, in whole seconds.
     pub expires: std.time.Timestamp
-    /// When access starts, where that is not at once: `DateGreaterThan`.
+    /// When access starts, where that is not at once: `DateGreaterThan`. The Developer Guide
+    /// says access is not allowed "on or before" that second.
     pub starts: Option<std.time.Timestamp> = .None
     /// The addresses a request may come from, where that is not any: `IpAddress`, one address
     /// of IP version 4 or a range in CIDR form, as `203.0.113.0/24`. An address without a
     /// length is that one address (`/32`), which is what botocore writes for it. The four
     /// numbers are 0 to 255 and the length 0 to 32, each without a zero in front. An address
-    /// of IP version 6 is refused here: as far as we know CloudFront takes none in a policy,
-    /// which is from memory of its Developer Guide and has not been tried.
+    /// of IP version 6 is refused here: the Developer Guide says that they "are not
+    /// supported" in a policy, that a policy takes one address or one range, and that a
+    /// distribution whose policies name `IpAddress` should not have IPv6 on
+    /// (https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-creating-signed-url-custom-policy.html).
     pub source_ip: str = ""
 }
 
@@ -77,7 +94,9 @@ priv fn check_plain(what: str, text: str) fails { aws.Error } {
 
 /// The latest second a policy may name: 2147483647, which is 2038-01-19T03:14:07Z. The
 /// bound is this library's own, and a careful one: the most a signed 32-bit number of
-/// seconds holds. Which times CloudFront itself takes is not known here.
+/// seconds holds. CloudFront documents more: its Developer Guide says `Expires` is a 64-bit
+/// integer of seconds, "no later than 9223372036854775807"
+/// (https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-creating-signed-url-canned-policy.html).
 priv const SECONDS_MAX: i64 = 2_147_483_647
 
 /// The second a time is in, as a policy says it: seconds since 1970. Fails for a time before
@@ -125,9 +144,13 @@ priv fn digits_up_to(text: str, most: u64) -> bool {
 }
 
 /// The statement of a canned policy for `url`: the URL and the second access ends. `url` and
-/// `cookies` sign it. It is not sent: as far as we know CloudFront writes it again from the
-/// request to check the signature, which is why botocore sends `Expires` alone (from memory
-/// of the Developer Guide; not tried).
+/// `cookies` sign it. It is not sent: the Developer Guide says CloudFront "constructs one"
+/// when a canned policy is used, from the URL of the request without the parameters of
+/// CloudFront and from `Expires`, so its `Resource` is the URL the viewer asks for and its
+/// `DateLessThan` the value of `Expires`. The guide also says CloudFront reads an unencoded
+/// `*` or `?` in that resource as a wildcard, so one that is part of a file's name is to be
+/// written `%2A` or `%3F`: this function does not encode them
+/// (https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-creating-signed-url-canned-policy.html).
 pub fn canned_policy(url: str, expires: std.time.Timestamp) -> str fails { aws.Error } {
     check_plain("the URL", url)?
     let until = seconds("the end of access", expires)?
@@ -155,8 +178,9 @@ pub fn Policy.statement(p: Policy) -> str fails { aws.Error } {
     out
 }
 
-/// Support. Base64 as CloudFront writes it into a URL or a cookie: the standard alphabet and
-/// padding, with `-` for `+`, `_` for `=` and `~` for `/`.
+/// Support. Base64 as CloudFront asks for it in a URL or a cookie: the standard alphabet and
+/// padding, with `-` for `+`, `_` for `=` and `~` for `/`, which is the table of its
+/// Developer Guide.
 pub fn encode(bytes: [u8]) -> str {
     let standard = std.enc.base64_str(bytes, .Standard)
     std.text.replace(std.text.replace(std.text.replace(standard, "+", "-"), "=", "_"), "/", "~")
@@ -198,7 +222,9 @@ priv fn with_parameters(url: str, parameters: str) -> str {
 
 /// `url`, signed with a canned policy: it can be read until `expires`, by anyone who has it.
 /// `url` is the whole URL a viewer asks for, its query string included, and the result is
-/// that URL with `Expires`, `Signature` and `Key-Pair-Id` behind it.
+/// that URL with `Expires`, `Signature` and `Key-Pair-Id` behind it. The Developer Guide says
+/// a parameter of your own cannot be named `Expires`, `Signature`, `Key-Pair-Id` or
+/// `Hash-Algorithm`, nor `Policy` with a custom policy; this library does not look for one.
 ///
 /// It is what `CloudFrontSigner.generate_presigned_url(url, date_less_than=..)` of botocore
 /// gives. Fails as `InvalidRequest` for a URL that is empty, has a fragment or holds a
@@ -226,8 +252,9 @@ pub fn url_with_policy(url: str, policy: Policy) -> str needs { KeyPair } fails 
 
 /// The three cookies that let a viewer read `url` until `expires`, with a canned policy:
 /// `CloudFront-Expires`, `CloudFront-Signature` and `CloudFront-Key-Pair-Id`, each as a name
-/// and a value. The program sends each in a `Set-Cookie` header of its own, with the
-/// attributes it chooses (`Domain`, `Path`, `Secure`, `HttpOnly`): those are not signed.
+/// and a value: the names of the Developer Guide. The program sends each in a `Set-Cookie`
+/// header of its own, with the attributes it chooses (`Domain`, `Path`, `Secure`,
+/// `HttpOnly`): those are not signed.
 /// Fails as `url` does, for the same URLs and times: a URL with a fragment is one no viewer
 /// sends, so cookies for it would let nothing be read.
 pub fn cookies(url: str, expires: std.time.Timestamp) -> Vec<aws.Header> needs { KeyPair } fails { aws.Error } {

@@ -517,27 +517,37 @@ is left of it:
 - **The database tokens have met no database.** [`aws.tokens`](/guide/credentials#database-tokens)
   makes the tokens of Amazon RDS, Aurora and Aurora DSQL, which are the ones of botocore's own
   tests.
-- **The tokens of Amazon ElastiCache have met no cache, and no SDK has a function to hold them
-  to.** [`aws.tokens.elasticache` and `elasticache_serverless`](/guide/credentials#elasticache-tokens),
-  new in 1.5.0, presign the request AWS's sample code, the documentation of redis-py and Valkey
-  GLIDE presign, and the tests hold the result to what botocore's presigner gives for that
-  request. That the request is the right one rests on those three. **That a serverless cache
-  wants `ResourceType=ServerlessCache` rests on less**: none of the three adds it on its main
-  branch, and `elasticache_serverless` has it from a pull request to AWS's sample that was not
-  merged on 2026-12-28 and from memory of AWS's User Guide. The guide could not be read from
-  where this was written, and the project has no AWS account, so no cache has been given a
-  token. What the guide page says of the user, of TLS and of the 12 hours of a connection is
-  from memory as well. There is none for Amazon MemoryDB.
+- **The tokens of Amazon ElastiCache have met no cache.**
+  [`aws.tokens.elasticache` and `elasticache_serverless`](/guide/credentials#elasticache-tokens),
+  new in 1.5.0, presign the request that the ElastiCache User Guide describes in
+  [Authenticating with IAM](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth-iam.html)
+  (read on 2026-12-28), and the tests hold the tokens byte for byte to what the Python sample
+  of that page gives with botocore. The page asks for `ResourceType=ServerlessCache` with a
+  serverless cache and says ElastiCache rejects a token that has it for a replication group,
+  which is why there are two functions. What it says of the user, of TLS, of the 15 minutes
+  of a token and of the 12 hours of a connection is on
+  [the guide page](/guide/credentials#elasticache-tokens). The project has no AWS account, so
+  no cache has been given a token. boto3 has no function for this token to hold it to;
+  Valkey GLIDE and AWS's Developer Toolkit for ElastiCache make it, and neither was run
+  beside this library. There is none for Amazon MemoryDB.
 - **The signed URLs and cookies of Amazon CloudFront have met no distribution.**
   [`aws.cloudfront_signer`](/guide/cloudfront), new in 1.5.0, signs with a key of RSA, and its
   URLs are byte for byte those of botocore's `CloudFrontSigner` for the same key. The cookies
-  have no reference in another SDK that was run: their values are the parts of those URLs. A
-  key of ECDSA is not signed with, nor a key behind a passphrase, and no signature is made with
-  SHA-256 (`Hash-Algorithm=SHA256`). What CloudFront does with a policy (how it compares a
-  resource, which addresses and which times it takes, which keys) is said from memory of its
-  Developer Guide, which could not be read from where this was written; the bounds this
-  library holds to, a key of 2048 to 4096 bits and a time up to 2038-01-19T03:14:07Z, are its
-  own. The signature is made by aws-c-cal, which uses another library on each system: the
+  have no reference in another SDK that was run: their values are the parts of those URLs. What
+  CloudFront does with a policy (how it compares a resource, which addresses and which times
+  it takes, which keys) is on [the guide page](/guide/cloudfront), from the
+  [CloudFront Developer Guide](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-signed-urls.html)
+  as it read on 2026-12-28. **CloudFront documents two things this library does not make**: a
+  key of ECDSA 256, and a signature with SHA-256 (`Hash-Algorithm=SHA256`, or the cookie
+  `CloudFront-Hash-Algorithm`). Every signature here is RSA with SHA-1, which CloudFront
+  documents as its default. **The bounds of this library are its own**: it signs with an RSA
+  key of 2048 to 4096 bits, where CloudFront documents
+  [RSA 2048 for a key group](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-trusted-signers.html)
+  and 1024, 2048 or 4096 bits for a key pair of the account; and it refuses a time after
+  2038-01-19T03:14:07Z, where CloudFront documents a 64-bit number of seconds. It does not
+  look whether a URL has a parameter of its own named as one of CloudFront's, or an unencoded
+  `*` or `?`, which CloudFront reads as a wildcard in a canned policy too. A key behind a
+  passphrase is not read. The signature is made by aws-c-cal, which uses another library on each system: the
   tests have run with AWS-LC on Linux x86-64, and with the libraries of macOS and Windows
   only where CI runs them.
 

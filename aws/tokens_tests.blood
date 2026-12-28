@@ -46,16 +46,15 @@ priv fn elasticache_at(cache: str, user: str, serverless: bool, creds: aws.Crede
     of_presigned(aws.sigv4.presign(elasticache_request(cache, user, serverless)?, creds, signing_region, "elasticache", at(1_478_540_373), 900)?)
 }
 
-// What botocore 1.45.8 gives, computed with botocore itself on 2026-12-28, for the token the
-// documentation of redis-py makes (docs/examples/connection_examples.ipynb,
-// `ElastiCacheIAMProvider`): `RequestSigner(ServiceId("elasticache"), region, "elasticache",
-// "v4", ..).generate_presigned_url` of `GET https://my-cache/?Action=connect&User=..` with
-// `expires_in=900`, without its scheme, at 2016-11-07T17:39:33Z. The serverless ones have the
-// `ResourceType=ServerlessCache` that a pull request to AWS's sample adds for a serverless
-// cache (aws-samples/elasticache-iam-auth-demo-app, `IAMAuthTokenRequest.java` of its pull
-// request 10, which was not merged on 2026-12-28: the main branch of the sample, the
-// documentation of redis-py and Valkey GLIDE do not add it). That a serverless cache wants
-// it is unverified; that the parameter is signed as botocore signs it is what this holds.
+// What the Python sample of the ElastiCache User Guide gives ("Connect with Python and
+// botocore", https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth-iam.html, read on
+// 2026-12-28), run with botocore 1.45.8 on that day at 2016-11-07T17:39:33Z:
+// `SigV4QueryAuth(credentials, "elasticache", region, expires=900).add_auth` of
+// `GET http://my-cache/?Action=connect&User=..`, without its scheme. The serverless ones
+// have the `ResourceType=ServerlessCache` that the page asks for with a serverless cache and
+// forbids with a replication group, added as the sample adds it. The sample signs `http://`
+// and `elasticache_request` writes `https://`: the three tokens are the same byte for byte,
+// since the scheme is not signed and is cut from the token.
 test "the tokens of Amazon ElastiCache are the ones botocore signs" {
     let plain = aws.Credentials { access_key_id: "akid", secret_access_key: "skid" }
     let head = "&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20161107%2Fus-east-1%2Felasticache%2Faws4_request&X-Amz-Date=20161107T173933Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature="

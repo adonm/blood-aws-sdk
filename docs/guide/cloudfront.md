@@ -12,14 +12,16 @@ policy under the private key of a key pair whose public key CloudFront holds.
 
 ::: info Where this page has its facts from
 What this library writes is held to botocore, byte for byte, and that is checked. What
-CloudFront does with it is not: the project has no AWS account, and the CloudFront Developer
-Guide could not be opened from where this was written. Where this page says what CloudFront
-does, it says so from memory of that guide and from what botocore writes, and marks it with
-"as far as we know".
+CloudFront does with it is from the CloudFront Developer Guide, as it read on 2026-12-28, and
+each statement links the page it is from. Where this library does something else than the
+guide documents, this page says both. Nothing made here has been shown to CloudFront: the
+project has no AWS account.
 :::
 
 This has nothing to do with the credentials of an account, and nothing to do with
 [Signature Version 4](/guide/credentials): the signature is RSA with SHA-1, and the key is yours.
+CloudFront documents ECDSA and SHA-256 as well, which this library
+[does not make](#documented-not-made).
 So it is not made by `aws.Signer`. [`aws.cloudfront_signer`](/reference/api/cloudfront_signer)
 makes the URLs and the cookies, and asks a service of its own for the signature:
 
@@ -57,10 +59,17 @@ or a JSON text often arrives on one line: with spaces where the line ends were, 
 characters `\n` in their place, or with nothing between its parts. All three are read, and so
 is a byte order mark in front of the text.
 
-**The key is 2048 to 4096 bits long.** Both bounds are this layer's own. A shorter key is too
-weak to sign with, and as far as we know 2048 bits is what CloudFront asks of an RSA key: that
-is from memory of its Developer Guide, and has not been checked against the guide or against
-CloudFront. 4096 bits is the longest key aws-c-cal's header names.
+**The key is 2048 to 4096 bits long.** Both bounds are this layer's own, and they are wider
+than what CloudFront documents. Use a key of 2048 bits unless you know your signer takes
+another:
+
+| | CloudFront documents ([Specify signers](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-trusted-signers.html)) | This library |
+|---|---|---|
+| A key in a trusted key group, which the guide recommends | "It must be either an SSH-2 RSA 2048 or ECDSA 256 key pair", "in base64-encoded PEM format" | Signs with RSA of 2048 to 4096 bits. Refuses ECDSA |
+| A CloudFront key pair of the AWS account, made by the root user | "CloudFront key pairs support 1024, 2048, or 4096-bit keys" | Signs with 2048 and 4096 bits. Refuses 1024 as too weak |
+| RSA of 3072 bits | Not named for either | Signs with it. Whether CloudFront takes its public key is not known here |
+
+4096 bits is the longest key aws-c-cal's header names.
 
 A refusal is an `aws.Error` of the kind `Signing` with the code `InvalidRequest`, where the
 layer is provided and before any URL is made: the layer signs once with the key to find out.
@@ -92,15 +101,37 @@ are written behind what is there. `expires` is a `std.time.Timestamp`, an instan
 number of seconds from now, and the second it is in is what is signed. A time after
 2038-01-19T03:14:07Z (second 2147483647) is refused, for the end and for the start of a custom
 policy alike: the bound is this library's own and a careful one, the most a signed 32-bit
-number holds. Which times CloudFront takes is not known here.
+number holds. CloudFront documents more: `Expires` is
+["a 64-bit integer for a date that's no later than 9223372036854775807"](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-creating-signed-url-canned-policy.html).
+CloudFront checks the time when the request arrives: a download that began before it goes on,
+and a later request, a range request included, fails
+([Use signed URLs](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-signed-urls.html)).
 
-With a **canned policy** the policy is not sent: the URL carries `Expires` alone, as botocore
-writes it. As far as we know, CloudFront writes the policy again from the request it gets and
-checks the signature against that, so the URL has to be the one the viewer sends, character
-for character: write it percent-encoded, as a browser sends it. A URL with a space, a quotation
-mark, a backslash or a character outside ASCII is refused, here and in the resource of a
-custom policy: the statement is written without escapes, so none of them can stand in it. A
-URL with a fragment (`#`) is refused by `url` and by `cookies`: no viewer sends one.
+With a **canned policy** the policy is not sent: the URL carries `Expires` alone. The guide
+says CloudFront "constructs one" for a canned policy and checks the signature against it
+([Use signed URLs](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-signed-urls.html)). What
+[Create a signed URL using a canned policy](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-creating-signed-url-canned-policy.html)
+says of it:
+
+- **The resource is the URL of the request**, beginning with `http://` or `https://`, with
+  your query string and without the parameters of CloudFront, and `DateLessThan` "must match
+  the value of the `Expires` query string parameter". So the URL you sign has to be the one
+  the viewer sends: write it percent-encoded, as a browser sends it.
+- **An unencoded `*` or `?` in the resource is a wildcard**, in a canned policy too: "If these
+  characters are not URL-encoded, the signed URL might grant broader access than intended."
+  The guide asks for `%2A` and `%3F` where one is part of the name of a file. This library
+  writes the URL as it is given and encodes nothing, so that is yours to do.
+- **A parameter of your own cannot be named** `Expires`, `Signature`, `Key-Pair-Id` or
+  `Hash-Algorithm`, nor `Policy` with a custom policy. This library does not look for one: a
+  URL that has one is signed, and CloudFront is not documented to take it.
+- **A query string that is added to a signed URL later** makes CloudFront answer 403.
+- **The Base64 of a signature and of a policy** has `-` for `+`, `_` for `=` and `~` for `/`,
+  which is what `aws.cloudfront_signer.encode` writes.
+
+A URL with a space, a quotation mark, a backslash or a character outside ASCII is refused,
+here and in the resource of a custom policy: the statement is written without escapes, so
+none of them can stand in it. A URL with a fragment (`#`) is refused by `url` and by
+`cookies`: no viewer sends one. Both refusals are this library's own.
 
 Whoever has a signed URL can read the file until it expires, so the URL is a secret for that
 long.
@@ -115,19 +146,39 @@ may come from. It travels with the request, in Base64, so the URL is longer.
 `url_with_policy` does not look whether the policy allows the URL it signs: that is
 CloudFront's to refuse. `Policy.statement()` gives the text that is signed.
 
-What the three members of a policy mean to CloudFront is, again, as far as we know, from
-memory of its Developer Guide, and none of it has been tried:
+What the members of a policy mean to CloudFront is from
+[Create a signed URL using a custom policy](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-creating-signed-url-custom-policy.html);
+none of it has been tried here:
 
-- **`resource`** is written into the statement as it is. CloudFront is said to read `*` as any
-  run of characters and `?` as one, and to compare the pattern with the URL of the request, its
-  query string included.
-- **`source_ip`** is one address of IP version 4, or a range in CIDR form. This library refuses
-  anything else: a number over 255, a length over 32, a number with a zero in front
-  (`010.0.0.1`, which some programs read as octal), and an address of IP version 6, which
-  CloudFront is said not to take in a policy.
-- **The key pair** has its public key in a key group of the distribution, or, the older way,
-  is a CloudFront key pair of the AWS account. `Key-Pair-Id` is the id of the public key in the
-  first case.
+- **`resource`** is written into the statement as it is. It begins with `http://`, `https://`
+  or `*://`. `*` "matches zero or more characters" and `?` "matches exactly one character".
+  CloudFront matches the pattern against the URL of the request as it was sent, not decoded,
+  and a wildcard matches within one part of it: protocol, domain, path or query string. There
+  are exceptions: a `*` at the end of the path also covers the query string, a `*` at the end
+  of the domain also covers the path and the query string, and `*` alone "matches any URL".
+  So `https://d111111abcdef8.cloudfront.net/training/*` is every file under `training/`, with
+  any query string.
+- **A policy without a resource** is documented: it lets whoever has the signed URL read "all
+  of the files in any distribution that is associated with the key pair". This library does
+  not write one: an empty `resource` is refused. Say `*` if that is what you mean.
+- **`expires`** is `DateLessThan`, the one condition CloudFront requires. **`starts`** is
+  `DateGreaterThan`: access is not allowed "on or before the specified date and time". Both
+  are seconds since 1970, written without quotation marks. This library refuses a start that
+  is not before the end.
+- **`source_ip`** is one address of IP version 4, or one range in CIDR form: the guide takes
+  one or the other, and writes one address as `/32`. "IP addresses in IPv6 format ... are not
+  supported", and the guide says not to enable IPv6 for a distribution whose policies name
+  `IpAddress`. This library refuses an address of IP version 6, and also a number over 255,
+  a length over 32 and a number with a zero in front (`010.0.0.1`, which some programs read
+  as octal).
+- **The order of the conditions** "doesn't matter" to CloudFront. This library writes them in
+  the order botocore does.
+
+**The key pair** has its public key in a trusted key group of the distribution, which the
+guide recommends, or is a CloudFront key pair of the AWS account, which only the root user of
+the account can make and of which an account has two active ones at most. `Key-Pair-Id` is
+the ID of the public key in the first case and the ID of the key pair in the second
+([Specify signers](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-trusted-signers.html)).
 
 ## Signed cookies {#cookies}
 
@@ -135,10 +186,25 @@ Cookies do for many files what a signed URL does for one: a viewer that has them
 file the policy covers, and the URLs stay as they are. The usual form is a custom policy over a
 path, as `member_cookies` above.
 
-The functions give three names and values. Sending them is the program's: one `Set-Cookie`
-header each, with the attributes it chooses. Those are not signed, and decide where a browser
-sends the cookies, so `Domain` and `Path` should cover the distribution and no more, with
-`Secure` and `HttpOnly`.
+The functions give three names and values, which are the ones of the guide:
+`CloudFront-Expires` with a canned policy
+([Set signed cookies using a canned policy](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-setting-signed-cookie-canned-policy.html))
+or `CloudFront-Policy` with a custom one
+([Set signed cookies using a custom policy](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-setting-signed-cookie-custom-policy.html)),
+with `CloudFront-Signature` and `CloudFront-Key-Pair-Id`. Sending them is the program's: one
+`Set-Cookie` header each, since a header holds one name and value. The attributes are not
+signed. What the guide says of them
+([Use signed cookies](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-signed-cookies.html)):
+
+- **`Domain` and `Path`** are optional. Without `Domain` the cookie goes to the domain of the
+  URL and not to its subdomains; with it, to the subdomains too. So say the most precise
+  domain you can.
+- **`Secure` and `HttpOnly`** are in every example of the guide. Send the `Set-Cookie`
+  headers over HTTPS.
+- **Leave out `Expires` and `Max-Age`**, so that the browser drops the cookies when it is
+  closed. When access ends is said by the policy, not by the cookie.
+- **The policy of cookies with a custom policy** is the one of a signed URL, with a resource
+  that begins with `http://` or `https://`.
 
 ## In a test {#testing}
 
@@ -162,12 +228,28 @@ its own, with no key and no C library:
 - **The signature is made by aws-c-cal**: with AWS-LC on Linux, with the system's own library
   on macOS and on Windows. The tests have run on Linux x86-64; on the other systems they run in
   CI, and had not when this was written.
-- **Not there:** a key of ECDSA; a signature with SHA-256 (`Hash-Algorithm=SHA256` behind a
-  URL and the cookie `CloudFront-Hash-Algorithm`, which `@aws-sdk/cloudfront-signer` of the AWS
-  SDK for JavaScript writes when it is asked for the algorithm `SHA256`: so its `sign.ts` had
-  it on 2026-12-28. Every signature here is made with SHA-1, which is that signer's default
-  and the only one botocore's makes); a key behind a passphrase; a key that stays in AWS KMS or in another
-  program (a `KeyPair` layer of your own can ask one); and a policy with more than the three
-  conditions above.
+- **Not there, of this library's own choosing:** a key behind a passphrase; a key that stays
+  in AWS KMS or in another program (a `KeyPair` layer of your own can ask one); and a policy
+  with more than the three conditions above.
+
+### What CloudFront documents and this library does not make {#documented-not-made}
+
+- **A key of ECDSA.** "CloudFront supports signed URLs with RSA 2048 and ECDSA 256 key
+  signatures" ([Use signed URLs](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-signed-urls.html)),
+  and the guide makes such a key with `openssl ecparam -name prime256v1`
+  ([Specify signers](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-trusted-signers.html)).
+  This library refuses a key of ECDSA.
+- **A signature with SHA-256.** A signed URL may end with `Hash-Algorithm=SHA1` or
+  `Hash-Algorithm=SHA256`, and cookies may have a fourth one, `CloudFront-Hash-Algorithm`:
+  "If you don't specify this parameter, CloudFront defaults to SHA1", and "If you use SHA-256,
+  you must include `&Hash-Algorithm=SHA256` in the signed URL"
+  ([canned policy](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-creating-signed-url-canned-policy.html),
+  [OpenSSL commands](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-linux-openssl.html)).
+  Every signature here is made with SHA-1 and the parameter is left out, which is what the
+  guide documents as the default and what botocore's signer does.
+  `@aws-sdk/cloudfront-signer` of the AWS SDK for JavaScript writes the parameter when it is
+  asked for `SHA256`: so its `sign.ts` had it on 2026-12-28.
+- **A policy without a resource**, and **a time after 2038-01-19T03:14:07Z**: see
+  [above](#policy).
 
 See [Limits](/project/limits#presigned).

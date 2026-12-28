@@ -342,7 +342,7 @@ nothing is sent.
 | `aws.tokens.dsql(host, signing_region, expires_s)` | Aurora DSQL, for a role other than `admin` (`DbConnect`) | `expires_s` seconds, 15 minutes unless said |
 | `aws.tokens.dsql_admin(host, signing_region, expires_s)` | Aurora DSQL, for the role `admin` (`DbConnectAdmin`) | The same |
 | `aws.tokens.elasticache(cache, user, signing_region)`. *New in 1.5.0* | Amazon ElastiCache, a replication group, for the user `user` | 15 minutes |
-| `aws.tokens.elasticache_serverless(cache, user, signing_region)`. *New in 1.5.0*, [unverified](#elasticache-tokens) | Amazon ElastiCache, a serverless cache | 15 minutes |
+| `aws.tokens.elasticache_serverless(cache, user, signing_region)`. *New in 1.5.0* | Amazon ElastiCache, a serverless cache | 15 minutes |
 
 <<< @/../examples/guide_tests.blood#tokens-rds{blood}
 
@@ -358,6 +358,14 @@ database says no more than that the login failed. So call the function where the
 opened, each time, and do not cache its result across connections. A connection that is open
 stays open when its token has run out: the token is read when the connection is made, and not
 again.
+
+For Amazon RDS both are in its User Guide: a token is
+["valid for 15 minutes before it expires"](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAMDBAuth.Connecting.html),
+and it
+["is only used for authentication and doesn't affect the session after it is established"](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAMDBAuth.html).
+The guide does not say what the service does with a token signed for longer than 900 seconds,
+and `rds` offers no other lifetime. A cache of ElastiCache does close a connection, after 12
+hours: see [below](#elasticache-tokens).
 
 The tokens are the ones boto3 makes: the tests hold `rds` to the vector of botocore's
 `generate_db_auth_token`, and `dsql` and `dsql_admin` to those of its
@@ -375,49 +383,69 @@ Redis OSS, takes a token as the password of a user whose authentication mode is 
 
 <<< @/../examples/guide_tests.blood#tokens-elasticache{blood}
 
-**What is checked.** The token is the request three programs sign with their SDK:
-`GET /?Action=connect&User=..` for the service `elasticache`, presigned for 900 seconds, without
-its scheme. They are `IAMAuthTokenRequest.java` of
-[aws-samples/elasticache-iam-auth-demo-app](https://github.com/aws-samples/elasticache-iam-auth-demo-app),
-the `ElastiCacheIAMProvider` of the documentation of redis-py, and `glide-core/src/iam` of
-Valkey GLIDE, each read on its main branch on 2026-12-28. The tests hold the token to what
-botocore's own presigner gives for that request (<SourceLink path="aws/tokens_tests.blood" />).
-We know of no function for this token in an AWS SDK itself (boto3 has `generate_db_auth_token`
-for RDS and nothing of the kind for ElastiCache), so there is no test of another SDK to hold it
-to.
+What follows is from the page
+[Authenticating with IAM](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth-iam.html)
+of the ElastiCache User Guide, as it read on 2026-12-28.
 
-**What is not.** The project has no AWS account, the ElastiCache User Guide could not be opened
-from where this was written, and this library has no client for Valkey or Redis: no token has
-been given to a cache. What follows is from memory of that guide, or from the three programs
-where it says so, and none of it has been tried:
+| | A replication group | A serverless cache |
+|---|---|---|
+| Function | `aws.tokens.elasticache` | `aws.tokens.elasticache_serverless` |
+| `cache` | The replication group ID | The name of the serverless cache |
+| The token says `ResourceType=ServerlessCache` | No | Yes |
 
-- **`cache` is a name, not an address.** It is the id of the replication group, or the name of
-  the serverless cache, and the program still connects to the endpoint of the cache. The name
-  is what is signed, in the place of a host: all three programs do that. Write it in small
-  letters, as ElastiCache shows it: the guide is remembered to ask for that, and the function
-  does not change the name it is given.
-- **The user is one of ElastiCache** whose authentication mode is IAM, and whose id and name
-  are the same (from memory of the guide). The client gives that name with the token
-  (`AUTH user token`, or `HELLO 3 AUTH user token`).
-- **15 minutes** is what all three programs sign for. Whether ElastiCache would take a token
-  signed for longer is not known here, and the functions offer no other lifetime.
-- **TLS**: the guide is remembered to ask for encryption in transit with IAM authentication.
-  Use it either way, as the token is a password.
-- **12 hours**: ElastiCache is remembered to close a connection that signed in with IAM after
-  12 hours unless it signs in again before that, with a new token. Valkey GLIDE takes 12 hours
-  as the longest time between two tokens, which agrees with it. So make a token for each new
-  connection and for each renewal, and keep none, as [above](#database-tokens).
+**Use the function that matches the cache.** The guide: "For a serverless cache, the query
+string also contains `ResourceType=ServerlessCache`. Don't add this parameter for a replication
+group, because ElastiCache rejects the token."
 
-::: warning `elasticache_serverless` is unverified
-It writes `ResourceType=ServerlessCache` into the token. **No released code we could read adds
-that parameter**: the sample of AWS does not on its main branch, the documentation of redis-py
-does not, and Valkey GLIDE makes one token for both kinds of cache. It is from a pull request
-to AWS's sample (number 10) that was not merged on 2026-12-28, and from memory of the
-ElastiCache User Guide. The tests show that the parameter is signed as botocore signs it, and
-nothing more. If a serverless cache refuses the token, try `elasticache` with the name of the
-cache, and [tell us](https://github.com/guizmaii-opensource/blood-aws/issues) which of the two
-it took.
-:::
+**What the token is.** The guide describes it as a presigned request with the scheme removed:
+`GET http://cache-name/` with `Action=connect` and `User=user-id` in the query string, signed
+with Signature Version 4 in the query string, for the service `elasticache` and the region of
+the cache, with "an expiration of 900 seconds or less", and with the `host` header alone
+signed. That is what the two functions make, for 900 seconds. They presign `https://` where
+the guide writes `http://`: the scheme is not part of what is signed and is cut from the
+token, so the token is the same.
+
+**What is checked.** The tests hold the tokens, byte for byte, to what the Python sample of
+that page ("Connect with Python and botocore") gives with botocore 1.45.8 for the same keys
+and time, for a replication group and for a serverless cache
+(<SourceLink path="aws/tokens_tests.blood" />). The Java sample of the page signs the same
+request with the AWS SDK for Java.
+
+**Other ways to make this token.** boto3 has no function for it, as it has
+`generate_db_auth_token` for RDS (botocore 1.45.8 has none), and the guide's own Java and
+Python samples build the request by hand and presign it with the SDK's signer. The guide does
+name two libraries that make the token: Valkey GLIDE 2.2 and later, a client that makes and
+renews it itself, and the Developer Toolkit for ElastiCache, a Python library and command
+(`developer-toolkit-elasticache generate_iam_auth_token`). Neither was run to compare with:
+the reference of the tests is the guide's botocore sample.
+
+**What the guide asks of the cache, the user and the connection:**
+
+- **The engine** is Valkey 7.2 or later, or Redis OSS 7.0 or later.
+- **`cache` is a name, not an address**, in lowercase. It is the replication group ID or the
+  name of the serverless cache, and the program still connects to the endpoint of the cache.
+  The guide: "Cache names are converted to lowercase at cache creation time. Ensure
+  authenticating code supplies the cache name in lowercase to avoid authentication errors."
+  The functions do not change the name they are given.
+- **The user is one of ElastiCache** whose authentication mode is IAM, and its user name and
+  user id "must be identical". The client sends the token as the password with that id as the
+  user name (`AUTH user token`, or `HELLO 3 AUTH user token`): the guide says the user name
+  must match the `User` in the token. The IAM identity that signs needs `elasticache:Connect`
+  on the cache and on the user.
+- **TLS**: "IAM authentication requires in-transit encryption (TLS) to be enabled on your
+  cache."
+- **15 minutes**: a token "is valid for 15 minutes", and 900 seconds is the longest lifetime
+  the guide allows. The functions offer no other.
+- **12 hours**: a connection that signed in with IAM "will automatically be disconnected after
+  12 hours", and "can be prolonged for 12 hours by sending an `AUTH` or `HELLO` command with a
+  new IAM authentication token". So make a token for each new connection and for each
+  renewal, and keep none, as [above](#database-tokens). The guide adds that `AUTH` and `HELLO`
+  are not supported inside `MULTI`/`EXEC` or a Lua script.
+
+**What is not checked.** The project has no AWS account, and this library has no client for
+Valkey or Redis: no token made here has been given to a cache. A user name with characters
+that have to be percent-encoded is written as botocore writes it (`%20` for a space), which
+the tests hold; the guide does not say which characters a user id may have.
 
 There is no token for Amazon MemoryDB here.
 
