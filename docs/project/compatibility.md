@@ -53,7 +53,11 @@ The covered declarations of the hand-written packages are written down, one a li
 variant, operation, derived trait and implementation. 1.3.0 adds 213, of which
 `aws.lambda_runtime` has 183, and changes none of the 400. 1.4.0 adds 311, of which
 `aws.lambda_runtime` has 239, [telemetry](/guide/telemetry) in `aws` 50, and `aws.otel` and
-`aws.metrics` 11 each, and changes none of the 613 of 1.3.0. That file is the list. A declaration that is
+`aws.metrics` 11 each, and changes none of the 613 of 1.3.0. 1.5.0 adds 445, of which
+`aws.lambda_runtime` has 423 (388 of them the [events of seven more sources](/guide/lambda#more-events),
+35 the [Extensions API](/guide/lambda#extensions)), [`aws.cloudfront_signer`](/guide/cloudfront)
+17, `aws.tokens` 3, and `aws.crt.CloudFrontKey` and `aws.Upload.discarding` one each, and
+changes none of the 924 of 1.4.0. That file is the list. A declaration that is
 not in it is not covered, whatever its `pub` says.
 
 ## The three kinds of release {#releases}
@@ -153,8 +157,8 @@ runs the same comparison on every push, in the job of
 [`scripts/check-generator-compat.sh`](/reference/scripts#check-generator-compat): for each release
 listed in <SourceLink path="api/generator-compat.txt" /> it compares the clients checked in at
 that release with those of the commit under test, and fails on a difference that changes or
-removes when the two have the same minor version. The list holds `v1.0.0`, `v1.1.0`, `v1.2.0` and `v1.3.0`, so the clients of every
-later commit are compared with those of each of the four releases. The script's own test of the comparison
+removes when the two have the same minor version. The list holds `v1.0.0`, `v1.1.0`, `v1.2.0`, `v1.3.0` and `v1.4.0`, so the clients of every
+later commit are compared with those of each of the five releases. The script's own test of the comparison
 runs in CI as well.
 
 A member follows its model: a required member is a plain field, an optional one an `Option`, an
@@ -190,7 +194,7 @@ then on, and it is not generated again when you move to a newer release.
   of any earlier release of that major wrote. You can move the runtime without generating again.
   [`scripts/check-generator-compat.sh`](/reference/scripts#check-generator-compat) checks it in
   CI, for the releases listed in <SourceLink path="api/generator-compat.txt" />. The list holds
-  `v1.0.0`, the first release of the major, `v1.1.0`, `v1.2.0` and `v1.3.0`: code written by the generator of 0.7.0
+  `v1.0.0`, the first release of the major, `v1.1.0`, `v1.2.0`, `v1.3.0` and `v1.4.0`: code written by the generator of 0.7.0
   or earlier is not kept compiling.
 - **Generating again can change it.** A later generator reads later models. What it writes can
   differ in the ways a minor allows for a checked-in client, whatever the kind of the release.
@@ -277,7 +281,7 @@ These may change in any release:
 ## When Blood moves {#blood}
 
 Each release names one version of Blood, in <SourceLink path="workspace.blood" />, and is built
-and tested with that one. 1.4.0 is written for Blood {{ $facts.blood_version }}. A release is
+and tested with that one. 1.5.0 is written for Blood {{ $facts.blood_version }}. A release is
 promised for the Blood it names and for no other.
 
 <table>

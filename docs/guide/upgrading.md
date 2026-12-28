@@ -7,9 +7,10 @@ description: Every change a program written for blood-aws 0.7.0 has to make for 
 
 From 0.7.0 to 1.0.0, which is most of this page, [from 1.0.0 to 1.1.0](#to-1-1-0), which asks
 for nothing, [from 1.1.0 to 1.2.0](#to-1-2-0), which asks for a newer Blood, and
-[from 1.2.0 to 1.3.0](#to-1-3-0), which asks for nothing again, and
+[from 1.2.0 to 1.3.0](#to-1-3-0), which asks for nothing again,
 [from 1.3.0 to 1.4.0](#to-1-4-0), which asks for nothing of the code and has
-[three things to read](#behaviour-1-4-0). A program on
+[three things to read](#behaviour-1-4-0), and [from 1.4.0 to 1.5.0](#to-1-5-0), which asks for
+nothing of the code either and has [two things to read](#behaviour-1-5-0). A program on
 [a release before 0.7.0](#before-0-7) has more to read, at the end.
 
 1.0.0 is the first version that [promises to keep programs compiling](/project/compatibility).
@@ -26,8 +27,8 @@ listed under [behaviour](#behaviour).
 
 A program that is on 1.0.0 already has nothing to change for 1.1.0:
 [From 1.0.0 to 1.1.0](#to-1-1-0), near the end of this page. From there
-[to 1.2.0](#to-1-2-0) it moves to Blood 0.0.25, and [to 1.3.0](#to-1-3-0) and
-[to 1.4.0](#to-1-4-0) it changes the tag and nothing else.
+[to 1.2.0](#to-1-2-0) it moves to Blood 0.0.25, and [to 1.3.0](#to-1-3-0),
+[to 1.4.0](#to-1-4-0) and [to 1.5.0](#to-1-5-0) it changes the tag and nothing else.
 
 ## Move to the new version {#move}
 
@@ -634,8 +635,10 @@ operations of Amazon Cognito user pools and the 46 instance types of Amazon EC2.
   [Telemetry](/guide/telemetry) is the guide.
 - **`aws.otel` and `aws.metrics`**, two packages in a workspace of their own, `telemetry/`,
   because they depend on packages of Blood's that are fetched: the calls as OpenTelemetry spans,
-  and as a histogram and two counters. A project adds them as it adds a client. No span has
-  reached a real collector or AWS X-Ray: [Limits](/project/limits#telemetry).
+  and as a histogram and two counters. A project adds them as it adds a client. When 1.4.0
+  was released no span had reached a real collector; [from 1.5.0](#new-1-5-0) the OpenTelemetry
+  Collector takes them in CI, and no tracing backend or AWS X-Ray has:
+  [Limits](/project/limits#telemetry).
 - **More of Lambda.** Typed events for a REST API of API Gateway (payload format 1.0), an
   Application Load Balancer, Amazon SNS, DynamoDB Streams, Kinesis Data Streams and S3 Batch
   Operations, with the answers that report the failed items of a batch;
@@ -652,6 +655,146 @@ operations of Amazon Cognito user pools and the 46 instance types of Amazon EC2.
   a release are attached. `brew install guizmaii-opensource/tap/baws` is as it was.
 
 To move `baws` itself, install the one of `v1.4.0`: [Getting it](/reference/baws#install).
+
+## From 1.4.0 to 1.5.0 {#to-1-5-0}
+
+Nothing breaks in the hand-written packages. A program on 1.4.0 compiles against 1.5.0 as it
+is, and 1.5.0 is written for Blood 0.0.25, as 1.4.0 is. <SourceLink path="api/surface.txt" />
+has 445 lines more than in 1.4.0, and no line of 1.4.0 is gone or changed.
+
+1. Write `v1.5.0` where `package.blood` says `v1.4.0`, in the line of every package of blood-aws:
+   the runtime, the binding, and each client you fetch, `aws.otel` and `aws.metrics` among them.
+2. Fetch, and check.
+
+```sh
+blood pkg lock
+blood check
+```
+
+What stays as it was:
+
+- **Blood.** 0.0.25, and the pin of your project.
+- **AWS's models.** The pin is that of 1.4.0, the commit of 23 December 2026: 457 services and
+  20,849 operations. No client has a declaration more or less.
+- **The checked-in clients.** Each of the twelve is what it was in 1.4.0 but for one line: the
+  comment in `service.blood` that [records the generator](/reference/generated-packages) says
+  1.5.0.
+- **Clients you generated into your project.** Those the generators of 1.0.0, 1.1.0, 1.2.0,
+  1.3.0 and 1.4.0 wrote compile against the runtime of 1.5.0 as they are:
+  [a check in CI](/project/compatibility#generated-yours) builds them with the five generators.
+  Generating one again gives the client of 1.4.0, with the new line.
+- **The CRT.** The nine libraries, their pins, the patch and the script that builds them are
+  those of 1.4.0, and of every release since 0.7.0: the archives of `v1.5.0` hold the libraries
+  those of `v1.4.0` hold. [The C file changed](#crt-1-5-0), and that asks nothing of you.
+- **`baws`** has every command, option and exit status of 1.4.0, with the same meaning, and
+  [more](#new-1-5-0).
+- **What goes over the wire.** No request of a client is made differently.
+
+### The C file changed, and the CRT did not {#crt-1-5-0}
+
+`aws/crt/shim.c`, the one C file of the binding, has two functions more in 1.5.0: the one that
+signs for [Amazon CloudFront](/guide/cloudfront), and one the tests verify a signature of ECDSA
+with. From 1.0.0 to 1.4.0 it was the same file, which is why every section above could say "the
+C file is that of the release before".
+
+That file is not in an archive of the CRT. It is a source of the package `aws.crt`: Blood
+fetches it with the package, at the tag your project names, and compiles it in the build of
+your program, against the headers of the installed CRT, and links the libraries of the CRT to
+it. So moving the tag moves the C file, and there is nothing to install for it.
+
+- **An installed CRT of 1.4.0 serves a program on 1.5.0.** The two new functions call aws-c-cal,
+  one of the nine libraries, at the tag and the commit 1.4.0 has it at: its headers and its
+  library are in the archive of `v1.4.0`, and in that of every release since 0.7.0. Nothing has
+  to be installed again. This was run with a CRT that was packed before the C file changed: a
+  program outside the repository, at the runtime of 1.5.0, built and linked against it
+  (`scripts/check-consumer-telemetry.sh`, on Linux x86-64).
+- **`baws doctor` says so in a note**, and not as a finding, when the `baws` is that of 1.5.0:
+  "the CRT under /usr/local was installed from the archive of v1.4.0, and the project has the
+  binding of 1.5.0, which is built on the same CRT". To have the two numbers agree, install the
+  archive of `v1.5.0`: `baws crt install --version v1.5.0`. It is the same libraries under
+  another name.
+- **A clone at the tag takes the archive of `v1.5.0`**, as before:
+  `scripts/install-crt.sh --prebuilt --version v1.5.0 --vendor`. One that takes the archive of
+  `v1.4.0` instead is told in one line that `aws/crt/shim.c` is not the one of that release,
+  and builds: the line is what a clone between two releases always gets.
+- **The other way round does not hold as a promise**: a program on 1.4.0 with the CRT of 1.5.0
+  is the same libraries too, and [a release is promised with the CRT it
+  pins](/project/compatibility#crt-promise).
+
+### What behaves differently {#behaviour-1-5-0}
+
+The compiler finds none of these. Both are in the Lambda runtime, in what it does when the
+Runtime API answers before it has taken all of an answer.
+
+- **An answer Lambda refuses on a connection it then holds is the failure of its invocation,
+  and no longer the end of the function.** This is for a function that asked for
+  [the bound on a Runtime API that stalls](/reference/lambda-runtime#stall), with
+  `RuntimeApi.Graceful.With` or `RuntimeApi.Live.Bounded`; without the bound nothing changed
+  here. When the Runtime API answers an answer or a `write`
+  of a stream early with a refusal (the 413 for one that grew too large) and then neither reads
+  the rest nor closes the connection, the write takes no byte until the bound runs out. In
+  1.4.0 that ended the function as `RuntimeApiTimeout`. From 1.5.0 the layer looks, when the
+  bound has run out, at what the Runtime API sent meanwhile, without waiting: a status of 400
+  or more is the answer to the request, so the invocation fails with it, as
+  `Function.ResponseSizeTooLarge` for a 413, the connection is replaced, and the loop serves
+  the next invocation. Lambda and its emulator close the connection in that case, which 1.4.0
+  read already: this is the case of a Runtime API that does not. No answer there, or one under
+  400, is `RuntimeApiTimeout` as before.
+- **After any early answer to a stream, the connection is opened anew**, under each of the four
+  layers. In 1.4.0 it was replaced after a status up to 499 and kept after one from 500 on,
+  though it was in the middle of a request Lambda takes no more of. From 1.5.0 what is asked
+  next, the report of that failure for one, goes out on a new connection whatever the status
+  was. The error a `write` fails with is the one it failed with in 1.4.0.
+
+Three things changed that are no part of the library, for who runs them:
+
+- **`baws add otel` and `baws add metrics` are commands now.** In 1.4.0 either ended with
+  status 2, as the name of no service. No service of AWS's models has either name.
+- **Four scripts of the repository need Blood where they needed `python3`**:
+  `scripts/check-surface.sh`, `scripts/check-models-update.sh`,
+  `scripts/check-generator-compat.sh --coverage` and `scripts/crt-pins.sh` start
+  [`aws.tools`](/reference/scripts#tools), written in Blood, and print, write and end as they
+  did. `scripts/blood_decls.py`, which the first three read Blood with, is gone. They are
+  [scripts for contributors](/project/compatibility#not-covered), outside the promise.
+- **Two checks ask for more of the machine.**
+  [`scripts/check-telemetry.sh`](/reference/scripts#check-telemetry) ends by running the
+  program against the OpenTelemetry Collector, which it fetches from github.com for Linux on
+  x86-64, about 50 MB: on another system name one with `OTELCOL`, or say `--no-collector`,
+  which is the run of 1.4.0. [`scripts/check-lambda.sh`](/reference/scripts#check-lambda) also
+  runs an extension, in a mount namespace of its own (`unshare -m`); where none can be made it
+  leaves that part out and says so, and it tries `sudo` only with `LAMBDA_CHECK_EXTENSION=require`
+  or `LAMBDA_CHECK_SUDO=1`.
+
+### What is new {#new-1-5-0}
+
+- **Signed URLs and signed cookies for Amazon CloudFront.**
+  [`aws.cloudfront_signer`](/guide/cloudfront) makes them, with a canned or a custom policy, and
+  `aws.crt.CloudFrontKey` signs them with a private key in PEM: RSA of 2048 to 4096 bits, or
+  ECDSA on P-256, over SHA-1, which is the default and what every CloudFront takes, or over
+  SHA-256 when asked. No distribution has been given one.
+- **Tokens for Amazon ElastiCache and Amazon MemoryDB.**
+  [`aws.tokens.elasticache`, `aws.tokens.elasticache_serverless`](/guide/credentials#elasticache-tokens)
+  and [`aws.tokens.memorydb`](/guide/credentials#memorydb-tokens), made as the tokens for a
+  database are. No cache and no cluster has been given one.
+- **The Lambda Extensions API.** [`ExtensionsApi`](/guide/lambda#extensions), with
+  `start_extension` and `run_extension`, makes a Blood program an external extension, and
+  `baws lambda package --extension NAME` writes the layer. Run under AWS's emulator on x86-64,
+  and never on AWS Lambda.
+- **Typed events for seven more sources**: the triggers of an Amazon Cognito user pool, Amazon
+  CloudWatch Logs, Apache Kafka, Amazon SES, a custom resource of AWS CloudFormation, Amazon
+  Data Firehose and a rotation of AWS Secrets Manager.
+  [The events of 1.5.0](/guide/lambda#more-events).
+- **`aws.Upload.discarding`**: an upload on no wire, which a layer that stands in for a client
+  [answers an `_upload` operation with](/guide/testing#upload-layer).
+- **`baws add otel` and `baws add metrics`** write the grants Blood asks for and add
+  `aws.otel` and `aws.metrics` to a project, in order:
+  [the command](/reference/baws#add-telemetry). What 1.4.0's guide had a project do by hand
+  still works.
+- **A real OpenTelemetry Collector takes the spans, in CI.** The check of the telemetry
+  workspace sends them to `otelcol` 0.167.0 and reads what it wrote out. No tracing backend
+  and no AWS service has taken one: [Limits](/project/limits#telemetry).
+
+To move `baws` itself, install the one of `v1.5.0`: [Getting it](/reference/baws#install).
 
 ## From a release before 0.7.0 {#before-0-7}
 

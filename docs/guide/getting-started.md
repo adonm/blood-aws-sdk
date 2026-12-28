@@ -37,7 +37,7 @@ There are three ways, and each gives the same program:
 
 ```sh
 # The bootstrap of the release: needs no Blood and no clone
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.4.0/scripts/install-baws.sh | sh -s -- --version v1.4.0
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.5.0/scripts/install-baws.sh | sh -s -- --version v1.5.0
 
 # Or Homebrew, on macOS (arm64) and Linux (x86-64 and arm64)
 brew install guizmaii-opensource/tap/baws
@@ -73,7 +73,7 @@ and [Compatibility](/project/compatibility#crt-releases) lists them for every re
 carries them built, as an archive for each system:
 
 ```sh
-baws crt install --version v1.4.0
+baws crt install --version v1.5.0
 ```
 
 Write no `sudo` in front. `baws` fetches the archive of your system, checks it as you, and then
@@ -180,7 +180,7 @@ under `/usr/local` and whether it is the one the project's binding is built on, 
 `finding` ends with the command that mends it, and the exit status is 1 when there is one:
 
 ```text
-finding: the project does not depend on the runtime: it has no `package.lock`: blood pkg add github:guizmaii-opensource/blood-aws@v1.4.0 --path aws --caps Clock,Env,Random
+finding: the project does not depend on the runtime: it has no `package.lock`: blood pkg add github:guizmaii-opensource/blood-aws@v1.5.0 --path aws --caps Clock,Env,Random
 ```
 
 With nothing to mend, the last line is `ok: nothing to mend`. [`baws doctor`](/reference/baws#doctor)

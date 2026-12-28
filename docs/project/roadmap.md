@@ -1,16 +1,17 @@
 ---
 title: Roadmap
-description: What 1.0.0 is and what it is not, what 1.1.0, 1.2.0, 1.3.0 and 1.4.0 add, what 1.5.0 is to bring, what each release before held, and what remains - a request accepted by AWS itself, HTTP/2 against a service, and what waits on Blood and on aws-c-http.
+description: What 1.0.0 is and what it is not, what 1.1.0, 1.2.0, 1.3.0, 1.4.0 and 1.5.0 add, what 1.6.0 is to bring, what each release before held, and what remains - a request accepted by AWS itself, HTTP/2 against a service, and what waits on Blood and on aws-c-http.
 ---
 
 # Roadmap
 
-1.4.0 is the version these pages describe. 1.0.0 was the first that
+1.5.0 is the version these pages describe. 1.0.0 was the first that
 [promises to keep programs compiling](/project/compatibility), 1.1.0 was the first minor
 release under that promise, 1.2.0 is the one that follows Blood to 0.0.25, 1.3.0 adds a
-runtime for AWS Lambda and a test layer for each client, and 1.4.0 adds telemetry, more of
-Lambda and newer models of AWS. It is not the end
-of the list: [1.5.0](#planned-1-5-0) is planned, and
+runtime for AWS Lambda and a test layer for each client, 1.4.0 adds telemetry, more of
+Lambda and newer models of AWS, and 1.5.0 adds what 1.4.0 left: signing for Amazon CloudFront,
+tokens for Amazon ElastiCache and Amazon MemoryDB, and the Lambda Extensions API. It is not the end
+of the list: [1.6.0](#planned-1-6-0) is planned, and
 [What remains](#what-remains) says what separates blood-aws from an SDK you would run in production
 without a second thought. Nothing to come has a date.
 
@@ -26,44 +27,110 @@ without a second thought. Nothing to come has a date.
 | 1.2.0 | Blood 0.0.25 | Released. A program moves to Blood 0.0.25 with it, and changes nothing else: [below](#released-1-2-0) |
 | 1.3.0 | A Lambda runtime, a generated test layer for each client, tokens for a database, S3 presigned POST, and `baws` under the promise | <a :href="$facts.repository + '/issues/11'" target="_blank" rel="noreferrer">#11</a>, but for what moved to 1.4.0. Released. No program on 1.2.0 has anything to change: [below](#released-1-3-0) |
 | 1.4.0 | Telemetry: a hook on every call, trace propagation, OpenTelemetry spans and metrics; more of Lambda: six more typed events and response streaming; the models of AWS of 23 December 2026 | <a :href="$facts.repository + '/issues/12'" target="_blank" rel="noreferrer">#12</a>, but for what moved to 1.5.0. Released. No program on 1.3.0 has anything to change, and an update of the models [changed seven declarations of generated clients](/guide/upgrading#models-1-4-0): [below](#released-1-4-0) |
-| 1.5.0 | What 1.4.0 left: a signer for Amazon CloudFront, tokens for Amazon ElastiCache and Amazon MemoryDB, the Lambda Extensions API, checks written in Blood, CI on arm64 | Planned: [below](#planned-1-5-0) |
+| 1.5.0 | What 1.4.0 left: a signer for Amazon CloudFront, tokens for Amazon ElastiCache and Amazon MemoryDB, the Lambda Extensions API and seven more typed events, checks written in Blood, CI on arm64 | Released, but for what moved to 1.6.0. No program on 1.4.0 has anything to change: [below](#released-1-5-0) |
+| 1.6.0 | Proof on AWS itself, the Lambda Telemetry and Logs APIs, the events that are left, test layers that script an upload, OpenTelemetry metrics, X-Ray's sampling rules | Planned: [below](#planned-1-6-0) |
 
 The plan has fewer releases than it had. The issues were written when this work was planned as more
 versions, and what was left moved up twice: 0.5.0 was released as one version where four were
 planned, and 0.6.0 holds what issues #6 and #7 list, where each had a version of its own. An issue
 may still carry an older number in its title. This page is the plan.
 
-## Planned: 1.5.0 {#planned-1-5-0}
+## Planned: 1.6.0 {#planned-1-6-0}
 
-Nothing in it may change a program on 1.4.0. Each of these was planned for 1.4.0, or before,
-and is not in it.
+Nothing in it may change a program on 1.5.0. Nothing here is written yet, and nothing has a
+date.
 
-- **A signer for Amazon CloudFront.** *Written, and in the repository; released with 1.5.0.*
+- **Proof on AWS itself.** No request of this library has been accepted by AWS with real
+  credentials, no function or extension written with it has run on AWS Lambda, and no token or
+  signed URL it makes has been given to the service it is for. One read-only call to a handful
+  of services, a function and an extension deployed once, a token given to a cache and a URL
+  to a distribution would say whether AWS agrees with the emulators and the documentation this
+  library was held against. **This needs an AWS account, which the project does not have**:
+  it is first in the plan, and the one item that does not depend on the work alone. It was
+  planned for 1.5.0, as "a run on AWS Lambda itself".
+- **The Lambda Telemetry API and the Logs API**, for an extension. Lambda sends both to a port
+  the extension listens on, and `aws.lambda_runtime` has no HTTP server today:
+  [Limits](/project/limits#not-verified).
+- **The triggers of an Amazon Cognito user pool that are left.** 1.5.0 reads seven: pre
+  sign-up, post confirmation, pre and post authentication, pre token generation in its two
+  forms, and custom message. The others (the three of a custom challenge, migrate user, the
+  custom senders, inbound federation) are read by a structure of your own or as raw JSON.
+- **Typed events for Amazon MQ, Amazon DocumentDB and AWS IoT.**
+- **Generated test layers that script the operations whose request body is streamed.** The
+  `_upload` form of an operation fails as `NotProvided` under a generated test layer, and a
+  layer of the test's own answers it, with [`aws.Upload.discarding`](/guide/testing#upload-layer)
+  from 1.5.0. The plan is for the generated layer to script them as it scripts the rest.
+- **OpenTelemetry metrics over OTLP.** `aws.metrics` writes Prometheus text, which the
+  OpenTelemetry Collector scrapes; it does not send metrics as OTLP.
+- **Sampling by the rules of AWS X-Ray.** `aws.otel` samples as its tracer is set to, and
+  knows nothing of the sampling rules X-Ray serves.
+- **`scripts/check-tools-port.sh` goes.** It holds the four tools written in Blood against the
+  Python and the shell of 1.4.0, [for one release](/reference/scripts#check-tools-port): 1.5.0
+  is that release.
+
+## Released in 1.5.0 {#released-1-5-0}
+
+1.5.0 changes nothing a program on 1.4.0 names in the hand-written packages:
+<SourceLink path="api/surface.txt" /> has 445 lines more and none less or changed.
+[From 1.4.0 to 1.5.0](/guide/upgrading#to-1-5-0) is the whole move, with
+[two things to read](/guide/upgrading#behaviour-1-5-0). It is written for Blood 0.0.25, as
+1.4.0 is, and pins the models of AWS that 1.4.0 pins. Each of its items was planned for 1.4.0,
+or before, but for the token of Amazon MemoryDB and the seven events.
+
+- **A signer for Amazon CloudFront.**
   [`aws.cloudfront_signer`](/guide/cloudfront) makes signed URLs and signed cookies, with a
   canned or a custom policy, and `aws.crt.CloudFrontKey` signs them with a private key in
   PEM: RSA in PKCS#1 or PKCS#8, or ECDSA on P-256 in SEC 1 or PKCS#8, the two kinds of key
   CloudFront documents, over SHA-1 or, [when asked](/guide/cloudfront#hash), over SHA-256.
   That is one function more in [the C shim](/reference/shim), over aws-c-cal, since Blood's
-  standard library has neither RSA nor ECDSA. With a key of RSA the URLs are byte for byte
-  those of botocore's `CloudFrontSigner`; a signature of ECDSA is another each time, and is
-  verified. A URL with a query parameter named as one of CloudFront's is refused, and so is a
-  wildcard in the URL of a canned policy: two rules of the Developer Guide. **None has met
-  CloudFront**, and the plan has no step that would: the project has no AWS account. Not in
+  standard library has neither RSA nor ECDSA; it is the first change of that file since
+  1.0.0, and [asks nothing of a program](/guide/upgrading#crt-1-5-0). With a key of RSA the
+  URLs are byte for byte those of botocore's `CloudFrontSigner`; a signature of ECDSA is
+  another each time, and is verified. A URL with a query parameter named as one of
+  CloudFront's is refused, and so is a wildcard in the URL of a canned policy: two rules of
+  the Developer Guide. **None has met CloudFront**: the project has no AWS account. Not in
   it: a key behind a passphrase, and [a policy without a resource](/guide/cloudfront#documented-not-made).
   It was planned for 1.3.0, and then for 1.4.0.
-- **Tokens for Amazon ElastiCache.** *Written, and in the repository; released with 1.5.0.*
+- **Tokens for Amazon ElastiCache.**
   [`aws.tokens.elasticache` and `aws.tokens.elasticache_serverless`](/guide/credentials#elasticache-tokens),
   made as those for a database are. They are the tokens the ElastiCache User Guide describes in
   [Authenticating with IAM](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth-iam.html),
   `ResourceType=ServerlessCache` for a serverless cache included, and the tests hold them byte
   for byte to what the Python sample of that page gives with botocore. **No cache has been
   given one.** It was planned for 1.3.0, and then for 1.4.0.
-- **A token for Amazon MemoryDB.** *Written, and in the repository; released with 1.5.0.*
+- **A token for Amazon MemoryDB.**
   [`aws.tokens.memorydb`](/guide/credentials#memorydb-tokens): the token of ElastiCache for
   the service `memorydb`, as the Java sample of the MemoryDB Developer Guide makes it in
   [Authenticating with IAM](https://docs.aws.amazon.com/memorydb/latest/devguide/auth-iam.html). The tests hold it byte for byte to what botocore signs
   for that request, and to the signature the Java sample gave when it was run. **No cluster
   has been given one.** It was not planned: it was added beside the tokens of ElastiCache.
+- **`aws.Upload.discarding`.** An
+  upload that takes and discards what is written, and answers with the output it was given:
+  what a layer that stands in for a client
+  [answers an `_upload` operation with](/guide/testing#upload-layer). The generated test
+  layers still do not script those operations: a layer of the test's own over one answers
+  them, and [1.6.0](#planned-1-6-0) is to have them scripted. It was planned for 1.4.0.
+- **The Lambda Extensions API, and more typed events.**
+  [`ExtensionsApi`](/guide/lambda#extensions) makes a Blood program an external extension, which
+  registers, is told of invocations and of the shutdown, and reports a failure;
+  `baws lambda package --extension` writes the layer. [Seven more
+  sources](/guide/lambda#more-events) have typed events: the triggers of a Cognito user pool,
+  CloudWatch Logs, Kafka, SES, a custom resource of CloudFormation, Data Firehose and a rotation
+  of Secrets Manager. The extension ran under AWS's emulator on x86-64, and **nothing of it has
+  run on AWS Lambda**. Left out: the Telemetry API and the Logs API, an internal extension, and
+  the other triggers of Cognito.
+- **A refusal seen under the bound.** For a function that asked for
+  [the bound on a Runtime API that stalls](/reference/lambda-runtime#stall): an answer the
+  Runtime API refuses early, on a connection it then neither reads nor closes, is the failure
+  of its invocation when the bound runs out, where 1.4.0 ended the function as
+  `RuntimeApiTimeout`. And after any early answer to a stream the connection is opened anew.
+  [What behaves differently](/guide/upgrading#behaviour-1-5-0).
+- **`baws add otel` and `baws add metrics`**, and a real Collector. The two commands write the
+  grants Blood asks for and add [the telemetry packages](/reference/baws#add-telemetry) to a
+  project. The check of the telemetry workspace sends the spans of the guide's program to the
+  OpenTelemetry Collector, `otelcol` 0.167.0, and reads what it wrote out: **a real Collector
+  takes the spans, and no tracing backend, no AWS X-Ray and no AWS service has.**
+  [Limits](/project/limits#telemetry).
 - **More of the repository's checks in Blood**, in place of the shell scripts, where Blood can do
   it. It was planned for 1.3.0, and then for 1.4.0. Four are, in a package of the workspace,
   [`aws.tools`](/reference/scripts#tools): the check of the public surface, the comparison of
@@ -75,29 +142,20 @@ and is not in it.
   for byte. [What stays in shell](/reference/scripts#tools) is said with them: what builds or
   installs the CRT, what people run before they have Blood, and the checks that only start
   programs and compare what they print.
-- **`aws.Upload.discarding`.** *Written, and in the repository; released with 1.5.0.* An
-  upload that takes and discards what is written, and answers with the output it was given:
-  what a layer that stands in for a client
-  [answers an `_upload` operation with](/guide/testing#upload-layer). The generated test
-  layers still do not script those operations: a layer of the test's own over one answers
-  them. It was planned for 1.4.0.
-- **The Lambda Extensions API, and more typed events.** Done on the way to 1.5.0:
-  [`ExtensionsApi`](/guide/lambda#extensions) makes a Blood program an external extension, which
-  registers, is told of invocations and of the shutdown, and reports a failure;
-  `baws lambda package --extension` writes the layer. [Seven more
-  sources](/guide/lambda#more-events) have typed events: the triggers of a Cognito user pool,
-  CloudWatch Logs, Kafka, SES, a custom resource of CloudFormation, Data Firehose and a rotation
-  of Secrets Manager. The extension ran under AWS's emulator on x86-64, and **nothing of it has
-  run on AWS Lambda**. Left out: the Telemetry API and the Logs API, an internal extension, and
-  the other triggers of Cognito.
-- **A native arm64 leg in CI** for what a push runs for arm64 under QEMU today: the Lambda
+- **A native arm64 leg in CI** for what a push ran for arm64 under QEMU alone: the Lambda
   function under AWS's emulator ([`scripts/check-lambda.sh`](/reference/scripts#check-lambda)).
-  It was planned for 1.4.0. The job has two legs now: the one on x86-64, which still runs the
+  It was planned for 1.4.0. The job has two legs: the one on x86-64, which still runs the
   function for arm64 under QEMU, and one on `ubuntu-24.04-arm`, where the same script runs it as
   the machine does.
-- **A run on AWS Lambda itself.** A function written with `aws.lambda_runtime` has met AWS's
-  emulator of the Runtime API and nothing else. This needs an AWS account, which the project
-  does not have.
+- **What AWS's documentation says, read and cited.** The statements about Amazon ElastiCache,
+  Amazon RDS and Amazon CloudFront that were written from memory were held against AWS's
+  guides on docs.aws.amazon.com, and the pages name the page each rests on.
+- **Which CRT each release has, and why 1.4.0 counts fewer operations than 1.3.0**, written
+  down: [the table of releases](/project/compatibility#crt-releases), from one checked-in
+  file, and [the two services AWS took out of its models](/guide/upgrading#models-1-4-0).
+
+What 1.5.0 leaves, of what was planned for it: a run on AWS Lambda itself, which needs an AWS
+account. It is the first item of [1.6.0](#planned-1-6-0), with the rest of AWS.
 
 ## Released in 1.4.0 {#released-1-4-0}
 
@@ -116,9 +174,10 @@ and is not in it.
   in a second workspace, `telemetry/`, so that the root workspace still builds with nothing
   fetched: one CLIENT span for each call, named and attributed as the OpenTelemetry semantic
   conventions for AWS SDKs say, each try an event of it; and a histogram of durations with
-  counters of tries and of errors. **No span has reached an OpenTelemetry Collector, a tracing
-  backend or AWS X-Ray**: the tests are offline, and CI runs the guide's program against two
-  local stand-ins. [Limits](/project/limits#telemetry) says it in full.
+  counters of tries and of errors. When 1.4.0 was released no span had reached an OpenTelemetry
+  Collector: the tests are offline, and CI ran the guide's program against two local
+  stand-ins. From [1.5.0](#released-1-5-0) the Collector takes the spans in CI, and **no
+  tracing backend and no AWS X-Ray has**. [Limits](/project/limits#telemetry) says it in full.
 - **More of Lambda.** Typed events for a REST API of API Gateway (payload format 1.0), an
   Application Load Balancer, Amazon SNS, DynamoDB Streams, Kinesis Data Streams and a job of S3
   Batch Operations, and the answers that report the failed items of a batch. An event with a
@@ -143,7 +202,7 @@ and is not in it.
 
 What 1.4.0 leaves, of what was planned for it: the signer for Amazon CloudFront, tokens for
 Amazon ElastiCache, more of the repository's checks in Blood, and the Lambda Extensions API.
-They are [planned for 1.5.0](#planned-1-5-0).
+They are [in 1.5.0](#released-1-5-0).
 
 ## Released in 1.3.0 {#released-1-3-0}
 
@@ -185,7 +244,7 @@ the whole move. It is written for Blood 0.0.25, as 1.2.0 is.
   the checked-in clients: [`watch-models.sh`](/reference/scripts#watch-models).
 
 What 1.3.0 leaves, of what issue #11 listed: the signer for Amazon CloudFront, tokens for Amazon
-ElastiCache, and more of the repository's checks in Blood. They were planned for 1.4.0, and are now [planned for 1.5.0](#planned-1-5-0).
+ElastiCache, and more of the repository's checks in Blood. They were planned for 1.4.0, and are [in 1.5.0](#released-1-5-0).
 And no release carries a `baws` for a Mac with an Intel processor: Blood has no toolchain for
 that system.
 
@@ -231,7 +290,7 @@ of 1.0.0, and the checked-in clients declare what they declared.
   release of the generator and the commit of AWS's models its model was held against.
   `baws doctor` reads it.
 - **The generators of 1.0.0 and 1.1.0 are held against every later runtime.**
-  `api/generator-compat.txt` lists `v1.0.0`, `v1.1.0`, `v1.2.0` and `v1.3.0`, and CI builds clients with the generator
+  `api/generator-compat.txt` lists `v1.0.0`, `v1.1.0`, `v1.2.0`, `v1.3.0` and `v1.4.0`, and CI builds clients with the generator
   of each against the runtime of each push.
 
 What 1.1.0 left, for `baws`: the program for Windows was best effort in a release, no release
@@ -683,7 +742,7 @@ the transfer manager does not do.
 
 ## The main risk
 
-Blood itself: pre-alpha, with an FFI and a capability model that may change. 1.4.0 is written for
+Blood itself: pre-alpha, with an FFI and a capability model that may change. 1.5.0 is written for
 Blood {{ $facts.blood_version }}, and [a minor version follows Blood](/project/compatibility#blood)
 when it refuses code it took, with what a program has to change. The split used here
 limits the exposure. The FFI surface is {{ $facts.native_functions }} C functions, the generated

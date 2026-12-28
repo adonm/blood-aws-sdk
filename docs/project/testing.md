@@ -28,12 +28,12 @@ among those of the runtime.
 1.3.0 adds is the tests of the Lambda runtime and of `baws lambda package`, of the generated test
 layers and `aws.Script`, of the tokens for a database and of S3 presigned POST. What 1.4.0 adds
 is the tests of `aws.Telemetry` and of the trace headers, of the events of six more sources and
-of an event with `null` members, and of response streaming. From 1.5.0 the count has the tests of
-[the repository's own tools](/reference/scripts#tools) in it: what `scripts/check-surface.sh
+of an event with `null` members, and of response streaming: 1,490 tests. 1.5.0 has 1,608. What
+it adds is the tests of the signer for Amazon CloudFront, of the tokens for Amazon ElastiCache
+and Amazon MemoryDB and of `aws.Upload.discarding`, of the Extensions API and of the events of
+seven more sources, of `baws add otel` and `baws lambda package --extension`, and those of
+[the repository's own tools](/reference/scripts#tools): what `scripts/check-surface.sh
 --self-test` ran in Python up to 1.4.0 is among them.
-
-What is written for 1.5.0 so far adds the tests of the signer for Amazon CloudFront, of the
-tokens for Amazon ElastiCache and Amazon MemoryDB and of `aws.Upload.discarding`.
 
 With the other checks:
 

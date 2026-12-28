@@ -12,7 +12,7 @@ is missing, most important first. [Roadmap](/project/roadmap) says what each wou
 ## Not verified against AWS itself {#not-verified}
 
 No signed request has been accepted by AWS itself with real credentials: the project was built without
-any. That holds for 1.4.0 as it did for 1.0.0. AWS Emulator, AWS's own local emulator, stands in for AWS: that is a
+any. That holds for 1.5.0 as it did for 1.0.0. AWS Emulator, AWS's own local emulator, stands in for AWS: that is a
 decision of the project, and not a proof that AWS answers the same.
 
 The signer is checked against AWS's published test vectors and against the emulator, which
@@ -1034,7 +1034,7 @@ SQS](/project/testing#not-verified). Three things are different there:
   package root`. CI tried it with the CRT installed under the drive's root, and the link was turned
   down. So no place the CRT is put makes a program outside a clone link there. A package inside a
   clone of this repository links: the clone has `aws/crt/vendor`.
-  `scripts/install-crt.sh --prebuilt --version v1.4.0 --vendor` fills
+  `scripts/install-crt.sh --prebuilt --version v1.5.0 --vendor` fills
   that directory from the release's archive, in Git Bash, without CMake or a C build. That is the
   one use of the archive on Windows.
 - **The CRT rests on Windows's own TLS and cryptography**, Schannel and BCrypt, in place of s2n-tls
