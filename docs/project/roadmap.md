@@ -100,9 +100,9 @@ or before, but for the token of Amazon MemoryDB and the seven events.
   given one.** It was planned for 1.3.0, and then for 1.4.0.
 - **A token for Amazon MemoryDB.**
   [`aws.tokens.memorydb`](/guide/credentials#memorydb-tokens): the token of ElastiCache for
-  the service `memorydb`, as the Java sample of the MemoryDB Developer Guide makes it in
-  [Authenticating with IAM](https://docs.aws.amazon.com/memorydb/latest/devguide/auth-iam.html). The tests hold it byte for byte to what botocore signs
-  for that request, and to the signature the Java sample gave when it was run. **No cluster
+  the service `memorydb`, as the two samples of the MemoryDB Developer Guide make it in
+  [Authenticating with IAM](https://docs.aws.amazon.com/memorydb/latest/devguide/auth-iam.html). The tests hold it byte for byte to what the Python sample of
+  that page gives with botocore, and to the signature the Java sample gave when it was run. **No cluster
   has been given one.** It was not planned: it was added beside the tokens of ElastiCache.
 - **`aws.Upload.discarding`.** An
   upload that takes and discards what is written, and answers with the output it was given:

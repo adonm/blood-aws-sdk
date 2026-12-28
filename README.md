@@ -260,7 +260,7 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   OpenTelemetry Collector itself takes the spans in CI. `aws.Upload.discarding` answers an
   upload in a test. Four of the repository's checks are written in Blood. Nothing changes for
   a program on 1.4.0, and AWS's models are those of 1.4.0: [From 1.4.0 to 1.5.0][site-upgrading-1-5-0].
-- **Tested.** 1,608 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,869 endpoint
+- **Tested.** 1,614 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,869 endpoint
   tests of AWS's models, 28 fuzz targets for everything that reads what a service sends, the C
   code under sanitizers, and seventeen example programs against AWS Emulator on every push, one of
   them a run under load.

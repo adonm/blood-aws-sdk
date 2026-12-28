@@ -1344,14 +1344,15 @@ pub layer Live.WithProvider(options: Options): aws.Transport, aws.Signer needs {
     }
 }
 
-// The key pair of Amazon CloudFront: a private key of RSA or of ECDSA read from PEM in Blood,
-// and its signatures made by aws-c-cal through `shim.c`.
+// The key pair of Amazon CloudFront: a private key of RSA or of ECDSA whose PEM text is read
+// in Blood, and its signatures made by aws-c-cal through `shim.c`, which reads the document
+// of a key of ECDSA itself.
 
-/// How `Native.key_sign` is handed a key: the numbers of `shim.c`. A key of ECDSA is one
-/// number whichever document holds it, SEC1 or PKCS#8: aws-c-cal reads both.
+/// How `Native.key_sign` is handed a key: the numbers of `shim.c`, one for each document.
 priv const KEY_RSA_PKCS1: u32 = 1
 priv const KEY_RSA_PKCS8: u32 = 8
-priv const KEY_EC: u32 = 2
+priv const KEY_EC_SEC1: u32 = 2
+priv const KEY_EC_PKCS8: u32 = 3
 
 /// The hashes `Native.key_sign` signs over, as `shim.c` numbers them.
 priv const HASH_SHA1: u32 = 1
@@ -1379,7 +1380,7 @@ priv const SIGNATURE_CAP: u64 = 2048
 /// The longest label of a PEM block that is read, and said in a message.
 priv const PEM_LABEL_CAP: u64 = 40
 
-/// A private key as it crosses to C: a DER document, and which of the three kinds it is.
+/// A private key as it crosses to C: a DER document, and which of the four kinds it is.
 priv struct PrivateKey {
     format: u32
     der: Vec<u8>
@@ -1441,7 +1442,10 @@ priv fn pem_text(pem: str) -> str {
 /// in PKCS#1 (`BEGIN RSA PRIVATE KEY`), a key of ECDSA in SEC1 (`BEGIN EC PRIVATE KEY`), or
 /// either in PKCS#8 (`BEGIN PRIVATE KEY`), that no passphrase encrypts. A key in PKCS#8 is
 /// one of ECDSA when its document says so at its head (`pkcs8_is_ec`), and is taken for one
-/// of RSA otherwise. Whether the document in the block is such a key is the CRT's to say.
+/// of RSA otherwise. Whether the document in the block is such a key is `shim.c`'s to say,
+/// which reads a key of ECDSA itself and hands one of RSA to the CRT. A block holds one
+/// document: bytes after it are refused there, and so is the Base64 of two documents in one
+/// block.
 ///
 /// The block is found by its two marks and not by its lines: spaces, tabs and line ends
 /// inside it are skipped. So a text whose line ends became spaces, as one that went through
@@ -1483,7 +1487,7 @@ priv fn key_of_pem(pem: str) -> PrivateKey fails { aws.Error } {
     let format = match label {
         "RSA PRIVATE KEY" => KEY_RSA_PKCS1,
         "PRIVATE KEY" => KEY_RSA_PKCS8,
-        "EC PRIVATE KEY" => KEY_EC,
+        "EC PRIVATE KEY" => KEY_EC_SEC1,
         "ENCRYPTED PRIVATE KEY" => fail bad_key("the private key is encrypted with a passphrase (`ENCRYPTED PRIVATE KEY`), and this signer asks for none: decrypt it first, as `openssl pkcs8 -in key.pem -out plain.pem` does"),
         "EC PARAMETERS" => fail bad_key("the first PEM block of the private key is `EC PARAMETERS`, which names a curve and holds no key: `openssl ecparam -genkey` writes it in front of the key unless it is given `-noout`. Take that block out, so that `EC PRIVATE KEY` is the first"),
         _ => fail bad_key("the first PEM block of the private key is `${label}`: a private key is `RSA PRIVATE KEY` (RSA in PKCS#1), `EC PRIVATE KEY` (ECDSA in SEC1) or `PRIVATE KEY` (either in PKCS#8)"),
@@ -1491,7 +1495,7 @@ priv fn key_of_pem(pem: str) -> PrivateKey fails { aws.Error } {
     let decoded: Result<Vec<u8>, std.Malformed> = try std.enc.base64_decode_vec(body, .Standard)
     let .Ok(der) = decoded else { fail bad_key("the private key is no PEM text: what its `${label}` block holds is not Base64") }
     if der.is_empty() { fail bad_key("the private key is no PEM text: its `${label}` block is empty") }
-    if format == KEY_RSA_PKCS8 && pkcs8_is_ec(der) { return PrivateKey { format: KEY_EC, der } }
+    if format == KEY_RSA_PKCS8 && pkcs8_is_ec(der) { return PrivateKey { format: KEY_EC_PKCS8, der } }
     PrivateKey { format, der }
 }
 
@@ -1529,11 +1533,13 @@ priv fn key_sign(key: PrivateKey, hash: aws.cloudfront_signer.Hash, message: [u8
 /// private key of RSA or of ECDSA on P-256 fails where the layer is provided and not at the
 /// first URL. For a key of RSA the signature of that try is as long as the modulus of the
 /// key, which is how the length of the key is known: one under `RSA_BITS_MIN` or over
-/// `RSA_BITS_MAX` is refused. A key of ECDSA has one length, which the shim holds it to.
+/// `RSA_BITS_MAX` is refused. A key of ECDSA has one length, which the shim holds it to, and
+/// when its document holds the public key too, the try is where the two are found to be one
+/// pair or not.
 priv fn cloudfront_key(pem: str) -> PrivateKey needs { Native } fails { aws.Error } {
     let key = key_of_pem(pem)?
     let tried = key_sign(key, .Sha1, [])?
-    if key.format == KEY_EC { return key }
+    if key.format == KEY_EC_SEC1 || key.format == KEY_EC_PKCS8 { return key }
     let bits = tried.len() * 8
     if bits < RSA_BITS_MIN {
         fail bad_key("the private key is an RSA key of ${bits} bits, and this signer takes one of ${RSA_BITS_MIN} bits at least: a shorter key is too weak to sign with. `openssl genrsa -out private_key.pem ${RSA_BITS_MIN}` makes one")
@@ -1566,11 +1572,18 @@ priv fn cloudfront_key(pem: str) -> PrivateKey needs { Native } fails { aws.Erro
 ///   signer takes another. The signature is RSASSA-PKCS1-v1_5.
 /// - **ECDSA on P-256** (`prime256v1`), in SEC1 (`-----BEGIN EC PRIVATE KEY-----`, what
 ///   `openssl ecparam -name prime256v1 -genkey -noout` writes, the command of the guide) or
-///   in PKCS#8 (`-----BEGIN PRIVATE KEY-----`). The signature is the DER document of ECDSA,
-///   what `openssl dgst -sign` writes for such a key, and it is another each time: ECDSA
-///   signs with a random number. A key on another curve is refused, and so is a key in SEC1
-///   that was written without its public key (`openssl ec -no_public`), which the CRT does
-///   not read.
+///   in PKCS#8 (`-----BEGIN PRIVATE KEY-----`), with its public key or without it (`openssl
+///   ec -no_public`). The signature is the DER document of ECDSA, what `openssl dgst -sign`
+///   writes for such a key, and it is another each time: ECDSA signs with a random number.
+///   The document is read the same way on every system, by this package and not by the
+///   system's library. Its private number may be written with fewer than 32 bytes, its
+///   leading zeros left out, or with 33, one zero in front. Refused: a key on another curve
+///   (the message names P-384, P-521, P-224 and secp256k1), a key in SEC1 that names no
+///   curve, which OpenSSL does not read either, a private number that is zero or not below
+///   the order of the curve, and a public key written as a compressed point. When the
+///   document holds the public key, each signature is verified under it before it is handed
+///   out: a document whose public key is not the one of its private key, as after one
+///   flipped bit, is refused where the layer is provided, and never signs.
 ///
 /// Either signs over SHA-1 or over SHA-256, as the function that makes the URL or the
 /// cookies is asked (`aws.cloudfront_signer.Hash`).
@@ -1583,10 +1596,11 @@ priv fn cloudfront_key(pem: str) -> PrivateKey needs { Native } fails { aws.Erro
 /// Refused, as `InvalidRequest` of the kind `Signing`, where the layer is provided: a key
 /// that a passphrase encrypts, a first block that is something else (a certificate, a public
 /// key, the `EC PARAMETERS` that `openssl ecparam -genkey` writes without `-noout`, a key in
-/// OpenSSH's own format), a block the CRT does not read as the key its label says, a key of
-/// RSA under 2048 or over 4096 bits, and a key of ECDSA that is not on P-256. No failure
-/// quotes the key: a message says the label of the block when it is one (capital letters,
-/// digits and spaces, 40 at most) and nothing else of the text.
+/// OpenSSH's own format), a block that does not hold the key its label says, a block that
+/// holds anything after its key (a second key, or stray bytes), a key of RSA under 2048 or
+/// over 4096 bits, and a key of ECDSA that is not on P-256. No failure quotes the key: a
+/// message says the label of the block when it is one (capital letters, digits and spaces,
+/// 40 at most), lengths, and nothing else of the text.
 ///
 /// aws-c-cal signs: with AWS-LC on Linux, with the system's own library on macOS and on
 /// Windows. A signature is one C call that waits for nothing and needs no runtime, so the

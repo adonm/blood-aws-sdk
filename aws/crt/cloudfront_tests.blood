@@ -109,8 +109,10 @@ priv fn test_key_ec_pkcs8_bare() -> str {
     "-----BEGIN PRIVATE KEY-----\nMEECAQAwEwYHKoZIzj0CAQYIKoZIzj0DAQcEJzAlAgEBBCAHU+Or4j6iUP+fC03ggpSctCX9nkiB8ektI8HC794j8Q==\n-----END PRIVATE KEY-----\n"
 }
 
-/// The same key in SEC 1 without its public key (`openssl ec -no_public`): a document
-/// aws-c-cal does not read.
+/// The same key in SEC 1 without its public key (`openssl ec -no_public`). aws-c-cal's own
+/// reader takes this document on macOS and on Windows and refuses it on Linux, where the
+/// same key in PKCS#8 would be signed with a key of chance: `shim.c` reads it itself, the
+/// same way everywhere.
 priv fn test_key_ec_bare() -> str {
     "-----BEGIN EC PRIVATE KEY-----\nMDECAQEEIAdT46viPqJQ/58LTeCClJy0Jf2eSIHx6S0jwcLv3iPxoAoGCCqGSM49\nAwEH\n-----END EC PRIVATE KEY-----\n"
 }
@@ -137,6 +139,26 @@ priv fn test_key_ec_public() -> str {
 /// `cryptography` package of Python both print them.
 priv const EC_PUBLIC_X: str = "ec27a94ab0782cf38d322e0c2bb00a2ac64e879dd74732d76ac40d8ff2c18b2a"
 priv const EC_PUBLIC_Y: str = "434f4a5aed0a1e6a40bcac21abb72e71cf4872179313c73fd35099c3154619cb"
+
+/// A second key of ECDSA on P-256, whose private number begins with a zero byte: where a
+/// document may be written one byte shorter, or one longer. It was made, and its public
+/// key worked out, with the `cryptography` package of Python (50.0.1) on 2026-12-28. Its
+/// three documents hold the number in 31 bytes (SEC 1), in 33 (SEC 1, one zero in front)
+/// and in 31 without the public key (PKCS#8).
+priv const EC_LOW_X: str = "e7b09c07ae35f4824f3fe6b6d47e1b5eea5a543795cd11e9e191e05d54056a92"
+priv const EC_LOW_Y: str = "4dcaf577e27ee728e939c0a337b4244403ea63cc9580fb16a18019cb1cedd6cf"
+
+priv fn test_key_ec_low_31() -> str {
+    "-----BEGIN EC PRIVATE KEY-----\nMHYCAQEEH1PDHiLxdRTs3sRwond1RnOpxdJ58F2HVM9vxPXzDo+gCgYIKoZIzj0D\nAQehRANCAATnsJwHrjX0gk8/5rbUfhte6lpUN5XNEenhkeBdVAVqkk3K9Xfifuco\n6TnAoze0JEQD6mPMlYD7FqGAGcsc7dbP\n-----END EC PRIVATE KEY-----\n"
+}
+
+priv fn test_key_ec_low_33() -> str {
+    "-----BEGIN EC PRIVATE KEY-----\nMHgCAQEEIQAAU8MeIvF1FOzexHCid3VGc6nF0nnwXYdUz2/E9fMOj6AKBggqhkjO\nPQMBB6FEA0IABOewnAeuNfSCTz/mttR+G17qWlQ3lc0R6eGR4F1UBWqSTcr1d+J+\n5yjpOcCjN7QkRAPqY8yVgPsWoYAZyxzt1s8=\n-----END EC PRIVATE KEY-----\n"
+}
+
+priv fn test_key_ec_low_pkcs8_bare() -> str {
+    "-----BEGIN PRIVATE KEY-----\nMEACAQAwEwYHKoZIzj0CAQYIKoZIzj0DAQcEJjAkAgEBBB9Twx4i8XUU7N7EcKJ3\ndUZzqcXSefBdh1TPb8T18w6P\n-----END PRIVATE KEY-----\n"
+}
 
 priv const KEY_PAIR_ID: str = "K2JCJMDEHXQW5F"
 
@@ -313,10 +335,40 @@ test "signed over SHA-256, the URLs hold botocore's signatures and say the hash 
 // the shim made with this key, in its three forms and over both hashes, each verified with
 // the `cryptography` package of Python (51.0.1, `public_key.verify(signature, message,
 // ec.ECDSA(hash))`), and so were the URLs and cookies this file signs.
+//
+// The document of such a key is read by `shim.c` and not by the library of the system, so
+// what these tests expect of a document, read or refused and with which words, is expected
+// on Linux, on macOS and on Windows alike. The library is handed the 32 bytes of a private
+// number and the 64 of a public point.
 
 /// Whether `signature` is one of `message` over `hash` under the public key of the test key.
 priv fn ec_verifies(message: str, hash: u32, signature: [u8]) -> bool needs { Native } {
     Native.p256_verify(std.bytes.of_str(message), hash, signature, std.bytes.of_str(EC_PUBLIC_X), std.bytes.of_str(EC_PUBLIC_Y)) == 0
+}
+
+/// Whether `signature` is one of `message` over SHA-256 under the public key of the second
+/// test key, the one whose private number begins with a zero byte.
+priv fn ec_low_verifies(message: str, signature: [u8]) -> bool needs { Native } {
+    Native.p256_verify(std.bytes.of_str(message), 256, signature, std.bytes.of_str(EC_LOW_X), std.bytes.of_str(EC_LOW_Y)) == 0
+}
+
+/// The document in the block of `pem`: its Base64 undone.
+priv fn der_of(pem: str) -> Vec<u8> fails { aws.Error } {
+    let bytes: Result<Vec<u8>, std.Malformed> = try std.enc.base64_decode_vec(std.bytes.of_str(body_of(pem)), .Standard)
+    let .Ok(out) = bytes else { fail aws.Error { kind: .Signing, code: aws.error.INVALID_REQUEST, message: "no Base64 in the test key" } }
+    out
+}
+
+/// A PEM block named `label` around the document `der`.
+priv fn pem_of(label: str, der: [u8]) -> str {
+    "-----BEGIN ${label}-----\n${std.enc.base64_str(der, .Standard)}\n-----END ${label}-----\n"
+}
+
+/// `pem` with the byte at `at` of its document changed by `with`.
+priv fn bent(label: str, pem: str, at: u64, with: u8) -> str fails { aws.Error } {
+    let der = der_of(pem)?
+    der[at] = der[at] ^ with
+    pem_of(label, der)
 }
 
 /// The bytes CloudFront's form of Base64 stands for: `aws.cloudfront_signer.encode` undone.
@@ -339,7 +391,7 @@ priv fn parameter(url: str, name: str) -> str {
 }
 
 test "a key of ECDSA on P-256 signs, in SEC 1 and in PKCS#8, over SHA-1 and over SHA-256" {
-    for pem in [test_key_ec(), test_key_ec_pkcs8(), test_key_ec_pkcs8_bare()] {
+    for pem in [test_key_ec(), test_key_ec_pkcs8(), test_key_ec_pkcs8_bare(), test_key_ec_bare()] {
         provide { Native, CloudFrontKey(KEY_PAIR_ID, pem) } {
             assert aws.cloudfront_signer.KeyPair.id()? == KEY_PAIR_ID
             for round in 0..8 {
@@ -401,8 +453,7 @@ test "what is no key of ECDSA on P-256 is refused where the layer is provided, a
     provide { Native } {
         // Another curve, in SEC 1 and inside PKCS#8's label.
         assert refusal(test_key_ec_p384()).contains("not on the curve P-256")
-        // SEC 1 without its public key, which aws-c-cal does not read.
-        assert refusal(test_key_ec_bare()).contains("no ECDSA key (SEC1 or PKCS#8) that the CRT reads")
+        assert refusal(test_key_ec_p384()).contains("it is on P-384 (secp384r1)")
         // A public key, by its label; and under the label of a private key.
         assert refusal(test_key_ec_public()).contains("is `PUBLIC KEY`")
         let public_as_private = std.text.replace(test_key_ec_public(), "PUBLIC KEY-----", "EC PRIVATE KEY-----")
@@ -422,7 +473,7 @@ test "what is no key of ECDSA on P-256 is refused where the layer is provided, a
         let short_pkcs8 = std.text.lines(test_key_ec_pkcs8())
         assert refusal("${short_pkcs8[0]}\n${short_pkcs8[1]}\n${short_pkcs8[short_pkcs8.len() - 1]}\n").contains("no ECDSA key")
 
-        for text in [test_key_ec_p384(), test_key_ec_bare(), public_as_private, rsa_as_ec, ec_as_rsa, short] {
+        for text in [test_key_ec_p384(), public_as_private, rsa_as_ec, ec_as_rsa, short] {
             let message = refusal(text)
             assert !message.is_empty() && !message.starts_with("another failure")
             assert !leaks(message, text)
@@ -431,6 +482,126 @@ test "what is no key of ECDSA on P-256 is refused where the layer is provided, a
             }
         }
         assert !leaks(refusal(with_parameters), test_key_ec())
+    }
+}
+
+test "a key of ECDSA signs with the private number of its document, at any length it is written with" {
+    provide { Native } {
+        // 31 bytes, the zero in front left out; 33, one zero more in front; and 31 inside
+        // PKCS#8 without the public key. Each signature is one under the public key that
+        // another program worked out for the number.
+        for pem in [test_key_ec_low_31(), test_key_ec_low_33(), test_key_ec_low_pkcs8_bare()] {
+            assert refusal(pem) == ""
+            provide { CloudFrontKey(KEY_PAIR_ID, pem) } {
+                for round in 0..4 {
+                    let message = "blood-aws ${round}"
+                    let signature = aws.cloudfront_signer.KeyPair.sign(std.bytes.of_str(message), .Sha256)?
+                    assert ec_low_verifies(message, signature)
+                    assert !ec_verifies(message, 256, signature)
+                }
+            }
+        }
+        // SEC 1 without its public key signs with its own number too, and with no key of chance.
+        provide { CloudFrontKey(KEY_PAIR_ID, test_key_ec_bare()) } {
+            for round in 0..4 {
+                let message = "blood-aws ${round}"
+                assert ec_verifies(message, 256, aws.cloudfront_signer.KeyPair.sign(std.bytes.of_str(message), .Sha256)?)
+            }
+        }
+    }
+}
+
+test "a document of a key of ECDSA that is damaged, or holds more than a key, is refused, and no failure quotes it" {
+    provide { Native } {
+        let sec1 = test_key_ec()
+        let pkcs8 = test_key_ec_pkcs8()
+        // The document in SEC 1 is 121 bytes: the private number is bytes 7 to 38, the
+        // public point bytes 57 to 120. In PKCS#8 the number is bytes 36 to 67.
+        assert der_of(sec1)?.len() == 121 && der_of(pkcs8)?.len() == 138
+        let refused: Vec<str> = []
+
+        // One flipped bit of the private number: the public key is no longer its own.
+        for at in [7u64, 20, 38] {
+            let text = bent("EC PRIVATE KEY", sec1, at, 0x01)?
+            assert refusal(text).contains("is not the public key of its private key")
+            refused.push(text)
+        }
+        let flipped_pkcs8 = bent("PRIVATE KEY", pkcs8, 40, 0x80)?
+        assert refusal(flipped_pkcs8).contains("is not the public key of its private key")
+        refused.push(flipped_pkcs8)
+        // One flipped bit of the public key: no point of the curve, or the point of no key.
+        for at in [57u64, 90, 120] {
+            let text = bent("EC PRIVATE KEY", sec1, at, 0x10)?
+            assert refusal(text).contains("is not the public key of its private key")
+            refused.push(text)
+        }
+        // The public key of another key.
+        let other = der_of(test_key_ec_low_33())?
+        let mixed = der_of(sec1)?[0..56].to_vec()
+        for b in other[57..122] { mixed.push(b) }
+        let two_keys = pem_of("EC PRIVATE KEY", mixed)
+        assert refusal(two_keys).contains("is not the public key of its private key")
+        refused.push(two_keys)
+
+        // Bytes after the document, and a second document in the block.
+        let longer = der_of(sec1)?
+        longer.push(0)
+        let trailing = pem_of("EC PRIVATE KEY", longer)
+        assert refusal(trailing).contains("1 more bytes follow its document, which is 121 bytes long")
+        refused.push(trailing)
+        let twice = der_of(pkcs8)?
+        for b in der_of(pkcs8)? { twice.push(b) }
+        let two_documents = pem_of("PRIVATE KEY", twice)
+        assert refusal(two_documents).contains("138 more bytes follow its document")
+        refused.push(two_documents)
+        // The Base64 of the key written twice in one block: the same two documents for a key
+        // whose Base64 ends without padding, and no Base64 for one that ends with it.
+        let pkcs8_lines = std.text.lines(pkcs8)
+        let doubled = "${pkcs8_lines[0]}\n${body_of(pkcs8)}\n${body_of(pkcs8)}\n${pkcs8_lines[pkcs8_lines.len() - 1]}\n"
+        assert refusal(doubled).contains("138 more bytes follow its document")
+        refused.push(doubled)
+        let sec1_lines = std.text.lines(sec1)
+        let doubled_sec1 = "${sec1_lines[0]}\n${body_of(sec1)}\n${body_of(sec1)}\n${sec1_lines[sec1_lines.len() - 1]}\n"
+        assert refusal(doubled_sec1).contains("more bytes follow its document") || refusal(doubled_sec1).contains("is not Base64")
+        refused.push(doubled_sec1)
+        // The same for a key of RSA, in both its forms.
+        let rsa = der_of(test_key_pkcs1())?
+        rsa.push(0x0a)
+        let rsa_trailing = pem_of("RSA PRIVATE KEY", rsa)
+        assert refusal(rsa_trailing).contains("no RSA key in PKCS#1: 1 more bytes follow its document")
+        refused.push(rsa_trailing)
+        let rsa_twice = der_of(test_key_pkcs8())?
+        for b in der_of(test_key_pkcs8())? { rsa_twice.push(b) }
+        let rsa_two_documents = pem_of("PRIVATE KEY", rsa_twice)
+        assert refusal(rsa_two_documents).contains("no RSA key in PKCS#8") && refusal(rsa_two_documents).contains("more bytes follow its document")
+        refused.push(rsa_two_documents)
+
+        // SEC 1 that names no curve, which OpenSSL does not read either: the document of the
+        // test key without bytes 39 to 50, its parameters, and 12 less in its length.
+        let unnamed: Vec<u8> = []
+        let whole = der_of(sec1)?
+        for at in 0..whole.len() {
+            if at < 39 || at > 50 { unnamed.push(if at == 1 { whole[at] - 12 } else { whole[at] }) }
+        }
+        let no_curve = pem_of("EC PRIVATE KEY", unnamed)
+        assert refusal(no_curve).contains("names no curve")
+        refused.push(no_curve)
+        // A private number that is zero, and one that is too long: the number of the document
+        // without its public key, written over.
+        let zero = der_of(test_key_ec_bare())?
+        for at in 7..39 { zero[at] = 0 }
+        assert refusal(pem_of("EC PRIVATE KEY", zero)).contains("the private number of the ECDSA key is zero")
+        let order = der_of(test_key_ec_bare())?
+        for at in 7..39 { order[at] = 0xff }
+        assert refusal(pem_of("EC PRIVATE KEY", order)).contains("the order of the curve or more")
+        // One document under the label of the other.
+        assert refusal(pem_of("EC PRIVATE KEY", der_of(pkcs8)?)).contains("no ECDSA key in SEC1")
+
+        for text in refused {
+            let message = refusal(text)
+            assert !message.is_empty() && !message.starts_with("another failure")
+            assert !leaks(message, text)
+        }
     }
 }
 

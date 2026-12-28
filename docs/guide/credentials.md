@@ -459,17 +459,19 @@ password of a user whose authentication mode is IAM:
 What follows is from the page [Authenticating with IAM](https://docs.aws.amazon.com/memorydb/latest/devguide/auth-iam.html) of the MemoryDB Developer
 Guide, as it read on 2026-12-28.
 
-**What the token is.** The page gives it as code, a Java class named `IAMAuthTokenRequest`:
-the presigned `GET http://cluster-name/` with `Action=connect` and `User=user-name` in the
+**What the token is.** The page says it in words and gives it as code twice, a Java class
+named `IAMAuthTokenRequest` and a Python class named `MemoryDBIAMProvider`: the presigned `GET http://cluster-name/` with `Action=connect` and `User=user-name` in the
 query string, signed with Signature Version 4 in the query string for the service `memorydb`
 and the region of the cluster, for 900 seconds, with the scheme removed. It is the token of
 ElastiCache with another service name, and without a serverless form: MemoryDB has none.
-`aws.tokens.memorydb` makes it, for 900 seconds, and presigns `https://` where the sample
-writes `http://`, which changes nothing of the token.
+`aws.tokens.memorydb` makes it, for 900 seconds, and presigns `https://` where the samples
+write `http://`, which changes nothing of the token.
 
-**What is checked.** The page has no Python sample, so the tests hold the token, byte for
-byte, to what botocore 1.45.8 signs for the request the Java sample builds. The Java sample
-itself was run once, on 2026-12-28, with the AWS SDK for Java 1.12.780: its signature is the
+**What is checked.** The Python sample of the page ("To connect with Python") builds exactly
+the request this function builds, and signs it with botocore's
+`SigV4QueryAuth(credentials, "memorydb", region, expires=900)`. The tests hold the token,
+byte for byte, to what the `get_token` of that sample returned with botocore 1.45.8. The
+Java sample was run once too, on 2026-12-28, with the AWS SDK for Java 1.12.780: its signature is the
 one this library makes for the same second (<SourceLink path="aws/tokens_tests.blood" />).
 Its token differs in two things that are not signed over differently: it writes the
 parameters in another order, and `X-Amz-Expires=899`, one second fewer than it asks for.

@@ -338,8 +338,10 @@ test "add otel needs a project with a package.blood and a blood, and adds nothin
 
 /// `FakeTools`, with a Blood that writes as Blood does: each `blood pkg add` that is not a
 /// dry run and that the rules let pass adds a line to the `package.blood` of the directory
-/// it runs in and to the lock file at `lock`.
-priv layer WritingTools(rules: Vec<ToolRule>, lock: str): Tools, ToolLog needs { std.sys.Fs } {
+/// it runs in and to the lock file at `lock`. A `blood pkg add` that the rules fail writes
+/// nothing, as Blood 0.0.25 does; when `meddled` names a file, another program is played
+/// that writes a line into that file while the failing step runs.
+priv layer WritingTools(rules: Vec<ToolRule>, lock: str, meddled: str): Tools, ToolLog needs { std.sys.Fs } {
     let tape: std.sync.Mutex<ToolTape> = new_tool_tape(rules)
 
     fn run(call: ToolCall) -> ToolRan {
@@ -350,6 +352,10 @@ priv layer WritingTools(rules: Vec<ToolRule>, lock: str): Tools, ToolLog needs {
                 let had = (try std.sys.Fs.read_text(path)).ok() ?? ""
                 std.sys.Fs.write_atomic(path, "${had}// ${line}\n") ?? ()
             }
+        }
+        if !passed(ran) && line.starts_with("pkg add") && !line.contains("--dry-run") && !meddled.is_empty() {
+            let had = (try std.sys.Fs.read_text(meddled)).ok() ?? ""
+            std.sys.Fs.write_atomic(meddled, "${had}// written by an editor\n") ?? ()
         }
         ran
     }
@@ -373,7 +379,7 @@ test "a blood pkg add that fails after the grants were written leaves the projec
         fails_with("blood", "telemetry/otel", 1, "pkg: Git revision v9.9.9 not found\n"),
         answers("blood", "", "pkg: added\n"),
     ]
-    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, WritingTools(refusing, "/p/package.lock") } {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, WritingTools(refusing, "/p/package.lock", "") } {
         lay_out("")?
         let got = run_captured(["add", "otel", "--project", "/p", "--tag", "v9.9.9"])
         assert got.code == 1
@@ -395,7 +401,7 @@ test "in a workspace a failed add puts back workspace.blood, the package and the
         fails_with("blood", "telemetry/metrics", 1, "pkg: no network\n"),
         answers("blood", "", "pkg: added\n"),
     ]
-    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, WritingTools(refusing, "/ws/package.lock") } {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, WritingTools(refusing, "/ws/package.lock", "") } {
         std.sys.Fs.make_dir_all("/ws/app")?
         let workspace = "Workspace {\r\n    members: [\"app\"]\r\n    toolchain: \"0.0.25\"\r\n}\r\n"
         let lock = "Lock {\n  deps: [\n  ]\n}\n"
@@ -413,8 +419,105 @@ test "in a workspace a failed add puts back workspace.blood, the package and the
     }
 }
 
+// Blood 0.0.25 writes the lock file beside `workspace.blood`, or beside `package.blood` where
+// there is no workspace, and leaves one in a directory further up alone (tried on 2026-12-28).
+test "a failed add removes the lock file Blood made beside the manifest, and leaves the one of a directory above alone" {
+    let refusing: Vec<ToolRule> = [
+        ToolRule { program: "blood", has: "--dry-run", ran: ToolRan { code: 3, err: APPROVAL } },
+        fails_with("blood", "telemetry/otel", 1, "pkg: Git revision v9.9.9 not found\n"),
+        answers("blood", "", "pkg: added\n"),
+    ]
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, WritingTools(refusing, "/top/p/package.lock", "") } {
+        std.sys.Fs.make_dir_all("/top/p")?
+        let above = "Lock {\n  deps: [\n  ]\n}\n"
+        std.sys.Fs.write_atomic("/top/package.lock", above)?
+        std.sys.Fs.write_atomic("/top/p/package.blood", APP_MANIFEST)?
+        let got = run_captured(["add", "otel", "--project", "/top/p", "--tag", "v9.9.9"])
+        assert got.code == 1
+        assert std.text.contains(got.err, " did not pass. The project is as it was before this run: `/top/p/package.blood` and `/top/p/package.lock` were put back, and what is said above was undone. Blood's own words:\n")
+        assert std.sys.Fs.read_text("/top/p/package.blood")? == APP_MANIFEST
+        assert !std.sys.Fs.exists("/top/p/package.lock")?
+        assert std.sys.Fs.read_text("/top/package.lock")? == above
+        ()
+    }
+}
+
+test "a file that something else wrote while add ran is not written over: the message names it and does not say the project is as it was" {
+    let refusing: Vec<ToolRule> = [
+        ToolRule { program: "blood", has: "--dry-run", ran: ToolRan { code: 3, err: APPROVAL } },
+        fails_with("blood", "telemetry/otel", 1, "pkg: no network\n"),
+        answers("blood", "", "pkg: added\n"),
+    ]
+    // The manifest: an editor saved it while the step that failed ran.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, WritingTools(refusing, "/p/package.lock", "/p/package.blood") } {
+        lay_out("")?
+        let got = run_captured(["add", "otel", "--project", "/p", "--tag", "v9.9.9"])
+        assert got.code == 1
+        assert std.text.contains(got.err, " did not pass. The project is not as it was before this run. Put back: `/p/package.lock`. Not written over: `/p/package.blood`, which is neither as before this run nor as this run left it: the step that failed or another program wrote there since, and the old file put back would lose that. Look at it yourself. Blood's own words:\npkg: no network\n")
+        assert !std.text.contains(got.err, "The project is as it was")
+        // What the editor wrote is there, with what this run had written before it.
+        let manifest = std.sys.Fs.read_text("/p/package.blood")?
+        assert manifest.ends_with("// written by an editor\n") && manifest.contains("Grant { via: [\"otel\", \"http\"]")
+        // The lock file this run made is gone: nothing else wrote it.
+        assert !std.sys.Fs.exists("/p/package.lock")?
+        ()
+    }
+    // The lock file, which was there before: it keeps what was written, and the manifest is put back.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, WritingTools(refusing, "/p/package.lock", "/p/package.lock") } {
+        lay_out("")?
+        std.sys.Fs.write_atomic("/p/package.lock", "Lock {\n  deps: [\n  ]\n}\n")?
+        let got = run_captured(["add", "otel", "--project", "/p", "--tag", "v9.9.9"])
+        assert got.code == 1
+        assert std.text.contains(got.err, "The project is not as it was before this run. Put back: `/p/package.blood`. Not written over: `/p/package.lock`, which is neither as before this run nor as this run left it")
+        assert std.sys.Fs.read_text("/p/package.blood")? == APP_MANIFEST
+        assert std.sys.Fs.read_text("/p/package.lock")?.ends_with("// written by an editor\n")
+        ()
+    }
+}
+
+// Blood 0.0.25 on a project whose `package.blood`, `workspace.blood` or `package.lock` is a
+// symbolic link: "is a symbolic link, and a manifest is a regular file inside the checkout",
+// and it writes nothing (tried on 2026-12-28). `add` says the same before it writes a grant.
+test "add otel and add metrics refuse a project whose manifest or lock file is a symbolic link, and change nothing" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, WritingTools(asking(APPROVAL), "/p/package.lock", "") } {
+        // The manifest of the package.
+        std.sys.Fs.make_dir_all("/p")?
+        std.sys.Fs.make_dir_all("/elsewhere")?
+        std.sys.Fs.write_atomic("/elsewhere/package.blood", APP_MANIFEST)?
+        std.sys.Fs.symlink("/elsewhere/package.blood", "/p/package.blood")?
+        let tries: Vec<Vec<str>> = [["add", "otel", "--project", "/p", "--no-check"], ["add", "metrics", "--project", "/p", "--no-check"], ["add", "otel", "metrics", "--project", "/p", "--dry-run"]]
+        for args in tries {
+            let got = run_captured(args)
+            assert got.code == 2 && got.out == ""
+            assert got.err == "baws: `/p/package.blood` is a symbolic link, and `add` writes no manifest and no lock file through one: Blood does not either, and refuses a project that has one. Nothing was changed. Put the file itself where the link is, and run this again\n"
+        }
+        assert ToolLog.calls().len() == 0
+        assert std.sys.Fs.lstat("/p/package.blood")?.kind == .Symlink
+        assert std.sys.Fs.read_text("/elsewhere/package.blood")? == APP_MANIFEST
+        // The lock file.
+        std.sys.Fs.remove("/p/package.blood")?
+        std.sys.Fs.write_atomic("/p/package.blood", APP_MANIFEST)?
+        std.sys.Fs.write_atomic("/elsewhere/package.lock", "Lock {\n  deps: [\n  ]\n}\n")?
+        std.sys.Fs.symlink("/elsewhere/package.lock", "/p/package.lock")?
+        let locked = run_captured(["add", "otel", "--project", "/p", "--no-check"])
+        assert locked.code == 2 && locked.err.starts_with("baws: `/p/package.lock` is a symbolic link")
+        assert std.sys.Fs.lstat("/p/package.lock")?.kind == .Symlink && std.sys.Fs.read_text("/p/package.blood")? == APP_MANIFEST
+        // The manifest of the workspace, which is where the grants would go.
+        std.sys.Fs.make_dir_all("/ws/app")?
+        let workspace = "Workspace {\n    members: [\"app\"]\n    toolchain: \"0.0.25\"\n}\n"
+        std.sys.Fs.write_atomic("/elsewhere/workspace.blood", workspace)?
+        std.sys.Fs.symlink("/elsewhere/workspace.blood", "/ws/workspace.blood")?
+        std.sys.Fs.write_atomic("/ws/app/package.blood", APP_MANIFEST)?
+        let in_workspace = run_captured(["add", "otel", "--project", "/ws/app", "--no-check"])
+        assert in_workspace.code == 2 && in_workspace.err.starts_with("baws: `/ws/workspace.blood` is a symbolic link")
+        assert std.sys.Fs.lstat("/ws/workspace.blood")?.kind == .Symlink && std.sys.Fs.read_text("/elsewhere/workspace.blood")? == workspace
+        assert ToolLog.calls().len() == 0
+        ()
+    }
+}
+
 test "an add that passes keeps what it and Blood wrote" {
-    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, WritingTools(asking(APPROVAL), "/p/package.lock") } {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, WritingTools(asking(APPROVAL), "/p/package.lock", "") } {
         lay_out("")?
         let got = run_captured(["add", "otel", "--project", "/p", "--no-check"])
         assert got.code == 0 && got.err == ""

@@ -243,12 +243,22 @@ does, in this order:
   three, and gets three.
 - **Running it again changes nothing.** Blood asks for no grant that is there and answers a
   `blood pkg add` that is done with "unchanged".
-- **A run that fails changes nothing either.** The command reads the project's `package.blood`,
+- **A run that fails puts the project back.** The command reads the project's `package.blood`,
   the `workspace.blood` of its workspace and the `package.lock` before it writes the grants.
+  The lock file is the one Blood writes: beside `workspace.blood`, or beside `package.blood`
+  where the project is in no workspace. One in a directory further up is not touched.
   When a `blood pkg add` then does not pass, it puts the three back, byte for byte, removes a
   lock file that was not there before, and says which files it put back: a project is not left
   with grants for a package it did not get. `blood check` failing at the end is not such a
   failure: the packages are added then, and stay.
+- **It writes over nothing it did not write.** Before a file is put back it is read again. One
+  that is neither as it was before the run nor as the run last left it was written by
+  something else in between, an editor for one: it is left as it is, and the message names
+  it and says that the project is not as it was.
+- **A manifest or a lock file that is a symbolic link is refused**, with status 2, before
+  anything is written: `package.blood`, `workspace.blood` or `package.lock`. Blood refuses
+  such a project too ("is a symbolic link, and a manifest is a regular file inside the
+  checkout"), and writing the grants would put a file where the link was.
 - **A manifest it cannot place lines in is left alone**: a `Package { ... }` written on one line,
   or a `grants` that already has a line for the same way with other capabilities. The command
   prints the lines to write by hand.

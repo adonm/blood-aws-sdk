@@ -2188,8 +2188,8 @@ static const char RSA_TEST_SIGNATURE_SHA256_OF_NOTHING[] =
  * The key of ECDSA of EC_TEST_PKCS8 in the other forms a PEM block holds, each written by
  * `openssl` (3.0.13): ECPrivateKey (SEC1, "EC PRIVATE KEY"), which is what `openssl ecparam
  * -genkey` writes; PrivateKeyInfo without the public key (`openssl ec -no_public`, then `openssl
- * pkcs8 -topk8 -nocrypt`); and ECPrivateKey without the public key, which aws-c-cal does not
- * read. Then its public key alone (SubjectPublicKeyInfo) and its two coordinates, as `openssl ec
+ * pkcs8 -topk8 -nocrypt`); and ECPrivateKey without the public key (`openssl ec -no_public`).
+ * Then its public key alone (SubjectPublicKeyInfo) and its two coordinates, as `openssl ec
  * -pubout` and `cryptography` gave them; and a key on P-384, made the same way.
  */
 static const char EC_TEST_SEC1[] =
@@ -2280,6 +2280,378 @@ static void *s_rsa_sign_many(void *arg) {
 }
 
 /*
+ * The documents of a key of ECDSA, put together here from their parts, so that each can be
+ * bent in one place. Two keys: the test key of EC_TEST_SEC1, and one whose private number
+ * begins with a zero byte, which is where a document may be a byte shorter. The second was
+ * made, and its public key worked out, with the `cryptography` package of Python (50.0.1) on
+ * 2026-12-28; so was the public key of the private number 1, which is the base point of the
+ * curve.
+ */
+static const char EC_LOW_D[] = "0053c31e22f17514ecdec470a277754673a9c5d279f05d8754cf6fc4f5f30e8f";
+static const char EC_LOW_X[] = "e7b09c07ae35f4824f3fe6b6d47e1b5eea5a543795cd11e9e191e05d54056a92";
+static const char EC_LOW_Y[] = "4dcaf577e27ee728e939c0a337b4244403ea63cc9580fb16a18019cb1cedd6cf";
+static const char EC_TEST_D[] = "0753e3abe23ea250ff9f0b4de082949cb425fd9e4881f1e92d23c1c2efde23f1";
+static const char EC_BASE_X[] = "6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296";
+static const char EC_BASE_Y[] = "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5";
+static const char EC_ORDER[] = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551";
+
+/* One element of DER at `out`: the tag, the length written the shortest way, the content. */
+static size_t s_der_put(uint8_t *out, uint8_t tag, const uint8_t *content, size_t len) {
+    size_t at = 0;
+    out[at++] = tag;
+    if (len >= 256) {
+        out[at++] = 0x82;
+        out[at++] = (uint8_t)(len >> 8);
+    } else if (len >= 128) {
+        out[at++] = 0x81;
+    }
+    out[at++] = (uint8_t)len;
+    if (len != 0) {
+        memmove(out + at, content, len);
+    }
+    return at + len;
+}
+
+static const uint8_t EC_OID_P256[] = {0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07};
+static const uint8_t EC_OID_P384[] = {0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22};
+static const uint8_t EC_OID_P521[] = {0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x23};
+static const uint8_t EC_OID_BRAINPOOL[] = {0x06, 0x09, 0x2b, 0x24, 0x03, 0x03, 0x02, 0x08, 0x01, 0x01, 0x07};
+static const uint8_t EC_OID_KEY[] = {0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01};
+
+/*
+ * ECPrivateKey at `out`: the private number `d`, the curve `curve` (an element of DER, or
+ * none), and the public key `point` (the bytes of a point, or none).
+ */
+static size_t s_ec_sec1(uint8_t *out, const uint8_t *d, size_t d_len, const uint8_t *curve, size_t curve_len, const uint8_t *point, size_t point_len) {
+    uint8_t body[512];
+    uint8_t part[256];
+    size_t at = 0;
+    at += s_der_put(body + at, 0x02, (const uint8_t *)"\x01", 1);
+    at += s_der_put(body + at, 0x04, d, d_len);
+    if (curve != NULL) {
+        at += s_der_put(body + at, 0xa0, curve, curve_len);
+    }
+    if (point != NULL) {
+        uint8_t bits[160];
+        bits[0] = 0;
+        memcpy(bits + 1, point, point_len);
+        size_t n = s_der_put(part, 0x03, bits, point_len + 1);
+        at += s_der_put(body + at, 0xa1, part, n);
+    }
+    return s_der_put(out, 0x30, body, at);
+}
+
+/* PrivateKeyInfo at `out` around the ECPrivateKey `inner`, on the curve `curve`, with `tail` after the key. */
+static size_t s_ec_pkcs8(uint8_t *out, const uint8_t *inner, size_t inner_len, const uint8_t *curve, size_t curve_len, const uint8_t *tail, size_t tail_len) {
+    uint8_t body[768];
+    uint8_t algorithm[64];
+    size_t at = 0;
+    at += s_der_put(body + at, 0x02, (const uint8_t *)"\x00", 1);
+    memcpy(algorithm, EC_OID_KEY, sizeof(EC_OID_KEY));
+    memcpy(algorithm + sizeof(EC_OID_KEY), curve, curve_len);
+    at += s_der_put(body + at, 0x30, algorithm, sizeof(EC_OID_KEY) + curve_len);
+    at += s_der_put(body + at, 0x04, inner, inner_len);
+    if (tail_len != 0) {
+        memcpy(body + at, tail, tail_len);
+        at += tail_len;
+    }
+    return s_der_put(out, 0x30, body, at);
+}
+
+/* Signs "blood-aws" over SHA-256 with the document `key`: the code, and the message in `err`. */
+static int32_t s_ec_try(const uint8_t *key, size_t key_len, uint32_t format, uint8_t *out, size_t *out_len, char *err, size_t err_cap) {
+    size_t err_len = 0;
+    memset(out, 0xee, 80);
+    *out_len = 99;
+    int32_t code = blood_aws_key_sign(key, key_len, format, 256, B("blood-aws"), out, 72, out_len, (uint8_t *)err, err_cap - 1, &err_len);
+    err[err_len] = '\0';
+    return code;
+}
+
+/* The document `key` signs, and its signature is one under the public key `x`, `y`. */
+static void s_ec_reads(const char *name, const uint8_t *key, size_t key_len, uint32_t format, const char *x, const char *y) {
+    uint8_t out[80];
+    size_t out_len = 0;
+    char err[512];
+    for (int round = 0; round < 4; ++round) {
+        int32_t code = s_ec_try(key, key_len, format, out, &out_len, err, sizeof(err));
+        CHECK(code == 0 && err[0] == '\0' && out_len >= 8 && out_len <= 72 && out[72] == 0xee, "ecdsa, %s: code %d: %s", name, code, err);
+        CHECK(
+            blood_aws_p256_verify(B("blood-aws"), 256, out, out_len, (const uint8_t *)x, strlen(x), (const uint8_t *)y, strlen(y)) == 0,
+            "ecdsa, %s: the signature is none under the public key of the private number", name);
+    }
+}
+
+/* The document `key` is refused with -1, writes no signature, says `says`, and says no bytes of the key. */
+static void s_ec_refuses(const char *name, const uint8_t *key, size_t key_len, uint32_t format, const char *says) {
+    uint8_t out[80];
+    size_t out_len = 0;
+    char err[512];
+    int32_t code = s_ec_try(key, key_len, format, out, &out_len, err, sizeof(err));
+    CHECK(code == -1 && out_len == 0 && out[0] == 0xee, "ecdsa, %s: code %d, %zu bytes", name, code, out_len);
+    CHECK(strstr(err, says) != NULL, "ecdsa, %s: the message does not say \"%s\": %s", name, says, err);
+    size_t err_len = strlen(err);
+    for (size_t at = 0; at + 4 <= key_len; ++at) {
+        for (size_t e = 0; e + 4 <= err_len; ++e) {
+            if (memcmp(err + e, key + at, 4) == 0) {
+                CHECK(false, "ecdsa, %s: the message holds bytes of the key: %s", name, err);
+                return;
+            }
+        }
+    }
+}
+
+/*
+ * How blood_aws_key_sign reads the document of a key of ECDSA, which shim.c does itself: what
+ * it reads signs with the private number of the document, shown by a signature that verifies
+ * under the public key another program worked out for that number; and what it refuses, with
+ * a message for each case. No line here asks what the library under aws-c-cal makes of a
+ * document: it is handed 32 bytes of a private number and 64 of a public point, and no more.
+ */
+static void s_check_ec_documents(void) {
+    uint8_t d[32], low[32], order[32];
+    uint8_t point[65], low_point[65], base_point[65];
+    CHECK(s_unhex(EC_TEST_D, d, 32) == 32 && s_unhex(EC_LOW_D, low, 32) == 32 && s_unhex(EC_ORDER, order, 32) == 32, "the private numbers");
+    point[0] = low_point[0] = base_point[0] = 0x04;
+    CHECK(
+        s_unhex(EC_TEST_X, point + 1, 32) == 32 && s_unhex(EC_TEST_Y, point + 33, 32) == 32 &&
+            s_unhex(EC_LOW_X, low_point + 1, 32) == 32 && s_unhex(EC_LOW_Y, low_point + 33, 32) == 32 &&
+            s_unhex(EC_BASE_X, base_point + 1, 32) == 32 && s_unhex(EC_BASE_Y, base_point + 33, 32) == 32,
+        "the public points");
+    const uint8_t *p256 = EC_OID_P256;
+    const size_t p256_len = sizeof(EC_OID_P256);
+    uint8_t doc[1024], inner[512], number[64];
+    size_t n, m;
+
+    /* Built here, the test key is byte for byte what `openssl` wrote. */
+    uint8_t written[256];
+    n = s_ec_sec1(doc, d, 32, p256, p256_len, point, 65);
+    CHECK(n == 121 && s_unhex(EC_TEST_SEC1, written, sizeof(written)) == 121 && memcmp(doc, written, 121) == 0, "the document of the test key, built");
+    m = s_ec_sec1(inner, d, 32, NULL, 0, point, 65);
+    n = s_ec_pkcs8(doc, inner, m, p256, p256_len, NULL, 0);
+    CHECK(n == 138 && s_unhex(EC_TEST_PKCS8, written, sizeof(written)) == 138 && memcmp(doc, written, 138) == 0, "the PKCS#8 document of the test key, built");
+
+    /* SEC1 without the public key (`openssl ec -no_public`): read, and it signs with its own number. */
+    n = s_unhex(EC_TEST_SEC1_BARE, doc, sizeof(doc));
+    s_ec_reads("SEC1 without the public key", doc, n, 2, EC_TEST_X, EC_TEST_Y);
+    /* PKCS#8 whose ECPrivateKey says the curve too, and one with attributes after the key. */
+    m = s_ec_sec1(inner, d, 32, p256, p256_len, point, 65);
+    n = s_ec_pkcs8(doc, inner, m, p256, p256_len, NULL, 0);
+    s_ec_reads("PKCS#8 that says its curve twice", doc, n, 3, EC_TEST_X, EC_TEST_Y);
+    m = s_ec_sec1(inner, d, 32, NULL, 0, NULL, 0);
+    n = s_ec_pkcs8(doc, inner, m, p256, p256_len, (const uint8_t *)"\xa0\x00", 2);
+    s_ec_reads("PKCS#8 with attributes", doc, n, 3, EC_TEST_X, EC_TEST_Y);
+
+    /* The private number at every length it is written with: 32 bytes, 31 without its zero, 33
+     * with one more; in SEC1 and in PKCS#8, with the public key and without. */
+    const struct {
+        const char *name;
+        const uint8_t *number;
+        size_t len;
+    } lengths[] = {{"32 bytes", low, 32}, {"31 bytes", low + 1, 31}, {"33 bytes", number, 33}};
+    number[0] = 0;
+    memcpy(number + 1, low, 32);
+    for (size_t i = 0; i < 3; ++i) {
+        for (int with_public = 0; with_public < 2; ++with_public) {
+            char name[96];
+            snprintf(name, sizeof(name), "a number of %s, %s the public key", lengths[i].name, with_public ? "with" : "without");
+            n = s_ec_sec1(doc, lengths[i].number, lengths[i].len, p256, p256_len, with_public ? low_point : NULL, 65);
+            s_ec_reads(name, doc, n, 2, EC_LOW_X, EC_LOW_Y);
+            m = s_ec_sec1(inner, lengths[i].number, lengths[i].len, NULL, 0, with_public ? low_point : NULL, 65);
+            n = s_ec_pkcs8(doc, inner, m, p256, p256_len, NULL, 0);
+            s_ec_reads(name, doc, n, 3, EC_LOW_X, EC_LOW_Y);
+        }
+    }
+    /* The smallest number, in one byte, in 29 and in 33: its public key is the base point. */
+    memset(number, 0, sizeof(number));
+    number[32] = 1;
+    const size_t ones[] = {1, 29, 32, 33};
+    for (size_t i = 0; i < 4; ++i) {
+        n = s_ec_sec1(doc, number + 33 - ones[i], ones[i], p256, p256_len, base_point, 65);
+        s_ec_reads("the number 1", doc, n, 2, EC_BASE_X, EC_BASE_Y);
+    }
+    /* The largest: the order less one. Its public key is the base point with the other y, so the
+     * document is tried without one, and with the base point is refused. */
+    memcpy(number, order, 32);
+    number[31] -= 1;
+    uint8_t out[80];
+    size_t out_len = 0;
+    char err[512];
+    n = s_ec_sec1(doc, number, 32, p256, p256_len, NULL, 0);
+    CHECK(s_ec_try(doc, n, 2, out, &out_len, err, sizeof(err)) == 0 && out_len >= 8, "ecdsa, the order less one: %s", err);
+    n = s_ec_sec1(doc, number, 32, p256, p256_len, base_point, 65);
+    s_ec_refuses("the order less one with the base point", doc, n, 2, "not the public key of its private key");
+
+    /* Numbers that are none of the curve, and lengths that are none of a number. */
+    n = s_ec_sec1(doc, order, 32, p256, p256_len, NULL, 0);
+    s_ec_refuses("the order", doc, n, 2, "the order of the curve or more");
+    memset(number, 0xff, 33);
+    n = s_ec_sec1(doc, number, 32, p256, p256_len, NULL, 0);
+    s_ec_refuses("a number of 32 bytes ff", doc, n, 2, "the order of the curve or more");
+    n = s_ec_sec1(doc, number, 33, p256, p256_len, NULL, 0);
+    s_ec_refuses("33 bytes without a zero in front", doc, n, 2, "is 33 bytes long");
+    memset(number, 0, sizeof(number));
+    for (size_t len = 1; len <= 33; len += 16) {
+        n = s_ec_sec1(doc, number, len, p256, p256_len, NULL, 0);
+        s_ec_refuses("zero", doc, n, 2, "is zero");
+        m = s_ec_sec1(inner, number, len, NULL, 0, NULL, 0);
+        n = s_ec_pkcs8(doc, inner, m, p256, p256_len, NULL, 0);
+        s_ec_refuses("zero in PKCS#8", doc, n, 3, "is zero");
+    }
+    n = s_ec_sec1(doc, number, 0, p256, p256_len, NULL, 0);
+    s_ec_refuses("a number of no bytes", doc, n, 2, "is 0 bytes long");
+    number[0] = 0;
+    number[1] = 0;
+    memcpy(number + 2, d, 32);
+    n = s_ec_sec1(doc, number, 34, p256, p256_len, point, 65);
+    s_ec_refuses("a number of 34 bytes", doc, n, 2, "is 34 bytes long");
+    memset(number, 0x11, 48);
+    n = s_ec_sec1(doc, number, 48, p256, p256_len, NULL, 0);
+    s_ec_refuses("a number of 48 bytes", doc, n, 2, "is 48 bytes long");
+
+    /* One flipped bit of the private number, wherever it is: the two halves are no pair. A
+     * document without the public key has nothing to tell it by, and signs with the other
+     * number, which is the number it holds. */
+    for (size_t bit = 0; bit < 256; bit += 7) {
+        memcpy(number, d, 32);
+        number[bit / 8] ^= (uint8_t)(1u << (bit % 8));
+        n = s_ec_sec1(doc, number, 32, p256, p256_len, point, 65);
+        s_ec_refuses("a flipped bit of the private number", doc, n, 2, "not the public key of its private key");
+        m = s_ec_sec1(inner, number, 32, NULL, 0, point, 65);
+        n = s_ec_pkcs8(doc, inner, m, p256, p256_len, NULL, 0);
+        s_ec_refuses("a flipped bit of the private number, in PKCS#8", doc, n, 3, "not the public key of its private key");
+    }
+    /* The public key of another key, and public keys that are no point of the curve: one
+     * flipped bit of a coordinate, no point at all, coordinates of ff. */
+    n = s_ec_sec1(doc, d, 32, p256, p256_len, low_point, 65);
+    s_ec_refuses("the public key of another key", doc, n, 2, "not the public key of its private key");
+    for (size_t bit = 8; bit < 65 * 8; bit += 13) {
+        uint8_t bent[65];
+        memcpy(bent, point, 65);
+        bent[bit / 8] ^= (uint8_t)(1u << (bit % 8));
+        n = s_ec_sec1(doc, d, 32, p256, p256_len, bent, 65);
+        s_ec_refuses("a flipped bit of the public key", doc, n, 2, "not the public key of its private key");
+    }
+    uint8_t none[65];
+    memset(none, 0, 65);
+    none[0] = 0x04;
+    n = s_ec_sec1(doc, d, 32, p256, p256_len, none, 65);
+    s_ec_refuses("the point 0, 0", doc, n, 2, "not the public key of its private key");
+    memset(none + 1, 0xff, 64);
+    m = s_ec_sec1(inner, d, 32, NULL, 0, none, 65);
+    n = s_ec_pkcs8(doc, inner, m, p256, p256_len, NULL, 0);
+    s_ec_refuses("coordinates of ff", doc, n, 3, "not the public key of its private key");
+    /* A point that is not written in full: compressed, of another length, with another first byte. */
+    uint8_t compressed[33];
+    compressed[0] = (uint8_t)(0x02 | (point[64] & 1));
+    memcpy(compressed + 1, point + 1, 32);
+    n = s_ec_sec1(doc, d, 32, p256, p256_len, compressed, 33);
+    s_ec_refuses("a compressed point", doc, n, 2, "A compressed point is not read");
+    n = s_ec_sec1(doc, d, 32, p256, p256_len, point, 64);
+    s_ec_refuses("a point of 64 bytes", doc, n, 2, "written in full");
+    memcpy(none, point, 65);
+    none[0] = 0x06;
+    n = s_ec_sec1(doc, d, 32, p256, p256_len, none, 65);
+    s_ec_refuses("a point that begins with 06", doc, n, 2, "written in full");
+
+    /* Bytes after the document: one, a second document, and inside PKCS#8. */
+    n = s_ec_sec1(doc, d, 32, p256, p256_len, point, 65);
+    doc[n] = 0;
+    s_ec_refuses("one byte after SEC1", doc, n + 1, 2, "1 more bytes follow its document, which is 121 bytes long");
+    memcpy(doc + n, doc, n);
+    s_ec_refuses("SEC1 twice", doc, 2 * n, 2, "121 more bytes follow");
+    m = s_ec_sec1(inner, d, 32, NULL, 0, point, 65);
+    n = s_ec_pkcs8(doc, inner, m, p256, p256_len, NULL, 0);
+    doc[n] = 0;
+    doc[n + 1] = 0;
+    s_ec_refuses("two bytes after PKCS#8", doc, n + 2, 3, "2 more bytes follow its document, which is 138 bytes long");
+    memcpy(doc + n, doc, n);
+    s_ec_refuses("PKCS#8 twice", doc, 2 * n, 3, "138 more bytes follow");
+    inner[m] = 0x05;
+    inner[m + 1] = 0x00;
+    n = s_ec_pkcs8(doc, inner, m + 2, p256, p256_len, NULL, 0);
+    s_ec_refuses("bytes after the ECPrivateKey inside PKCS#8", doc, n, 3, "2 more bytes follow");
+    n = s_ec_pkcs8(doc, inner, m, p256, p256_len, (const uint8_t *)"\x05\x00", 2);
+    s_ec_refuses("what is no attributes after the key in PKCS#8", doc, n, 3, "no attributes");
+    /* And inside ECPrivateKey: a part after the public key. */
+    n = s_ec_sec1(doc, d, 32, p256, p256_len, point, 65);
+    doc[n] = 0x05;
+    doc[n + 1] = 0x00;
+    doc[1] += 2;
+    s_ec_refuses("a part after the public key", doc, n + 2, 2, "no part of an ECPrivateKey");
+
+    /* The curve: none said in SEC1, another one, one this file has no name for, and no name at all. */
+    n = s_ec_sec1(doc, d, 32, NULL, 0, point, 65);
+    s_ec_refuses("SEC1 that names no curve", doc, n, 2, "names no curve");
+    n = s_ec_sec1(doc, d, 32, NULL, 0, NULL, 0);
+    s_ec_refuses("SEC1 that names no curve, without the public key", doc, n, 2, "names no curve");
+    n = s_ec_sec1(doc, d, 32, EC_OID_P384, sizeof(EC_OID_P384), NULL, 0);
+    s_ec_refuses("P-384 said in SEC1", doc, n, 2, "it is on P-384 (secp384r1)");
+    n = s_ec_sec1(doc, d, 32, EC_OID_BRAINPOOL, sizeof(EC_OID_BRAINPOOL), NULL, 0);
+    s_ec_refuses("a curve without a name here", doc, n, 2, "not on the curve P-256");
+    m = s_ec_sec1(inner, d, 32, NULL, 0, NULL, 0);
+    n = s_ec_pkcs8(doc, inner, m, EC_OID_P521, sizeof(EC_OID_P521), NULL, 0);
+    s_ec_refuses("P-521 said in PKCS#8", doc, n, 3, "it is on P-521 (secp521r1)");
+    m = s_ec_sec1(inner, d, 32, EC_OID_P384, sizeof(EC_OID_P384), NULL, 0);
+    n = s_ec_pkcs8(doc, inner, m, p256, p256_len, NULL, 0);
+    s_ec_refuses("PKCS#8 that says P-256 around a key that says P-384", doc, n, 3, "it is on P-384 (secp384r1)");
+    n = s_ec_sec1(doc, d, 32, (const uint8_t *)"\x30\x03\x02\x01\x01", 5, NULL, 0);
+    s_ec_refuses("a curve written out and not named", doc, n, 2, "does not say its curve by name");
+    m = s_ec_sec1(inner, d, 32, NULL, 0, NULL, 0);
+    n = s_ec_pkcs8(doc, inner, m, (const uint8_t *)"\x05\x00", 2, NULL, 0);
+    s_ec_refuses("PKCS#8 without a curve", doc, n, 3, "does not say its curve by name");
+
+    /* One document under the number of the other. */
+    n = s_unhex(EC_TEST_SEC1, doc, sizeof(doc));
+    s_ec_refuses("SEC1 handed over as PKCS#8", doc, n, 3, "no ECDSA key in PKCS#8");
+    n = s_unhex(EC_TEST_PKCS8, doc, sizeof(doc));
+    s_ec_refuses("PKCS#8 handed over as SEC1", doc, n, 2, "no ECDSA key in SEC1");
+    n = s_unhex(EC_TEST_PUBLIC, doc, sizeof(doc));
+    s_ec_refuses("a public key", doc, n, 2, "is a public key");
+    s_ec_refuses("a public key as PKCS#8", doc, n, 3, "no ECDSA key in PKCS#8");
+
+    /* Lengths that DER does not write: the long form for a short length, and no end. */
+    n = s_unhex(EC_TEST_SEC1, doc + 1, sizeof(doc) - 1);
+    doc[0] = 0x30;
+    doc[1] = 0x81;
+    doc[2] = 0x77;
+    s_ec_refuses("a length in the long form", doc, n + 1, 2, "no ECDSA key in SEC1");
+    n = s_unhex(EC_TEST_SEC1, doc, sizeof(doc));
+    doc[1] = 0x80;
+    s_ec_refuses("a length without an end", doc, n, 2, "no ECDSA key in SEC1");
+    /* Every prefix of both documents, and every single byte of them changed to each of three
+     * others: read or refused, and what is read signs with the number of the document or with
+     * the one the change made of it, never with a third. A changed private number leaves the
+     * public key behind, so it is refused; what is still read verifies under the test key. */
+    for (uint32_t format = 2; format <= 3; ++format) {
+        const size_t whole = s_unhex(format == 2 ? EC_TEST_SEC1 : EC_TEST_PKCS8, written, sizeof(written));
+        for (size_t len = 0; len < whole; ++len) {
+            int32_t code = s_ec_try(written, len, format, out, &out_len, err, sizeof(err));
+            CHECK(code == -1 && out_len == 0 && err[0] != '\0', "ecdsa, the first %zu bytes of format %u: code %d", len, format, code);
+        }
+        size_t still_read = 0;
+        for (size_t at = 0; at < whole; ++at) {
+            const uint8_t with[] = {0x01, 0x80, 0xff};
+            for (size_t w = 0; w < 3; ++w) {
+                memcpy(doc, written, whole);
+                doc[at] ^= with[w];
+                int32_t code = s_ec_try(doc, whole, format, out, &out_len, err, sizeof(err));
+                if (code == 0) {
+                    ++still_read;
+                    CHECK(
+                        blood_aws_p256_verify(B("blood-aws"), 256, out, out_len, B(EC_TEST_X), B(EC_TEST_Y)) == 0,
+                        "ecdsa, byte %zu of format %u changed: signed with another key", at, format);
+                } else {
+                    CHECK(code == -1 && out_len == 0 && err[0] != '\0', "ecdsa, byte %zu of format %u changed: code %d", at, format, code);
+                }
+            }
+        }
+        /* No changed byte leaves a document that is read: every byte of these two counts. */
+        CHECK(still_read == 0, "ecdsa, format %u: %zu documents with a changed byte were read", format, still_read);
+    }
+}
+
+/*
  * blood_aws_key_sign: with a key of RSA, the signatures two other programs gave for the same key
  * and message, over SHA-1 and over SHA-256, from both forms of the key, with no runtime open;
  * with a key of ECDSA, signatures that verify under its public key; what it refuses, and that a
@@ -2342,10 +2714,16 @@ static void s_check_rsa(void) {
     size_t ec384_len = s_unhex(EC_TEST_P384, ec384, sizeof(ec384));
     uint8_t ec_public[128];
     size_t ec_public_len = s_unhex(EC_TEST_PUBLIC, ec_public, sizeof(ec_public));
-    uint8_t ec_sec1_bare[128];
-    size_t ec_sec1_bare_len = s_unhex(EC_TEST_SEC1_BARE, ec_sec1_bare, sizeof(ec_sec1_bare));
+    static uint8_t after_pkcs1[2048], after_pkcs8[2048], twice_pkcs1[4096];
+    memcpy(after_pkcs1, k->pkcs1, k->pkcs1_len);
+    after_pkcs1[k->pkcs1_len] = 0;
+    memcpy(after_pkcs8, k->pkcs8, k->pkcs8_len);
+    after_pkcs8[k->pkcs8_len] = 0x0a;
+    after_pkcs8[k->pkcs8_len + 1] = 0x0a;
+    memcpy(twice_pkcs1, k->pkcs1, k->pkcs1_len);
+    memcpy(twice_pkcs1 + k->pkcs1_len, k->pkcs1, k->pkcs1_len);
     k->ec_len = s_unhex(EC_TEST_SEC1, k->ec, sizeof(k->ec));
-    CHECK(ec_len == 138 && ec384_len == 167 && ec_public_len == 91 && ec_sec1_bare_len == 51 && k->ec_len == 121, "the test keys of ECDSA");
+    CHECK(ec_len == 138 && ec384_len == 167 && ec_public_len == 91 && k->ec_len == 121, "the test keys of ECDSA");
     const struct {
         const char *name;
         const uint8_t *key;
@@ -2363,14 +2741,20 @@ static void s_check_rsa(void) {
         {"a key of ECDSA as PKCS#8", ec, ec_len, 8},
         {"a key of ECDSA as PKCS#1", ec, ec_len, 1},
         {"bytes that are no DER", (const uint8_t *)"\xff\xfe\xfd\xfc\xfb\xfa\xf9\xf8", 8, 1},
-        {"a format that is none", k->pkcs1, k->pkcs1_len, 3},
+        {"a format that is none", k->pkcs1, k->pkcs1_len, 4},
+        /* Bytes after the document of a key of RSA, which aws-c-cal alone does not look at. */
+        {"PKCS#1 and one byte more", after_pkcs1, k->pkcs1_len + 1, 1},
+        {"PKCS#8 and two bytes more", after_pkcs8, k->pkcs8_len + 2, 8},
+        {"PKCS#1 twice", twice_pkcs1, 2 * k->pkcs1_len, 1},
         {"the format 0", k->pkcs1, k->pkcs1_len, 0},
         /* And what is no key of ECDSA on P-256 with its private part. */
         {"a key of RSA in PKCS#1 as ECDSA", k->pkcs1, k->pkcs1_len, 2},
         {"a key of RSA in PKCS#8 as ECDSA", k->pkcs8, k->pkcs8_len, 2},
         {"a key on P-384", ec384, ec384_len, 2},
         {"the public key of a key of ECDSA", ec_public, ec_public_len, 2},
-        {"a key of ECDSA in SEC1 without its public key", ec_sec1_bare, ec_sec1_bare_len, 2},
+        {"a key of ECDSA in PKCS#8 as SEC1", ec, ec_len, 2},
+        {"a key of ECDSA in SEC1 as PKCS#8", k->ec, k->ec_len, 3},
+        {"a key of RSA in PKCS#8 as ECDSA in PKCS#8", k->pkcs8, k->pkcs8_len, 3},
         {"half a key of ECDSA", k->ec, k->ec_len / 2, 2},
         {"a key of ECDSA less its last byte", k->ec, k->ec_len - 1, 2},
         {"no bytes as ECDSA", NULL, 0, 2},
@@ -2435,9 +2819,9 @@ static void s_check_rsa(void) {
      * A key of ECDSA on P-256, in the three forms that are read: SEC1, PKCS#8, and PKCS#8
      * without the public key. A signature is another each time, so each is verified, under the
      * public key `openssl` wrote out for the key: that it is one of the message and the hash,
-     * and of no other message and not of the other hash. The third form is the one that tells
+     * and of no other message and not of the other hash. The third form is one that tells
      * whether the private number of the document signs: aws-c-cal alone would sign with a key
-     * of chance there (shim.c, s_ec_p256_sign).
+     * of chance there (shim.c, s_ec_p256_sign). s_check_ec_documents has the other forms.
      */
     uint8_t ec_bare[128];
     size_t ec_bare_len = s_unhex(EC_TEST_PKCS8_BARE, ec_bare, sizeof(ec_bare));
@@ -2446,7 +2830,8 @@ static void s_check_rsa(void) {
         const char *name;
         const uint8_t *key;
         size_t key_len;
-    } ec_forms[] = {{"SEC1", k->ec, k->ec_len}, {"PKCS#8", ec, ec_len}, {"PKCS#8 without the public key", ec_bare, ec_bare_len}};
+        uint32_t format;
+    } ec_forms[] = {{"SEC1", k->ec, k->ec_len, 2}, {"PKCS#8", ec, ec_len, 3}, {"PKCS#8 without the public key", ec_bare, ec_bare_len, 3}};
     for (size_t i = 0; i < 3; ++i) {
         for (int round = 0; round < 16; ++round) {
             const uint32_t hash = round % 2 == 0 ? 1 : 256;
@@ -2454,7 +2839,7 @@ static void s_check_rsa(void) {
             memset(out, 0xee, sizeof(out));
             out_len = 99;
             /* Room for exactly the longest signature. */
-            code = blood_aws_key_sign(ec_forms[i].key, ec_forms[i].key_len, 2, hash, B("blood-aws"), out, 72, &out_len, err, sizeof(err), &err_len);
+            code = blood_aws_key_sign(ec_forms[i].key, ec_forms[i].key_len, ec_forms[i].format, hash, B("blood-aws"), out, 72, &out_len, err, sizeof(err), &err_len);
             CHECK(code == 0 && err_len == 0, "ecdsa, %s, hash %u: code %d: %.*s", ec_forms[i].name, hash, code, (int)err_len, err);
             /* DER: a SEQUENCE whose length is the rest, of two INTEGERs. */
             CHECK(
@@ -2466,11 +2851,11 @@ static void s_check_rsa(void) {
             CHECK(blood_aws_p256_verify(B("blood-aws"), hash, out, out_len, B(EC_TEST_Y), B(EC_TEST_X)) != 0, "ecdsa, %s: verified under another key", ec_forms[i].name);
         }
         /* A message of no bytes. */
-        code = blood_aws_key_sign(ec_forms[i].key, ec_forms[i].key_len, 2, 256, NULL, 0, out, sizeof(out), &out_len, err, sizeof(err), &err_len);
+        code = blood_aws_key_sign(ec_forms[i].key, ec_forms[i].key_len, ec_forms[i].format, 256, NULL, 0, out, sizeof(out), &out_len, err, sizeof(err), &err_len);
         CHECK(code == 0 && blood_aws_p256_verify(NULL, 0, 256, out, out_len, B(EC_TEST_X), B(EC_TEST_Y)) == 0, "ecdsa of nothing, %s: code %d", ec_forms[i].name, code);
         /* One byte too little room: refused, and nothing is written. */
         memset(out, 0xee, sizeof(out));
-        code = blood_aws_key_sign(ec_forms[i].key, ec_forms[i].key_len, 2, 256, B("blood-aws"), out, 71, &out_len, err, sizeof(err), &err_len);
+        code = blood_aws_key_sign(ec_forms[i].key, ec_forms[i].key_len, ec_forms[i].format, 256, B("blood-aws"), out, 71, &out_len, err, sizeof(err), &err_len);
         CHECK(code == -1 && out_len == 0 && err_len > 0 && out[0] == 0xee, "ecdsa without room, %s: code %d", ec_forms[i].name, code);
     }
     /* What the check itself refuses: a hash that is none, and no signature. */
@@ -2480,6 +2865,8 @@ static void s_check_rsa(void) {
     /* Nowhere to say how long the signature is. */
     code = s_rsa_sign_sha1(k->pkcs1, k->pkcs1_len, 1, B("blood-aws"), out, sizeof(out), NULL, err, sizeof(err), &err_len);
     CHECK(code == -1, "rsa with no length to write: code %d", code);
+
+    s_check_ec_documents();
 
     pthread_t threads[8];
     for (size_t i = 0; i < 8; ++i) {

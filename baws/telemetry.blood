@@ -549,11 +549,13 @@ priv fn granted(home: str, opener: str, wanted: Vec<str>) -> str needs { std.sys
     }
 }
 
-/// A file of the project as it was before the run: its bytes, or nothing where there was
-/// no such file.
+/// A file of the project: its bytes before the run, and its bytes as this run last left
+/// it, each nothing where there was no such file. The second is the first until the run
+/// writes the file or sees that Blood wrote it (`seen_again`).
 priv struct Kept {
     priv path: str
     priv bytes: Option<Vec<u8>>
+    priv left: Option<Vec<u8>>
 }
 
 /// The bytes of the file at `path`; nothing when there is no such file.
@@ -566,20 +568,58 @@ priv fn bytes_or_none(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails {
     }
 }
 
-/// The files the grants and `blood pkg add` write for `project`, as they are now: its
-/// `package.blood`, the `workspace.blood` of its workspace, and the `package.lock`, the one
-/// it has or the one Blood would make, beside the root manifest.
-priv fn kept_files(project: Project) -> Vec<Kept> needs { std.sys.Fs } fails { Halt } {
+/// Where the files are that the grants and `blood pkg add` write for `project`: its
+/// `package.blood`, the `workspace.blood` of its workspace, and the `package.lock` Blood
+/// writes, which is the one beside `workspace.blood`, or beside `package.blood` where the
+/// project is in no workspace. A lock file in a directory further up is not Blood's to write
+/// for this project (Blood 0.0.25 leaves it alone and makes one beside the manifest), so it
+/// is not among them.
+priv fn written_paths(project: Project) -> Vec<str> {
     let dir = if project.dir == "." { "" } else { project.dir.clone() }
     let paths: Vec<str> = [under(dir, "package.blood")]
     if !project.workspace_dir.is_empty() { paths.push(under(project.workspace_dir, "workspace.blood")) }
-    let lock_dir = if !project.lock_dir.is_empty() { project.lock_dir.clone() } else if !project.workspace_dir.is_empty() { project.workspace_dir.clone() } else { dir }
-    paths.push(under(lock_dir, "package.lock"))
+    paths.push(under(if project.workspace_dir.is_empty() { dir } else { project.workspace_dir.clone() }, "package.lock"))
+    paths
+}
+
+/// Fails when one of `paths` is a symbolic link. Blood does not write such a file (0.0.25:
+/// "is a symbolic link, and a manifest is a regular file inside the checkout", for
+/// `package.blood`, `workspace.blood` and `package.lock` alike), so `blood pkg add` would
+/// refuse the project anyway; and writing the grants here would put a file where the link
+/// was, and leave what the link leads to as it is.
+priv fn refuse_links(paths: Vec<str>) needs { std.sys.Fs } fails { Halt } {
+    for path in paths {
+        let stat = try std.sys.Fs.lstat(path)
+        if stat is .Ok(s) && s.kind == .Symlink {
+            fail halt(EXIT_USAGE, "`${path}` is a symbolic link, and `add` writes no manifest and no lock file through one: Blood does not either, and refuses a project that has one. Nothing was changed. Put the file itself where the link is, and run this again")
+        }
+    }
+}
+
+/// The files at `paths` as they are now, before the run changes any.
+priv fn kept_files(paths: Vec<str>) -> Vec<Kept> needs { std.sys.Fs } fails { Halt } {
     let kept: Vec<Kept> = []
     for path in paths {
-        kept.push(Kept { path: path.clone(), bytes: bytes_or_none(path)? })
+        let bytes = bytes_or_none(path)?
+        kept.push(Kept { path: path.clone(), bytes: bytes.clone(), left: bytes })
     }
     kept
+}
+
+/// `kept` with each file as it is now for what this run last left: asked after the run
+/// wrote a file, and after each `blood pkg add` that passed. A file that cannot be read
+/// keeps what was known of it.
+priv fn seen_again(kept: Vec<Kept>) -> Vec<Kept> needs { std.sys.Fs } {
+    let out: Vec<Kept> = []
+    for file in kept {
+        let now = try bytes_or_none(file.path)
+        let left = match now {
+            .Ok(bytes) => bytes,
+            .Err(_) => file.left.clone(),
+        }
+        out.push(Kept { path: file.path.clone(), bytes: file.bytes.clone(), left })
+    }
+    out
 }
 
 /// `names` as words: `a`, `a and b`, `a, b and c`.
@@ -589,36 +629,52 @@ priv fn listed(names: Vec<str>) -> str {
     "${std.text.join(names[0..names.len() - 1].to_vec(), ", ")} and ${last}"
 }
 
-/// Puts the files of `kept` back as they were, where they are not: a file that was changed
-/// gets its bytes again, and one that was not there is removed. The sentence says what was
-/// done, for the message of the failure that asked for it.
+/// Whether the two are the same file: the same bytes, or no file both times.
+priv fn same_bytes(a: Option<Vec<u8>>, b: Option<Vec<u8>>) -> bool {
+    match a {
+        .Some(x) => b is .Some(y) && x == y,
+        .None => b is .None,
+    }
+}
+
+/// Puts the files of `kept` back as they were, where they are not: a file that this run
+/// changed gets its bytes again, and one that this run made is removed. A file that is
+/// neither as it was before the run nor as the run last left it was written by something
+/// else since, the step that failed or another program: it is not written over, and the
+/// sentence names it. The sentence says what was done, for the message of the failure that
+/// asked for it, and says that the project is as it was only when it is.
 priv fn put_back(kept: Vec<Kept>) -> str needs { std.sys.Fs } {
     let restored: Vec<str> = []
     let stuck: Vec<str> = []
+    let foreign: Vec<str> = []
     for file in kept {
         let now = try bytes_or_none(file.path)
-        let same = match now {
-            .Ok(.Some(bytes)) => file.bytes is .Some(before) && before == bytes,
-            .Ok(.None) => file.bytes is .None,
-            .Err(_) => false,
+        let .Ok(found) = now else {
+            stuck.push("`${file.path}` (it cannot be read)")
+            continue
         }
-        if same { continue }
+        if same_bytes(found, file.bytes) { continue }
+        if !same_bytes(found, file.left) {
+            foreign.push("`${file.path}`")
+            continue
+        }
         let done: Result<(), std.sys.IoError> = if file.bytes is .Some(before) { try std.sys.Fs.write_atomic(file.path, before) } else { try std.sys.Fs.remove(file.path) }
         match done {
             .Ok(_) => restored.push("`${file.path}`"),
             .Err(e) => stuck.push("`${file.path}` (${e.kind.message()})"),
         }
     }
-    let out = if restored.is_empty() && stuck.is_empty() {
-        "Nothing of the project was changed."
-    } else if restored.is_empty() {
-        ""
-    } else {
-        "The project is as it was before this run: ${listed(restored)} ${if restored.len() == 1 { "was" } else { "were" }} put back, and what is said above was undone."
+    if restored.is_empty() && stuck.is_empty() && foreign.is_empty() { return "Nothing of the project was changed." }
+    if stuck.is_empty() && foreign.is_empty() {
+        return "The project is as it was before this run: ${listed(restored)} ${if restored.len() == 1 { "was" } else { "were" }} put back, and what is said above was undone."
+    }
+    let out = "The project is not as it was before this run."
+    if !restored.is_empty() { out.push(" Put back: ${listed(restored)}.") }
+    if !foreign.is_empty() {
+        out.push(" Not written over: ${listed(foreign)}, which ${if foreign.len() == 1 { "is" } else { "are" }} neither as before this run nor as this run left ${if foreign.len() == 1 { "it" } else { "them" }}: the step that failed or another program wrote there since, and the old file put back would lose that. Look at ${if foreign.len() == 1 { "it" } else { "them" }} yourself.")
     }
     if !stuck.is_empty() {
-        if !out.is_empty() { out.push(" ") }
-        out.push("Could not be put back, and ${if stuck.len() == 1 { "has" } else { "have" }} what this run wrote: ${listed(stuck)}.")
+        out.push(" Could not be put back, and ${if stuck.len() == 1 { "has" } else { "have" }} what this run wrote: ${listed(stuck)}.")
     }
     out
 }
@@ -646,6 +702,8 @@ priv fn add_telemetry(plan: TelemetryPlan) -> u8 needs { std.sys.Stdio, std.sys.
     let source = telemetry_source(plan, project)?
     let steps = telemetry_steps(plan, source)
     let home = grants_home(project)
+    let written = written_paths(project)
+    refuse_links(written)?
     let wanted: Vec<str> = if plan.otel && !depends_on(project.manifest, "otel") { wanted_grants(plan.project)? } else { [] }
     let rewritten = if wanted.is_empty() { "" } else { granted(home.0, home.1, wanted)? }
 
@@ -663,11 +721,14 @@ priv fn add_telemetry(plan: TelemetryPlan) -> u8 needs { std.sys.Stdio, std.sys.
     }
 
     // From here on the project is changed, and a step that does not pass changes it back.
-    let kept = kept_files(project)?
+    // What it leaves is looked at after each step that passed (`seen_again`), so that a file
+    // something else wrote in between is told from one this run wrote, and is not written over.
+    let kept = kept_files(written)?
     if !wanted.is_empty() {
         try { std.sys.Fs.write_atomic(home.0, rewritten)? } catch {
             std.sys.IoError { kind, path } => fail halt(EXIT_FAILED, "cannot write `${path}`: ${kind.message()}. ${put_back(kept)}"),
         }
+        kept = seen_again(kept)
         let count = if wanted.len() == 1 { "1 grant" } else { "${wanted.len()} grants" }
         try { say_out("${home.0}: ${count} written, which Blood asks for before it adds `otel`\n    ${std.text.join(wanted, "\n    ")}\n")? } catch {
             Halt { code, message } => fail halt(code, "${message}. ${put_back(kept)}"),
@@ -680,6 +741,7 @@ priv fn add_telemetry(plan: TelemetryPlan) -> u8 needs { std.sys.Stdio, std.sys.
         if !passed(ran) {
             fail halt(EXIT_FAILED, "`${blood_line(m, step.args)}` did not pass. ${put_back(kept)} Blood's own words:\n${said_by(ran)}")
         }
+        kept = seen_again(kept)
         let how = if std.text.contains(ran.out, "unchanged") || std.text.contains(ran.err, "unchanged") { "already there" } else { "added" }
         try { say_out("${how}: ${step.done}\n")? } catch {
             Halt { code, message } => fail halt(code, "${message}. ${put_back(kept)}"),
@@ -695,9 +757,11 @@ priv fn add_telemetry(plan: TelemetryPlan) -> u8 needs { std.sys.Stdio, std.sys.
 
 /// `add` with `otel` or `metrics`: 0 the project depends on the packages, 1 a step failed
 /// or a file could not be read or written, 2 the arguments were wrong, there is no project,
-/// it is a clone, it has an earlier runtime, or there is no `blood`, 6 the packages are
-/// added and `blood check` did not pass. With 1 or 2 the manifests and the lock file of the
-/// project are as they were before the run.
+/// it is a clone, it has an earlier runtime, one of its manifests or its lock file is a
+/// symbolic link, or there is no `blood`, 6 the packages are added and `blood check` did not
+/// pass. With 2 nothing was changed. With 1 the manifests and the lock file of the project
+/// are put back as they were before the run, and the message says so; a file that something
+/// else wrote while the run went on is left as it is, and the message names it.
 priv fn run_add_telemetry(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, Tools } {
     let planned = try plan_telemetry(args)
     let plan = match planned {

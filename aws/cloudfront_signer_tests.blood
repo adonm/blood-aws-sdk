@@ -155,16 +155,40 @@ test "a URL with a query parameter named as one of CloudFront's is refused" {
         for name in ["Expires", "Policy", "Signature", "Key-Pair-Id", "Hash-Algorithm"] {
             for query in ["${name}=1", "v=2&${name}=1", "${name}=1&v=2", "a=1&${name}=x&b=2", "${name}", "v=2&${name}", "${name}="] {
                 let odd = "https://example.com/a.jpg?${query}"
-                assert refused(try url(odd, ends()), "a query parameter named `${name}`")
-                assert refused(try url(odd, ends(), .Sha256), "a query parameter named `${name}`")
-                assert refused(try url_with_policy(odd, policy), "a query parameter named `${name}`")
+                assert refused(try url(odd, ends()), "a query parameter named as `${name}`")
+                assert refused(try url(odd, ends(), .Sha256), "a query parameter named as `${name}`")
+                assert refused(try url_with_policy(odd, policy), "a query parameter named as `${name}`")
                 let held: Result<Vec<aws.Header>, aws.Error> = try cookies(odd, ends())
-                assert held is .Err(e) && e.kind == .Signing && e.code == aws.error.INVALID_REQUEST && e.message.contains("a query parameter named `${name}`")
+                assert held is .Err(e) && e.kind == .Signing && e.code == aws.error.INVALID_REQUEST && e.message.contains("a query parameter named as `${name}`")
             }
         }
         assert Asked.message() == ""
-        // What only looks like one: another spelling, a longer name, a value, a part of the path.
-        for fine in ["expires=1", "EXPIRES=1", "signature=x", "key-pair-id=K", "hash-algorithm=SHA256", "policy=p", "MyExpires=1", "Expires2=1", "X-Expires=1", "v=Expires", "v=Policy&w=Signature", "next=Key-Pair-Id", "a=b=Expires"] {
+        // The same names in other capitals, with percent-encoded letters, and behind a `;`.
+        // The guide documents no rule for any of the three: refusing them is this library's
+        // caution. The message says the name as CloudFront writes it.
+        let spelled: Vec<Vec<str>> = [
+            ["expires=1", "Expires"], ["EXPIRES=1", "Expires"], ["v=2&eXpIrEs", "Expires"],
+            ["policy=p", "Policy"], ["signature=x", "Signature"], ["SIGNATURE", "Signature"],
+            ["key-pair-id=K", "Key-Pair-Id"], ["KEY-PAIR-ID=K", "Key-Pair-Id"],
+            ["hash-algorithm=SHA256", "Hash-Algorithm"], ["Hash-algorithm=", "Hash-Algorithm"],
+            ["%45xpires=1", "Expires"], ["Expire%73=1", "Expires"], ["%65%78%70%69%72%65%73=1", "Expires"],
+            ["%50olicy=p", "Policy"], ["Sign%61ture=x", "Signature"], ["a=1&Key%2DPair%2DId=K", "Key-Pair-Id"],
+            ["key%2dpair%2did", "Key-Pair-Id"], ["Hash%2DAlgorithm=SHA256", "Hash-Algorithm"],
+            ["a=1;Signature=x", "Signature"], ["a=1;b=2;expires=3", "Expires"], ["Policy=p;a=1", "Policy"],
+            ["a=1&b=2;%4bey-Pair-Id=K;c=3", "Key-Pair-Id"],
+        ]
+        for pair in spelled {
+            let odd = "https://example.com/a.jpg?${pair[0]}"
+            assert refused(try url(odd, ends()), "a query parameter named as `${pair[1]}`")
+            assert refused(try url(odd, ends()), "this library's caution")
+            assert refused(try url_with_policy(odd, policy, .Sha256), "a query parameter named as `${pair[1]}`")
+            let held: Result<Vec<aws.Header>, aws.Error> = try cookies(odd, ends())
+            assert held is .Err(e) && e.kind == .Signing && e.code == aws.error.INVALID_REQUEST && e.message.contains("a query parameter named as `${pair[1]}`")
+        }
+        assert Asked.message() == ""
+        // What only looks like one: a longer name, a value, a part of the path, a percent
+        // sign that encodes nothing.
+        for fine in ["MyExpires=1", "Expires2=1", "X-Expires=1", "v=Expires", "v=Policy&w=Signature", "next=Key-Pair-Id", "a=b=Expires", "v=expires", "%45xpires2=1", "Expires%=1", "%zzPolicy=1", "a=1;b=Signature", "Polic%79s=1"] {
             let ok = "https://example.com/a.jpg?${fine}"
             assert url(ok, ends())? == "${ok}&Expires=1767225600&Signature=AQ__&Key-Pair-Id=K2JCJMDEHXQW5F"
             assert url_with_policy(ok, policy)?.starts_with("${ok}&Policy=")
@@ -183,7 +207,7 @@ test "a URL with a query parameter named as one of CloudFront's is refused" {
 // The first `?` begins the query string: the guide's own example resource has one.
 test "a canned policy is for one URL: a wildcard in it is refused, and encoded it is signed" {
     provide { Fixed("K2JCJMDEHXQW5F", [1u8]) } {
-        for odd in ["https://example.com/*", "https://example.com/images/*.jpg", "https://example.com/a*b", "https://*.example.com/a.jpg", "*", "https://example.com/a.jpg?v=*", "https://example.com/a.jpg?*"] {
+        for odd in ["https://example.com/*", "https://example.com/images/*.jpg", "https://example.com/a*b", "https://*.example.com/a.jpg", "https://example.com*", "https://example.com/a.jpg?v=*", "https://example.com/a.jpg?*"] {
             assert refused(try url(odd, ends()), "has a `*`")
             assert refused(try canned_policy(odd, ends()), "has a `*`")
             let held: Result<Vec<aws.Header>, aws.Error> = try cookies(odd, ends())
@@ -219,6 +243,40 @@ priv fn refused(tried: Result<str, aws.Error>, part: str) -> bool {
     match tried {
         .Ok(_) => false,
         .Err(e) => e.kind == .Signing && e.code == aws.error.INVALID_REQUEST && e.message.contains(part),
+    }
+}
+
+// The Developer Guide: of the resource of a canned policy, "The value must begin with http://
+// or https://"; of the resource of a custom policy for a signed URL, "The value must begin with
+// http://, https://, or *://", and also "A URL in the policy can omit the protocol section and
+// start with an asterisk in the domain section" and "An asterisk by itself ("Resource": "*")
+// matches any URL" (the two pages `canned_policy` and `Policy.resource` name, read again on
+// 2026-12-28).
+test "a URL begins with http:// or https://, and the resource of a policy with one of them or with a star" {
+    provide { Fixed("K2JCJMDEHXQW5F", [1u8]) } {
+        let policy = Policy { resource: "https://example.com/*", expires: ends() }
+        for odd in ["example.com/a.jpg", "d111111abcdef8.cloudfront.net/a.jpg", "//example.com/a.jpg", "/a.jpg", "ftp://example.com/a.jpg", "s3://bucket/a.jpg", "HTTPS://example.com/a.jpg", "Http://example.com/a.jpg", "https:/example.com/a.jpg", "http:example.com", "*://example.com/a.jpg", "xhttps://example.com/a"] {
+            assert refused(try url(odd, ends()), "does not begin with `http://` or `https://`")
+            assert refused(try url(odd, ends(), .Sha256), "does not begin with `http://` or `https://`")
+            assert refused(try canned_policy(odd, ends()), "does not begin with `http://` or `https://`")
+            assert refused(try url_with_policy(odd, policy), "does not begin with `http://` or `https://`")
+            let held: Result<Vec<aws.Header>, aws.Error> = try cookies(odd, ends())
+            assert held is .Err(e) && e.kind == .Signing && e.code == aws.error.INVALID_REQUEST && e.message.contains("does not begin with `http://` or `https://`")
+        }
+        for odd in ["example.com/*", "/images/*", "ftp://example.com/*", "HTTPS://example.com/*", "d111111abcdef8.cloudfront.net/images/*", "?://example.com/*", "https:/example.com/*", "//example.com/*"] {
+            let resource = Policy { resource: odd.clone(), expires: ends() }
+            assert refused(try resource.statement(), "the resource of the policy does not begin with `http://`, `https://` or `*`")
+            assert refused(try url_with_policy("https://example.com/a.jpg", resource), "the resource of the policy does not begin")
+            let held: Result<Vec<aws.Header>, aws.Error> = try cookies_with_policy(resource)
+            assert held is .Err(e) && e.kind == .Signing && e.code == aws.error.INVALID_REQUEST && e.message.contains("the resource of the policy does not begin")
+        }
+        assert Asked.message() == ""
+        // What the guide lets a resource begin with.
+        for fine in ["http://example.com/a.jpg", "https://example.com/*", "*://example.com/*", "*", "*example.com", "*.example.com/images/*", "https://*"] {
+            assert Policy { resource: fine.clone(), expires: ends() }.statement()?.contains("\"Resource\":\"${fine}\"")
+        }
+        assert url("http://example.com/a.jpg", ends())?.starts_with("http://example.com/a.jpg?Expires=1767225600&")
+        assert canned_policy("https://example.com/a.jpg", ends())?.contains("\"Resource\":\"https://example.com/a.jpg\"")
     }
 }
 

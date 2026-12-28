@@ -65,13 +65,13 @@ test "the tokens of Amazon ElastiCache are the ones botocore signs" {
     assert elasticache_at("my-cache", "app user", true, session, "eu-west-1")? == "my-cache/?Action=connect&User=app%20user&ResourceType=ServerlessCache&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=akid%2F20161107%2Feu-west-1%2Felasticache%2Faws4_request&X-Amz-Date=20161107T173933Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Security-Token=tok%2Fen&X-Amz-Signature=b720a68bab0d71dee8541f367a676138ea23f7adf440414c9db0f33e9f76ee16"
 }
 
-// What botocore 1.45.8 signs, on 2026-12-28 at 2016-11-07T17:39:33Z, for the request the
-// Java sample of the MemoryDB Developer Guide builds (`IAMAuthTokenRequest` in "Authenticating
-// with IAM", https://docs.aws.amazon.com/memorydb/latest/devguide/auth-iam.html, read that
-// day): `SigV4QueryAuth(credentials, "memorydb", region, expires=900).add_auth` of
-// `GET http://cluster-01/?Action=connect&User=..`, without its scheme. The page has no Python
-// sample, so the request was written after the Java one: the service name `memorydb`, the
-// action `connect`, the parameter `User`, the name of the cluster as the host, 900 seconds.
+// What the Python sample of the MemoryDB Developer Guide returns ("To connect with Python" in
+// "Authenticating with IAM", https://docs.aws.amazon.com/memorydb/latest/devguide/auth-iam.html,
+// read on 2026-12-28): the `get_token` of its class `MemoryDBIAMProvider`, which is
+// `SigV4QueryAuth(credentials, "memorydb", region, expires=900).add_auth` of
+// `GET http://cluster-01/?Action=connect&User=..`, without its scheme. That method was run as
+// the page has it on 2026-12-28, with botocore 1.45.8, the keys below and the clock held at
+// 2016-11-07T17:39:33Z, and returned the two tokens of this test.
 test "the tokens of Amazon MemoryDB are the ones botocore signs" {
     let plain = aws.Credentials { access_key_id: "akid", secret_access_key: "skid" }
     let now = at(1_478_540_373)

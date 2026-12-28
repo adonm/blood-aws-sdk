@@ -48,16 +48,30 @@ What the private key may be:
 | The PEM text | Is |
 |---|---|
 | `-----BEGIN RSA PRIVATE KEY-----` | Read: an RSA key in PKCS#1, what `openssl genrsa -traditional` writes |
-| `-----BEGIN EC PRIVATE KEY-----` | Read: a key of ECDSA on P-256 in SEC 1, what the guide's `openssl ecparam -name prime256v1 -genkey -noout` writes. *ECDSA is new in 1.5.0* |
+| `-----BEGIN EC PRIVATE KEY-----` | Read: a key of ECDSA on P-256 in SEC 1, what the guide's `openssl ecparam -name prime256v1 -genkey -noout` writes, with its public key or without it (`openssl ec -no_public`). *ECDSA is new in 1.5.0* |
 | `-----BEGIN PRIVATE KEY-----` | Read: either kind in PKCS#8, what `openssl genrsa` of OpenSSL 3 and `openssl pkcs8 -topk8 -nocrypt` write |
 | Any of them, encrypted with a passphrase (`Proc-Type: 4,ENCRYPTED`, or `BEGIN ENCRYPTED PRIVATE KEY`) | Refused. Decrypt it first: this signer asks for no passphrase |
 | `-----BEGIN EC PARAMETERS-----` first, which `openssl ecparam -genkey` writes in front of the key without `-noout` | Refused, with a message that says so: take that block out |
-| A key of ECDSA on another curve (P-384, secp256k1) | Refused: CloudFront documents ECDSA 256 alone |
-| `-----BEGIN EC PRIVATE KEY-----` without its public key (`openssl ec -no_public`) | Refused: the CRT does not read it. The same key in PKCS#8 is read |
+| A key of ECDSA on another curve (P-384, secp256k1) | Refused, and the message names the curve: CloudFront documents ECDSA 256 alone |
+| A key of ECDSA whose document is damaged: its public key is not the one of its private key, as after one changed character | Refused where the layer is provided. Such a key never signs |
+| `-----BEGIN EC PRIVATE KEY-----` that names no curve | Refused: OpenSSL does not read it either. The same key in PKCS#8, which names the curve outside, is read |
+| A block that holds more than one key: bytes after the key, or the Base64 of a key twice | Refused, for RSA and for ECDSA |
 | Anything else first: a certificate, a public key, a key in OpenSSH's own format | Refused |
 | An RSA key under 2048 or over 4096 bits | Refused, with its length in the message |
 
 The text may hold lines before its first block, and the first block is the one that is read.
+
+**A key of ECDSA is read the same way on every system.** This library reads the document of
+such a key itself, in the C file of the binding, and hands the library of the system the
+private number alone. aws-c-cal has a reader of its own, which is not used: what it makes of
+a document differs between Linux, macOS and Windows (see [what is checked](#checked)). So
+what the table says holds on all three. Three more things are read: a private number written
+with fewer than 32 bytes, where its leading zeros were left out, or with 33, one zero in
+front; and a key in PKCS#8 with attributes behind it. And three more are refused: a private
+number that is zero or not below the order of the curve, a public key written as a
+compressed point (`openssl ec -conv_form uncompressed` writes it in full), and a curve that
+is written out instead of named. When the document holds the public key, each signature is
+verified under it before it is handed out, which is how a damaged document is told.
 
 **A key that lost its line ends is read too.** A key that went through an environment variable
 or a JSON text often arrives on one line: with spaces where the line ends were, with the two
@@ -153,8 +167,16 @@ says of it:
   ([custom policy](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-creating-signed-url-custom-policy.html)).
   `url` and `url_with_policy` **refuse a URL that has one of the five**, each for both kinds
   of policy, since `Expires` or `Policy` is how a URL says which kind it was signed with.
-  A name is compared as it is written: the guide says nothing of another spelling, so
-  `expires` is taken for a parameter of yours.
+  A name is refused more widely than the guide writes it: in any capitals (`expires`), with
+  percent-encoded letters (`%45xpires`, `Key%2DPair%2DId`), and behind a `;` in place of an
+  `&`. CloudFront documents no rule on the case of these names, nor on the other two: this
+  is the library's caution, not a rule of CloudFront. A parameter of yours that is refused
+  so needs another name.
+- **A URL begins with `http://` or `https://`.** Of the resource of a canned policy the guide
+  says: "The value must begin with `http://` or `https://`." `url`, `url_with_policy`,
+  `cookies` and `canned_policy` **refuse a URL that begins otherwise**, as one without its
+  scheme (`d111111abcdef8.cloudfront.net/a.jpg`) or with the scheme in capitals: it would be
+  signed and would match no request.
 - **A query string that is added to a signed URL later** makes CloudFront answer 403.
 - **The Base64 of a signature and of a policy** has `-` for `+`, `_` for `=` and `~` for `/`,
   which is what `aws.cloudfront_signer.encode` writes.
@@ -185,8 +207,11 @@ What the members of a policy mean to CloudFront is from
 [Create a signed URL using a custom policy](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-creating-signed-url-custom-policy.html);
 none of it has been tried here:
 
-- **`resource`** is written into the statement as it is. It begins with `http://`, `https://`
-  or `*://`. `*` "matches zero or more characters" and `?` "matches exactly one character".
+- **`resource`** is written into the statement as it is. "The value must begin with
+  `http://`, `https://`, or `*://`", and it "can omit the protocol section and start with an
+  asterisk in the domain section", as `*example.com`. So this library **refuses a resource
+  that begins with none of `http://`, `https://` and `*`**: `example.com/*`, `/images/*` or
+  `HTTPS://...` would be signed and would match no request. `*` "matches zero or more characters" and `?` "matches exactly one character".
   CloudFront matches the pattern against the URL of the request as it was sent, not decoded,
   and a wildcard matches within one part of it: protocol, domain, path or query string. There
   are exceptions: a `*` at the end of the path also covers the query string, a `*` at the end
@@ -301,19 +326,37 @@ its own, with no key and no C library:
   time: the tests verify every signature, of a message and of the statement of each URL and
   cookie, under the public key that `openssl` wrote out for the test key, over the hash that
   was asked for, and check that it is no signature of another message or over the other hash.
-  aws-c-cal verifies there. Outside it, once, on Linux x86-64 on 2026-12-28: 240 signatures
-  the shim made, from the key in SEC 1, in PKCS#8 and in PKCS#8 without its public key, over
-  both hashes, and 18 URLs and sets of cookies made through this library, were each verified
-  with the `cryptography` package of Python.
+  aws-c-cal verifies there. Outside it, on Linux x86-64 on 2026-12-28, the `cryptography`
+  package of Python verified: 640 signatures the shim made with 21 keys, in SEC 1 and in
+  PKCS#8, with the public key and without, the private number written with 32 bytes, with
+  fewer and with 33, over both hashes; the signature of each of 4,085 documents that were
+  still read out of 120,000 changed ones, under the public key of the number the document
+  held; and, before the reader was rewritten, 18 URLs and sets of cookies made through this
+  library.
+- **The document of a key of ECDSA is read by this library, not by aws-c-cal.** aws-c-cal
+  1.0.0 has a reader, `aws_ecc_key_pair_new_from_asn1`, and it is not called. Handed a document
+  without its public key, it does not do the same on every system: on Linux it refuses one
+  in SEC 1, and for one in PKCS#8 it makes a new key pair, which would sign with a key of
+  chance; on macOS and Windows it takes both, which is how CI came upon it. On
+  Linux it also loses 176 bytes each time it is handed a private number that is none of the
+  curve or a public key that is no point of it. It never compares the public key with the
+  private one, takes a private number of exactly 32 bytes only, and does not mind what
+  follows the document. The reader of this library is some 300 lines of C that take DER and
+  nothing wider; it was run under AddressSanitizer and LeakSanitizer on those 120,000
+  changed documents, and lost and overran nothing. What is still aws-c-cal's: making a key
+  from the 32 bytes of a private number, signing, making a key from the two coordinates of a
+  public point, and verifying. The first two are what Signature Version 4A does on every
+  system.
 - **The cookies have no such reference.** botocore signs no cookies. Their values are the
   `Expires`, `Policy` and `Signature` of those URLs under CloudFront's names for them.
 - **Nothing has met CloudFront.** The project has no AWS account, so no distribution has been
   shown a URL or a cookie made here: not with RSA, not with ECDSA, with neither hash.
 - **The signature is made by aws-c-cal**: with AWS-LC on Linux, with the Security framework on
   macOS and with BCrypt on Windows. The tests have run on Linux x86-64; on the other systems
-  they run in CI, and had not when this was written. That matters most for ECDSA, which is
-  new: that the two other libraries sign with such a key over a SHA-1 as over a SHA-256 was
-  read in the source of aws-c-cal 1.0.0, and not run.
+  they run in CI. That matters most for ECDSA, which is new: that the two other libraries
+  sign with such a key over a SHA-1 as over a SHA-256, and verify under a public point, was
+  read in the source of aws-c-cal 1.0.0. Which documents are read does not depend on the
+  system any more; the arithmetic does.
 - **Not there, of this library's own choosing:** a key behind a passphrase; a key that stays
   in AWS KMS or in another program (a `KeyPair` layer of your own can ask one, and is told
   the hash); and a policy with more than the three conditions above.

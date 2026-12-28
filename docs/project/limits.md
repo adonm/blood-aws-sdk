@@ -532,12 +532,13 @@ is left of it:
   beside this library.
 - **The token of Amazon MemoryDB has met no cluster.**
   [`aws.tokens.memorydb`](/guide/credentials#memorydb-tokens), new in 1.5.0, presigns the
-  request that the Java sample of the MemoryDB Developer Guide builds in
+  request that the two samples of the MemoryDB Developer Guide build in
   [Authenticating with IAM](https://docs.aws.amazon.com/memorydb/latest/devguide/auth-iam.html) (read on 2026-12-28): the one of ElastiCache for the
-  service `memorydb`. That page has no Python sample, so the tests hold the token byte for
-  byte to what botocore signs for that request, and to the signature the Java sample gave
-  when it was run once. The sample writes `X-Amz-Expires=899` and its parameters in another
-  order; this library writes 900 and the order of botocore. No cluster has been given a
+  service `memorydb`. The tests hold the token byte for byte to what the Python sample of
+  that page returns (`MemoryDBIAMProvider`, which signs with botocore's
+  `SigV4QueryAuth(credentials, "memorydb", region, expires=900)`), and to the signature the
+  Java sample gave when it was run once. The Java sample writes `X-Amz-Expires=899` and its
+  parameters in another order; this library writes 900 and the order of botocore. No cluster has been given a
   token.
 - **The signed URLs and cookies of Amazon CloudFront have met no distribution.**
   [`aws.cloudfront_signer`](/guide/cloudfront), new in 1.5.0, signs with a key of RSA or of
@@ -554,8 +555,13 @@ is left of it:
   `CloudFront-Hash-Algorithm`. **A signature of ECDSA is another each time**, so the tests
   verify each one under the public key of the test key instead of comparing it; the
   `cryptography` package of Python verified 240 of them and 18 URLs and sets of cookies,
-  once, on Linux. A key of ECDSA in SEC 1 that was written without its public key is refused,
-  since the CRT does not read it; the same key in PKCS#8 is read.
+  on Linux, and later 640 signatures of 21 keys in every form that is read. **The document of
+  a key of ECDSA is read by this library, not by aws-c-cal**, whose own reader does
+  something else on each system for a key without its public key, and on Linux signs with a
+  key of chance: so the same documents are read and refused everywhere, a document whose
+  public key is not the one of its private key is refused, and nothing may follow the key in
+  its block. A key in SEC 1 that names no curve is refused, as OpenSSL refuses it, and so is
+  a public key written as a compressed point.
   **The bounds of this library are its own**: it signs with an RSA
   key of 2048 to 4096 bits, where CloudFront documents
   [RSA 2048 for a key group](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-trusted-signers.html)
@@ -565,12 +571,15 @@ is left of it:
   named `Expires`, `Policy`, `Signature`, `Key-Pair-Id` or `Hash-Algorithm` is refused, and
   so is, with a canned policy, a URL with an unencoded `*`, with a second `?` or with a `?`
   and nothing behind it, since CloudFront reads `*` and `?` as wildcards in a canned policy
-  too. A name is compared as it is written: the guide does not say whether CloudFront reads
-  `expires` as `Expires`, and this library takes it for a parameter of the caller's. A key
+  too. A name is refused in any capitals, with percent-encoded letters and behind a `;` as
+  well: the guide does not say whether CloudFront reads `expires` as `Expires`, so refusing
+  it is this library's caution and may refuse a parameter CloudFront would let through. A
+  URL that does not begin with `http://` or `https://` is refused, and so is a resource of a
+  custom policy that begins with none of `http://`, `https://` and `*`, which is what the
+  guide lets them begin with. A key
   behind a passphrase is not read. The signature is made by aws-c-cal, which uses another
   library on each system: the tests have run with AWS-LC on Linux x86-64, and with the
-  libraries of macOS and Windows only where CI runs them, which for a key of ECDSA had not
-  happened when this was written.
+  libraries of macOS and Windows only where CI runs them.
 
 The tests send S3 calls to [access points on Outposts](/guide/s3#outposts)
 through a scripted transport, and [`aws.s3control`](/guide/endpoints#s3-control) sends the ARN of

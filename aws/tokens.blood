@@ -195,10 +195,13 @@ pub fn elasticache_serverless(cache: str, user: str, signing_region: str) -> str
 /// (https://docs.aws.amazon.com/memorydb/latest/devguide/auth-iam.html, read on 2026-12-28):
 /// the presigned `GET /?Action=connect&User=..` whose host is the name of the cluster, for
 /// the service `memorydb` and the region of the cluster, for 900 seconds, without its scheme.
-/// That page has one sample, in Java (`IAMAuthTokenRequest`, on the AWS SDK for Java 1.x).
-/// The tests hold the token to what botocore's `SigV4QueryAuth` signs for the request the
-/// sample builds, byte for byte, and to the signature the sample itself gave when it was run:
-/// the sample writes the same parameters in another order, and `X-Amz-Expires=899`, since it
+/// That page says it in words and has two samples: one in Java (`IAMAuthTokenRequest`, on
+/// the AWS SDK for Java 1.x), and one in Python ("To connect with Python": a class
+/// `MemoryDBIAMProvider` whose `get_token` signs with botocore's
+/// `SigV4QueryAuth(credentials, "memorydb", region, expires=900)`). The Python sample builds
+/// exactly the request made here. The tests hold the token, byte for byte, to what that
+/// `get_token` returns, and to the signature the Java sample gave when it was run: the Java
+/// sample writes the same parameters in another order, and `X-Amz-Expires=899`, since it
 /// counts the seconds to a time 900 seconds ahead that it takes a moment later.
 ///
 /// The same page says what else MemoryDB asks, and none of it has been tried here: the
