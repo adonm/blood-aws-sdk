@@ -40,7 +40,15 @@
 #   - a line that says "another release" and names `vNEW` names the minor version after NEW
 #     instead: scripts/check-brew-formula.sh needs the sums of a release that is not this one.
 #
-# Then `node docs/scripts/crt-history.mjs --write` lists NEW in docs/data/crt-history.json
+# Then api/generator-compat.txt, the releases whose generated code the runtime keeps
+# compiling, gains `vOLD` as its last line when OLD is a minor (X.Y.0) of the major of NEW
+# and is not there: the change that sets NEW is the change that follows the release of OLD.
+# (Should OLD never have been tagged, the line goes again: CI's job "Clients written by an
+# earlier generator still build" fails on a tag that is not there.) --check holds the same
+# from the other side: every minor that docs/data/crt-history.json lists before X.Y.Z, of
+# its major, has to be in that list. At a new major the list starts again, by hand.
+#
+# `node docs/scripts/crt-history.mjs --write` lists NEW in docs/data/crt-history.json
 # and writes the table of the README, when `node` is there; and releases/NEW.md is started
 # as a draft when there is none: the notes of OLD with the tag changed, under a first line
 # that says it is a draft, which --check refuses until that line is gone.
@@ -99,6 +107,12 @@ current() {
 }
 
 # released > the versions docs/data/crt-history.json lists, one a line.
+# listed VERSION: whether api/generator-compat.txt has the tag of VERSION on a line of its own.
+COMPAT=api/generator-compat.txt
+listed() {
+    sed -e 's/#.*//' -e 's/[[:space:]]//g' "$root/$COMPAT" | grep -q -x -F -e "v$1"
+}
+
 released() {
     [ -f "$root/docs/data/crt-history.json" ] || return 0
     grep -o '"version": *"[0-9][0-9.]*"' "$root/docs/data/crt-history.json" | sed 's/.*"\([0-9.]*\)"$/\1/'
@@ -226,6 +240,19 @@ bump() {
     done < "$work/files"
     echo "$old -> $new: $changed files changed"
 
+    # The generators the runtime keeps serving: the release this one follows joins them.
+    compat=$root/$COMPAT
+    compat_left=''
+    if [ -f "$compat" ] && [ ! -L "$compat" ]; then
+        if [ "${old%%.*}" != "${new%%.*}" ]; then
+            compat_left="$COMPAT: a new major starts the list again: the tags of ${old%%.*}.x go, by hand"
+        elif [ "${old##*.}" = 0 ] && ! listed "$old"; then
+            if [ -n "$(tail -c 1 "$compat")" ]; then echo >> "$compat"; fi
+            echo "v$old" >> "$compat"
+            echo "$COMPAT lists v$old"
+        fi
+    fi
+
     if command -v node > /dev/null 2>&1 && [ -f "$root/docs/scripts/crt-history.mjs" ]; then
         (cd "$root" && node docs/scripts/crt-history.mjs --write) > "$work/history" 2>&1 ||
             cannot "node docs/scripts/crt-history.mjs --write failed: $(tail -n 3 "$work/history")"
@@ -251,7 +278,7 @@ bump() {
     echo "  - docs/project/roadmap.md, and the pages that count what a release has (tests, declarations)"
     echo "  - docs/guide/your-project.md: which Blood $new is written for"
     echo "  - releases/$new.md: the notes"
-    echo "  - api/generator-compat.txt: v$old, in the change after its release"
+    [ -z "$compat_left" ] || echo "  - $compat_left"
     git -C "$root" grep -n -I -F -e "v$old" -- . ':!api/generator-compat.txt' ':!docs/guide/upgrading.md' ':!releases' ':!scripts/prepare-release.sh' > "$work/left" || true
     if [ -s "$work/left" ]; then
         echo "  - $(wc -l < "$work/left" | tr -d ' ') lines still name v$old, beside another release or as history. Each is right or is to be changed:"
@@ -293,6 +320,14 @@ check() {
     fi
     if [ -f "$root/docs/data/crt-history.json" ]; then
         released | grep -q -x -F "$want" || not_ready "docs/data/crt-history.json does not list $want: node docs/scripts/crt-history.mjs --write"
+    fi
+    if [ -f "$root/$COMPAT" ] && [ -f "$root/docs/data/crt-history.json" ]; then
+        for earlier in $(released); do
+            case $earlier in "${want%%.*}".*.0) ;; *) continue ;; esac
+            [ "$earlier" != "$want" ] || continue
+            [ "$(printf '%s\n%s\n' "$earlier" "$want" | sort -t . -k 1,1n -k 2,2n -k 3,3n | tail -n 1)" = "$want" ] || continue
+            listed "$earlier" || not_ready "$COMPAT does not list v$earlier, a minor before $want whose generated code the runtime keeps compiling"
+        done
     fi
     notes=$root/releases/$want.md
     if [ ! -s "$notes" ]; then
@@ -405,6 +440,9 @@ EOF
     has .github/workflows/release-crt.yml '# gh workflow run release-crt.yml --ref v1.6.0'
     has docs/guide/upgrading.md 'Write `v1.5.0`.'
     has api/generator-compat.txt 'v1.4.0'
+    has api/generator-compat.txt 'v1.5.0'
+    [ "$(grep -c . "$tree/api/generator-compat.txt")" -eq 2 ] || fail "api/generator-compat.txt: $(cat "$tree/api/generator-compat.txt")"
+    grep -q -x -F 'api/generator-compat.txt lists v1.5.0' "$dir/said" || fail "the tag added to api/generator-compat.txt was not said: $(cat "$dir/said")"
     has releases/1.5.0.md 'scripts/install-baws.sh --version v1.5.0'
     has releases/1.6.0.md 'scripts/install-baws.sh --version v1.6.0'
     has releases/1.6.0.md 'The notes of 1.5.0.'
@@ -444,6 +482,7 @@ EOF
     spoil "a README that installs another tag" README.md sed 's/v1\.6\.0/v1.5.0/'
     spoil "no section in the upgrading page" docs/guide/upgrading.md sed '$d'
     spoil "a history that does not list the version" docs/data/crt-history.json sed 's/1\.6\.0/1.3.0/'
+    spoil "a list of generators without the minor before" api/generator-compat.txt sed '/^v1\.5\.0$/d'
     spoil "notes that are a draft" releases/1.6.0.md sed '1s/^/<!-- DRAFT -->/'
     spoil "notes that never name the tag" releases/1.6.0.md sed 's/v1\.6\.0/it/'
     spoil "empty notes" releases/1.6.0.md sed d

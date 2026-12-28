@@ -252,7 +252,7 @@ every generated client in parallel shards, and one final job to require.
 | CRT archives / Install and link | On another machine, the artifact is compared with that SHA-256. Then `scripts/check-prebuilt.sh --install`: the installer refuses what it must, installs the archive under `/usr/local`, and `scripts/check-consumer.sh` links a program outside the workspace against it. Then `scripts/install-crt.sh --prebuilt --vendor` unpacks the archive into the clone, an example is built on it and `scripts/check-real-aws.sh` runs it. On Windows `check-prebuilt.sh` runs without `--install`, and the `--vendor` steps are the whole use of the archive. |
 | CRT archives / Build baws (new in 1.1.0) | For Linux x86-64, Linux arm64 and Windows x86-64: `baws` built as a release carries it, on Linux against musl and twice, the two builds being the same bytes; named by `scripts/package-baws.sh`, handed over as an artifact, and its SHA-256 given. The macOS job above does the same in its own steps |
 | CRT archives / baws runs where nothing was built (new in 1.1.0) | On another machine, without Blood: the artifact is compared with that SHA-256 and `scripts/check-baws-runs.sh` runs it in an empty directory with a bare environment |
-| Clients written by an earlier generator still build (new in 1.0.0) | `scripts/check-generator-compat.sh`, twice. For each release that `api/generator-compat.txt` lists, it builds that release's generator, generates 26 clients with it, type-checks them against the runtime of the checkout, and compares the clients checked in at that release with today's. The list holds `v1.0.0`, `v1.1.0`, `v1.2.0`, `v1.3.0`, `v1.4.0` and `v1.5.0`, so that run checks the generators of those six releases. The second run does the same for the commit under test, so that a generator is checked before its release is listed |
+| Clients written by an earlier generator still build (new in 1.0.0) | `scripts/check-generator-compat.sh`, twice. For each release that `api/generator-compat.txt` lists, it builds that release's generator, generates 26 clients with it, type-checks them against the runtime of the checkout, and compares the clients checked in at that release with today's. The list holds `v1.0.0`, `v1.1.0`, `v1.2.0`, `v1.3.0`, `v1.4.0`, `v1.5.0` and `v1.6.0`, so that run checks the generators of those seven releases. The second run does the same for the commit under test, so that a generator is checked before its release is listed |
 | C shim under sanitizers | `scripts/check-shim.sh` |
 | Examples against AWS Emulator | `scripts/install-aws-emulator.sh`, then `scripts/integration.sh` |
 | Telemetry workspace (new in 1.4.0) | `scripts/check-telemetry.sh`: [the second workspace](#telemetry-workspace), `telemetry/`, is fetched, checked, linted and tested, and its program is built and run against a stand-in for Amazon SQS and one for an OpenTelemetry collector, and from 1.5.0 against the OpenTelemetry Collector, a pinned `otelcol` fetched from github.com. Then `scripts/check-consumer-telemetry.sh`, as `scripts/check-consumer.sh` is run: a program outside the repository gets `aws.otel` and `aws.metrics` with one `baws add otel metrics`, from a repository made out of the checkout, from the pushed commit, and for a pushed tag by its name |
@@ -473,7 +473,12 @@ Four things to know about that pull request:
 What stays yours before merging, and the text lists it: the numbers that prose states (the README
 and [the research page](/research) say how many services and operations there are, per protocol
 too; the text has the lines that still state the old ones), the picture of the link preview, and
-the notes of the release in [Upgrading](/guide/upgrading).
+the notes of the release in [Upgrading](/guide/upgrading). The picture is the one of these that
+makes a run red: when the update moves the number of services, of operations or of protocols, the
+build of the website fails on the branch until `node docs/scripts/card.mjs` has drawn
+`docs/public/social.png` again, which takes a browser and is therefore no job's, and the picture
+is pushed to the branch. The text says so when it is the case, and the daily job leaves the branch
+alone once you have pushed to it.
 
 When no tree can be written, there is no pull request to make: the generator refuses the newer
 model of a checked-in client, or AWS withdrew a service this repository has a client of. Then one
@@ -783,8 +788,10 @@ starts with a script. The steps below say what both do, and what is still writte
    The script refuses, and writes nothing, when the release lacks one of the three programs
    Homebrew installs. On a machine with Homebrew, `brew install guizmaii-opensource/tap/baws` and
    `brew test baws` then try it.
-7. For 1.0.0 and every later minor, add the tag to `api/generator-compat.txt` in the change that
-   follows the release, so that CI keeps compiling what its generator wrote.
+7. For 1.0.0 and every later minor, the tag is in `api/generator-compat.txt` from the change that
+   follows the release, so that CI keeps compiling what its generator wrote. From 1.7.0
+   [`prepare-release.sh`](/reference/scripts#prepare-release) writes that line when it sets the
+   next version, and its `--check` refuses a checkout whose list lacks an earlier minor.
 
 A tag is never moved: `package.lock` pins the commit a tag named when it was fetched, and a program
 that fetches it later has to get the same one.

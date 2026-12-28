@@ -205,7 +205,7 @@ then on, and it is not generated again when you move to a newer release.
   of any earlier release of that major wrote. You can move the runtime without generating again.
   [`scripts/check-generator-compat.sh`](/reference/scripts#check-generator-compat) checks it in
   CI, for the releases listed in <SourceLink path="api/generator-compat.txt" />. The list holds
-  `v1.0.0`, the first release of the major, `v1.1.0`, `v1.2.0`, `v1.3.0`, `v1.4.0` and `v1.5.0`: code written by the generator of 0.7.0
+  `v1.0.0`, the first release of the major, `v1.1.0`, `v1.2.0`, `v1.3.0`, `v1.4.0`, `v1.5.0` and `v1.6.0`: code written by the generator of 0.7.0
   or earlier is not kept compiling.
 - **Generating again can change it.** A later generator reads later models. What it writes can
   differ in the ways a minor allows for a checked-in client, whatever the kind of the release.

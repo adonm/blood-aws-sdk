@@ -4,7 +4,9 @@
 # scheduled workflows are automatically disabled when no repository activity has occurred
 # in 60 days." A repository in upkeep has such stretches, and its schedules are what looks
 # after it: the watches of the models, of Blood, of the CRT and of the pinned tools, the
-# weekly fuzzing. .github/workflows/schedules.yml runs this once a week, and
+# weekly fuzzing, proof on AWS and look at the website's links. No list of them is kept
+# here: a workflow is one of them when its file has a `schedule:` (`--list` names them).
+# .github/workflows/schedules.yml runs this once a week, and
 # .github/workflows/schedules-guard.yml whenever something happens on the default branch.
 #
 #   scripts/keep-schedules.sh

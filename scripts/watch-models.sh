@@ -87,7 +87,7 @@
 #   body.md    for `moved`: the text of the pull request, or of the issue
 #   summary    one line, for a log
 #   checks     `yes`, or `no` when the workspace did not type-check with the newer clients
-#   counts.txt, generate.log, update.out, every.out, stat, refused, numbers, notes, ...
+#   counts.txt, generate.log, update.out, every.out, stat, refused, numbers, card, notes, ...
 #              what the text was written from
 #
 # Taking it (--apply, and --pr). Step 2 is done again, in the checkout, from old, new, date
@@ -950,8 +950,18 @@ else:
                  'still have the numbers of the pinned models; the pages of the releases (`docs/guide/upgrading.md`, '
                  '`docs/project/roadmap.md`) are left out, they say what was:', '']
         body += fenced(numbers, 70) + ['']
-        body += ['  `pattern_wrong` in `docs/data/facts.json` and the picture of the link preview (`docs/public/social.png`, '
-                 '`node docs/scripts/card.mjs`) quote them too.']
+        body += ['  `pattern_wrong` in `docs/data/facts.json` quotes them too.']
+    card = lines_of('card')
+    if card:
+        body += ['- [ ] **The picture of the link preview is drawn again, on this branch**: `docs/public/social.png` shows how '
+                 'many services, operations and protocols are generated, and those numbers moved. Until it is drawn from the '
+                 'new ones, "Build the website" fails on this branch, in `docs/scripts/pages.mjs`, with the sentence below, '
+                 'and no site is built. The job that wrote this pull request has no browser to draw with and carries '
+                 'text only, so a person draws it: on a checkout of this branch, `npm ci` in `docs/`, Playwright with its '
+                 'Chromium (`npm install --global playwright && npx playwright install chromium`), then '
+                 '`node docs/scripts/card.mjs`, and the picture is committed and pushed to this branch. A branch a person '
+                 'pushed to is left alone by the daily job from then on, as the end of this text says.', '']
+        body += fenced(card, 5) + ['']
     body += [
         '- [ ] **The notes of the release that carries this say so**: the pin, the services that came or went, and, for an '
         'update that changes or removes, every such line (`docs/guide/upgrading.md`, as for 1.4.0). '
@@ -982,11 +992,11 @@ else:
         body += ['Why every client could not be compared:', ''] + fenced(tail('every.err', 20), 20, keep='end') + ['']
     body += details
     body += [
-        'GitHub holds the workflows of a pull request that a workflow opened with its own token: its `pull_request` runs '
-        'are listed as waiting for approval. They do not need it. For a branch of this repository those runs skip every '
-        'job, because a push is what CI runs on, and a push made with that token starts none. So the job started CI and '
-        'the build of the website on the branch itself (`workflow_dispatch`): those are the checks to read, they are '
-        'attached to the commit, and a push by a person to this branch starts CI as any push does. This branch is the '
+        'GitHub starts no workflow for a push or a pull request that a workflow made with its own token, so the checks '
+        'below this text are those of the runs the job started on the branch (`workflow_dispatch`), which a comment links. '
+        'GitHub also lists runs of the pull request itself that wait for an approval ("action required"): they are made '
+        'for every pull request of a bot, need no approval, and would skip every job, since a pull request\'s own run is '
+        'for forks only. A push by a person to this branch starts the workflows as any push does. This branch is the '
         'job\'s: it is replaced as a whole when the models move again or the default branch goes on, unless somebody else '
         'has committed to it, and then it is left alone.',
         '',
@@ -1218,6 +1228,18 @@ analyse() {
         (cd "$tree" && git grep -n -w -F "$@" -- README.md 'docs/*.md' 'scripts/*.sh' \
             ':!docs/guide/upgrading.md' ':!docs/project/roadmap.md' | cut -c1-160 > "$out/numbers") || true
     fi
+    # The picture of the link preview, which shows three numbers of docs/data/coverage.json
+    # and which no job draws (it takes a browser): the sentence docs/scripts/pages.mjs would
+    # stop the build of the website with, when the numbers written above are no longer the
+    # picture's. Nothing, when the picture still holds or nothing can say.
+    : > "$out/card"
+    if [ -f "$tree/docs/scripts/card.mjs" ] && [ -f "$tree/docs/public/social.png" ] && command -v node > /dev/null 2>&1; then
+        (cd "$tree" && node --input-type=module -e '
+            const { cardProblem } = await import("./docs/scripts/card.mjs")
+            const problem = cardProblem()
+            if (problem) console.log(problem)
+        ' | cut -c1-400 > "$out/card") 2> /dev/null || : > "$out/card"
+    fi
     finding "$class" pr
 }
 
@@ -1438,7 +1460,7 @@ It is expected to be red: the update changes or removes what a program may name,
                 esac
                 note="$note
 
-The runs of the \`pull_request\` event that GitHub lists as waiting for approval are not needed: for a branch of this repository they skip every job."
+The runs of the pull request itself that GitHub lists as waiting for an approval (\"action required\") need none: for a branch of this repository they skip every job."
                 act pr comment "$number" --body "$note"
                 echo "started CI on $BRANCH"
             fi
@@ -1549,11 +1571,24 @@ self_test() {
         'sqs: 3 -> 4  (checked in)' "compare/$old_commit...$new_commit" \
         "  new operation: aws.sqs.Sqs.purge @someone 'x' [l](http://e)" \
         'aws/sqs/service.blood | 4 ++++' 'README.md:27:  All 3 services' '### What you are trusting' \
-        'A patch release may carry this one.' 'waiting for approval'
+        'A patch release may carry this one.' 'wait for an approval ("action required")'
     if grep -q 'CI is red' "$out/body.md"; then
         echo "self-test: the text of an update that adds says CI is red" >&2
         failed=1
     fi
+    # The picture of the link preview: asked for when its numbers moved, and only then.
+    if grep -q 'picture of the link preview is drawn again' "$out/body.md"; then
+        echo "self-test: the text asks for a picture whose numbers did not move" >&2
+        failed=1
+    fi
+    # shellcheck disable=SC2016
+    printf 'docs/public/social.png shows services=3, and docs/data/coverage.json now says services=4 @someone `x`\n' > "$out/card"
+    text "$dir/counts.txt" adds pr
+    # shellcheck disable=SC2016
+    check "the text of an update that moves the numbers of the picture" "$out/body.md" \
+        '**The picture of the link preview is drawn again, on this branch**' '"Build the website" fails on this branch' \
+        '`node docs/scripts/card.mjs`' "now says services=4 @someone 'x'"
+    rm "$out/card"
     # Everything of the models is inside a code block: outside of one, no line has an @.
     if awk '/^```/ { inside = !inside; next } !inside && /@/ { found = 1 } END { exit !found }' "$out/body.md"; then
         echo "self-test: the text has an @ outside a code block" >&2
@@ -2163,7 +2198,7 @@ case $mode in
             rm -f "$out/state" "$out/class" "$out/how" "$out/every" "$out/old" "$out/new" "$out/date" "$out/title" "$out/body.md" \
                 "$out/summary" "$out/counts.txt" "$out/checks" "$out/generate.log" "$out/update.out" "$out/update.err" \
                 "$out/every.out" "$out/every.err" "$out/update.tar" "$out/deleted" "$out/stat" "$out/refused" "$out/numbers" \
-                "$out/notes" "$out/conformance" "$out/conformance.out" "$out/surface" "$out/surface.out"
+                "$out/card" "$out/notes" "$out/conformance" "$out/conformance.out" "$out/surface" "$out/surface.out"
         fi
         if [ "$mode" = local ]; then look "$2" "$3"; else look; fi
         if [ "$(cat "$out/state")" = moved ]; then

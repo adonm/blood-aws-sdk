@@ -32,10 +32,19 @@ name: Run again what got no runner
 # The workflows it watches are named below, by the `name:` of each file. A workflow that
 # is added to the repository is added here when a missing runner should not leave it red.
 # crt-archives.yml is not named: it is only ever called, by CI and by the release workflow,
-# and its jobs are jobs of their runs. Two workflows that a person starts and stays with
-# are not named either: "Release", whose publishing job waits for an approval and is not to
-# ask for it again by itself, and "AWS proof", which makes things in an AWS account. This
+# and its jobs are jobs of their runs. Three more are not named either: "Release", whose
+# publishing job waits for an approval and is not to ask for it again by itself; "AWS
+# proof", which makes things in an AWS account; and "Dependabot merges", which merges, and is started again by
+# the next run of CI or of the website that ends for that pull request, or by hand. This
 # workflow does not watch itself.
+#
+# The watches (AWS models, Blood, AWS Common Runtime, Pinned tools) are named whole, their
+# job that pushes a branch and keeps a pull request included. Only a job of which no step
+# ran, or failed, is ever run again here, so such a job has pushed nothing when it is run
+# again; and were it run twice, it would do the same thing twice: it looks anew at what is
+# pinned, forces its one branch to the one commit made from the default branch, and edits
+# the one pull request of that branch, or opens it when there is none. The same holds for
+# the issue of "Website links" and of "Verify a release", which is rewritten and not added.
 #
 # What the job may do: read the repository, for the script, and write to Actions, which is
 # what running jobs again takes. The reasons GitHub gives for a job's end (its annotations)
@@ -53,7 +62,9 @@ on:
       - Blood
       - AWS Common Runtime
       - Pinned tools
+      - Website links
       - Schedules
+      - Schedules (guard)
     types: [completed]
 
 permissions:

@@ -1382,7 +1382,12 @@ The update has four steps:
 
 `api/surface.txt` is not written: it holds the hand-written packages, which no model changes.
 What no program writes is listed in the text for a person: the numbers the README and the
-research page state in prose, the picture of the link preview, the notes of the release.
+research page state in prose, the picture of the link preview, the notes of the release. The
+picture, `docs/public/social.png`, shows how many services, operations and protocols are
+generated, and it takes a browser to draw: when an update moves one of those numbers, the build
+of the website fails on the branch (`cardProblem` of `docs/scripts/pages.mjs`) until
+`node docs/scripts/card.mjs` has drawn it again and the picture is pushed to the branch. The text
+of the pull request then has that as a line of its list, with the sentence the build stops at.
 
 With `--out DIR`, the directory holds what was found:
 
@@ -1398,7 +1403,7 @@ With `--out DIR`, the directory holds what was found:
 | `title` | `AWS models: <pinned> → <latest>`, seven digits of each commit; for `issue`, `AWS models moved: ...` |
 | `body.md` | The text of the pull request. It starts with the verdict, and for an update that breaks with every line that changes or removes. Then both commits, the services and operations before and after, what the commit changes, what to do before merging, what the person who merges is trusting, and what `check-models-update.sh` printed |
 | `summary` | One line, for a log |
-| `counts.txt`, `generate.log`, `update.out`, `every.out`, `stat`, `refused`, `numbers`, `notes` | What the text was written from |
+| `counts.txt`, `generate.log`, `update.out`, `every.out`, `stat`, `refused`, `numbers`, `card`, `notes` | What the text was written from |
 
 `--apply DIR` takes that update in the checkout, and `--apply` alone looks first. The pin of the
 checkout has to be `old`. It makes the edits of step 2 again, itself, from `old`, `new`, `date` and
@@ -1430,7 +1435,7 @@ no script, no workflow, and no source outside the directories of the generated c
   pull request.
 - For `moved` without one (`gone`, `failed`), it keeps the issue
   `AWS models moved: <pinned> → <latest>`, with the label `models`, the way
-  [`watch-blood.sh`](#watch-blood) keeps its own. A pull request that is open stays as it is.
+  [`watch-links.sh`](#watch-links) keeps its own. A pull request that is open stays as it is.
 - For `current` it closes the pull request, deletes the branch, and closes the issue.
 
 A branch that holds a commit of somebody else is left as it is, and a pull request of the same
@@ -1761,8 +1766,9 @@ the script is shell, as it was.
 
 <SourceLink path="api/generator-compat.txt" /> lists the tags, one a line, under the rule itself:
 what generated code uses of the runtime only grows within a major version. It holds `v1.0.0`,
-the first release of the major, and `v1.1.0`: the tag of each later minor is added in the change
-that follows its release. A list without a tag would pass, and the script would say that nothing was
+the first release of the major, and every minor since: the tag of a minor is added in the change
+that follows its release, by [`prepare-release.sh`](#prepare-release) from 1.7.0, when it sets
+the next version. A list without a tag would pass, and the script would say that nothing was
 checked. CI runs it twice on every push: for the list, and for the commit under test, which makes
 steps 1 to 5 run for a generator before its release is listed. CI's checkout is shallow and has no
 tags: the script fetches each listed tag it does not find, alone, from `origin`.
@@ -2091,6 +2097,11 @@ scripts/keep-schedules.sh --self-test                                     # agai
 | Any other | Leaves it, and fails |
 | Not known to GitHub | Says so: a workflow that is not yet on the default branch |
 
+The scheduled workflows are found, not listed: each file under `.github/workflows` whose `on:`
+has a `schedule:`, which `--list` prints. On 2026-12-28 those are the four watches, the weekly
+fuzzing, proof on AWS and look at the website's links, and "Schedules" itself. One that is added
+is kept without a change to the script.
+
 After the calls it asks again, and fails when one of them is not `active`. Status 0, 1 when a
 scheduled workflow is not active, 2 when it could not look or could not write.
 
@@ -2142,10 +2153,15 @@ that very moment is then taken for a missing runner.
 
 <SourceLink path=".github/workflows/rerun.yml" />, "Run again what got no runner", runs it
 when a run of one of the workflows it names has ended as a failure or as cancelled: CI, the
-website, the release workflow, "Verify a release", the fuzzing, the four watches and
-"Schedules". A workflow that is added to the repository is added to that list when a missing
-runner should not leave it red. "Release" and the proof on AWS are not on it: a person starts
-them and stays with them. It is a `workflow_run` workflow: it runs the
+website, the release workflow, "Verify a release", the fuzzing, the four watches (of AWS's
+models, of Blood, of the CRT and of the pinned tools), "Website links", "Schedules" and
+"Schedules (guard)". A workflow that is added to the repository is added to that list when a
+missing runner should not leave it red. Three are not on it: "Release", whose publishing job
+waits for an approval; the proof on AWS, which makes things in an account; and "Dependabot
+merges", which merges, and is started again by the next run of CI or of the website that ends
+for the pull request, or by hand, for every open one. The watches are there with the job that pushes a branch: a job is run
+again only when no step of it ran, so it has pushed nothing, and it forces its one branch to one
+commit and edits its one pull request, which done twice is done once. It is a `workflow_run` workflow: it runs the
 file of the default branch with a token that may write to Actions, for runs of any branch. So it
 takes the number of the run and nothing else from it, checks out the default branch, and runs
 nothing of the run that ended. Its one job may read the repository and write to Actions.
@@ -2173,6 +2189,9 @@ of text but those that are history (`api/generator-compat.txt`, `docs/guide/upgr
   the generated ones too; the same in a page, with a few sentences that say what the current
   version is; and everywhere in a script or a workflow but after "new in", "from", "since" and
   the like. "New in OLD" stays;
+- `api/generator-compat.txt` gains `vOLD` as its last line, when OLD is a minor (`X.Y.0`) of the
+  major of NEW and is not there yet: the change that sets NEW is the one that follows the
+  release of OLD. At a new major the list starts again, by hand, and the script says so;
 - then `node docs/scripts/crt-history.mjs --write` lists the version, and `releases/NEW.md` is
   started as a draft: the notes of OLD with the tag changed, under a first line that says so.
 
@@ -2185,7 +2204,8 @@ that was history. So what it writes is read, with `git diff`, before it is commi
 
 `--check` holds that `aws.VERSION` is the version, that every tracked `package.blood` carries it
 and every generated client names its generator, that the README installs the tag, that
-Upgrading has a section for it, that `docs/data/crt-history.json` lists it, and that
+Upgrading has a section for it, that `docs/data/crt-history.json` lists it, that
+`api/generator-compat.txt` has every earlier minor of its major which that file lists, and that
 `releases/X.Y.Z.md` is there, is no draft and is short enough for GitHub. It builds nothing: CI
 does. Status 0 when the checkout is ready, 1 when something is missing, 2 for usage.
 
