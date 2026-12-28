@@ -1584,8 +1584,8 @@ patch was written against, are a person's to change.
 `--pr DIR` is for the workflow. It makes the move in the checkout, commits it as
 `github-actions[bot]`, and pushes that one commit to the branch `deps/aws-crt`, which it makes or
 replaces. It pushes to no other branch. Then it opens the pull request, or rewrites its title
-and text, and starts CI on the branch with `gh workflow run ci.yml`, since a push made with the
-token of a workflow starts none; a comment links the run. It pushes only when the files of the
+and text, and starts CI and the build of the site on the branch with `gh workflow run`, since a
+push made with the token of a workflow starts none; a comment links the run of CI. It pushes only when the files of the
 branch would change, so a pin that stays behind is one push. For `current` it closes the pull
 request and deletes the branch. A branch that holds a commit of somebody else is left as it is,
 and a pull request of the same title that was closed without merging is not opened again. When
@@ -2385,7 +2385,7 @@ every day at 05:37 UTC, and by hand from the Actions page.
 
 The branch is pushed with the token of the workflow, which starts no CI, and the `pull_request`
 runs GitHub lists for the pull request wait for an approval they do not need: the second job
-starts CI on the branch, and a comment links the run.
+starts CI and the build of the site on the branch, and a comment links the run of CI.
 [Contributing](/project/contributing#crt-moves) has what to look at before merging, and the one
 setting of the repository the workflow needs.
 

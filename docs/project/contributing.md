@@ -572,8 +572,8 @@ Three things to know about that pull request:
 - **Its CI was started by the workflow, not by the pull request.** A push made with the token
   of a workflow starts no workflow. GitHub does list `pull_request` runs for such a pull
   request, waiting for an approval: they do not need it, since for a branch of this repository
-  those runs skip every job. So the job starts CI on the branch itself, and a comment links the
-  run. That run builds the CRT from the new sources on the four systems and builds the
+  those runs skip every job. So the job starts CI and the build of this site on the branch itself, and a
+  comment links the run of CI. That run builds the CRT from the new sources on the four systems and builds the
   archives. A commit you push to the branch starts CI as any push does.
 - **The branch is the workflow's.** It is replaced as a whole when another release appears or
   the default branch goes on. Once somebody else has committed to it, the workflow leaves it

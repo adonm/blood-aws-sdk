@@ -48,9 +48,9 @@
 #     branch is made, or replaced by that one commit when its files are no longer those
 #     (another release, or a default branch that went on); no other branch is pushed to.
 #     The pull request is opened, or its title and text rewritten. When the branch was
-#     pushed, or the pull request is new, CI is started on the branch (`gh workflow run
-#     ci.yml`), and a comment links the run: a push made with the token of a workflow
-#     starts no workflow by itself.
+#     pushed, or the pull request is new, CI and the build of the website are started on
+#     the branch (`gh workflow run`), and a comment links the run of CI: a push made with
+#     the token of a workflow starts no workflow by itself.
 #   - `current`: an open pull request is closed with a comment, and the branch deleted.
 #   - A branch that holds a commit of somebody else is left as it is, in both cases: a
 #     person is at work on it. A pull request of the same title that a person closed
@@ -415,7 +415,9 @@ pr() {
             fi
             if [ "$pushed" = yes ]; then
                 # A push with the token of a workflow starts none: the job starts CI itself.
+                # The website too: its build reads the pins this pull request changes.
                 act workflow run ci.yml --ref "$BRANCH"
+                act workflow run website.yml --ref "$BRANCH"
                 run=''
                 tries=0
                 while [ "$how" = run ] && [ -z "$run" ] && [ "$tries" -lt 8 ]; do
@@ -490,7 +492,7 @@ self_test() {
     branch() { git -C "$dir/origin.git" rev-parse -q --verify "refs/heads/$BRANCH" 2> /dev/null || true; }
 
     asked --print '' ''
-    check "what --print says" "$dir/said" "would run: git push" "would run: gh pr create --head $BRANCH --base main" 'would run: gh workflow run ci.yml'
+    check "what --print says" "$dir/said" "would run: git push" "would run: gh pr create --head $BRANCH --base main" 'would run: gh workflow run ci.yml' 'would run: gh workflow run website.yml'
     if [ -n "$(branch)" ] || [ -n "$(git -C "$tree" status --porcelain)" ]; then
         echo "self-test: --print pushed or wrote something" >&2
         failed=1
@@ -505,7 +507,7 @@ self_test() {
     one=$(branch)
     check "a first pull request" "$dir/asked" \
         "pr create --head $BRANCH --base main --title AWS Common Runtime: $first v98.0.1, $last v99.2 --body-file $out/body.md" \
-        "workflow run ci.yml --ref $BRANCH" "pr comment 7 --body CI was started on"
+        "workflow run ci.yml --ref $BRANCH" "workflow run website.yml --ref $BRANCH" "pr comment 7 --body CI was started on"
     if [ -z "$one" ]; then
         echo "self-test: --pr pushed no branch" >&2
         failed=1
