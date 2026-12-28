@@ -1,5 +1,10 @@
 # Keeps the actions the workflows pin by commit up to date, and the packages the website is
 # built with (docs/package.json).
+#
+# It looks every day, and proposes a release once it is a week old (`cooldown`): its patch
+# and minor updates are merged with nobody reading them when CI is green
+# (.github/workflows/dependabot.yml), and a release that was tampered with is most often
+# found and withdrawn within days. A security update does not wait.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -8,6 +13,8 @@ updates:
       - /.github/actions/setup
     schedule:
       interval: daily
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
@@ -15,6 +22,8 @@ updates:
     directory: /docs
     schedule:
       interval: daily
+    cooldown:
+      default-days: 7
     groups:
       website:
         patterns: ["*"]

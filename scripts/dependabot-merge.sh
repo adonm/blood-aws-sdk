@@ -28,15 +28,18 @@
 #
 #   - the pull request is Dependabot's (`dependabot[bot]`), from a branch `dependabot/...`
 #     of this repository, to the default branch, and no draft;
-#   - every commit of it is Dependabot's, with a signature GitHub verified: a branch that
-#     a person pushed to is that person's to merge;
+#   - every commit of it is Dependabot's, made by GitHub itself (committer `web-flow`) with
+#     a signature GitHub verified: a branch that a person pushed to is that person's to
+#     merge;
 #   - the update is of the ecosystem `github_actions` and changes nothing but workflows and
 #     actions under .github/, or of `npm_and_yarn` and changes nothing but
 #     docs/package.json and docs/package-lock.json;
 #   - it is a patch or a minor update. A major one, and one whose kind is not said, is a
 #     person's;
 #   - (--merge) the commit has a check "CI" and a check "Build the website" that succeeded,
-#     and no check that failed, was cancelled, or has not ended.
+#     and no check that failed, was cancelled, or has not ended;
+#   - (--merge) the first step ended well for that very commit (its check "Is it a patch or
+#     a minor update"): the label is of this head, not of one Dependabot has replaced since.
 #
 # So never a pull request of a job of this repository: `deps/aws-crt`, `deps/aws-models`,
 # `deps/blood` and `deps/tools` are not Dependabot's, and each changes what a person reads
@@ -154,10 +157,10 @@ kept() {
     esac
     # Every commit is Dependabot's own, signed, and none says that it is a major update.
     ask "repos/$GH_REPO/pulls/$1/commits?per_page=100" > "$work/commits"
-    jq -r '.[] | [(.author.login // "nobody"), (.commit.verification.verified | tostring)] | @tsv' "$work/commits" > "$work/commits.tsv" ||
+    jq -r '.[] | [(.author.login // "nobody"), (.committer.login // "nobody"), (.commit.verification.verified | tostring)] | @tsv' "$work/commits" > "$work/commits.tsv" ||
         cannot "what GitHub answered for the commits of #$1 is no list of commits"
     if [ ! -s "$work/commits.tsv" ]; then why="it has no commit"; return 1; fi
-    if grep -qvxF "$BOT${tab}true" "$work/commits.tsv"; then
+    if grep -qvxF "$BOT${tab}web-flow${tab}true" "$work/commits.tsv"; then
         why="it has a commit that is not Dependabot's, or that GitHub could not verify: somebody is at work on it"
         return 1
     fi
@@ -244,7 +247,13 @@ merge_one() {
     jq -r '.check_runs[] | [.name, .status, (.conclusion // "none")] | @tsv' "$work/checks" > "$work/checks.tsv" ||
         cannot "what GitHub answered for the checks of $head is no list of checks"
     tab=$(printf '\t')
-    # This workflow's own jobs are running now, and are no check of the change.
+    # The verdict is of this commit: without it the label may be one an earlier head was
+    # given, or one a person put on.
+    if ! awk -F '\t' '$1 == "Is it a patch or a minor update" && $2 == "completed" && $3 == "success" { found = 1 } END { exit !found }' "$work/checks.tsv"; then
+        say "#$1 is not merged: nothing looked at $(echo "$head" | cut -c1-7) to say that it is a patch or a minor update (the check \"Is it a patch or a minor update\" did not end well for it)"
+        return 0
+    fi
+    # This workflow's own jobs are no check of the change.
     grep -v -e "^Is it a patch or a minor update${tab}" -e "^Merge when every check is green${tab}" "$work/checks.tsv" > "$work/checks.others" || true
     waiting=$(awk -F '\t' '$2 != "completed" { n++ } END { print n + 0 }' "$work/checks.others")
     red=$(awk -F '\t' '$2 == "completed" && $3 != "success" && $3 != "skipped" && $3 != "neutral" { printf "%s%s (%s)", (n++ ? ", " : ""), $1, $3 }' "$work/checks.others" | tr -cd 'A-Za-z0-9 ,.()_:-' | cut -c1-300)
@@ -367,7 +376,7 @@ GH
     }
     commits() {
         # commits NUMBER AUTHOR VERIFIED [MESSAGE]
-        printf '[{"author":{"login":"%s"},"commit":{"message":"%s","verification":{"verified":%s}}}]\n' "$2" "${4:-Bump the actions group}" "$3" > "$dir/api/repos_o_r_pulls_$1_commits"
+        printf '[{"author":{"login":"%s"},"committer":{"login":"%s"},"commit":{"message":"%s","verification":{"verified":%s}}}]\n' "$2" "${COMMITTER:-web-flow}" "${4:-Bump the actions group}" "$3" > "$dir/api/repos_o_r_pulls_$1_commits"
     }
     files() {
         # files NUMBER FILE...
@@ -409,7 +418,8 @@ GH
     kind=version-update:semver-minor
     fails='no such command'
     fails_with=''
-    green='CI:completed:success CI:completed:skipped Build\ the\ website:completed:success Merge\ when\ every\ check\ is\ green:in_progress:null'
+    looked='Is it a patch or a minor update:completed:success'
+    green='CI:completed:success CI:completed:skipped Build\ the\ website:completed:success Is\ it\ a\ patch\ or\ a\ minor\ update:completed:success Merge\ when\ every\ check\ is\ green:in_progress:null'
 
     # The verdict.
     pull 5 "$BOT" "$actions" '[]'
@@ -450,6 +460,9 @@ GH
     commits 5 "$BOT" false
     run --verdict 5
     expect "a commit GitHub could not verify" "could not verify" "api --silent -X DELETE"
+    COMMITTER=somebody commits 5 "$BOT" true
+    run --verdict 5
+    expect "a commit in Dependabot's name that somebody made" "somebody is at work on it" "api --silent -X DELETE"
     commits 5 "$BOT" true
     pull 6 somebody "$actions" '[]'
     run --verdict 6
@@ -498,21 +511,27 @@ GH
     expect "a branch of a job of this repository" "is no branch of Dependabot" '' "api"
     run --merge dependabot/github_actions/other "$sha"
     expect "a branch with no pull request" "no pull request is open from" '' "merge"
-    checks CI:completed:success 'Build the website:in_progress:null'
+    checks CI:completed:success 'Build the website:in_progress:null' "$looked"
     run --merge "$actions" "$sha"
     expect "a check that has not ended" "1 checks of 1111111 have not ended" '' "merge"
-    checks CI:completed:failure 'Build the website:completed:success'
+    checks CI:completed:failure 'Build the website:completed:success' "$looked"
     run --merge "$actions" "$sha"
     expect "a check that failed" "did not succeed: CI (failure)" '' "merge"
-    checks CI:completed:success 'Build the website:completed:success' 'macOS (arm64):completed:cancelled'
+    checks CI:completed:success 'Build the website:completed:success' 'macOS (arm64):completed:cancelled' "$looked"
     run --merge "$actions" "$sha"
     expect "a check that was cancelled" "did not succeed: macOS (arm64) (cancelled)" '' "merge"
-    checks CI:completed:skipped 'Build the website:completed:success'
+    checks CI:completed:skipped 'Build the website:completed:success' "$looked"
     run --merge "$actions" "$sha"
     expect "a required check that was only skipped" 'has no check "CI" that succeeded' '' "merge"
-    checks CI:completed:success
+    checks CI:completed:success "$looked"
     run --merge "$actions" "$sha"
     expect "a required check that is not there" 'has no check "Build the website" that succeeded' '' "merge"
+    checks CI:completed:success 'Build the website:completed:success'
+    run --merge "$actions" "$sha"
+    expect "a head nothing gave a verdict on" "nothing looked at 1111111" '' "merge"
+    checks CI:completed:success 'Build the website:completed:success' 'Is it a patch or a minor update:completed:failure'
+    run --merge "$actions" "$sha"
+    expect "a head whose verdict failed" "nothing looked at 1111111" '' "merge"
     eval "checks $green"
     pull 5 "$BOT" "$actions" '[]'
     run --merge "$actions" "$sha"

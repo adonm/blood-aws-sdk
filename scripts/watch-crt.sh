@@ -327,7 +327,7 @@ pr() {
     case $state in
         current)
             if [ -n "$number" ]; then
-                act pr close "$number" --comment "No library of the AWS Common Runtime has a release newer than its pin any more: $(head -n 1 "$dir/summary" | cut -c1-300)"
+                act pr close "$number" --comment "No library of the AWS Common Runtime has a release newer than its pin any more: $(head -n 1 "$dir/summary" | cut -c1-300 | tame)"
                 echo "closed #$number: the pins are current"
             fi
             if [ -n "$remote" ] && [ "$theirs" = yes ]; then
@@ -347,6 +347,8 @@ pr() {
             # The title is written here, from the moves that were just held to their shape.
             title="$PREFIX $(awk -F '|' '{ printf "%s%s %s", (NR > 1 ? ", " : ""), $1, $4 }' "$work/checked")"
             [ "$(wc -c < "$dir/body.md")" -le 65000 ] || cannot "the text in $dir is longer than a pull request takes"
+            # The text was written by the job that read the releases.
+            tame_file "$dir/body.md"
             if [ "$theirs" = yes ]; then
                 echo "left the branch $BRANCH as it is: it holds a commit that is not this job's. Wanted now: $title"
                 return 0

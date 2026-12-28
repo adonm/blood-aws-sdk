@@ -627,7 +627,13 @@ what decides:
 - the pull request is Dependabot's own: its author, its branch, every commit signed by it, and
   only the files such an update changes (workflow files, or `docs/package.json` and its lock);
 - **"CI" and "Build the website" succeeded** for its commit, and no other check failed or is
-  still running.
+  still running;
+- the workflow said "patch or minor" of **that very commit**, not of an earlier one of the
+  branch.
+
+Dependabot looks every day, and proposes a release only once it is **a week old** (`cooldown`
+in its file). Nobody reads these updates before they are merged, and a release that was
+tampered with is most often withdrawn within days. A security update does not wait.
 
 The merge is a squash, so the default branch gets one commit, by Dependabot. A workflow's merge
 starts no workflow, so the same job then starts CI and the website on the default branch, and
@@ -636,7 +642,9 @@ jobs above (`deps/aws-crt`, `deps/aws-models`, `deps/blood`, `deps/tools`) are n
 way: the script takes no pull request that is not Dependabot's.
 
 To keep one from being merged, push a commit to it or make it a draft. The label `automerge` says
-what the workflow made of a pull request. If GitHub refuses the merge of an update of the actions
+what the workflow made of a pull request. Whoever may label can put it on by hand, and so let
+through an update the workflow left for a person: it is still Dependabot's own commit of those
+files, and not a major update that says it is one. If GitHub refuses the merge of an update of the actions
 because a workflow may not change a workflow file, a comment says so, and the merge is one click.
 
 ### The proof on AWS, weekly {#proof-weekly}

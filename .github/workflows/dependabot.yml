@@ -112,9 +112,10 @@ jobs:
       startsWith(github.event.workflow_run.head_branch, 'dependabot/')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # One merge at a time: the second run finds the pull request merged, and says so.
+    # One merge at a time for a branch. Not one for all of them: GitHub keeps a single run
+    # waiting in a group, so the run of one pull request would be dropped for another's.
     concurrency:
-      group: dependabot-merge
+      group: dependabot-merge-${{ github.event.workflow_run.head_branch || 'all' }}
       cancel-in-progress: false
     permissions:
       # To merge, and to delete the branch that was merged.

@@ -1686,7 +1686,9 @@ for anything else, an update whose kind is not known included.
 `--merge` trusts the label for the kind of the update only, and holds the rest again: the author
 is `dependabot[bot]`; the branch is `dependabot/github_actions/...` or
 `dependabot/npm_and_yarn/...` of this repository, and its head is `COMMIT`; it is no draft; every
-commit is Dependabot's and signed; and the files are workflow files only, or `docs/package.json`
+commit is Dependabot's, made by GitHub (`web-flow`) and signed; the check
+"Is it a patch or a minor update" ended well for `COMMIT`, so the label is of this head and not
+of one Dependabot has replaced since; and the files are workflow files only, or `docs/package.json`
 and its lock only. Then the checks of the commit: `CI` and `Build the website` succeeded, and no
 other failed or is still running. The merge is a squash that names the commit it read the checks
 of, so a branch that moved in between is not merged. After it the script starts `ci.yml` and
@@ -2144,7 +2146,8 @@ A run is run again when all of this holds:
    read for "The run was canceled by @…" and for "Canceling since a higher priority waiting
    request … exists", which is a newer push taking the run's place.
 5. Something says that a runner was missing: "The job was not acquired by Runner" on a job
-   that was not started, or a job that failed in "Set up job".
+   that was not started, or a job that failed in "Set up job". The second is run again once
+   only: a set-up that fails twice is more likely an action that cannot be fetched.
 
 **What it cannot tell.** GitHub serves those reasons (the annotations of a job) to anybody for a
 public repository. Where they cannot be read, a job that was queued and not started is taken to

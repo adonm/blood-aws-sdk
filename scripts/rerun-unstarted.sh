@@ -27,7 +27,7 @@
 #      of three kinds here:
 #        not started   it has no step at all;
 #        set-up only   its first step, "Set up job", failed, and no other step ran: the
-#                      runner was there and could not begin;
+#                      runner was there and could not begin. Run again once, not more;
 #        a gate        a job that only reports the others, by its name (GATES below: the
 #                      job "CI" of ci.yml), and that failed because one of them did;
 #      any other job that failed or was cancelled ran something, and that is for a person;
@@ -170,6 +170,9 @@ decide() {
     if [ "$norunner" -gt 0 ]; then
         why="$norunner of its jobs got no runner, and no job ran a step that failed"
     elif [ "$setup" -gt 0 ]; then
+        # Once only: a set-up that fails twice is more likely an action that cannot be
+        # fetched or a workflow that is wrong than a runner that was unwell.
+        [ "$attempt" -lt 2 ] || leave "$setup of its jobs failed in the set-up of the runner again, at attempt $attempt: that is run again once, and is for a person now"
         why="$setup of its jobs failed in the set-up of the runner, and no job ran a step that failed"
     elif [ "$unread" -gt 0 ] && [ "$queued_long" -gt 0 ]; then
         why="$queued_long of its jobs waited $WAITED s or more for a runner and ran nothing (GitHub did not say why they ended)"
@@ -314,6 +317,9 @@ GH
     a_run failure 1; echo "{\"jobs\":[$set_up,$gate]}" | the_jobs
     : > "$dir/asked"; run 7
     expect "a job that failed in Set up job" rerun "failed in the set-up of the runner"
+    a_run failure 2; echo "{\"jobs\":[$set_up,$gate]}" | the_jobs
+    : > "$dir/asked"; run 7
+    expect "a job that failed in Set up job twice" leave "is for a person now"
 
     # Without annotations: a job that waited its fifteen minutes is run again, one that
     # was cut short after a minute is not.

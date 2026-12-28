@@ -88,7 +88,7 @@ bot_pr() {
     case $state in
         current)
             if [ -n "$number" ]; then
-                act pr close "$number" --comment "$PR_CURRENT: $(head -n 1 "$dir/summary" | cut -c1-300)"
+                act pr close "$number" --comment "$PR_CURRENT: $(head -n 1 "$dir/summary" | cut -c1-300 | tame)"
                 echo "closed #$number: nothing is behind"
             fi
             if [ -n "$remote" ] && [ "$theirs" = yes ]; then
@@ -105,6 +105,8 @@ bot_pr() {
         moved)
             held_file "$dir/body.md" 65000 "the text in $dir"
             [ -s "$dir/body.md" ] || cannot "$dir has no text"
+            # The text was written by the job that ran what it downloaded.
+            tame_file "$dir/body.md"
             title=''
             pr_check "$dir"
             case $title in
@@ -164,6 +166,17 @@ bot_pr() {
                     pushed=yes
                     echo "pushed $BRANCH at $head"
                 fi
+                # What the commit changes, said by the job that made it: the text above it
+                # comes from the job that ran the release.
+                {
+                    echo
+                    echo "### Every file this changes"
+                    echo
+                    echo "Listed by the job that pushed the commit, from the commit itself. The text above was written by the job that downloaded and ran the release, so hold it against this list and against the diff: a file that is replaced as a whole (a lock file, a file \`blood fmt\` rewrote) is not checked line by line by anything but you."
+                    echo
+                    # shellcheck disable=SC2016  # the backquotes are markdown
+                    git diff --name-only HEAD^ HEAD | sed 's/^/- `/; s/$/`/'
+                } >> "$dir/body.md"
             fi
             if [ -n "$number" ]; then
                 act pr edit "$number" --title "$title" --body-file "$dir/body.md"

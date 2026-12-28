@@ -77,6 +77,32 @@ today() {
     date -u +%Y-%m-%d
 }
 
+# tame: what it reads, as text that does nothing but be read once GitHub shows it. The job
+# that writes a pull request takes its text from a job that ran what it downloaded, so the
+# text may say anything: no `@name` in it calls a person, and no "fixes #12" closes an issue
+# when the pull request is merged. A character of no width is put after the `@` and inside
+# the words GitHub reads as closing ones; nothing a reader sees changes.
+tame() {
+    gap=$(printf '\342\200\213')
+    # A closing word at the start of a line or after a character no word has; `prefix` and
+    # a path are left as they are.
+    before='[^A-Za-z0-9_/.-]'
+    sed -e "s/@\\([A-Za-z0-9]\\)/@$gap\\1/g" \
+        -e "s/^\\([Cc]\\)\\([Ll][Oo][Ss][Ee]\\)/\\1$gap\\2/" \
+        -e "s/^\\([Ff]\\)\\([Ii][Xx]\\)/\\1$gap\\2/" \
+        -e "s/^\\([Rr]\\)\\([Ee][Ss][Oo][Ll][Vv][Ee]\\)/\\1$gap\\2/" \
+        -e "s/\\(${before}[Cc]\\)\\([Ll][Oo][Ss][Ee]\\)/\\1$gap\\2/g" \
+        -e "s/\\(${before}[Ff]\\)\\([Ii][Xx]\\)/\\1$gap\\2/g" \
+        -e "s/\\(${before}[Rr]\\)\\([Ee][Ss][Oo][Ll][Vv][Ee]\\)/\\1$gap\\2/g"
+}
+
+# tame_file FILE: the same, of a file, in its place.
+tame_file() {
+    tame < "$1" > "$1.tamed" || cannot "could not read $1"
+    cat "$1.tamed" > "$1" || cannot "could not write $1"
+    rm -f "$1.tamed"
+}
+
 # fenced LIMIT < lines > a code block of at most LIMIT of them, the last ones: nothing in it
 # is read as markdown, and a backquote in it cannot end it.
 fenced() {
