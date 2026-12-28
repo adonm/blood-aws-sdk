@@ -111,6 +111,10 @@ and what was provided around it is closed in order. A SIGTERM during an invocati
 the next one is asked for: the invocation at hand is answered first. With `Live` a SIGTERM ends
 the program on the spot, as it ends any program.
 
+The function of this page provides `RuntimeApi.Graceful.With`, new in 1.4.0: `Graceful` that
+also gives up a Runtime API that takes or says nothing for 30 seconds, which `Graceful` waits
+for without a bound. [Streaming the answer](#streaming) says what that bounds.
+
 A test plays the signal. The emulator sends none, so [the check under the
 emulator](#emulator) sends one to the function while it waits for an event, and the function has
 to end with the status 0.
@@ -236,8 +240,24 @@ The function of this page, streaming (`GREETING_MODE=stream`):
 - **A `write` that fails for another reason ends the loop**: a connection that broke with no
   answer to read, or a status from 500 on. `run_streaming` then ends with that failure, whatever
   the handler made of it: nothing more can be said on that connection.
-- **Nothing bounds a `write` in time**, as nothing bounds the sending of an answer of `run`: the
-  Runtime API is a process beside the function, and Lambda ends an invocation at its deadline.
+- **Nothing bounds a `write` in time unless the function asks for it**, as nothing bounds the
+  sending of an answer of `run`: under `RuntimeApi.Graceful` and `RuntimeApi.Live` a Runtime API
+  that stalls is waited for, as in 1.3.0, and Lambda ends the invocation at its deadline.
+- **`RuntimeApi.Graceful.With(endpoint, LiveOptions {})` is `Graceful` with a bound**, *new in
+  1.4.0*, and `RuntimeApi.Live.Bounded(endpoint, LiveOptions {})` is `Live` with one, which
+  needs `std.sys.Poll` as well. The Runtime API may then take no byte of a `write`, of the end
+  of the stream, of an answer of `run` or of the report of a failure for 30 seconds, and may
+  send no byte of its answer for 30 seconds. After that the call fails as `RuntimeApiTimeout`,
+  the connection is closed and opened anew, and the loop ends as it does for a connection that
+  broke. It is the time without a byte, and not the time of the whole: a long stream Lambda
+  takes slowly is sent for as long as Lambda takes some of it.
+  `LiveOptions { stall_timeout_ms: ... }` sets another time. The function of this page asks
+  for the bound. Whether Lambda leaves a stream without a byte for longer than that, for a
+  caller of a function URL that reads slowly, no run on AWS Lambda has shown: that is why the
+  bound is asked for and not given.
+- **The wait for an invocation is never bounded**, under any of the layers: Lambda answers
+  `next` when there is an invocation, and freezes the function until then. Nor is the handler:
+  Lambda ends an invocation at its deadline.
 
 [The reference](/reference/lambda-runtime#streaming) has the declarations and what goes over the
 wire. It has run under the emulator, which takes a streamed answer and hands it over whole, and

@@ -475,9 +475,10 @@ export const SOURCES = {
   'lambda-service.blood': [decl('aws/lambda_runtime/runtime.blood', 'service', 'RuntimeApi')],
   'lambda-functions.blood': [signatures('aws/lambda_runtime/runtime.blood', ['run', 'run_raw', 'start', 'endpoint', 'Context.remaining', 'Context.trace_parent', 'Failure.of', 'Function.from_env', 'Invocation.of'])],
   'lambda-layers.blood': [
-    layerHeads('aws/lambda_runtime/live.blood', ['RuntimeApi.Live', 'RuntimeApi.Graceful']),
+    layerHeads('aws/lambda_runtime/live.blood', ['RuntimeApi.Live', 'RuntimeApi.Live.Bounded', 'RuntimeApi.Graceful', 'RuntimeApi.Graceful.With']),
     layerHeads('aws/lambda_runtime/scripted.blood', ['RuntimeApi.Scripted']),
   ],
+  'lambda-options.blood': [decl('aws/lambda_runtime/live.blood', 'struct', 'LiveOptions')],
   'lambda-failure.blood': [decl('aws/lambda_runtime/runtime.blood', 'struct', 'Failure')],
   'lambda-scripted.blood': [
     decl('aws/lambda_runtime/runtime.blood', 'struct', 'Invocation'),
@@ -488,6 +489,7 @@ export const SOURCES = {
     decl('aws/lambda_runtime/error_codes.blood', 'const', 'INVALID_EVENT'),
     decl('aws/lambda_runtime/error_codes.blood', 'const', 'NO_RUNTIME_API'),
     decl('aws/lambda_runtime/error_codes.blood', 'const', 'RUNTIME_API_REFUSED'),
+    decl('aws/lambda_runtime/error_codes.blood', 'const', 'RUNTIME_API_TIMEOUT'),
   ],
   'lambda-events-http.blood': [
     decl('aws/lambda_runtime/events.blood', 'struct', 'ApiGatewayV2HttpRequest'),

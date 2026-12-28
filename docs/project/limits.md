@@ -12,7 +12,7 @@ is missing, most important first. [Roadmap](/project/roadmap) says what each wou
 ## Not verified against AWS itself {#not-verified}
 
 No signed request has been accepted by AWS itself with real credentials: the project was built without
-any. That holds for 1.3.0 as it did for 1.0.0. AWS Emulator, AWS's own local emulator, stands in for AWS: that is a
+any. That holds for 1.4.0 as it did for 1.0.0. AWS Emulator, AWS's own local emulator, stands in for AWS: that is a
 decision of the project, and not a proof that AWS answers the same.
 
 The signer is checked against AWS's published test vectors and against the emulator, which
@@ -37,6 +37,20 @@ nothing of the trailers a stream that failed ends with. That Lambda passes the b
 come, reads the head of an HTTP answer off the start of a stream, and tells a caller that a
 stream was cut, is what AWS's runtimes for Node.js and for Rust rely on by sending the same
 bytes; no run has shown it for this one.
+
+Without the option, nothing bounds a Runtime API that stalls in time: under `RuntimeApi.Live`
+and `RuntimeApi.Graceful` the function waits for it to take an answer, a `write` of a stream or
+the report of a failure, and for its answer to that, until Lambda ends the invocation, as in
+1.3.0. With the option, new in 1.4.0, it is given up after 30 seconds without a byte:
+`RuntimeApi.Graceful.With(endpoint, LiveOptions {})` and
+`RuntimeApi.Live.Bounded(endpoint, LiveOptions {})` fail the call as `RuntimeApiTimeout`.
+[The reference](/reference/lambda-runtime#stall) says what is bounded. Even then the wait for
+an invocation has no bound, and neither has the handler: Lambda ends an invocation at its
+deadline. And the bound is the time without a byte, so a Runtime API that takes a byte now and
+then is waited for. The bound is not the default because no run on AWS Lambda has shown how
+long Lambda leaves a stream without a byte for a caller that reads slowly. It has met a server
+of the tests that stops reading or does not answer, on Linux, and the emulator, which does
+neither; Lambda's own Runtime API has never stalled in front of it.
 
 The Lambda Extensions API and the Telemetry API are not supported: `aws.lambda_runtime` is the
 runtime of a function, which registers no extension and subscribes to no telemetry stream, and
@@ -935,7 +949,7 @@ SQS](/project/testing#not-verified). Three things are different there:
   package root`. CI tried it with the CRT installed under the drive's root, and the link was turned
   down. So no place the CRT is put makes a program outside a clone link there. A package inside a
   clone of this repository links: the clone has `aws/crt/vendor`.
-  `scripts/install-crt.sh --prebuilt --version v1.3.0 --vendor` fills
+  `scripts/install-crt.sh --prebuilt --version v1.4.0 --vendor` fills
   that directory from the release's archive, in Git Bash, without CMake or a C build. That is the
   one use of the archive on Windows.
 - **The CRT rests on Windows's own TLS and cryptography**, Schannel and BCrypt, in place of s2n-tls

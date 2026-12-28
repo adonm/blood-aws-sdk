@@ -1,15 +1,16 @@
 ---
 title: Roadmap
-description: What 1.0.0 is and what it is not, what 1.1.0, 1.2.0 and 1.3.0 add, what 1.4.0 is to bring, what each release before held, and what remains - a request accepted by AWS itself, HTTP/2 against a service, and what waits on Blood and on aws-c-http.
+description: What 1.0.0 is and what it is not, what 1.1.0, 1.2.0, 1.3.0 and 1.4.0 add, what 1.5.0 is to bring, what each release before held, and what remains - a request accepted by AWS itself, HTTP/2 against a service, and what waits on Blood and on aws-c-http.
 ---
 
 # Roadmap
 
-1.3.0 is the version these pages describe. 1.0.0 was the first that
+1.4.0 is the version these pages describe. 1.0.0 was the first that
 [promises to keep programs compiling](/project/compatibility), 1.1.0 was the first minor
-release under that promise, 1.2.0 is the one that follows Blood to 0.0.25, and 1.3.0 adds a
-runtime for AWS Lambda and a test layer for each client. It is not the end
-of the list: [1.4.0](#planned-1-4-0) is planned, and
+release under that promise, 1.2.0 is the one that follows Blood to 0.0.25, 1.3.0 adds a
+runtime for AWS Lambda and a test layer for each client, and 1.4.0 adds telemetry, more of
+Lambda and newer models of AWS. It is not the end
+of the list: [1.5.0](#planned-1-5-0) is planned, and
 [What remains](#what-remains) says what separates blood-aws from an SDK you would run in production
 without a second thought. Nothing to come has a date.
 
@@ -24,35 +25,82 @@ without a second thought. Nothing to come has a date.
 | 1.1.0 | `baws`, the project's command-line tool, in every release and experimental; a generated client records its generator | Released. No program on 1.0.0 has anything to change: [below](#released-1-1-0) |
 | 1.2.0 | Blood 0.0.25 | Released. A program moves to Blood 0.0.25 with it, and changes nothing else: [below](#released-1-2-0) |
 | 1.3.0 | A Lambda runtime, a generated test layer for each client, tokens for a database, S3 presigned POST, and `baws` under the promise | <a :href="$facts.repository + '/issues/11'" target="_blank" rel="noreferrer">#11</a>, but for what moved to 1.4.0. Released. No program on 1.2.0 has anything to change: [below](#released-1-3-0) |
-| 1.4.0 | OpenTelemetry, newer models of AWS, more of Lambda, and what 1.3.0 left | <a :href="$facts.repository + '/issues/12'" target="_blank" rel="noreferrer">#12</a>, planned: [below](#planned-1-4-0) |
+| 1.4.0 | Telemetry: a hook on every call, trace propagation, OpenTelemetry spans and metrics; more of Lambda: six more typed events and response streaming; the models of AWS of 23 December 2026 | <a :href="$facts.repository + '/issues/12'" target="_blank" rel="noreferrer">#12</a>, but for what moved to 1.5.0. Released. No program on 1.3.0 has anything to change, and an update of the models [changed seven declarations of generated clients](/guide/upgrading#models-1-4-0): [below](#released-1-4-0) |
+| 1.5.0 | What 1.4.0 left: a signer for Amazon CloudFront, tokens for Amazon ElastiCache, the Lambda Extensions API, checks written in Blood, CI on arm64 | Planned: [below](#planned-1-5-0) |
 
 The plan has fewer releases than it had. The issues were written when this work was planned as more
 versions, and what was left moved up twice: 0.5.0 was released as one version where four were
 planned, and 0.6.0 holds what issues #6 and #7 list, where each had a version of its own. An issue
 may still carry an older number in its title. This page is the plan.
 
-## Planned for 1.4.0 {#planned-1-4-0}
+## Planned: 1.5.0 {#planned-1-5-0}
 
-*Issue #12.* Nothing in it may change a program on 1.3.0.
+Nothing in it may change a program on 1.4.0. Each of these was planned for 1.4.0, or before,
+and is not in it.
 
-- **OpenTelemetry.** A hook in the runtime that is told of each call and of each attempt of it,
-  and the `traceparent` header sent with a request when a trace is under way. A package
-  `aws.otel`, written on Blood's own `otel` package, that makes spans of what the hook is told,
-  and counts and timings through Blood's `metrics`. In a Lambda function, the trace header that
-  Lambda gives an invocation (X-Ray's) as the parent of the function's spans.
-- **Newer models of AWS.** The pinned commit of AWS's API models moved forward, and the
-  checked-in clients generated from it, with what [the daily look at them](/reference/scripts#watch-models)
-  found.
-- **More of Lambda.** Response streaming, the Extensions API, and typed events for more sources.
-- **A signer for Amazon CloudFront.** Signed URLs and signed cookies. It was planned for 1.3.0.
+- **A signer for Amazon CloudFront.** Signed URLs and signed cookies. It was planned for 1.3.0,
+  and then for 1.4.0.
 - **Tokens for Amazon ElastiCache**, as [those for a database](/guide/credentials#database-tokens)
-  are made, if there is a reference to hold their signatures against. It was planned for 1.3.0.
+  are made, if there is a reference to hold their signatures against. It was planned for 1.3.0,
+  and then for 1.4.0.
 - **More of the repository's checks in Blood**, in place of the shell scripts, where Blood can do
-  it. It was planned for 1.3.0.
-- **`brew install` in CI.** The formula of `baws` is written and read back by
-  `scripts/check-brew-formula.sh`, which plays Homebrew; no job of a push installs it with
-  Homebrew itself. From 1.4.0 the release workflow does, once, on Linux x86-64, after it has
-  pushed the formula of a release to the tap.
+  it. It was planned for 1.3.0, and then for 1.4.0.
+- **`aws.Upload.discarding`**: an upload that takes and discards what is written, for test
+  layers of operations with a streamed request body. It was planned for 1.4.0.
+- **The Lambda Extensions API.** `aws.lambda_runtime` is the runtime of a function, and
+  registers no extension. It was planned for 1.4.0 with the rest of Lambda.
+- **A native arm64 leg in CI** for what a push runs for arm64 under QEMU today: the Lambda
+  function under AWS's emulator ([`scripts/check-lambda.sh`](/reference/scripts#check-lambda)).
+  It was planned for 1.4.0.
+- **A run on AWS Lambda itself.** A function written with `aws.lambda_runtime` has met AWS's
+  emulator of the Runtime API and nothing else. This needs an AWS account, which the project
+  does not have.
+
+## Released in 1.4.0 {#released-1-4-0}
+
+*Issue #12.* 1.4.0 changes nothing a program on 1.3.0 names in the hand-written packages:
+<SourceLink path="api/surface.txt" /> has 311 lines more and none less or changed.
+[From 1.3.0 to 1.4.0](/guide/upgrading#to-1-4-0) is the whole move, with
+[three things to read](/guide/upgrading#behaviour-1-4-0). It is written for Blood 0.0.25, as
+1.3.0 is.
+
+- **Telemetry.** A service in the runtime, `aws.Telemetry`, that is told of the start and the end
+  of each call and of each try of it, through two layers over `aws.Call` that a program
+  provides: `Call.Observed` and `Call.Observed.Attempts`. A program that provides neither pays
+  nothing. `Call.Traced` sends the trace a call belongs to: `traceparent` and `tracestate`,
+  signed, and X-Ray's `X-Amzn-Trace-Id` when asked. [Telemetry](/guide/telemetry) is the guide.
+- **`aws.otel` and `aws.metrics`.** Two packages written on Blood's own `otel` and `metrics`,
+  in a second workspace, `telemetry/`, so that the root workspace still builds with nothing
+  fetched: one CLIENT span for each call, named and attributed as the OpenTelemetry semantic
+  conventions for AWS SDKs say, each try an event of it; and a histogram of durations with
+  counters of tries and of errors. **No span has reached an OpenTelemetry Collector, a tracing
+  backend or AWS X-Ray**: the tests are offline, and CI runs the guide's program against two
+  local stand-ins. [Limits](/project/limits#telemetry) says it in full.
+- **More of Lambda.** Typed events for a REST API of API Gateway (payload format 1.0), an
+  Application Load Balancer, Amazon SNS, DynamoDB Streams, Kinesis Data Streams and a job of S3
+  Batch Operations, and the answers that report the failed items of a batch. An event with a
+  `null` where its structure has a plain member is [read without that member](/guide/lambda#null)
+  and no longer refused. [`run_streaming`](/guide/lambda#streaming) sends an answer as the
+  function makes it, with the head of an HTTP answer for a function URL.
+  `Context.trace_parent` reads the X-Ray header of an invocation. `RuntimeApi.Graceful.With`
+  and `RuntimeApi.Live.Bounded` give up a Runtime API that
+  [stalls](/reference/lambda-runtime#stall), for a function that asks for it. All of it was run under AWS's
+  emulator, which hands a streamed answer over whole and says nothing of the trailers of a
+  stream that failed. **None of it has run on AWS Lambda itself.**
+- **The models of AWS of 23 December 2026.** 457 services and
+  20,849 operations, each service generated with its test layer and
+  type-checked. AWS took Amazon Lookout for Equipment and AWS Proton out of its models, and
+  made `client_id` optional in three structures of Amazon Cognito user pools:
+  [the seven lines](/guide/upgrading#models-1-4-0). The rest adds, 112 declarations, of which
+  the checked-in clients have 46 instance types of Amazon EC2.
+- **The release workflow writes the Homebrew formula into the tap**, once the files of a
+  release are attached, and has Homebrew install it:
+  [Releasing](/project/contributing#releasing), step 6. 1.4.0 is the first release it runs
+  for: no rehearsal tries the push.
+
+What 1.4.0 leaves, of what was planned for it: the signer for Amazon CloudFront, tokens for
+Amazon ElastiCache, more of the repository's checks in Blood, and the Lambda Extensions API.
+They are [planned for 1.5.0](#planned-1-5-0).
 
 ## Released in 1.3.0 {#released-1-3-0}
 
@@ -94,7 +142,7 @@ the whole move. It is written for Blood 0.0.25, as 1.2.0 is.
   the checked-in clients: [`watch-models.sh`](/reference/scripts#watch-models).
 
 What 1.3.0 leaves, of what issue #11 listed: the signer for Amazon CloudFront, tokens for Amazon
-ElastiCache, and more of the repository's checks in Blood. They are [planned for 1.4.0](#planned-1-4-0).
+ElastiCache, and more of the repository's checks in Blood. They were planned for 1.4.0, and are now [planned for 1.5.0](#planned-1-5-0).
 And no release carries a `baws` for a Mac with an Intel processor: Blood has no toolchain for
 that system.
 
@@ -592,7 +640,7 @@ the transfer manager does not do.
 
 ## The main risk
 
-Blood itself: pre-alpha, with an FFI and a capability model that may change. 1.3.0 is written for
+Blood itself: pre-alpha, with an FFI and a capability model that may change. 1.4.0 is written for
 Blood {{ $facts.blood_version }}, and [a minor version follows Blood](/project/compatibility#blood)
 when it refuses code it took, with what a program has to change. The split used here
 limits the exposure. The FFI surface is {{ $facts.native_functions }} C functions, the generated

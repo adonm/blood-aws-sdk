@@ -345,8 +345,16 @@ nothing is sent.
 
 `host` and `port` are those the program connects to, and `signing_region` is the region of the
 database, which need not be the program's. The token is the password of the connection, which
-has to use TLS. It is asked for again for each new connection: a connection that is open stays
-open when its token has run out.
+has to use TLS.
+
+**Make a fresh token for each new connection, and keep none.** Making one is signing on this
+machine: no request is sent, so it costs no call to AWS and cannot be throttled. A token is good
+for 15 minutes from when it was signed, so one that is kept and given to a later connection, by
+a pool that opens connections over hours for instance, is refused once it has run out, and the
+database says no more than that the login failed. So call the function where the connection is
+opened, each time, and do not cache its result across connections. A connection that is open
+stays open when its token has run out: the token is read when the connection is made, and not
+again.
 
 The tokens are the ones boto3 makes: the tests hold `rds` to the vector of botocore's
 `generate_db_auth_token`, and `dsql` and `dsql_admin` to those of its

@@ -7,7 +7,9 @@ description: Every change a program written for blood-aws 0.7.0 has to make for 
 
 From 0.7.0 to 1.0.0, which is most of this page, [from 1.0.0 to 1.1.0](#to-1-1-0), which asks
 for nothing, [from 1.1.0 to 1.2.0](#to-1-2-0), which asks for a newer Blood, and
-[from 1.2.0 to 1.3.0](#to-1-3-0), which asks for nothing again. A program on
+[from 1.2.0 to 1.3.0](#to-1-3-0), which asks for nothing again, and
+[from 1.3.0 to 1.4.0](#to-1-4-0), which asks for nothing of the code and has
+[three things to read](#behaviour-1-4-0). A program on
 [a release before 0.7.0](#before-0-7) has more to read, at the end.
 
 1.0.0 is the first version that [promises to keep programs compiling](/project/compatibility).
@@ -24,8 +26,8 @@ listed under [behaviour](#behaviour).
 
 A program that is on 1.0.0 already has nothing to change for 1.1.0:
 [From 1.0.0 to 1.1.0](#to-1-1-0), near the end of this page. From there
-[to 1.2.0](#to-1-2-0) it moves to Blood 0.0.25, and [to 1.3.0](#to-1-3-0) it changes the tag
-and nothing else.
+[to 1.2.0](#to-1-2-0) it moves to Blood 0.0.25, and [to 1.3.0](#to-1-3-0) and
+[to 1.4.0](#to-1-4-0) it changes the tag and nothing else.
 
 ## Move to the new version {#move}
 
@@ -373,7 +375,7 @@ New is a way to ask: `aws.is_far_future(t)` and `aws.is_far_past(t)`.
 
 ### The generated code is larger {#size}
 
-{{ $n($t.generated_lines) }} lines over the 459 clients, where 0.7.0 had 1,883,709. The
+{{ $n($t.generated_lines) }} lines over the {{ $n($t.generated_services) }} clients, where 0.7.0 had 1,883,709. The
 difference is the JSON of the structures with a timestamp, which the generator writes out. Only
 clients of the JSON protocols grew.
 
@@ -526,6 +528,122 @@ What is new:
   [covered](/project/compatibility#baws), and `baws.exe` is a required file of a release. What
   it prints is not covered. To move `baws` itself, install the one of `v1.3.0`:
   [Getting it](/reference/baws#install).
+
+## From 1.3.0 to 1.4.0 {#to-1-4-0}
+
+Nothing breaks in the hand-written packages. A program on 1.3.0 compiles against 1.4.0 as it
+is, and 1.4.0 is written for Blood 0.0.25, as 1.3.0 is. <SourceLink path="api/surface.txt" />
+has 311 lines more than in 1.3.0, and no line of 1.3.0 is gone or changed.
+
+1. Write `v1.4.0` where `package.blood` says `v1.3.0`, in the line of every package of blood-aws:
+   the packages are released together and [do not mix](/guide/your-project).
+2. Fetch, and check.
+
+```sh
+blood pkg lock
+blood check
+```
+
+What stays as it was:
+
+- **Blood.** 0.0.25, and the pin of your project.
+- **The checked-in clients.** No declaration of the twelve changed or went. Each is generated
+  from the models of 23 December 2026, and the comment in `service.blood` that
+  [records the generator](/reference/generated-packages) says 1.4.0 and that commit.
+  `aws.ec2.InstanceType` has 46 constants more.
+- **Clients you generated into your project.** Those the generators of 1.0.0, 1.1.0, 1.2.0 and
+  1.3.0 wrote compile against the runtime of 1.4.0 as they are:
+  [a check in CI](/project/compatibility#generated-yours) builds them with the four generators.
+  A client is changed only when you generate it again:
+  [the models moved](#models-1-4-0), below.
+- **The CRT.** The libraries, their pins, the patch and the C file are those of 1.3.0. An installed
+  CRT of 1.3.0 serves a program on 1.4.0; a clone at the tag takes the archive of `v1.4.0`.
+- **`baws`** has every command, option and exit status of 1.3.0, with the same meaning.
+- **A program that provides no layer of telemetry** makes the requests it made: no header more,
+  and nothing is measured.
+
+### What behaves differently {#behaviour-1-4-0}
+
+The compiler finds none of these.
+
+- **An event with a `null` member that was refused is now read.** In 1.3.0 `run` reported an
+  event as `InvalidEvent` when it held `null` for a member its structure has as a plain text,
+  number, list or map: the handler was not called. From 1.4.0 `run` reads such an event again
+  without the `null` member the reading stopped at, and the handler is called, with what the
+  structure reads a missing member as: the default of the field. A REST API of API Gateway and
+  Amazon SNS send such `null`s. So a handler now sees events it did not see, with an empty text
+  or an empty map where AWS said `null`. A member that has no default and has to be there is
+  `InvalidEvent` still, and `std.json.decode` on a structure refuses the `null` as before:
+  [`null` in an event](/guide/lambda#null) says exactly what is left out. It holds for a
+  structure of your own that `run` reads, too.
+- **A layer of your own for `RuntimeApi` that does not end in `..`** compiles as before. The
+  service has three operations more, `stream_open`, `stream_write` and `stream_close`, each
+  with a body that fails as `NotProvided`: under such a layer `run_streaming` fails with that,
+  and `run` is as it was. End the layer in `..`, as
+  [Compatibility](/project/compatibility#your-side) asks.
+- **An answer Lambda refuses is the failure of its invocation, for a stream as for `run`.**
+  This is new behaviour of new code, and said here because it is not what a handler decides:
+  when Lambda stops taking a streamed answer part-way (413 for one that grew too large), the
+  `write` fails, the invocation is reported as `Function.ResponseSizeTooLarge`, and the function
+  goes on to the next invocation. [Streaming the answer](/guide/lambda#streaming) has the cases.
+
+### The models moved {#models-1-4-0}
+
+1.4.0 pins AWS's models of 23 December 2026: 457 services and
+20,849 operations, where 1.3.0 had 459 services. By
+[the rule for generated code](/project/compatibility#generated), an update that changes or
+removes is a minor release that lists each change. This one has seven:
+
+```text
+package removed: aws.lookoutequipment
+package removed: aws.lookoutequipmenttest
+package removed: aws.proton
+package removed: aws.protontest
+required member became optional: aws.cognitoidentityprovider.CreateManagedLoginBrandingRequest.client_id: str
+required member became optional: aws.cognitoidentityprovider.CreateTermsRequest.client_id: str
+required member became optional: aws.cognitoidentityprovider.TermsType.client_id: str
+```
+
+- **Amazon Lookout for Equipment and AWS Proton are gone from AWS's models**, and so
+  `baws add lookoutequipment` and `baws add proton` find no model. A client of either that is in
+  your project stays there and compiles; it cannot be generated again from these models.
+- **Amazon Cognito user pools**: `client_id` is an `Option<str>` in the three structures, where
+  it was a `str`. A client of `aws.cognitoidentityprovider` in your project is as it was until
+  you generate it again; then `client_id: "..."` becomes `client_id: .Some("...")`, and a read
+  of it a match on the `Option`.
+- **None of the twelve checked-in clients has a line among the seven.**
+
+Everything else in the update adds, 112 declarations over all the clients: among them seven
+operations of Amazon Cognito user pools and the 46 instance types of Amazon EC2.
+[`scripts/check-models-update.sh`](/reference/scripts#check-models-update) wrote the list.
+
+### What is new {#new-1-4-0}
+
+- **Telemetry.** A service in the runtime, `aws.Telemetry`, that is told of the start and the
+  end of each call and of each try, through the layers `aws.Call.Observed` and
+  `aws.Call.Observed.Attempts`. `aws.Call.Traced` sends the trace a call belongs to:
+  `traceparent` and `tracestate`, signed, and X-Ray's `X-Amzn-Trace-Id` when asked.
+  [Telemetry](/guide/telemetry) is the guide.
+- **`aws.otel` and `aws.metrics`**, two packages in a workspace of their own, `telemetry/`,
+  because they depend on packages of Blood's that are fetched: the calls as OpenTelemetry spans,
+  and as a histogram and two counters. A project adds them as it adds a client. No span has
+  reached a real collector or AWS X-Ray: [Limits](/project/limits#telemetry).
+- **More of Lambda.** Typed events for a REST API of API Gateway (payload format 1.0), an
+  Application Load Balancer, Amazon SNS, DynamoDB Streams, Kinesis Data Streams and S3 Batch
+  Operations, with the answers that report the failed items of a batch;
+  `Context.trace_parent`; and [`run_streaming`](/guide/lambda#streaming), for an answer the
+  function sends as it makes it. Run under AWS's emulator, and never on AWS Lambda itself.
+- **A bound for a Runtime API that stalls**, for a function that asks for it.
+  `RuntimeApi.Graceful.With(endpoint, LiveOptions {})` is `Graceful` that gives the Runtime
+  API up when it takes no byte of an answer, of a `write` of a stream or of the report of a
+  failure for 30 seconds, or sends no byte of its answer for as long: the call fails as
+  `RuntimeApiTimeout`. `RuntimeApi.Live.Bounded` is `Live` with the same, and needs
+  `std.sys.Poll` as well. `RuntimeApi.Graceful` and `RuntimeApi.Live` are as they were, with
+  no bound. [A Runtime API that stalls](/reference/lambda-runtime#stall).
+- **The Homebrew formula is written by the release workflow**, into the tap, once the files of
+  a release are attached. `brew install guizmaii-opensource/tap/baws` is as it was.
+
+To move `baws` itself, install the one of `v1.4.0`: [Getting it](/reference/baws#install).
 
 ## From a release before 0.7.0 {#before-0-7}
 

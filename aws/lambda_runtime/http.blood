@@ -40,6 +40,23 @@ priv fn broken(e: std.sys.IoError, doing: str) -> aws.Error {
     aws.Error { kind: .Transport, code: aws.error.CONNECTION_ERROR, message: "the Lambda Runtime API: ${doing}: ${e.kind}" }
 }
 
+/// The Runtime API took no byte of a request (`taking`), or gave none of its answer, for as
+/// long as `stall_ns` says.
+priv fn stalled(doing: str, taking: bool, stall_ns: u64) -> aws.Error {
+    let what = if taking { "took no byte of the request" } else { "sent no byte of its answer" }
+    aws.Error {
+        kind: .Transport,
+        code: aws.lambda_runtime.error.RUNTIME_API_TIMEOUT,
+        message: "the Lambda Runtime API: ${doing}: it ${what} for ${stall_ns / 1_000_000} ms, which is as long as this waits (`LiveOptions.stall_timeout_ms`)",
+    }
+}
+
+/// True when `e` is `stalled`: the connection it was on has a request half written or an
+/// answer half read, and is of no more use.
+priv fn is_stalled(e: aws.Error) -> bool {
+    e.failed_as(aws.lambda_runtime.error.RUNTIME_API_TIMEOUT)
+}
+
 priv fn ended(doing: str) -> aws.Error {
     aws.Error { kind: .Transport, code: aws.error.CONNECTION_ERROR, message: "the Lambda Runtime API: ${doing}: the connection was closed before the answer was whole" }
 }
@@ -171,6 +188,65 @@ priv fn read_chunks(mut c: Chunks, seen: [u8]) -> bool fails { aws.Error } {
     }
 }
 
+/// Waits until `conn` can be read (`flag` is `.Readable`) or written (`.Writable`), for
+/// `stall_ns` at most: false when that time passed first. A connection the other side closed
+/// or reset is ready for both: the read or the write that follows says what became of it.
+///
+/// The wait is on the system's poller and takes no task and no clock. The poller is opened
+/// for the one wait, which is taken only where a write would block, and before a read.
+priv fn ready_within(conn: std.os.Fd, flag: std.sys.InterestFlag, stall_ns: u64) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register_fd(mut poller, conn.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(flag))?
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        events.clear()
+        if std.sys.Poll.wait(mut poller, mut events, .Some(stall_ns))? > 0 { return true }
+        // A signal ended the wait, and not the time: it is taken again, whole.
+        if !poller.was_interrupted() { return false }
+    }
+}
+
+/// Writes `bytes` to a connection that does not block, waiting `stall_ns` at most each time
+/// it takes no more. What the connection failed with when it did; nothing when all went out.
+priv fn send_pieces(conn: std.os.Fd, bytes: [u8], doing: str, stall_ns: u64) -> Option<std.sys.IoError> needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let sent = try std.sys.Net.send_vectored2(conn, bytes[at..bytes.len()], bytes[0..0])
+        let wait = match sent {
+            .Ok(n) => {
+                at += n
+                n == 0
+            },
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { return .Some(e.clone()) }
+                true
+            },
+        }
+        if !wait { continue }
+        let ready = try ready_within(conn, .Writable, stall_ns)
+        match ready {
+            .Ok(true) => {},
+            .Ok(false) => fail stalled(doing, true, stall_ns),
+            .Err(e) => return .Some(e.clone()),
+        }
+    }
+    .None
+}
+
+/// Sends `bytes` whole. With a `stall_ns` (not 0) the Runtime API may take no byte for that
+/// long, each time the connection is full, before this fails as `RuntimeApiTimeout`; there
+/// is no bound on the whole, so an answer Lambda takes slowly is sent for as long as it
+/// takes some of it. What the connection failed with when it did; nothing when all went out.
+priv fn send_within(conn: std.os.Fd, bytes: [u8], doing: str, stall_ns: u64) -> Option<std.sys.IoError> needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    if stall_ns == 0 { return (try std.sys.Net.send(conn, bytes)).err() }
+    if (try std.sys.Net.set_nonblocking(conn, true)) is .Err(e) { return .Some(e.clone()) }
+    let out = try send_pieces(conn, bytes, doing, stall_ns)
+    // Read as it was, whatever came of the write: `next` waits on this connection.
+    std.sys.Net.set_nonblocking(conn, false) ?? ()
+    out?
+}
+
 /// The request as it is written: its line, its headers, the empty line, and `body`.
 priv fn request_bytes(endpoint: str, method: str, path: str, headers: Vec<aws.Header>, body: [u8]) -> Vec<u8> {
     let head = "${method} ${path} HTTP/1.1\r\nHost: ${endpoint}\r\nUser-Agent: blood-aws-lambda-runtime/${aws.VERSION}\r\n"
@@ -183,11 +259,20 @@ priv fn request_bytes(endpoint: str, method: str, path: str, headers: Vec<aws.He
 }
 
 priv fn write_request(conn: std.os.Fd, endpoint: str, method: str, path: str, headers: Vec<aws.Header>, body: [u8]) needs { std.sys.Net } fails { aws.Error } {
+    // Not bounded: this writes the few bytes that ask for the next invocation.
     let sent = try std.sys.Net.send(conn, request_bytes(endpoint, method, path, headers, body))
     if sent is .Err(e) { fail broken(e, "${method} ${path}") }
 }
 
-priv fn read_more(conn: std.os.Fd, mut seen: std.bytes.Bytes, doing: str) needs { std.sys.Net } fails { aws.Error } {
+priv fn read_more(conn: std.os.Fd, mut seen: std.bytes.Bytes, doing: str, stall_ns: u64) needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    if stall_ns > 0 {
+        let ready = try ready_within(conn, .Readable, stall_ns)
+        match ready {
+            .Ok(true) => {},
+            .Ok(false) => fail stalled(doing, false, stall_ns),
+            .Err(e) => fail broken(e, doing),
+        }
+    }
     let got = try std.sys.Net.recv_upto(conn, mut seen, 65_536)
     match got {
         .Ok(n) => {
@@ -197,26 +282,29 @@ priv fn read_more(conn: std.os.Fd, mut seen: std.bytes.Bytes, doing: str) needs 
     }
 }
 
-/// Reads one answer off the connection, whole. Nothing bounds the wait for it: Lambda
-/// answers `next` when there is an invocation, and that is when it comes.
-priv fn read_answer(conn: std.os.Fd, doing: str) -> Answer needs { std.sys.Net } fails { aws.Error } {
+/// Reads one answer off the connection, whole. With `stall_ns` 0 nothing bounds the wait
+/// for it: Lambda answers `next` when there is an invocation, and that is when it comes.
+/// With another, the Runtime API may send no byte for that long, before the answer and in
+/// the middle of it, and then this fails as `RuntimeApiTimeout`: for the answer to what
+/// the function said of an invocation, which Lambda gives at once.
+priv fn read_answer(conn: std.os.Fd, doing: str, stall_ns: u64) -> Answer needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
     let seen = std.bytes.Bytes.new()
     let end: u64 = loop {
         if head_end(seen.view_of()) is .Some(at) { break at }
         if seen.len() > MAX_HEAD { fail malformed("its headers are longer than ${MAX_HEAD} bytes") }
-        read_more(conn, mut seen, doing)?
+        read_more(conn, mut seen, doing, stall_ns)?
     }
     let head = parse_head(std.text.from_utf8_lossy(seen.view_range(0, end)))?
     let from = end + 4
     if head.chunked {
         let chunks = Chunks { at: from }
         while !read_chunks(mut chunks, seen.view_of())? {
-            read_more(conn, mut seen, doing)?
+            read_more(conn, mut seen, doing, stall_ns)?
         }
         return Answer { status: head.answer.status, headers: head.answer.headers.clone(), body: chunks.body }
     }
     while seen.len() < from + head.length {
-        read_more(conn, mut seen, doing)?
+        read_more(conn, mut seen, doing, stall_ns)?
     }
     let out = Answer { status: head.answer.status, headers: head.answer.headers.clone() }
     out.body.push_bytes(seen.view_range(from, from + head.length))
@@ -229,10 +317,12 @@ priv fn read_answer(conn: std.os.Fd, doing: str) -> Answer needs { std.sys.Net }
 /// when the bytes went out. It fails as the connection did where no such answer is there to
 /// read. The read does not wait: a connection that takes no more bytes was closed or reset
 /// by the other side, and gives what it holds and then its end.
-priv fn send_or_answer(conn: std.os.Fd, bytes: [u8], doing: str) -> Option<Answer> needs { std.sys.Net } fails { aws.Error } {
-    let sent = try std.sys.Net.send(conn, bytes)
-    let .Err(e) = sent else { return .None }
-    let early = try read_answer(conn, doing)
+///
+/// `stall_ns` bounds the write and that read as `send_within` and `read_answer` say; 0 is
+/// no bound.
+priv fn send_or_answer(conn: std.os.Fd, bytes: [u8], doing: str, stall_ns: u64) -> Option<Answer> needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    let .Some(e) = send_within(conn, bytes, doing, stall_ns)? else { return .None }
+    let early = try read_answer(conn, doing, stall_ns)
     match early {
         .Ok(answer) => {
             if answer.status < 400 { fail broken(e, doing) }
@@ -248,8 +338,8 @@ priv struct Asked {
     priv early: bool = false
 }
 
-priv fn exchange(conn: std.os.Fd, endpoint: str, method: str, path: str, headers: Vec<aws.Header>, body: [u8]) -> Asked needs { std.sys.Net } fails { aws.Error } {
+priv fn exchange(conn: std.os.Fd, endpoint: str, method: str, path: str, headers: Vec<aws.Header>, body: [u8], stall_ns: u64) -> Asked needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
     let doing = "${method} ${path}"
-    if send_or_answer(conn, request_bytes(endpoint, method, path, headers, body), doing)? is .Some(answer) { return Asked { answer, early: true } }
-    Asked { answer: read_answer(conn, doing)? }
+    if send_or_answer(conn, request_bytes(endpoint, method, path, headers, body), doing, stall_ns)? is .Some(answer) { return Asked { answer, early: true } }
+    Asked { answer: read_answer(conn, doing, stall_ns)? }
 }

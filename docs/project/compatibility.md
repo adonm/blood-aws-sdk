@@ -51,9 +51,9 @@ Covered means two things:
 The covered declarations of the hand-written packages are written down, one a line, in
 <SourceLink path="api/surface.txt" />: 400 lines in 1.0.0, one for each declaration, field,
 variant, operation, derived trait and implementation. 1.3.0 adds 213, of which
-`aws.lambda_runtime` has 183, and changes none of the 400. 1.4.0 adds 63, those of
-[telemetry](/guide/telemetry) in `aws`, `aws.lambda_runtime`, `aws.otel` and `aws.metrics`, and
-changes none. That file is the list. A declaration that is
+`aws.lambda_runtime` has 183, and changes none of the 400. 1.4.0 adds 311, of which
+`aws.lambda_runtime` has 239, [telemetry](/guide/telemetry) in `aws` 50, and `aws.otel` and
+`aws.metrics` 11 each, and changes none of the 613 of 1.3.0. That file is the list. A declaration that is
 not in it is not covered, whatever its `pub` says.
 
 ## The three kinds of release {#releases}
@@ -154,7 +154,7 @@ runs the same comparison on every push, in the job of
 listed in <SourceLink path="api/generator-compat.txt" /> it compares the clients checked in at
 that release with those of the commit under test, and fails on a difference that changes or
 removes when the two have the same minor version. The list holds `v1.0.0`, `v1.1.0`, `v1.2.0` and `v1.3.0`, so the clients of every
-later commit are compared with those of each of the three releases. The script's own test of the comparison
+later commit are compared with those of each of the four releases. The script's own test of the comparison
 runs in CI as well.
 
 A member follows its model: a required member is a plain field, an optional one an `Option`, an
@@ -277,12 +277,12 @@ These may change in any release:
 ## When Blood moves {#blood}
 
 Each release names one version of Blood, in <SourceLink path="workspace.blood" />, and is built
-and tested with that one. 1.3.0 is written for Blood {{ $facts.blood_version }}. A release is
+and tested with that one. 1.4.0 is written for Blood {{ $facts.blood_version }}. A release is
 promised for the Blood it names and for no other.
 
 | Release | Written for |
 |---|---|
-| 1.3.0, 1.2.0 | Blood 0.0.25 |
+| 1.4.0, 1.3.0, 1.2.0 | Blood 0.0.25 |
 | 1.1.0, 1.0.0 | Blood 0.0.23 |
 
 1.2.0 is the first release that followed a Blood this way. Blood 0.0.24 began to refuse two lines

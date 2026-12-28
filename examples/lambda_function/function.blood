@@ -101,7 +101,8 @@ priv fn serve() needs { aws.lambda_runtime.RuntimeApi, std.sys.Env, std.sys.Cloc
 }
 
 priv fn live() needs { std.sys.Env, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error } {
-    provide { aws.lambda_runtime.RuntimeApi.Graceful(aws.lambda_runtime.endpoint()?) } {
+    // `Graceful.With`, new in 1.4.0: a Runtime API that takes or says nothing for 30 seconds is given up.
+    provide { aws.lambda_runtime.RuntimeApi.Graceful.With(aws.lambda_runtime.endpoint()?, aws.lambda_runtime.LiveOptions {}) } {
         // GREETING_MODE=stream: the same greeting, as an answer that is streamed.
         if (std.sys.Env.var("GREETING_MODE") ?? "") == "stream" { serve_streaming()? } else { serve()? }
     }

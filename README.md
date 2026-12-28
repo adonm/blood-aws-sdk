@@ -208,7 +208,7 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   `blood run aws.codegen.main -- add <service>` in a clone, `scripts/add-client.sh` in a project
   of your own. The model is fetched at a pinned commit and checked by size and SHA-256 against
   a catalog. The AWS Common Runtime built with each release, for Linux x86-64 and arm64, macOS
-  arm64 and Windows x86-64: `scripts/install-crt.sh --prebuilt --version v1.3.0` checks an
+  arm64 and Windows x86-64: `scripts/install-crt.sh --prebuilt --version v1.4.0` checks an
   archive and installs it. One rule for versions.
 - **New in 1.0.0: a promise, and what stands behind it.** [Compatibility][site-compatibility] says
   what a patch, a minor and a major version may change, and three checks hold the library to
@@ -238,7 +238,17 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   browser. The commands, options and exit statuses of `baws` are under the compatibility
   promise, and `baws.exe` is a required file of a release. Nothing changes for a program on
   1.2.0: [From 1.2.0 to 1.3.0][site-upgrading-1-3-0].
-- **Tested.** 1,427 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,869 endpoint
+- **New in 1.4.0: telemetry, more of Lambda, and the models of 23 December 2026.**
+  `aws.Telemetry` is told of each call and of each try of it, and `aws.Call.Traced` sends the
+  trace a call belongs to, `traceparent` and `tracestate` signed. `aws.otel` makes OpenTelemetry
+  spans of the calls and `aws.metrics` a histogram and counters, in a workspace of their own,
+  `telemetry/`; no span has reached a real collector or AWS X-Ray. The Lambda runtime has typed
+  events for a REST API of API Gateway, an Application Load Balancer, Amazon SNS, DynamoDB
+  Streams, Kinesis and S3 Batch Operations, reads an event whose members are `null`, and sends
+  an answer as a stream (`run_streaming`); still never on AWS Lambda. Nothing changes for a
+  program on 1.3.0. AWS's models took out two services and made three members of Amazon Cognito
+  optional, which a client generated again shows: [From 1.3.0 to 1.4.0][site-upgrading-1-4-0].
+- **Tested.** 1,489 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,869 endpoint
   tests of AWS's models, 28 fuzz targets for everything that reads what a service sends, the C
   code under sanitizers, and seventeen example programs against AWS Emulator on every push, one of
   them a run under load.
@@ -256,16 +266,16 @@ sh install.sh --version 0.0.25
 export PATH="$HOME/.blood/bin:$PATH"
 
 # 2. baws: the bootstrap of the release, into ~/.local/bin
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.3.0/scripts/install-baws.sh | sh -s -- --version v1.3.0
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.4.0/scripts/install-baws.sh | sh -s -- --version v1.4.0
 #    or: brew install guizmaii-opensource/tap/baws
 
 # 3. The AWS Common Runtime, from the archive of the release, checked, into
 #    /usr/local/{include,lib}/blood-aws-crt. No sudo in front: it asks for it once, for the copy.
-baws crt install --version v1.3.0
+baws crt install --version v1.4.0
 
 # 4. A project: the runtime, the binding to the CRT, and one line for each service
 blood new app && cd app && blood toolchain use 0.0.25
-REPO=github:guizmaii-opensource/blood-aws@v1.3.0
+REPO=github:guizmaii-opensource/blood-aws@v1.4.0
 blood pkg add $REPO --path aws     --caps Clock,Env,Random
 blood pkg add $REPO --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
 blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
@@ -382,13 +392,13 @@ install it, with no CMake and no C build, and take the same options:
 
 ```sh
 # Linux, macOS. No sudo in front: baws asks for it once, for the copy, and so does the script.
-baws crt install --version v1.3.0
-scripts/install-crt.sh --prebuilt --version v1.3.0
-scripts/install-crt.sh --prebuilt --version v1.3.0 --attestation require   # stop if the provenance cannot be checked
+baws crt install --version v1.4.0
+scripts/install-crt.sh --prebuilt --version v1.4.0
+scripts/install-crt.sh --prebuilt --version v1.4.0 --attestation require   # stop if the provenance cannot be checked
 sudo scripts/install-crt.sh --remove
 
 # Linux, macOS, Windows (Git Bash): into aws/crt/vendor of a clone, in place of scripts/build-crt.sh
-scripts/install-crt.sh --prebuilt --version v1.3.0 --vendor
+scripts/install-crt.sh --prebuilt --version v1.4.0 --vendor
 ```
 
 The archive's SHA-256 has to be the one in the release's `SHA256SUMS`, and every file inside has
@@ -402,7 +412,7 @@ processor, macOS on x86-64) the script installs nothing and exits with status 3.
 source stays the default of the script and trusts only the pinned sources:
 
 ```sh
-git clone --depth 1 --branch v1.3.0 https://github.com/guizmaii-opensource/blood-aws.git
+git clone --depth 1 --branch v1.4.0 https://github.com/guizmaii-opensource/blood-aws.git
 (cd blood-aws && scripts/build-crt.sh && sudo scripts/install-crt.sh)
 ```
 
@@ -415,7 +425,7 @@ has the details.
 Then the packages, in your project:
 
 ```sh
-REPO=github:guizmaii-opensource/blood-aws@v1.3.0
+REPO=github:guizmaii-opensource/blood-aws@v1.4.0
 blood pkg add $REPO --path aws     --caps Clock,Env,Random
 blood pkg add $REPO --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
 blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
@@ -437,7 +447,7 @@ There are three ways to get it:
 
 ```sh
 # The bootstrap of the release: no Blood, no clone (Linux x86-64 and arm64, macOS arm64)
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.3.0/scripts/install-baws.sh | sh -s -- --version v1.3.0
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.4.0/scripts/install-baws.sh | sh -s -- --version v1.4.0
 
 # Homebrew (macOS arm64, Linux x86-64 and arm64)
 brew install guizmaii-opensource/tap/baws
@@ -794,4 +804,5 @@ Made with 🩸 by <a href="https://github.com/guizmaii">Jules Ivanic</a>
 [site-upgrading]: https://guizmaii-opensource.github.io/blood-aws/guide/upgrading
 [site-upgrading-1-2-0]: https://guizmaii-opensource.github.io/blood-aws/guide/upgrading#to-1-2-0
 [site-upgrading-1-3-0]: https://guizmaii-opensource.github.io/blood-aws/guide/upgrading#to-1-3-0
+[site-upgrading-1-4-0]: https://guizmaii-opensource.github.io/blood-aws/guide/upgrading#to-1-4-0
 [site-baws]: https://guizmaii-opensource.github.io/blood-aws/reference/baws

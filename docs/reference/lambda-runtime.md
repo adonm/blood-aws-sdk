@@ -102,8 +102,10 @@ anew. A status from 500 on, and a connection that broke with no answer to read, 
 The same is done for an answer of `run` that could not be sent whole, and a connection is also
 opened anew after an answer that says `Connection: close`.
 
-Nothing bounds how long a request takes to be written or its answer to come, for a stream as for
-an answer sent whole: there is no timeout on either path.
+Nothing bounds how long a request takes to be written or its answer to come under
+`RuntimeApi.Live` and `RuntimeApi.Graceful`, for a stream as for an answer sent whole.
+*New in 1.4.0*, `RuntimeApi.Live.Bounded` and `RuntimeApi.Graceful.With` are the two with a
+bound: [a Runtime API that stalls](#stall).
 
 Lambda passes a stream on as it comes only to a caller that asked for one: a function URL whose
 invoke mode is `RESPONSE_STREAM`, or `InvokeWithResponseStream`. That is set on the function, not
@@ -126,8 +128,10 @@ compiles and serves `run`; one that wraps `RuntimeApi` passes them on by ending 
 
 | Layer | What it is |
 |---|---|
-| `RuntimeApi.Live(endpoint)` | The Runtime API Lambda runs beside the function. One connection, opened when the layer is provided, which fails where nothing listens. `next` waits without a bound. A SIGTERM ends the program on the spot |
-| `RuntimeApi.Graceful(endpoint)` | `Live` that watches for SIGTERM: `next` then answers that there is no further invocation, in the middle of its wait too. Where the system gives no watcher for the signal it is `Live` |
+| `RuntimeApi.Live(endpoint)` | The Runtime API Lambda runs beside the function. One connection, opened when the layer is provided, which fails where nothing listens. `next` waits without a bound, and so does every other request. A SIGTERM ends the program on the spot |
+| `RuntimeApi.Live.Bounded(endpoint, options)` | *New in 1.4.0.* `Live` that gives up a Runtime API that [stalls](#stall), after 30 seconds with `LiveOptions {}`. It needs `std.sys.Poll` beside `std.sys.Net` |
+| `RuntimeApi.Graceful(endpoint)` | `Live` that watches for SIGTERM: `next` then answers that there is no further invocation, in the middle of its wait too. Where the system gives no watcher for the signal it is `Live`. Like `Live`, it waits without a bound for every request |
+| `RuntimeApi.Graceful.With(endpoint, options)` | *New in 1.4.0.* `Graceful` that gives up a Runtime API that [stalls](#stall), after 30 seconds with `LiveOptions {}` |
 | `RuntimeApi.Scripted(events)` | A Runtime API in memory, for tests. It hands out `events` in order, then says the function is to end, and keeps what it was told. It also provides `Recorded` |
 
 The live layers speak HTTP/1.1 over `std.sys.Net`, on one connection that is kept open, to the
@@ -138,6 +142,58 @@ body of more than 32 MiB. The id of an invocation goes into the path of its answ
 of letters, digits, `-` and `_` is refused as `InvalidInput`, and nothing is sent for it. A
 request that fails is not sent again.
 
+### A Runtime API that stalls {#stall}
+
+*New in 1.4.0.* Without the option, nothing bounds a Runtime API that stalls: under
+`RuntimeApi.Live` and `RuntimeApi.Graceful` the function waits, as in 1.3.0, until Lambda ends
+the invocation. What the function says of an invocation is bounded in time under the two
+layers that take `LiveOptions`, `RuntimeApi.Live.Bounded` and `RuntimeApi.Graceful.With`:
+
+<<< @/.vitepress/excerpts/lambda-options.blood
+
+| Layer | A Runtime API that stalls |
+|---|---|
+| `RuntimeApi.Live(endpoint)`, `RuntimeApi.Graceful(endpoint)` | Waited for, without a bound |
+| `RuntimeApi.Live.Bounded(endpoint, LiveOptions {})`, `RuntimeApi.Graceful.With(endpoint, LiveOptions {})` | Given up after 30 seconds without a byte |
+| The same with `LiveOptions { stall_timeout_ms: n }` | Given up after `n` milliseconds without a byte; 0 is no bound |
+
+Under the two that bound:
+
+| What | Bounded |
+|---|---|
+| An answer sent whole (`respond`), and the answer of the Runtime API to it | Yes |
+| The report of a failure, of an invocation or to start (`report`, `init_failed`), and the answer to it | Yes |
+| Each `write` of a streamed answer, its beginning and its end, and the answer to the stream | Yes |
+| The wait for an invocation (`next`) | No: Lambda answers when there is one, and freezes the function until then |
+| The handler | No: Lambda ends an invocation at its deadline |
+
+The bound is the time without a byte, and not the time of the whole. A write waits only when
+the connection takes no more, and each such wait may last `stall_timeout_ms`; so may each wait
+for more of the answer. An answer Lambda takes slowly is sent for as long as Lambda takes some
+of it. When a wait runs out, the call fails as `RuntimeApiTimeout`, the connection, which has a
+request half written or an answer half read, is closed and another is opened, and `run` or
+`run_streaming` ends with the failure, as for a connection that broke: the request is not sent
+again. A `write` of a stream that fails so fails every `write` after it the same way.
+
+`LiveOptions {}` is 30 seconds, which is the value to start from. The Runtime API is a process on the same machine: it takes an answer
+of 6 MB in milliseconds, and answers at once. It reads a long stream no faster than it passes it
+on, which is why the bound is on a wait and not on a write. The deadline of the invocation
+(`Context.deadline`) is not the bound: Lambda ends the invocation then whatever the function
+does, so a wait that ends there ends nothing sooner.
+
+The bound is asked for, and `Live` and `Graceful` do not have it, for two reasons. A minor
+release does not change what a program on 1.3.0 does. And whether Lambda leaves a stream
+without a byte for longer than 30 seconds, for a caller of a function URL that reads slowly,
+no run on AWS Lambda has shown.
+
+The wait is one on the system's poller, `std.sys.Poll.wait`, which is why the layers that
+bound are layers that need `std.sys.Poll`. `RuntimeApi.Live` needs `std.sys.Net` alone, and
+`std.sys.Net` has no wait with an end for a connection that is made; its `needs` are
+[covered](/project/compatibility), so `Live.Bounded` is a layer of its own. Blood's
+`with_timeout` ends a blocked `std.sys.Net.send` or `recv` as well, but takes
+`std.tasks.Tasks`, which a program has to provide (`std.tasks.PoolTasks`, under the capability
+`.Scheduler`): the poller asks nothing more of a function that provides `Graceful` already.
+
 What a failure is, by its code:
 
 | Failure | Kind | Code |
@@ -145,12 +201,13 @@ What a failure is, by its code:
 | Nothing listens at the endpoint, the connection breaks, Lambda closes it | `Transport` | `aws.error.CONNECTION_ERROR` |
 | An answer that is no HTTP this package reads, or an invocation without an id | `Serialization` | `aws.error.MALFORMED_RESPONSE` |
 | A status that is no success | `Service` | `RuntimeApiRefused`, with the status in `aws.Error.status` |
+| The Runtime API takes no byte of what the function says of an invocation, or sends no byte of its answer to it, for as long as [the layer waits](#stall) | `Transport` | `RuntimeApiTimeout` (new in 1.4.0) |
 | The endpoint is no address and port, or `AWS_LAMBDA_RUNTIME_API` is not set | `Config` | `NoRuntimeApi` |
 | An id of an invocation that is no part of a path | `Config` | `aws.error.INVALID_INPUT` |
 
 <<< @/.vitepress/excerpts/lambda-codes.blood
 
-The values of these three are covered by the promise. `InvalidEvent` is also what the caller of
+The values of these four are covered by the promise. `InvalidEvent` is also what the caller of
 the function reads as `errorType`.
 
 ## What a handler is given {#context}

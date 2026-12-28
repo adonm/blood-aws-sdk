@@ -527,7 +527,7 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
 
 [What is tested](/project/testing) lists the commands. In summary:
 
-- 1,427 unit tests in 1.3.0, where 1.2.0 and 1.1.0 had 1,344, 1.0.0 had 1,220, 0.7.0 had 1,133, 0.6.0 had 1,062 and 0.5.0 had 856: the runtime against a scripted transport, the binding against an in-test
+- 1,489 unit tests in 1.4.0, where 1.3.0 had 1,427, 1.2.0 and 1.1.0 had 1,344, 1.0.0 had 1,220, 0.7.0 had 1,133, 0.6.0 had 1,062 and 0.5.0 had 856: the runtime against a scripted transport, the binding against an in-test
   server, the transfer manager against a fake of the S3 client, the generator, the snippets of the website, and the twelve generated clients against a
   fake `aws.Call` with the requests and responses of the API references, with answers of STS,
   SNS and EC2 recorded in botocore's test suite, and for EventBridgeV2 with answers written
@@ -544,7 +544,11 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
   CloudFront KeyValueStore, S3 Control and S3 Tables do so only with the member of their
   input the rules ask for, with the values the models' tests use. With 0.5.0 it was 458 of
   459: the endpoints of CloudFront KeyValueStore are signed with SigV4A, which 0.5.0 did not
-  sign.
+  sign. That run is the last of its kind that is recorded here, and AWS's models have 457
+  services now.
+- For 1.4.0, with the models of 2026-12-23: 457 of 457 services were generated with their test
+  layers and type-checked, on one machine and not in a CI run, and the endpoint tests above
+  were run on the 457.
 - AWS's published SigV4 test vectors and S3 examples, on both signers.
 - The shim driven from C under AddressSanitizer, UndefinedBehaviorSanitizer and
   ThreadSanitizer, linked against CRT builds instrumented the same way. ThreadSanitizer is what

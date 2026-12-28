@@ -93,6 +93,7 @@ const aws.lambda_runtime.API_VERSION: str = "2018-06-01"
 const aws.lambda_runtime.error.INVALID_EVENT: str = "InvalidEvent"
 const aws.lambda_runtime.error.NO_RUNTIME_API: str = "NoRuntimeApi"
 const aws.lambda_runtime.error.RUNTIME_API_REFUSED: str = "RuntimeApiRefused"
+const aws.lambda_runtime.error.RUNTIME_API_TIMEOUT: str = "RuntimeApiTimeout"
 const aws.metrics.CALL_ATTEMPTS: str = "aws_call_attempts_total"
 const aws.metrics.CALL_DURATION: str = "aws_call_duration_seconds"
 const aws.metrics.CALL_ERRORS: str = "aws_call_errors_total"
@@ -347,6 +348,7 @@ field aws.lambda_runtime.Function.name: str = ""
 field aws.lambda_runtime.Function.version: str = ""
 field aws.lambda_runtime.Invocation.context: Context
 field aws.lambda_runtime.Invocation.payload: Vec<u8> = []
+field aws.lambda_runtime.LiveOptions.stall_timeout_ms: u64 = 30_000
 field aws.lambda_runtime.StreamedHttpHead.cookies: Vec<str> = []
 field aws.lambda_runtime.StreamedHttpHead.headers: Option<Map<str, str>> = .None
 field aws.lambda_runtime.StreamedHttpHead.status_code: u16 = 200
@@ -735,7 +737,9 @@ layer aws.TokenProvider.Static(fixed: str): TokenProvider
 layer aws.crt.Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProvider, aws.TokenProvider needs { Native, std.sys.Clock, std.sys.Poll } fails { aws.Error }
 layer aws.crt.Live.WithProvider(options: Options): aws.Transport, aws.Signer needs { Native, aws.CredentialsProvider, std.sys.Clock, std.sys.Poll } fails { aws.Error }
 layer aws.lambda_runtime.RuntimeApi.Graceful(endpoint: str): RuntimeApi needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error }
+layer aws.lambda_runtime.RuntimeApi.Graceful.With(endpoint: str, options: LiveOptions): RuntimeApi needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error }
 layer aws.lambda_runtime.RuntimeApi.Live(endpoint: str): RuntimeApi needs { std.sys.Net } fails { aws.Error }
+layer aws.lambda_runtime.RuntimeApi.Live.Bounded(endpoint: str, options: LiveOptions): RuntimeApi needs { std.sys.Net, std.sys.Poll } fails { aws.Error }
 layer aws.lambda_runtime.RuntimeApi.Scripted(events: Vec<Invocation>): RuntimeApi, Recorded
 layer aws.metrics.Recorded(instruments: Instruments): aws.Telemetry needs { aws.Telemetry }
 layer aws.otel.Tracing(tracer: otel.Tracer, spans: otel.SharedBatchProcessor, options: Options): aws.Telemetry needs { std.sys.Clock }
@@ -827,6 +831,7 @@ struct aws.lambda_runtime.Context
 struct aws.lambda_runtime.Failure
 struct aws.lambda_runtime.Function
 struct aws.lambda_runtime.Invocation
+struct aws.lambda_runtime.LiveOptions
 struct aws.lambda_runtime.ResponseStream
 struct aws.lambda_runtime.StreamedHttpHead
 struct aws.lambda_runtime.Told

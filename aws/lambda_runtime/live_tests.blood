@@ -742,3 +742,230 @@ test "an answer sent whole that Lambda refuses before it has it is the failure o
         }
     }
 }
+
+// ---- A Runtime API that stalls (new in 1.4.0)
+
+/// The bound of these tests: short, so that a Runtime API that stalls is given up soon.
+priv const QUICK_STALL_MS: u64 = 200
+
+priv fn quick() -> LiveOptions {
+    LiveOptions { stall_timeout_ms: QUICK_STALL_MS }
+}
+
+/// A Runtime API that stalls in the middle of an invocation: it hands over the invocation
+/// `id` with the event `event`, reads of what the function then sends the request whole
+/// (`reads` 0) or at most `reads` bytes, and from there on says nothing and reads nothing,
+/// with the connection open. It waits for the connection the function opens once it gave
+/// this one up, and closes both. True when that second connection came.
+priv fn serve_stall(listener: std.os.Fd, id: str, event: str, reads: u64) -> bool needs { std.sys.Net } {
+    let accepted = try std.sys.Net.accept(listener)
+    let .Ok(conn) = accepted else { return false }
+    let _ = try read_request(conn)
+    let _ = try send_reply(conn, next_reply(id, event))
+    if reads == 0 {
+        let _ = try read_request(conn)
+    } else {
+        let seen = std.bytes.Bytes.new()
+        let _ = try std.sys.Net.recv_upto(conn, mut seen, reads)
+    }
+    let again = try std.sys.Net.accept(listener)
+    std.sys.Net.close(move conn) ?? ()
+    match again {
+        .Ok(fresh) => {
+            std.sys.Net.close(move fresh) ?? ()
+            true
+        },
+        .Err(_) => false,
+    }
+}
+
+/// How a loop of these tests ended, and how long it ran, in milliseconds.
+priv struct Stalled {
+    priv ended: Result<(), aws.Error>
+    priv took_ms: u64 = 0
+}
+
+/// Answers every invocation with `size` bytes, with the bound of these tests.
+priv fn answers_within(endpoint: str, size: u64) -> Stalled needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let started = std.sys.Clock.now()
+    let ended: Result<(), aws.Error> = try {
+        provide { RuntimeApi.Live.Bounded(endpoint, quick()) } {
+            run_raw({ _payload, _ctx =>
+                let out: Vec<u8> = Vec.filled(size, 'x')
+                .Ok(out)
+            })?
+        }
+    }
+    Stalled { ended, took_ms: (std.sys.Clock.now() - started) / 1_000_000 }
+}
+
+/// True when `e` is the Runtime API stalling, said as what it did not do.
+priv fn is_stall(e: aws.Error, what: str) -> bool {
+    e.kind == .Transport && e.failed_as(aws.lambda_runtime.error.RUNTIME_API_TIMEOUT) && !e.failed_as(aws.error.CONNECTION_ERROR) && std.text.contains(e.message, what) && std.text.contains(e.message, "for ${QUICK_STALL_MS} ms")
+}
+
+test "an answer the Runtime API does not answer, and one it stops reading, fail as RuntimeApiTimeout after the bound, and the connection is opened anew" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        // The answer is read whole and never answered; then one of 26 MB of which 1 KB is
+        // read, which fills what the system holds for the connection.
+        for reads in [0u64, 1024] {
+            let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+            defer { std.sys.Net.close(move listener) ?? () }
+            let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+            let size: u64 = if reads == 0 { 11 } else { 400 * 65_536 }
+            let renewed = false
+            let outcome = scope {
+                let client: std.tasks.Task<Stalled, std.tasks.NoError> = fork { answers_within(endpoint, size) }
+                renewed = serve_stall(listener, "t-1", "{}", reads)
+                std.tasks.Task.join(move client)
+            }
+            let stalled = outcome?
+            assert renewed
+            assert stalled.ended is .Err(_)
+            if stalled.ended is .Err(e) {
+                assert is_stall(e, if reads == 0 { "POST /2018-06-01/runtime/invocation/t-1/response: it sent no byte of its answer" } else { "POST /2018-06-01/runtime/invocation/t-1/response: it took no byte of the request" })
+                assert !refuses_this_one(e)
+            }
+            // It waited as long as it was told to, and not for ever.
+            assert stalled.took_ms >= QUICK_STALL_MS - 10
+        }
+    }
+}
+
+priv fn streams_within(endpoint: str) -> Streamed needs { std.sys.Net, std.sys.Poll } {
+    let wrote = new_wrote()
+    let ended = try {
+        provide { RuntimeApi.Live.Bounded(endpoint, quick()) } {
+            run_streaming_raw({ payload, ctx, out => try stream_much(payload, ctx, mut out, wrote) })?
+        }
+    }
+    Streamed { ended, wrote: std.sync.Mutex.into_inner(move wrote) }
+}
+
+test "a write of a stream the Runtime API stops reading, and the end of one it does not answer, fail as RuntimeApiTimeout, and the loop ends" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        // `"cut"` is the event `stream_much` writes 26 MB for; any other is a few bytes, which
+        // the server reads to their end before it stalls.
+        for event in ["\"cut\"", "\"small\""] {
+            let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+            defer { std.sys.Net.close(move listener) ?? () }
+            let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+            let big = event == "\"cut\""
+            let renewed = false
+            let outcome = scope {
+                let client: std.tasks.Task<Streamed, std.tasks.NoError> = fork { streams_within(endpoint) }
+                renewed = serve_stall(listener, "v-1", event, if big { 1024 } else { 0 })
+                std.tasks.Task.join(move client)
+            }
+            let streamed = outcome?
+            assert renewed
+            assert streamed.ended is .Err(_)
+            if streamed.ended is .Err(e) {
+                assert is_stall(e, if big { "streaming the answer of the invocation v-1: it took no byte of the request" } else { "the streamed answer of the invocation v-1: it sent no byte of its answer" })
+            }
+            if big {
+                // The write that stalled failed, and so did each one after it, the same way
+                // and without another wait.
+                assert streamed.wrote.failed.len() == 3 && streamed.wrote.bytes < 400 * 65_536
+                for e in streamed.wrote.failed { assert is_stall(e, "it took no byte of the request") }
+            } else {
+                assert streamed.wrote.failed.is_empty()
+            }
+        }
+    }
+}
+
+/// Fails every invocation, under `RuntimeApi.Graceful.With` and the bound of these tests.
+priv fn reports_within(endpoint: str) -> Result<(), aws.Error> needs { std.sys.Net, std.sys.Poll, std.sys.Signals } {
+    try {
+        provide { RuntimeApi.Graceful.With(endpoint, quick()) } {
+            run_raw({ _payload, _ctx => .Err(aws.Error { kind: .Config, code: "Nope", message: "no" }) })?
+        }
+    }
+}
+
+test "the report of a failure the Runtime API does not answer fails as RuntimeApiTimeout under Graceful.With too" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        let renewed = false
+        let outcome = scope {
+            let client: std.tasks.Task<Result<(), aws.Error>, std.tasks.NoError> = fork { reports_within(endpoint) }
+            renewed = serve_stall(listener, "g-1", "{}", 0)
+            std.tasks.Task.join(move client)
+        }
+        let ended = outcome?
+        assert renewed
+        assert ended is .Err(_)
+        if ended is .Err(e) { assert is_stall(e, "POST /2018-06-01/runtime/invocation/g-1/error: it sent no byte of its answer") }
+    }
+}
+
+/// How long the server of the next test waits between the parts of an answer, and the bound
+/// of its client: each wait is well under the bound, and the three together are over it.
+priv const SLOW_PAUSE_MS: i64 = 500
+priv const SLOW_STALL_MS: u64 = 1200
+
+/// A Runtime API that is slow and does not stall: it hands over one invocation, reads the
+/// answer whole, and answers in three writes with a wait of `pause_ms` before each. What it
+/// was sent as the answer comes back.
+priv fn serve_slowly(listener: std.os.Fd, id: str, pause_ms: i64) -> str needs { std.sys.Net, std.tasks.Tasks } {
+    let accepted = try std.sys.Net.accept(listener)
+    let .Ok(conn) = accepted else { return "" }
+    let _ = try read_request(conn)
+    let _ = try send_reply(conn, next_reply(id, "{}"))
+    let got = (try read_request(conn)).ok() ?? .None
+    for part in ["HTTP/1.1 202 Accepted\r\nContent-Le", "ngth: 16\r\n\r\n{\"status\"", ":\"OK\"}\n"] {
+        if pause_ms > 0 { std.tasks.sleep(std.time.millis(pause_ms)) ?? () }
+        let _ = try std.sys.Net.send(conn, part)
+    }
+    // The next invocation is asked for: the answer was taken. Then the end.
+    let _ = try read_request(conn)
+    std.sys.Net.close(move conn) ?? ()
+    got ?? ""
+}
+
+priv fn answers_patiently(endpoint: str, options: LiveOptions, size: u64) -> Stalled needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let started = std.sys.Clock.now()
+    let ended: Result<(), aws.Error> = try {
+        provide { RuntimeApi.Live.Bounded(endpoint, options) } {
+            run_raw({ _payload, _ctx =>
+                let out: Vec<u8> = Vec.filled(size, 'x')
+                .Ok(out)
+            })?
+        }
+    }
+    Stalled { ended, took_ms: (std.sys.Clock.now() - started) / 1_000_000 }
+}
+
+test "the bound is the time without a byte and not the time of the whole: a slow answer is read, and 0 is no bound" {
+    // 30 seconds where nothing is set, and no number of milliseconds is too large to hold.
+    assert stall_ns_of(LiveOptions {}) == 30_000_000_000
+    assert stall_ns_of(LiveOptions { stall_timeout_ms: 0 }) == 0
+    assert stall_ns_of(LiveOptions { stall_timeout_ms: std.u64.MAX }) == MAX_STALL_MS * 1_000_000
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        // An answer of 8 MB, which is written in pieces as the server reads, and whose answer
+        // takes longer to come than the bound; then the same with no bound and no waits.
+        for stall_ms in [SLOW_STALL_MS, 0] {
+            let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+            defer { std.sys.Net.close(move listener) ?? () }
+            let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+            let size: u64 = 8 * 1024 * 1024
+            let got = ""
+            let outcome = scope {
+                let client: std.tasks.Task<Stalled, std.tasks.NoError> = fork { answers_patiently(endpoint, LiveOptions { stall_timeout_ms: stall_ms }, size) }
+                got = serve_slowly(listener, "p-1", if stall_ms == 0 { 0 } else { SLOW_PAUSE_MS })
+                std.tasks.Task.join(move client)
+            }
+            let patient = outcome?
+            assert std.text.starts_with(got, "POST /2018-06-01/runtime/invocation/p-1/response HTTP/1.1\r\n")
+            assert std.text.contains(got, "\r\nContent-Length: ${size}\r\n\r\n") && std.text.ends_with(got, "xxxxxxxx")
+            // The loop went on to ask for the next invocation, and ended with the connection:
+            // the slow answer was no timeout.
+            assert patient.ended is .Err(_)
+            if patient.ended is .Err(e) { assert e.kind == .Transport && e.failed_as(aws.error.CONNECTION_ERROR) }
+            if stall_ms > 0 { assert patient.took_ms >= 3 * SLOW_PAUSE_MS.to_u64() - 10 && patient.took_ms > SLOW_STALL_MS }
+        }
+    }
+}
