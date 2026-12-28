@@ -129,18 +129,31 @@ The limits of these parts:
 - **`aws.s3control` does not fill `account_id` from an ARN**, and ignores `s3_accelerate`:
   [S3 Control](/guide/endpoints#s3-control).
 
-## Telemetry has met no collector {#telemetry}
+## Telemetry has met a Collector, and no backend {#telemetry}
 
-*New in 1.4.0.* [Telemetry](/guide/telemetry) is tested offline and against stand-ins on the same
-machine, and that is all:
+*New in 1.4.0.* [Telemetry](/guide/telemetry) is tested offline, against stand-ins on the same
+machine and, from 1.5.0, against the OpenTelemetry Collector on the same machine, and that is
+all:
 
-- **No span was sent to an OpenTelemetry Collector or to a tracing backend.** The tests hold what
+- **A real Collector accepts the spans; no tracing backend has shown them.** The tests hold what
   `aws.otel` records against the JSON and the protobuf of OTLP, by value, with a tracer whose ids
-  are seeded. [The program of the guide](/guide/telemetry#example) is run by CI against two local
+  are seeded. [The program of the guide](/guide/telemetry#example) is run by CI against local
   stand-ins written for it ([`scripts/check-telemetry.sh`](/reference/scripts#check-telemetry)):
   one that answers as SQS, and one that takes what is posted to `/v1/traces` and answers 200,
-  whose JSON is then read. By hand it got the spans as protobuf too, once. That a collector takes
-  them, and that a backend shows them as it shows those of an AWS SDK, nothing has shown.
+  whose JSON is then read. From 1.5.0 the same run sends the spans to `otelcol`, the core
+  distribution of the OpenTelemetry Collector, of one pinned release (0.167.0 when this was
+  written), as protobuf and as JSON, and reads what its `file` exporter wrote out: the Collector
+  took each export, and what it decoded has the service name, the CLIENT span under the span of
+  the program, the attributes and the events, with the ids the requests carried. That is one
+  release of one program that takes OTLP, with one small trace, on Linux x86-64. What it does
+  not show: that a backend (Jaeger, Tempo, a vendor's) shows the spans as it shows those of an
+  AWS SDK, which depends on the names of the attributes and not on their encoding; anything of
+  load, of batches past one, or of a Collector that answers with a partial success or an error;
+  and OTLP over gRPC, which Blood's `otel` does not send.
+- **A real scraper reads the metrics; no Prometheus has stored them.** In the same run the
+  Collector scrapes what the program printed, with its `prometheus` receiver, and the counter of
+  the tries and the histogram of the call are in what it read. No Prometheus server has scraped
+  a program of this library, and the program serves nothing itself: the check does.
 - **No AWS service has read a header.** That `traceparent` and `tracestate` are signed and
   `X-Amzn-Trace-Id` is not is tested against the signer of this library, and a request with a
   signed `traceparent` has not met AWS, nor AWS Emulator. That AWS X-Ray takes the
@@ -186,7 +199,8 @@ machine, and that is all:
   span without an error.
 - **`aws.otel` brings Blood's `otel`, `http` and `tls` packages into a build**, with the
   capabilities they ask for (`.Fs`, `.Net`, `.Process`, `.Scheduler`), and a project has to write
-  the grants for them. They are Blood's, pre-alpha as Blood is, and no part of this library's
+  the grants for them, or has [`baws add otel`](/reference/baws#add-telemetry) write them, from
+  1.5.0. They are Blood's, pre-alpha as Blood is, and no part of this library's
   promise. The runtime depends on none of them, and neither does anything else in the workspace
   at the root of the repository: `aws.otel` and `aws.metrics` are members of [a workspace of
   their own](/project/contributing#telemetry-workspace), so that a clone is checked and built
@@ -1088,6 +1102,12 @@ GitHub attestation of where each was built. `scripts/install-crt.sh --prebuilt`
   generator of its own release. For a project that depends on an earlier release, or on another
   major version, it builds the generator of that one, as `add-client.sh` does, which needs Blood:
   [Which generator writes the client](/reference/baws#version-rule).
+- **`baws add otel` reads what Blood prints.** It learns which grants a project needs from the
+  lines of `blood pkg add otel --dry-run`, which are text for people. A Blood that words them
+  another way is not misread: `baws` then finds no grant it knows, stops, shows Blood's words,
+  and changes nothing, and the grants are written by hand as in 1.4.0. It was run with Blood
+  0.0.25, on Linux; on macOS and Windows its tests ran, and the command against a real Blood
+  did not.
 - **The toolchain that builds it is pinned, not attested.** A release attests where each `baws`
   was built. The Blood that built it is held against the SHA-256 of its archives, which the
   commit of the tag names, and Blood's releases carry no attestation to ask:

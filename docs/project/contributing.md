@@ -141,7 +141,7 @@ scripts/telemetry.sh pkg fetch     # once for a cache: Blood's otel, metrics and
 scripts/telemetry.sh check
 scripts/telemetry.sh lint
 scripts/telemetry.sh test otel metrics example
-scripts/check-telemetry.sh         # all four, then the program against two local stand-ins
+scripts/check-telemetry.sh         # all four, then the program against two local stand-ins and the Collector
 ```
 
 `cd telemetry && blood check` works too, on the copy of the runtime as the script last left it:
@@ -252,7 +252,7 @@ every generated client in parallel shards, and one final job to require.
 | Clients written by an earlier generator still build (new in 1.0.0) | `scripts/check-generator-compat.sh`, twice. For each release that `api/generator-compat.txt` lists, it builds that release's generator, generates 26 clients with it, type-checks them against the runtime of the checkout, and compares the clients checked in at that release with today's. The list holds `v1.0.0` and `v1.1.0`, so that run checks the generators of 1.0.0 and 1.1.0. The second run does the same for the commit under test, so that a generator is checked before its release is listed |
 | C shim under sanitizers | `scripts/check-shim.sh` |
 | Examples against AWS Emulator | `scripts/install-aws-emulator.sh`, then `scripts/integration.sh` |
-| Telemetry workspace (new in 1.4.0) | `scripts/check-telemetry.sh`: [the second workspace](#telemetry-workspace), `telemetry/`, is fetched, checked, linted and tested, and its program is built and run against a stand-in for Amazon SQS and one for an OpenTelemetry collector. Then `scripts/check-consumer-telemetry.sh`, as `scripts/check-consumer.sh` is run: a program outside the repository adds `aws.otel` and `aws.metrics` from a repository made out of the checkout, from the pushed commit, and for a pushed tag by its name |
+| Telemetry workspace (new in 1.4.0) | `scripts/check-telemetry.sh`: [the second workspace](#telemetry-workspace), `telemetry/`, is fetched, checked, linted and tested, and its program is built and run against a stand-in for Amazon SQS and one for an OpenTelemetry collector, and from 1.5.0 against the OpenTelemetry Collector, a pinned `otelcol` fetched from github.com. Then `scripts/check-consumer-telemetry.sh`, as `scripts/check-consumer.sh` is run: a program outside the repository gets `aws.otel` and `aws.metrics` with one `baws add otel metrics`, from a repository made out of the checkout, from the pushed commit, and for a pushed tag by its name |
 | A function under AWS's Lambda emulator (new in 1.3.0) | `scripts/check-lambda.sh --arm64`: a function written with `aws.lambda_runtime` is packaged by `baws` for x86-64 and for arm64, and started by `aws-lambda-rie`, the emulator of the Lambda Runtime API that AWS publishes, the second under QEMU. Nothing runs on AWS Lambda |
 | Generate every client | The checked-in packages are what the generator writes from the pinned models; then all {{ $n($t.generated_services) }} services are generated, and [the models' endpoint tests](/project/testing#endpoints) are run on the models and on the generated packages. `scripts/check-generator-compat.sh --coverage` then checks that the 26 clients of the job above reach every name generated code uses of the runtime |
 | Type-check all clients (1 to {{ $facts.ci.shards }}) | <span class="capitalize">{{ $word($facts.ci.shards) }}</span> shards that type-check them |

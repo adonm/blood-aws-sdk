@@ -1,44 +1,68 @@
 #!/usr/bin/env python3
-"""Runs the program of the guide's page on telemetry against two stand-ins, and checks what
-each of them received.
+"""Runs the program of the guide's page on telemetry against a stand-in for Amazon SQS and a
+collector, and checks what each of them received.
 
     scripts/telemetry-stand-ins.py PROGRAM
+    scripts/telemetry-stand-ins.py --collector OTELCOL PROGRAM
 
 PROGRAM is `telemetry.example.main`, built (scripts/check-telemetry.sh builds it and calls
-this). It is run once, with made-up credentials, against two servers this script starts on
-ports of this machine that the system picks:
+this). It is run with made-up credentials against servers on ports of this machine that the
+system picks:
 
 - one that answers as Amazon SQS: the first request with a 500 `InternalFailure`, which the
   retry layer gets past, and the second with two queues;
-- one that takes what is posted to it, as an OpenTelemetry collector takes spans over
-  OTLP/HTTP (`/v1/traces`), here as JSON.
+- without `--collector`, one that takes what is posted to it, as an OpenTelemetry collector
+  takes spans over OTLP/HTTP (`/v1/traces`), here as JSON;
+- with `--collector OTELCOL`, the OpenTelemetry Collector itself: OTELCOL is the program
+  `otelcol` of a release of opentelemetry-collector-releases (scripts/fetch-otelcol.sh
+  fetches a pinned one). It is started here with an OTLP/HTTP receiver and its `file`
+  exporter, which writes every batch it accepted as one line of OTLP/JSON, and the program
+  is run against it twice: once sending protobuf (`http/protobuf`, what an exporter sends
+  when it is told nothing), once sending JSON (`http/json`). The spans that are checked
+  are then the ones the Collector decoded and wrote out, not the bytes the program sent.
+  The Collector is also given the metrics the program printed to scrape, with its
+  `prometheus` receiver, from a port of this script: the text has to be one a Prometheus
+  scraper reads, with the three metrics in it.
 
 What is checked: the two requests are tries of one call (`amz-sdk-request`), are signed with
 `traceparent` among the signed headers, and carry one `traceparent` and no other trace header;
-the collector got one export with two spans of one trace, the span of the program and under it
-the CLIENT span of the call, whose id is the one the requests carried, with the attributes the
-semantic conventions name and one event a try; and the program printed the queues, what the
-collector took, and the metrics of one call that needed two tries.
+the collector got two spans of one trace from the resource `blood-aws-example`, the span of
+the program and under it the CLIENT span of the call, whose trace id and span id are the
+ones the requests to SQS carried in `traceparent`, with the attributes the semantic
+conventions name and one event a try; and the program printed the queues, what the collector
+took, and the metrics of one call that needed two tries. Against the stand-in for a
+collector, also that it was one export, posted as JSON to `/v1/traces`.
 
 Each stand-in answers every connection on a thread of its own, so a client that keeps one
 connection open and opens a second is answered on both, and gives a connection that says
 nothing for REQUEST_TIMEOUT seconds up, so no thread is left reading from one.
 
-Neither stand-in is the real thing: nothing here shows that Amazon SQS, AWS X-Ray or a
-collector accepts what the program sends, only that the program sends what the library says.
+The stand-ins are not the real thing, and the Collector is one program of many that take
+OTLP: nothing here shows that Amazon SQS or AWS X-Ray accepts what the program sends, or how
+a tracing backend shows the spans. With `--collector` it does show that the OpenTelemetry
+Collector accepts the exports, in both encodings, and reads out of them what the library
+says it writes.
 
-The exit status: 0, 1 when a check fails or the program does, 2 for a wrong command line.
-Python 3.8 or later, and nothing outside its standard library.
+The exit status: 0, 1 when a check fails or the program or the Collector does, 2 for a wrong
+command line. Python 3.8 or later, and nothing outside its standard library.
 """
 import json
 import os
+import shutil
+import socket
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # How long the program may take, in seconds: it makes two requests and one export.
 PROGRAM_TIMEOUT = 120
+
+# How long the Collector may take, in seconds: to listen once it is started, to write out
+# what it accepted, to scrape the metrics, and to end once it is told to.
+COLLECTOR_TIMEOUT = 30
 
 # How long a stand-in waits on one connection, in seconds, for a request, for the rest of
 # one, or for its answer to be taken.
@@ -52,6 +76,8 @@ class Received:
         self.lock = threading.Lock()
         self.aws = []
         self.otlp = []
+        # What the stand-in a scraper reads from answers with: None until there is something.
+        self.metrics = None
 
 
 def handler(received, kind):
@@ -67,6 +93,20 @@ def handler(received, kind):
             except OSError:
                 # The body did not come whole or the answer was not taken, in time or at
                 # all: this connection is over, and the checks say what is missing.
+                self.close_connection = True
+
+        def do_GET(self):
+            # What a Prometheus scraper asks: the metrics the program printed, once it has.
+            with received.lock:
+                text = received.metrics
+            out = (text or '').encode('utf-8')
+            try:
+                self.send_response(200 if kind == 'metrics' and text is not None else 404)
+                self.send_header('content-type', 'text/plain; version=0.0.4; charset=utf-8')
+                self.send_header('content-length', str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+            except OSError:
                 self.close_connection = True
 
         def answer(self):
@@ -112,8 +152,11 @@ def attributes(holder):
     return out
 
 
-def check(received, printed):
-    """The findings: one line for each thing that is not as it should be."""
+def check(received, printed, documents=None):
+    """The findings: one line for each thing that is not as it should be.
+
+    `documents` are the OTLP/JSON documents a Collector wrote out; without them the spans
+    are read from what the stand-in for a collector was posted."""
     wrong = []
 
     def expect(what, ok):
@@ -139,17 +182,19 @@ def check(received, printed):
     expect('the traceparent has four parts', len(parent) == 4)
 
     # The export.
-    otlp = received.otlp
-    expect('one export to the stand-in for a collector, and there were %d' % len(otlp), len(otlp) == 1)
+    if documents is None:
+        otlp = received.otlp
+        expect('one export to the stand-in for a collector, and there were %d' % len(otlp), len(otlp) == 1)
+        documents = []
+        for post in otlp:
+            expect('the export is posted to /v1/traces', post['path'] == '/v1/traces')
+            expect('the export is JSON', 'json' in post['headers'].get('content-type', ''))
+            try:
+                documents.append(json.loads(post['body']))
+            except ValueError:
+                wrong.append('the export is not JSON that can be read')
     spans = []
-    for post in otlp:
-        expect('the export is posted to /v1/traces', post['path'] == '/v1/traces')
-        expect('the export is JSON', 'json' in post['headers'].get('content-type', ''))
-        try:
-            document = json.loads(post['body'])
-        except ValueError:
-            wrong.append('the export is not JSON that can be read')
-            continue
+    for document in documents:
         for resource in document.get('resourceSpans', []):
             expect('the resource is the program', attributes(resource.get('resource', {})).get('service.name') == 'blood-aws-example')
             for scope in resource.get('scopeSpans', []):
@@ -193,19 +238,16 @@ def check(received, printed):
     return wrong
 
 
-def main(argv):
-    if len(argv) != 2 or argv[1].startswith('-'):
-        sys.stderr.write('usage: telemetry-stand-ins.py PROGRAM\n')
-        return 2
-    program = os.path.abspath(argv[1])
-    received = Received()
-    servers = [ThreadingHTTPServer(('127.0.0.1', 0), handler(received, kind)) for kind in ('aws', 'otlp')]
-    for server in servers:
-        # The threads of the connections end with the script, whatever they wait for.
-        server.daemon_threads = True
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-    aws_port, otlp_port = (server.server_address[1] for server in servers)
+def free_port():
+    """A port of this machine nothing listens on now, for a program that takes one by number."""
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        return probe.getsockname()[1]
 
+
+def run_program(program, aws_port, otlp_port, protocol):
+    """Runs the program once, and gives its exit status and what it printed; None when it
+    did not end in time."""
     # The program is given only what it needs: no credentials, profile or proxy of this machine.
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(('AWS_', 'OTEL_')) and key.lower() not in ('http_proxy', 'https_proxy', 'all_proxy')}
@@ -218,7 +260,7 @@ def main(argv):
         'AWS_SHARED_CREDENTIALS_FILE': os.devnull,
         'AWS_CONFIG_FILE': os.devnull,
         'OTEL_EXPORTER_OTLP_ENDPOINT': 'http://127.0.0.1:%d' % otlp_port,
-        'OTEL_EXPORTER_OTLP_PROTOCOL': 'http/json',
+        'OTEL_EXPORTER_OTLP_PROTOCOL': protocol,
         'NO_PROXY': '127.0.0.1',
         'no_proxy': '127.0.0.1',
     })
@@ -227,23 +269,255 @@ def main(argv):
                              timeout=PROGRAM_TIMEOUT, check=False)
     except subprocess.TimeoutExpired:
         sys.stderr.write('telemetry-stand-ins.py: the program did not end within %d seconds\n' % PROGRAM_TIMEOUT)
-        return 1
-    finally:
-        for server in servers:
-            server.shutdown()
+        return None
     printed = ran.stdout.decode('utf-8', 'replace')
     sys.stdout.write(printed)
     sys.stderr.write(ran.stderr.decode('utf-8', 'replace'))
     if ran.returncode != 0:
         sys.stderr.write('telemetry-stand-ins.py: the program ended with status %d\n' % ran.returncode)
-        return 1
-    wrong = check(received, printed)
+        return None
+    return printed
+
+
+def serve(received, kind):
+    """A stand-in of `kind` on a port the system picks, answering on threads of its own."""
+    server = ThreadingHTTPServer(('127.0.0.1', 0), handler(received, kind))
+    # The threads of the connections end with the script, whatever they wait for.
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def report(wrong, ok):
     for what in wrong:
         sys.stderr.write('telemetry-stand-ins.py: not so: %s\n' % what)
     if wrong:
         return 1
-    print('ok: 2 requests with the trace of their call, 1 export of 2 spans, and the metrics of 1 call')
+    print(ok)
     return 0
+
+
+def with_stand_in(program):
+    """The program against the stand-in for SQS and the stand-in for a collector."""
+    received = Received()
+    servers = [serve(received, kind) for kind in ('aws', 'otlp')]
+    try:
+        printed = run_program(program, servers[0].server_address[1], servers[1].server_address[1], 'http/json')
+    finally:
+        for server in servers:
+            server.shutdown()
+    if printed is None:
+        return 1
+    return report(check(received, printed),
+                  'ok: 2 requests with the trace of their call, 1 export of 2 spans, and the metrics of 1 call')
+
+
+# What the Collector is started with: it takes OTLP over HTTP on one port of this machine
+# and writes every batch of spans it accepted to a file, one line of OTLP/JSON each; it
+# scrapes one address every second and writes what it read to a second file the same way.
+# It says nothing of itself on a port (`level: none`): this run opens the two it needs.
+COLLECTOR_CONFIG = """receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 127.0.0.1:%(otlp_port)d
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: blood-aws-example
+          scrape_interval: 1s
+          static_configs:
+            - targets: ['127.0.0.1:%(metrics_port)d']
+exporters:
+  file/traces:
+    path: %(traces)s
+  file/metrics:
+    path: %(metrics)s
+service:
+  telemetry:
+    metrics:
+      level: none
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [file/traces]
+    metrics:
+      receivers: [prometheus]
+      exporters: [file/metrics]
+"""
+
+
+def lines_of(path):
+    """The OTLP/JSON documents the Collector has written to `path` so far, whole lines only."""
+    try:
+        with open(path, 'rb') as file:
+            text = file.read()
+    except OSError:
+        return []
+    out = []
+    for line in text.split(b'\n')[:-1]:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass
+    return out
+
+
+def span_count(documents):
+    return sum(len(scope.get('spans', [])) for document in documents
+               for resource in document.get('resourceSpans', []) for scope in resource.get('scopeSpans', []))
+
+
+def scraped(documents):
+    """What the Collector read at the address it scrapes: the name of each metric of the
+    program's, with the value of each of its series by its attributes. A histogram's value
+    is how many calls it counted. The latest scrape wins."""
+    out = {}
+    for document in documents:
+        for resource in document.get('resourceMetrics', []):
+            for scope in resource.get('scopeMetrics', []):
+                for metric in scope.get('metrics', []):
+                    if not metric.get('name', '').startswith('aws_call_'):
+                        continue
+                    series = {}
+                    for kind in ('sum', 'gauge', 'histogram'):
+                        for point in metric.get(kind, {}).get('dataPoints', []):
+                            labels = tuple(sorted(attributes(point).items()))
+                            series[labels] = float(point.get('count', point.get('asDouble', point.get('asInt', 0))))
+                    out[metric['name']] = series
+    return out
+
+
+def check_scraped(seen):
+    """The findings on the metrics the Collector scraped, for one call that needed two tries."""
+    call = (('operation', 'ListQueues'), ('service', 'SQS'))
+    wrong = []
+    for name, labels, value in (('aws_call_attempts_total', call, 2.0),
+                                ('aws_call_duration_seconds', (('error_type', ''),) + call, 1.0)):
+        series = seen.get(name, {})
+        # A Prometheus scraper drops a label whose value is empty: `error_type=""` is no label.
+        found = series.get(labels, series.get(tuple(pair for pair in labels if pair[1] != '')))
+        if found != value:
+            wrong.append('the Collector scraped %s%s = %s, and it read: %r' % (name, dict(labels), value, series))
+    if 'aws_call_errors_total' in seen:
+        wrong.append('the Collector scraped aws_call_errors_total, and no call failed')
+    return wrong
+
+
+def with_collector(program, otelcol):
+    """The program against the stand-in for SQS and the OpenTelemetry Collector `otelcol`."""
+    received = Received()
+    aws = serve(received, 'aws')
+    metrics = serve(received, 'metrics')
+    work = tempfile.mkdtemp(prefix='aws-telemetry-collector.')
+    collector = None
+    try:
+        traces_file, metrics_file = os.path.join(work, 'traces.jsonl'), os.path.join(work, 'metrics.jsonl')
+        otlp_port = free_port()
+        config = os.path.join(work, 'collector.yaml')
+        with open(config, 'w', encoding='utf-8') as file:
+            file.write(COLLECTOR_CONFIG % {'otlp_port': otlp_port, 'metrics_port': metrics.server_address[1],
+                                           'traces': json.dumps(traces_file), 'metrics': json.dumps(metrics_file)})
+        log = open(os.path.join(work, 'collector.log'), 'wb')
+        # The Collector reaches the two ports of this machine, and nothing through a proxy.
+        env = {key: value for key, value in os.environ.items()
+               if key.lower() not in ('http_proxy', 'https_proxy', 'all_proxy')}
+        env.update({'NO_PROXY': '127.0.0.1', 'no_proxy': '127.0.0.1'})
+        try:
+            collector = subprocess.Popen([otelcol, '--config', config], stdout=log, stderr=log, env=env, cwd=work)
+        except OSError as e:
+            sys.stderr.write('telemetry-stand-ins.py: cannot start the Collector %s: %s\n' % (otelcol, e))
+            return 1
+
+        def collector_said():
+            log.flush()
+            with open(log.name, 'rb') as file:
+                return file.read().decode('utf-8', 'replace')[-4000:]
+
+        def wait_for(what, done):
+            until = time.monotonic() + COLLECTOR_TIMEOUT
+            while time.monotonic() < until:
+                if done():
+                    return True
+                if collector.poll() is not None:
+                    sys.stderr.write('telemetry-stand-ins.py: the Collector ended with status %d before %s. It said:\n%s\n'
+                                     % (collector.returncode, what, collector_said()))
+                    return False
+                time.sleep(0.1)
+            sys.stderr.write('telemetry-stand-ins.py: not within %d seconds: %s. The Collector said:\n%s\n'
+                             % (COLLECTOR_TIMEOUT, what, collector_said()))
+            return False
+
+        def listens():
+            try:
+                socket.create_connection(('127.0.0.1', otlp_port), timeout=1).close()
+                return True
+            except OSError:
+                return False
+
+        if not wait_for('it listened for OTLP/HTTP on port %d' % otlp_port, listens):
+            return 1
+        version = subprocess.run([otelcol, '--version'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+        print('the Collector: %s' % version.stdout.decode('utf-8', 'replace').strip())
+
+        wrong = []
+        taken = 0
+        printed = ''
+        for protocol in ('http/protobuf', 'http/json'):
+            print('-- the program, sending %s' % protocol)
+            with received.lock:
+                received.aws = []
+            printed = run_program(program, aws.server_address[1], otlp_port, protocol)
+            if printed is None:
+                return 1
+            if not wait_for('the Collector wrote out the two spans it was sent as %s' % protocol,
+                            lambda: span_count(lines_of(traces_file)[taken:]) >= 2):
+                return 1
+            documents = lines_of(traces_file)
+            wrong.extend('%s: %s' % (protocol, what) for what in check(received, printed, documents[taken:]))
+            taken = len(documents)
+
+        # The metrics of the last run, as the program printed them: everything from the first
+        # `# HELP` on is the text format of Prometheus.
+        text = printed[printed.find('# HELP'):] if '# HELP' in printed else ''
+        if not text:
+            wrong.append('the program printed no metrics for the Collector to scrape')
+        else:
+            with received.lock:
+                received.metrics = text
+            if wait_for('the Collector scraped the metrics the program printed',
+                        lambda: 'aws_call_attempts_total' in scraped(lines_of(metrics_file))):
+                wrong.extend(check_scraped(scraped(lines_of(metrics_file))))
+            else:
+                return 1
+        return report(wrong, 'ok: with the OpenTelemetry Collector: 2 exports of 2 spans, as protobuf and as JSON, '
+                             'each with the trace of its call, and the metrics of 1 call, scraped')
+    finally:
+        if collector is not None and collector.poll() is None:
+            collector.terminate()
+            try:
+                collector.wait(timeout=COLLECTOR_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                collector.kill()
+                collector.wait()
+        aws.shutdown()
+        metrics.shutdown()
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def main(argv):
+    args = argv[1:]
+    otelcol = None
+    if len(args) >= 2 and args[0] == '--collector':
+        otelcol = os.path.abspath(args[1])
+        args = args[2:]
+    if len(args) != 1 or args[0].startswith('-'):
+        sys.stderr.write('usage: telemetry-stand-ins.py [--collector OTELCOL] PROGRAM\n')
+        return 2
+    program = os.path.abspath(args[0])
+    if otelcol is None:
+        return with_stand_in(program)
+    return with_collector(program, otelcol)
 
 
 if __name__ == '__main__':

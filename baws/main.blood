@@ -1,6 +1,7 @@
 /// `baws`, the command-line tool of blood-aws.
 ///
 ///     baws add kinesis          the client of a service, into the project here
+///     baws add otel metrics     the telemetry packages, into the project here (telemetry.blood)
 ///     baws list [TEXT]          the services of the catalog
 ///     baws doctor               what a project needs on this machine, and how to mend it
 ///     baws crt install          the CRT archive of a release, checked, under /usr/local
@@ -17,6 +18,11 @@ priv const USAGE: str = "usage: baws add SERVICE [--project DIR] [--out DIR] [--
                     [--test] [--skip-runtime-check] [--no-check] [--build-generator]
            Generates the client of SERVICE into the project at DIR (default: the current directory).
            With --test, its test layer too.
+       baws add otel|metrics [--project DIR] [--dry-run] [--no-check]
+                    [--repository ADDRESS] [--tag TAG | --rev COMMIT]
+           Makes the project at DIR depend on `aws.otel` or `aws.metrics`, or on both when both are
+           named: writes the grants Blood asks for and runs the `blood pkg add` commands, in order.
+           With --dry-run, says what it would write and run, and changes nothing.
        baws list [TEXT]
            The services of the catalog, or those whose name holds TEXT.
        baws doctor [--project DIR]
@@ -207,6 +213,9 @@ priv fn add(plan: AddPlan) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Proc
 }
 
 priv fn run_add(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, Tools } {
+    for arg in args {
+        if arg == "--help" || arg == "-h" { return print_usage() }
+    }
     let planned = try plan_add(args)
     let plan = match planned {
         .Ok(plan) => plan,
@@ -216,6 +225,8 @@ priv fn run_add(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys
         },
     }
     if plan.help { return print_usage() }
+    // `otel` and `metrics` are no services: they are the two telemetry packages.
+    if asks_telemetry(args) { return run_add_telemetry(args) }
     let done = try add(plan)
     match done {
         .Ok(code) => code,
@@ -298,7 +309,8 @@ priv fn run_version(args: Vec<str>) -> u8 needs { std.sys.Stdio, Tools } {
 ///
 ///     add      the generator's: 0 written, 1 failed, 2 usage, 3 the model is refused,
 ///              4 the directory is not the generator's, 5 the service is checked in,
-///              6 written and `blood check` did not pass (codegen/cli.blood)
+///              6 written and `blood check` did not pass (codegen/cli.blood); with `otel` or
+///              `metrics`, 0, 1, 2 and 6 of those (`run_add_telemetry`)
 ///     list     0, 1 the catalog could not be read, 2 usage or no service of that name
 ///     doctor   0 nothing to mend, 1 something to mend, 2 usage
 ///     crt      those of scripts/install-crt.sh: 0 installed, verified or removed, 1 refused

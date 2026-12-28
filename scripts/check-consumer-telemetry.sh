@@ -1,8 +1,9 @@
 #!/bin/sh
-# Checks that a program outside this repository can depend on the two packages of the
+# Checks that a program outside this repository comes to depend on the two packages of the
 # telemetry workspace, `aws.otel` and `aws.metrics`, the way the guide's page on telemetry
-# says: `blood pkg add` of Blood's `otel` and `metrics` and of the two packages from Git,
-# the grants, then check, build and run. It is scripts/check-consumer.sh for telemetry/.
+# says: with one command, `baws add otel metrics`, which writes the grants Blood asks for and
+# runs the `blood pkg add` commands in order (baws/telemetry.blood). It is
+# scripts/check-consumer.sh for telemetry/.
 #
 #   scripts/build-crt.sh && sudo scripts/install-crt.sh   # once (or install-crt.sh --prebuilt)
 #   scripts/check-consumer-telemetry.sh                             # this checkout
@@ -18,16 +19,25 @@
 # repository and a commit or a tag, the packages are fetched from there. Either way Blood's own packages
 # are fetched from Blood's repository on GitHub, unless the package cache holds them.
 #
+# The `baws` it runs is always the one of this checkout, built here from the working tree
+# (`blood build baws.main`), whichever repository the packages come from: it is told that
+# repository with `--repository` and `--tag` or `--rev`.
+#
 # What it shows, beyond what scripts/check-consumer.sh shows for the runtime:
 #
-#   - the two packages are found in a directory that is no member of the workspace at the
-#     root of the repository (`--path telemetry/otel`), and the runtime they depend on is
-#     the one of the same commit;
-#   - Blood's `otel` is not added before the project grants what its `http` needs, and is
-#     added once the grants of the guide are in package.blood;
-#   - a program that provides `aws.otel.Tracing` and `aws.metrics.Recorded` type-checks,
-#     builds against an installed CRT, and runs: against a local port nothing listens on, it
-#     makes one span of its call, counts the call as failed, and ends with a ConnectionError.
+#   - `baws add otel metrics --dry-run` says the four grants of the guide and changes
+#     nothing: Blood asks for exactly those, and for no other;
+#   - `baws add otel metrics`, alone, takes a project that `blood new` just made, with no
+#     dependency and no grant, to one that has the grants, Blood's `otel` and `metrics`, the
+#     runtime, and the two packages, found in a directory that is no member of the workspace
+#     at the root of the repository (`telemetry/otel`), with the runtime of the same commit;
+#   - a program that provides `aws.otel.Tracing` and `aws.metrics.Recorded` then
+#     type-checks, builds and runs, with nothing else added and no CRT linked;
+#   - run a second time, the command changes no file;
+#   - with the binding to the CRT and one generated client added the usual way, a program
+#     that calls a service builds against an installed CRT and runs: against a local port
+#     nothing listens on, it makes one span of its call, counts the call as failed, and ends
+#     with a ConnectionError.
 #
 # It pins the Blood that this checkout's workspace.blood pins.
 set -eu
@@ -45,8 +55,6 @@ ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 PATH="$HOME/.blood/bin:$PATH"
 export PATH
 CAPS=Clock,Env,Random
-# What Blood's `otel` asks for, and so what `aws.otel`, which hands it on, asks for.
-OTEL_CAPS=Clock,Env,Fs,Net,Process,Random,Scheduler
 
 version=$(sed -n 's/.*toolchain: *"\([0-9][0-9.]*\)".*/\1/p' "$ROOT/workspace.blood")
 if [ -z "$version" ]; then
@@ -110,44 +118,106 @@ say "a program of its own, on Blood $version"
 cd "$work/app"
 blood toolchain use "$version" >/dev/null
 
-# Asked for before the project grants anything, Blood's `otel` is not added: Blood names the
-# grants that `http`, which `otel` sends spans with, and what `http` depends on need.
-if blood pkg add otel --caps "$OTEL_CAPS" >"$work/asked.out" 2>&1; then
-  echo "check-consumer-telemetry.sh: otel was added without a grant for what it depends on" >&2
+say "baws, built from this checkout"
+(cd "$ROOT" && blood build baws.main -o "$work/baws")
+
+# The four lines of docs/guide/telemetry.md, which is what Blood asks for and baws writes.
+cat >"$work/grants" <<'GRANTS'
+        Grant { via: ["otel", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["otel", "http", "schedule"], caps: [.Clock] }
+        Grant { via: ["otel", "http", "tls"], caps: [.Fs] }
+        Grant { via: ["otel", "http", "tls.io"], caps: [.Fs, .Net] }
+GRANTS
+
+say "baws add otel metrics --dry-run: what it would write and run, and nothing changes"
+cp package.blood "$work/package.blood.new"
+"$work/baws" add otel metrics --repository "$source" "$@" --dry-run | tee "$work/dry.out"
+if ! cmp -s package.blood "$work/package.blood.new" || [ -e package.lock ]; then
+  echo "check-consumer-telemetry.sh: baws add --dry-run changed the project" >&2
   exit 1
 fi
-if ! grep -q 'Grant { via: \["otel", "http"\], caps: \[.Clock, .Fs, .Net, .Process, .Random, .Scheduler\] }' "$work/asked.out"; then
-  echo "check-consumer-telemetry.sh: blood pkg add otel did not ask for the grants the guide gives:" >&2
-  cat "$work/asked.out" >&2
+# Each grant of the guide is asked for, and the lines that follow the first line are those
+# four and nothing more: `would run` comes straight after them.
+if [ "$(sed -n '2,5p' "$work/dry.out" | sed 's/^ *//')" != "$(sed 's/^ *//' "$work/grants")" ] ||
+  ! sed -n 6p "$work/dry.out" | grep -q '^would run, in'; then
+  echo "check-consumer-telemetry.sh: Blood did not ask for the four grants of the guide, as baws add --dry-run tells it" >&2
   exit 1
 fi
 
-say "the grants of the guide, in package.blood"
-# The four lines of docs/guide/telemetry.md, before the closing brace of the manifest.
-awk '
-  /^}$/ && !done {
-    print "    grants: ["
-    print "        Grant { via: [\"otel\", \"http\"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }"
-    print "        Grant { via: [\"otel\", \"http\", \"schedule\"], caps: [.Clock] }"
-    print "        Grant { via: [\"otel\", \"http\", \"tls\"], caps: [.Fs] }"
-    print "        Grant { via: [\"otel\", \"http\", \"tls.io\"], caps: [.Fs, .Net] }"
-    print "    ]"
-    done = 1
-  }
-  { print }
-' package.blood >package.blood.new
-mv package.blood.new package.blood
+say "baws add otel metrics: from a new project to one that depends on aws.otel and aws.metrics"
+"$work/baws" add otel metrics --repository "$source" "$@"
+if [ "$(grep -cF -f "$work/grants" package.blood)" -ne 4 ]; then
+  echo "check-consumer-telemetry.sh: package.blood does not hold the four grants of the guide:" >&2
+  cat package.blood >&2
+  exit 1
+fi
+for name in otel metrics aws aws.otel aws.metrics; do
+  if ! grep -q "Dep { name: \"$name\"," package.blood; then
+    echo "check-consumer-telemetry.sh: baws add did not make the project depend on $name" >&2
+    exit 1
+  fi
+done
 
-say "blood pkg add: Blood's otel and metrics"
-blood pkg add otel --caps "$OTEL_CAPS"
-blood pkg add metrics
-say "blood pkg add: the runtime, the binding to the CRT, one generated client"
-blood pkg add "$source" "$@" --path aws --caps "$CAPS"
+# The project has what the one command gave it, and nothing else: no CRT, no client.
+cat >main.blood <<'BLOOD'
+namespace app
+
+priv fn failed(what: str) -> aws.Error {
+    aws.Error { kind: .Config, code: "Consumer", message: what.clone() }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        let spans = otel.SharedBatchProcessor.new(otel.Resource.with_service_name("consumer"))
+        defer otel.SharedBatchProcessor.release(move spans)
+        let registry = metrics.Registry.new()
+        defer registry.close()
+        let made = try aws.metrics.Instruments.register(registry)
+        let .Ok(instruments) = made else { fail failed("the registry has a metric of one of the names already") }
+        defer instruments.close()
+        let scope = otel.TracerConfig { scope: otel.Scope.new("consumer", "1.0.0", aws.otel.SCHEMA_URL) }
+        let .Some(tracer) = (try otel.Tracer.new(scope)).ok() else { fail failed("no random bytes for the ids of the spans") }
+        provide {
+            aws.Call.Offline,
+            aws.Call.Observed.Attempts,
+            aws.otel.Tracing(tracer, spans, aws.otel.Options {}),
+            aws.metrics.Recorded(instruments),
+            aws.Call.Observed(config),
+        } {
+            std.sys.Stdio.write_out("the layers of aws.otel ${aws.otel.SEMCONV_VERSION} and of aws.metrics are provided\n") ?? ()
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}
+BLOOD
+say "after that one command: a program that provides aws.otel.Tracing checks, builds and runs"
+blood check
+blood build app.main -o "$work/first"
+first=$(AWS_REGION=us-east-1 "$work/first")
+printf '%s\n' "$first"
+if ! printf '%s\n' "$first" | grep -q '^the layers of aws\.otel [0-9][0-9.]* and of aws\.metrics are provided$'; then
+  echo "check-consumer-telemetry.sh: the program that provides the layers did not run" >&2
+  exit 1
+fi
+
+say "baws add otel metrics, a second time: no file changes"
+cp package.blood "$work/package.blood.new"
+cp package.lock "$work/package.lock.new"
+"$work/baws" add otel metrics --no-check
+if ! cmp -s package.blood "$work/package.blood.new" || ! cmp -s package.lock "$work/package.lock.new"; then
+  echo "check-consumer-telemetry.sh: a second baws add changed package.blood or package.lock" >&2
+  exit 1
+fi
+
+say "blood pkg add: the binding to the CRT and one generated client, for a program that calls"
 blood pkg add "$source" "$@" --path aws/crt --name aws.crt --caps "$CAPS" --allow-ffi
 blood pkg add "$source" "$@" --path aws/sqs --name aws.sqs --caps "$CAPS"
-say "blood pkg add: aws.otel and aws.metrics, from telemetry/"
-blood pkg add "$source" "$@" --path telemetry/otel --name aws.otel --caps "$OTEL_CAPS"
-blood pkg add "$source" "$@" --path telemetry/metrics --name aws.metrics --caps "$CAPS"
 
 cat >main.blood <<'BLOOD'
 namespace app
@@ -237,4 +307,4 @@ if ! printf '%s\n' "$out" | grep -q '^aws_call_errors_total{service="SQS",operat
   echo "check-consumer-telemetry.sh: aws.metrics.Recorded did not count the call that failed" >&2
   exit 1
 fi
-say "ok: a program outside the repository adds aws.otel and aws.metrics, checks, builds and runs"
+say "ok: a program outside the repository gets aws.otel and aws.metrics with baws add, checks, builds and runs"

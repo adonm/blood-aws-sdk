@@ -1,0 +1,630 @@
+/// `baws add otel` and `baws add metrics`: a project comes to depend on the two telemetry
+/// packages of this library, `aws.otel` and `aws.metrics`, with one command. What a person
+/// otherwise does by hand, in this order (docs/guide/telemetry.md):
+///
+///     the grants Blood's `otel` needs, in the `grants` of the project's root manifest
+///     blood pkg add otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler
+///     blood pkg add metrics
+///     blood pkg add <repository> --tag <tag> --path aws --caps Clock,Env,Random
+///     blood pkg add <repository> --tag <tag> --path telemetry/otel --name aws.otel --caps ...
+///     blood pkg add <repository> --tag <tag> --path telemetry/metrics --name aws.metrics --caps ...
+///
+/// Blood itself says which grants it wants: `blood pkg add otel --dry-run` stops and prints
+/// them, and changes nothing. `baws` writes the ones it is asked for and knows (`KNOWN_GRANTS`,
+/// the four of the guide), and no other: a grant hands a package capabilities, and one this
+/// release does not document is the person's to approve.
+namespace baws
+
+/// What Blood's `otel` asks for, and so what `aws.otel`, which hands it on, asks for.
+priv const OTEL_CAPS: str = "Clock,Env,Fs,Net,Process,Random,Scheduler"
+
+/// The first release that has the two packages.
+priv const TELEMETRY_SINCE: str = "1.4.0"
+
+/// Where the guide says what the two packages are and how a program provides them.
+priv const TELEMETRY_GUIDE: str = "https://guizmaii-opensource.github.io/blood-aws/guide/telemetry"
+
+/// The grants of the guide: what Blood's `http`, which `otel` sends spans with, and what
+/// `http` depends on need. `baws` writes one of these when Blood asks for it, and nothing
+/// else. scripts/check-consumer-telemetry.sh holds them against what Blood asks for.
+priv const KNOWN_GRANTS: [str; 4] = [
+    "Grant { via: [\"otel\", \"http\"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }",
+    "Grant { via: [\"otel\", \"http\", \"schedule\"], caps: [.Clock] }",
+    "Grant { via: [\"otel\", \"http\", \"tls\"], caps: [.Fs] }",
+    "Grant { via: [\"otel\", \"http\", \"tls.io\"], caps: [.Fs, .Net] }",
+]
+
+/// What `add` was asked when it names `otel` or `metrics`.
+priv struct TelemetryPlan {
+    priv project: str = "."
+    priv otel: bool = false
+    priv metrics: bool = false
+    /// `--dry-run`: what would be written and run is said, and nothing is changed.
+    priv dry_run: bool = false
+    /// Without `--no-check`: `blood check` runs in the project once the packages are added.
+    priv check: bool = true
+    /// `--repository`, `--tag`, `--rev`: where a project that has no runtime yet takes this
+    /// library from. Empty for this repository at the tag of this `baws`.
+    priv repository: str = ""
+    priv tag: str = ""
+    priv rev: str = ""
+}
+
+/// The options of `add otel` and `add metrics` that take a value.
+priv const TELEMETRY_VALUE_OPTIONS: [str; 4] = ["--project", "--repository", "--tag", "--rev"]
+
+priv fn telemetry_takes_value(name: str) -> bool {
+    for o in TELEMETRY_VALUE_OPTIONS {
+        if o == name { return true }
+    }
+    false
+}
+
+/// Whether `name` is one of the two packages `add` takes in place of a service. No service
+/// of the catalog has either for its directory, its package or its sdkId: main_tests.blood
+/// holds the catalog to that.
+priv fn is_telemetry_name(name: str) -> bool {
+    name == "otel" || name == "metrics"
+}
+
+/// Whether the arguments of `add` name `otel` or `metrics` where a service is named: as an
+/// argument that is no option and no option's value.
+priv fn asks_telemetry(args: Vec<str>) -> bool {
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if !arg.starts_with("-") {
+            if is_telemetry_name(arg) { return true }
+            continue
+        }
+        if takes_value(arg) || telemetry_takes_value(arg) { i += 1 }
+    }
+    false
+}
+
+/// Why `tag` cannot go to a command as the name of a tag; empty when it can.
+priv fn tag_fault(tag: str) -> str {
+    if tag.starts_with("-") { return "it starts with `-`" }
+    let i: u64 = 0
+    while i < tag.len() {
+        let c = tag.byte(i)
+        if !(is_word_byte(c) || c == '.' || c == '-' || c == '+' || c == '/') { return "a tag is named with letters, digits and `._-+/`" }
+        i += 1
+    }
+    ""
+}
+
+/// Why `repository` cannot go to a command as an address; empty when it can.
+priv fn repository_fault(repository: str) -> str {
+    if repository.starts_with("-") { return "it starts with `-`" }
+    let i: u64 = 0
+    while i < repository.len() {
+        let c = repository.byte(i)
+        if c <= ' ' || c == 127 { return "it has a space or a control character in it" }
+        i += 1
+    }
+    ""
+}
+
+/// Reads the arguments that follow `add` when one of them is `otel` or `metrics`.
+priv fn plan_telemetry(args: Vec<str>) -> TelemetryPlan fails { Halt } {
+    let plan = TelemetryPlan {}
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i].clone()
+        i += 1
+        if !arg.starts_with("-") {
+            if arg == "otel" {
+                plan.otel = true
+            } else if arg == "metrics" {
+                plan.metrics = true
+            } else {
+                fail halt(EXIT_USAGE, "`otel` and `metrics` are packages of this library, and `${shown(arg)}` is neither: the client of a service is added by a command of its own, `baws add ${shown(arg)}`")
+            }
+            continue
+        }
+        if arg == "--dry-run" {
+            plan.dry_run = true
+            continue
+        }
+        if arg == "--no-check" {
+            plan.check = false
+            continue
+        }
+        let name = arg.clone()
+        let value = ""
+        let inline = false
+        if (try std.text.find(arg, "=")).ok() is .Some(at) {
+            name = arg[0..at].clone()
+            value = arg[at + 1..arg.len()].clone()
+            inline = true
+        }
+        if inline && (name == "--dry-run" || name == "--no-check") { fail halt(EXIT_USAGE, "`${name}` takes no value: write it without `=${shown(value)}`") }
+        if !telemetry_takes_value(name) {
+            let why = if takes_value(name) || name == "--test" || name == "--build-generator" || name == "--skip-runtime-check" { "`${name}` is for the client of a service: `add otel` and `add metrics` generate nothing" } else { "unknown option `${shown(name)}`" }
+            fail halt(EXIT_USAGE, why)
+        }
+        if !inline {
+            if i >= args.len() { fail halt(EXIT_USAGE, "`${name}` takes a value") }
+            value = args[i].clone()
+            i += 1
+        }
+        if value.is_empty() { fail halt(EXIT_USAGE, "`${name}` takes a value, and got an empty one") }
+        match name {
+            "--project" => plan.project = value,
+            "--repository" => plan.repository = value,
+            "--tag" => plan.tag = value,
+            _ => plan.rev = value,
+        }
+    }
+    if !plan.tag.is_empty() && !plan.rev.is_empty() { fail halt(EXIT_USAGE, "`--tag` names a release and `--rev` a commit: give one of the two") }
+    if !plan.tag.is_empty() {
+        let fault = tag_fault(plan.tag)
+        if !fault.is_empty() { fail halt(EXIT_USAGE, "`--tag` takes the name of a tag; of `${shown(plan.tag)}`: ${fault}") }
+    }
+    if !plan.rev.is_empty() && !is_commit(plan.rev) { fail halt(EXIT_USAGE, "`--rev` takes the full id of a commit, forty hexadecimal digits in lower case; `${shown(plan.rev)}` is not one") }
+    if !plan.repository.is_empty() {
+        let fault = repository_fault(plan.repository)
+        if !fault.is_empty() { fail halt(EXIT_USAGE, "`--repository` takes an address as `blood pkg add` takes one; of `${shown(plan.repository)}`: ${fault}") }
+    }
+    plan
+}
+
+/// `text` without its comments and without the white space outside its string literals: two
+/// lines of a manifest that say the same are the same text then.
+priv fn compact(text: str) -> str {
+    let out = ""
+    let n = text.len()
+    // Where the run of bytes that are kept starts; `n` outside one.
+    let from: u64 = n
+    let i: u64 = 0
+    while i < n {
+        let c = text.byte(i)
+        if c == '"' {
+            if from == n { from = i }
+            i += 1
+            while i < n && text.byte(i) != '"' {
+                if text.byte(i) == '\\' { i += 1 }
+                i += 1
+            }
+            i = if i < n { i + 1 } else { n }
+            continue
+        }
+        let comment = c == '/' && i + 1 < n && text.byte(i + 1) == '/'
+        if comment || c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            if from != n { out.push(text[from..i].clone()) }
+            from = n
+            if comment {
+                while i < n && text.byte(i) != '\n' { i += 1 }
+            } else {
+                i += 1
+            }
+            continue
+        }
+        if from == n { from = i }
+        i += 1
+    }
+    if from != n { out.push(text[from..n].clone()) }
+    out
+}
+
+/// The `Grant { ... }` of each line of `said` that has one: what Blood prints when it asks
+/// for an approval, one grant a line.
+priv fn asked_grants(said: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in std.text.lines(said) {
+        if (try std.text.find(line, "Grant {")).ok() is .Some(at) {
+            if (try std.text.rfind(line, "}")).ok() is .Some(end) {
+                if end > at { out.push(line[at..end + 1].clone()) }
+            }
+        }
+    }
+    out
+}
+
+/// The grant of `KNOWN_GRANTS` that `asked` is, as this file writes it; none when it is
+/// another.
+priv fn known_grant(asked: str) -> Option<str> {
+    let want = compact(asked)
+    for known in KNOWN_GRANTS {
+        if compact(known) == want { return .Some(known.clone()) }
+    }
+    .None
+}
+
+/// The way a grant names, as `compact` leaves it: `via:["otel","http"]`.
+priv fn via_of(grant: str) -> str {
+    let text = compact(grant)
+    let .Some(at) = (try std.text.find(text, "via:[")).ok() else { return text }
+    let .Some(end) = (try std.text.find_from(text, "]", at)).ok() else { return text }
+    text[at..end + 1].clone()
+}
+
+/// Where the grants of a manifest are, or go.
+priv struct GrantSpot {
+    /// Whether the block was found, opened and closed.
+    priv found: bool = false
+    /// Where its closing brace is.
+    priv close: u64 = 0
+    /// Where its first field starts; 0 when it has none.
+    priv field_at: u64 = 0
+    /// Whether it has a `grants: [`, where that list opens, where it closes (0 when it does
+    /// not), and where its first entry starts (0 when it has none).
+    priv has_list: bool = false
+    priv list_open: u64 = 0
+    priv list_close: u64 = 0
+    priv entry_at: u64 = 0
+}
+
+/// Finds the `grants` of the first `<opener> { ... }` of the manifest `text`. Comments and
+/// string literals are passed over, and nothing is evaluated.
+priv fn grant_spot(text: str, opener: str) -> GrantSpot {
+    let spot = GrantSpot {}
+    let n = text.len()
+    let depth: u64 = 0
+    // The depth of the fields of the block, and of the entries of its `grants`; 0 outside.
+    let inside: u64 = 0
+    let listed: u64 = 0
+    let word = ""
+    let key = ""
+    let i: u64 = 0
+    while i < n {
+        let c = text.byte(i)
+        if c == '/' && i + 1 < n && text.byte(i + 1) == '/' {
+            while i < n && text.byte(i) != '\n' { i += 1 }
+            continue
+        }
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            i += 1
+            continue
+        }
+        if listed != 0 && depth == listed && spot.entry_at == 0 && c != ']' { spot.entry_at = i }
+        if c == '"' {
+            i += 1
+            while i < n && text.byte(i) != '"' {
+                if text.byte(i) == '\\' { i += 1 }
+                i += 1
+            }
+            key = ""
+            word = ""
+            i += 1
+            continue
+        }
+        if is_word_byte(c) {
+            let start = i
+            while i < n && is_word_byte(text.byte(i)) { i += 1 }
+            word = text[start..i].clone()
+            key = ""
+            if inside != 0 && depth == inside && spot.field_at == 0 { spot.field_at = start }
+            continue
+        }
+        if c == ':' {
+            key = word.clone()
+        } else if c == '{' || c == '[' || c == '(' {
+            if c == '[' && inside != 0 && depth == inside && key == "grants" && !spot.has_list {
+                spot.has_list = true
+                spot.list_open = i
+                listed = depth + 1
+            }
+            depth += 1
+            if c == '{' && inside == 0 && word == opener { inside = depth }
+            key = ""
+        } else if c == '}' || c == ']' || c == ')' {
+            if c == ']' && listed != 0 && depth == listed {
+                spot.list_close = i
+                listed = 0
+            }
+            if c == '}' && inside != 0 && depth == inside {
+                spot.close = i
+                spot.found = true
+                return spot
+            }
+            if depth > 0 { depth -= 1 }
+            key = ""
+        } else {
+            key = ""
+        }
+        if c != ':' { word = "" }
+        i += 1
+    }
+    spot
+}
+
+/// Where the line that holds the byte at `at` starts.
+priv fn line_start(text: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && text.byte(i - 1) != '\n' { i -= 1 }
+    i
+}
+
+/// The spaces and tabs the line that holds the byte at `at` starts with.
+priv fn indent_at(text: str, at: u64) -> str {
+    let start = line_start(text, at)
+    let i = start
+    while i < text.len() && (text.byte(i) == ' ' || text.byte(i) == '\t') { i += 1 }
+    text[start..i].clone()
+}
+
+/// Whether nothing but spaces and tabs stands before the byte at `at` on its line.
+priv fn first_on_line(text: str, at: u64) -> bool {
+    line_start(text, at) + indent_at(text, at).len() == at
+}
+
+/// The manifest `text` with the grants `lines` added to the `grants` of its
+/// `<opener> { ... }`, and everything else as it was: the list is made when there is none,
+/// and what it holds stays, in the indentation and with the line ends the file has. Fails,
+/// with the reason as the message, where the file is not laid out so that lines can be put
+/// into it, and where it already has a grant for the way one of `lines` names.
+priv fn with_grants(text: str, opener: str, lines: Vec<str>) -> str fails { Halt } {
+    let spot = grant_spot(text, opener)
+    if !spot.found { fail halt(EXIT_FAILED, "it has no `${opener} { ... }` that opens and closes") }
+    if spot.has_list && spot.list_close == 0 { fail halt(EXIT_FAILED, "its `grants: [` is not closed") }
+    let nl = if std.text.contains(text, "\r\n") { "\r\n" } else { "\n" }
+    let outer = indent_at(text, spot.close)
+    if !spot.has_list {
+        if !first_on_line(text, spot.close) { fail halt(EXIT_FAILED, "the `}` that closes its `${opener}` is not on a line of its own") }
+        let field = if spot.field_at != 0 && first_on_line(text, spot.field_at) { indent_at(text, spot.field_at) } else { "${outer}    " }
+        let unit = if field.len() > outer.len() && field.starts_with(outer) { field[outer.len()..field.len()].clone() } else { "    " }
+        let added = "${field}grants: [${nl}"
+        for line in lines {
+            added.push("${field}${unit}${line}${nl}")
+        }
+        added.push("${field}]${nl}")
+        let at = line_start(text, spot.close)
+        return "${text[0..at].clone()}${added}${text[at..text.len()].clone()}"
+    }
+    let have = compact(text[spot.list_open..spot.list_close].clone())
+    for line in lines {
+        if std.text.contains(have, via_of(line)) { fail halt(EXIT_FAILED, "its `grants` already has a line for ${via_of(line)}, which does not hand over what Blood asks for") }
+    }
+    if first_on_line(text, spot.list_close) {
+        let field = indent_at(text, spot.list_close)
+        let unit = if field.len() > outer.len() && field.starts_with(outer) { field[outer.len()..field.len()].clone() } else { "    " }
+        let entry = if spot.entry_at != 0 && first_on_line(text, spot.entry_at) { indent_at(text, spot.entry_at) } else { "${field}${unit}" }
+        let added = ""
+        for line in lines {
+            added.push("${entry}${line}${nl}")
+        }
+        let at = line_start(text, spot.list_close)
+        return "${text[0..at].clone()}${added}${text[at..text.len()].clone()}"
+    }
+    // A list that closes on the line of its last entry, or is written on one line: the
+    // entries go behind the last one, with commas, as Blood writes `deps` on one line.
+    let at = spot.list_close
+    while at > spot.list_open + 1 && (text.byte(at - 1) == ' ' || text.byte(at - 1) == '\t') { at -= 1 }
+    let before = text.byte(at - 1)
+    let added = if before == '[' { "" } else if before == ',' { " " } else { ", " }
+    added.push(std.text.join(lines, ", "))
+    "${text[0..at].clone()}${added}${text[at..text.len()].clone()}"
+}
+
+/// Where a project takes the packages of this library from, as `blood pkg add` is told it.
+priv struct TelemetrySource {
+    priv address: str
+    /// `--tag` or `--rev`, and the tag or the commit.
+    priv by: str
+    priv revision: str
+    /// Whether the project has the runtime, `aws`, among the `deps` of its `package.blood`.
+    priv has_runtime: bool
+}
+
+/// Whether the manifest `text` has a `Dep` named `name`.
+priv fn depends_on(manifest: str, name: str) -> bool {
+    for fields in blocks_of(manifest, "Dep") {
+        for pair in fields {
+            if pair.0 == "name" && pair.1 == name { return true }
+        }
+    }
+    false
+}
+
+/// Decides where the two packages come from. A project that has the runtime takes them
+/// from where its `package.lock` has the runtime, at the same tag or the same commit: the
+/// packages depend on the runtime, and the two have to be of one commit. One that has none
+/// takes the runtime and the packages from `--repository` at `--tag` or `--rev`, which are
+/// this repository and the tag of this `baws` unless they are given.
+priv fn telemetry_source(plan: TelemetryPlan, project: Project) -> TelemetrySource fails { Halt } {
+    let has_runtime = depends_on(project.manifest, "aws")
+    let asked = !plan.repository.is_empty() || !plan.tag.is_empty() || !plan.rev.is_empty()
+    if locked(project.lock, "aws").is_none() {
+        if has_runtime { fail halt(EXIT_USAGE, "`${under(project.dir, "package.blood")}` depends on `aws`, and no package.lock records where from: run `blood pkg lock` in the project, then this again") }
+        let address = if plan.repository.is_empty() { REPOSITORY } else { plan.repository.clone() }
+        if !plan.rev.is_empty() { return TelemetrySource { address, by: "--rev", revision: plan.rev.clone(), has_runtime } }
+        let tag = if plan.tag.is_empty() { "v${aws.VERSION}" } else { plan.tag.clone() }
+        return TelemetrySource { address, by: "--tag", revision: tag, has_runtime }
+    }
+    let dep = runtime_pin(project)?
+    if asked { fail halt(EXIT_USAGE, "`--repository`, `--tag` and `--rev` are for a project that has no runtime yet. This one has `aws` from ${dep.url} at ${dep.commit}, and the two packages are taken from the same commit") }
+    if earlier(dep.version, TELEMETRY_SINCE) { fail halt(EXIT_USAGE, "the project has the runtime of ${shown(dep.version)}, and `aws.otel` and `aws.metrics` are new in ${TELEMETRY_SINCE}: move the project to a later release of the runtime first, see ${GUIDE}") }
+    if dep.git_ref.starts_with("refs/tags/") {
+        let tag = dep.git_ref[10..dep.git_ref.len()].clone()
+        if !tag.is_empty() && tag_fault(tag).is_empty() { return TelemetrySource { address: dep.url.clone(), by: "--tag", revision: tag, has_runtime } }
+    }
+    TelemetrySource { address: dep.url.clone(), by: "--rev", revision: dep.commit.clone(), has_runtime }
+}
+
+/// One `blood pkg add` of the command, and what a line says of it once it is done.
+priv struct TelemetryStep {
+    priv args: Vec<str>
+    priv done: str
+}
+
+/// The arguments of the `blood pkg add` that adds Blood's `otel`.
+priv fn otel_args() -> Vec<str> {
+    ["pkg", "add", "otel", "--caps", OTEL_CAPS]
+}
+
+/// The arguments of the `blood pkg add` that takes the package at `path` of this library
+/// from `source`, under the name `name` when that is not the name of its directory.
+priv fn library_args(source: TelemetrySource, path: str, name: str, caps: str) -> Vec<str> {
+    let args: Vec<str> = ["pkg", "add", source.address.clone(), source.by.clone(), source.revision.clone(), "--path", path.clone()]
+    if !name.is_empty() {
+        args.push("--name")
+        args.push(name.clone())
+    }
+    args.push("--caps")
+    args.push(caps.clone())
+    args
+}
+
+/// The steps after the grants, in the order Blood takes them: its own packages, then the
+/// runtime where the project has none, then the packages of this library, which depend on
+/// both. Blood answers a step that is done already with "unchanged".
+priv fn telemetry_steps(plan: TelemetryPlan, source: TelemetrySource) -> Vec<TelemetryStep> {
+    let steps: Vec<TelemetryStep> = []
+    let from = "${source.address} at ${if source.by == "--tag" { "the tag" } else { "the commit" }} ${source.revision}"
+    if plan.otel { steps.push(TelemetryStep { args: otel_args(), done: "otel, Blood's package" }) }
+    if plan.metrics { steps.push(TelemetryStep { args: ["pkg", "add", "metrics"], done: "metrics, Blood's package" }) }
+    if !source.has_runtime { steps.push(TelemetryStep { args: library_args(source, "aws", "", CAPS), done: "aws, the runtime, from ${from}" }) }
+    if plan.otel { steps.push(TelemetryStep { args: library_args(source, "telemetry/otel", "aws.otel", OTEL_CAPS), done: "aws.otel, from ${from}" }) }
+    if plan.metrics { steps.push(TelemetryStep { args: library_args(source, "telemetry/metrics", "aws.metrics", CAPS), done: "aws.metrics, from ${from}" }) }
+    steps
+}
+
+/// `blood` with `args` in the project at `dir`. What it prints is kept.
+priv fn blood_in(dir: str, args: Vec<str>) -> ToolRan needs { Tools } fails { Halt } {
+    let ran = Tools.run(ToolCall { program: "blood", args: args.clone(), cwd: if dir == "." { "" } else { dir.clone() } })
+    if !ran.missing.is_empty() {
+        fail halt(EXIT_USAGE, "cannot run `blood` (${ran.missing}): install Blood first, see https://github.com/anomalyco/blood")
+    }
+    ran
+}
+
+/// `blood` with `args`, as a line a person can run.
+priv fn blood_line(m: Machine, args: Vec<str>) -> str {
+    let words: Vec<str> = ["blood"]
+    for a in args {
+        words.push(quoted_for(m, a))
+    }
+    std.text.join(words, " ")
+}
+
+/// What Blood said, for a message: both of its outputs, without the empty lines around them.
+priv fn said_by(ran: ToolRan) -> str {
+    std.text.trim("${ran.out}${ran.err}")
+}
+
+/// The grants to write so that Blood adds `otel` to the project: Blood is asked, by a
+/// `blood pkg add otel --dry-run`, which changes nothing, and answers with the grants it
+/// wants or with none. Fails where it asks for one that is not of `KNOWN_GRANTS`.
+priv fn wanted_grants(dir: str) -> Vec<str> needs { Tools } fails { Halt } {
+    let args = otel_args()
+    args.push("--dry-run")
+    let asked = blood_in(dir, args)?
+    if passed(asked) { return [] }
+    let said = said_by(asked)
+    if !std.text.contains(said, "authority approval required") { fail halt(EXIT_FAILED, "`blood pkg add otel --dry-run` did not pass, and nothing was changed. Blood's own words:\n${said}") }
+    let wanted: Vec<str> = []
+    for grant in asked_grants(said) {
+        let .Some(known) = known_grant(grant) else {
+            fail halt(EXIT_FAILED, "Blood asks for a grant that is none of the four this baws writes for `otel` (${TELEMETRY_GUIDE}#otel), and nothing was changed:\n    ${shown_line(grant)}\nA grant hands a package capabilities, and this one is yours to approve: if you do, write it into the `grants` of the project and run this again")
+        }
+        wanted.push(known)
+    }
+    if wanted.is_empty() { fail halt(EXIT_FAILED, "Blood asks for an approval and names no grant this baws can read, and nothing was changed. Blood's own words:\n${said}") }
+    wanted
+}
+
+/// The manifest Blood reads `grants` from for `project`: the `workspace.blood` of the
+/// workspace it is in, else its own `package.blood`. The path, and the block the grants
+/// are a field of.
+priv fn grants_home(project: Project) -> (str, str) {
+    if project.workspace_dir.is_empty() { return (under(if project.dir == "." { "" } else { project.dir.clone() }, "package.blood"), "Package") }
+    (under(project.workspace_dir, "workspace.blood"), "Workspace")
+}
+
+/// The file at `home` with `wanted` among its grants, as `with_grants` writes them.
+priv fn granted(home: str, opener: str, wanted: Vec<str>) -> str needs { std.sys.Fs } fails { Halt } {
+    let text = text_or_empty(home)?
+    let lines = "    ${std.text.join(wanted, "\n    ")}"
+    if text.is_empty() { fail halt(EXIT_FAILED, "`${home}` cannot be read or is empty. The grants Blood asks for go into its `grants`:\n${lines}") }
+    try { with_grants(text, opener, wanted)? } catch {
+        Halt { message, .. } => fail halt(EXIT_FAILED, "the grants Blood asks for cannot be put into `${home}`: ${message}. Nothing was changed. Write these lines into its `grants` yourself, and run this again:\n${lines}"),
+    }
+}
+
+priv fn say_out(text: str) needs { std.sys.Stdio } fails { Halt } {
+    let printed = try std.sys.Stdio.write_out(text)
+    if !printed.is_ok() { fail halt(EXIT_FAILED, "standard output could not be written") }
+}
+
+/// The lines `add otel` and `add metrics` end with: how the program provides the layers.
+priv fn telemetry_closing(plan: TelemetryPlan) -> str {
+    let out = ""
+    if plan.otel { out.push("`aws.otel.Tracing(tracer, spans, aws.otel.Options {})` is the layer that makes a span of each call: ${TELEMETRY_GUIDE}#otel\n") }
+    if plan.metrics { out.push("`aws.metrics.Recorded(instruments)` is the layer that counts the calls: ${TELEMETRY_GUIDE}#metrics\n") }
+    out
+}
+
+priv fn add_telemetry(plan: TelemetryPlan) -> u8 needs { std.sys.Stdio, std.sys.Fs, Tools } fails { Halt } {
+    let project = read_project(plan.project)?
+    let m = Tools.machine()
+    if project.clone {
+        fail halt(EXIT_USAGE, "`${plan.project}` is a clone of blood-aws: `aws.otel` and `aws.metrics` are packages of its second workspace, `telemetry/`, and nothing is added to a clone. `scripts/telemetry.sh check` checks them there")
+    }
+    if project.manifest.is_empty() { fail halt(EXIT_USAGE, "no package.blood in `${plan.project}`: `add` makes a project depend on the packages, and there is none here. `blood new NAME` makes one") }
+    let source = telemetry_source(plan, project)?
+    let steps = telemetry_steps(plan, source)
+    let home = grants_home(project)
+    let wanted: Vec<str> = if plan.otel && !depends_on(project.manifest, "otel") { wanted_grants(plan.project)? } else { [] }
+    let rewritten = if wanted.is_empty() { "" } else { granted(home.0, home.1, wanted)? }
+
+    if plan.dry_run {
+        let out = ""
+        if !wanted.is_empty() { out.push("would write into the `grants` of `${home.0}`, which Blood asks for before it adds `otel`:\n    ${std.text.join(wanted, "\n    ")}\n") }
+        out.push("would run, in `${plan.project}`:\n")
+        for step in steps {
+            out.push("    ${blood_line(m, step.args)}\n")
+        }
+        if plan.check { out.push("    blood check\n") }
+        out.push("nothing was changed\n")
+        say_out(out)?
+        return EXIT_OK
+    }
+
+    if !wanted.is_empty() {
+        try { std.sys.Fs.write_atomic(home.0, rewritten)? } catch {
+            std.sys.IoError { kind, path } => fail halt(EXIT_FAILED, "cannot write `${path}`: ${kind.message()}"),
+        }
+        let count = if wanted.len() == 1 { "1 grant" } else { "${wanted.len()} grants" }
+        say_out("${home.0}: ${count} written, which Blood asks for before it adds `otel`\n    ${std.text.join(wanted, "\n    ")}\n")?
+    }
+    for step in steps {
+        let ran = blood_in(plan.project, step.args)?
+        if !passed(ran) {
+            fail halt(EXIT_FAILED, "`${blood_line(m, step.args)}` did not pass. What is said above stays as it is, and running this again goes on from there. Blood's own words:\n${said_by(ran)}")
+        }
+        let how = if std.text.contains(ran.out, "unchanged") || std.text.contains(ran.err, "unchanged") { "already there" } else { "added" }
+        say_out("${how}: ${step.done}\n")?
+    }
+    if plan.check {
+        let checked = Tools.run(ToolCall { program: "blood", args: ["check"], cwd: if plan.project == "." { "" } else { plan.project.clone() }, shown: true })
+        if !passed(checked) { fail halt(6, "the packages are added, and `blood check` did not pass in `${plan.project}`") }
+    }
+    say_out(telemetry_closing(plan))?
+    EXIT_OK
+}
+
+/// `add` with `otel` or `metrics`: 0 the project depends on the packages, 1 a step failed
+/// or a file could not be read or written, 2 the arguments were wrong, there is no project,
+/// it is a clone, it has an earlier runtime, or there is no `blood`, 6 the packages are
+/// added and `blood check` did not pass.
+priv fn run_add_telemetry(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, Tools } {
+    let planned = try plan_telemetry(args)
+    let plan = match planned {
+        .Ok(plan) => plan,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("baws: ${e.message}\n${USAGE}")
+            return e.code
+        },
+    }
+    let done = try add_telemetry(plan)
+    match done {
+        .Ok(code) => code,
+        .Err(e) => {
+            std.sys.Stdio.eprintln("baws: ${e.message}")
+            e.code
+        },
+    }
+}

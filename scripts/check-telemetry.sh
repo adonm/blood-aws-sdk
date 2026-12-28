@@ -6,6 +6,8 @@
 #
 #   scripts/build-crt.sh            # once: the program links the AWS Common Runtime
 #   scripts/check-telemetry.sh
+#   OTELCOL=/path/to/otelcol scripts/check-telemetry.sh    # with a Collector that is installed
+#   scripts/check-telemetry.sh --no-collector              # without the last step
 #
 # It runs, in telemetry/, with the runtime as this checkout has it:
 #
@@ -17,21 +19,42 @@
 #   - `blood check`, `blood lint`, and `blood test` of the two packages and of the program;
 #   - `blood build telemetry.example.main`, and one run of the program against two stand-ins
 #     on this machine, one for Amazon SQS and one for an OpenTelemetry collector
-#     (scripts/telemetry-stand-ins.py, which says what it checks).
+#     (scripts/telemetry-stand-ins.py, which says what it checks);
+#   - the program again, twice, against the stand-in for Amazon SQS and the OpenTelemetry
+#     Collector itself, the program `otelcol`: what the Collector accepted and wrote out is
+#     held to the same checks, and the Collector scrapes the metrics the program printed
+#     (the same script, with `--collector`).
 #
-# The last step needs the CRT, in aws/crt/vendor or installed (scripts/install-crt.sh), and
-# python3. Without a CRT the script fails there: it leaves nothing out without being told
-# to. CI runs it on every push.
+# The Collector is the one `OTELCOL` names, a program that is installed; without that
+# variable, the pinned release that scripts/fetch-otelcol.sh fetches from github.com into a
+# scratch directory, about 50 MB, held against a SHA-256. That script has a pin for Linux on
+# x86-64 only: on another system, name a Collector with `OTELCOL` or say `--no-collector`.
+#
+# The last two steps need the CRT, in aws/crt/vendor or installed (scripts/install-crt.sh),
+# and python3. Without a CRT the script fails there, and without a Collector at the last
+# step: it leaves nothing out without being told to, and `--no-collector` is how it is
+# told. CI runs it on every push, with the Collector.
 set -eu
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 PATH="$HOME/.blood/bin:$PATH"
 export PATH
 
-if [ $# -ne 0 ]; then
-  echo "usage: check-telemetry.sh" >&2
-  exit 2
-fi
+collector=yes
+case $# in
+  0) ;;
+  1)
+    if [ "$1" != --no-collector ]; then
+      echo "usage: check-telemetry.sh [--no-collector]" >&2
+      exit 2
+    fi
+    collector=no
+    ;;
+  *)
+    echo "usage: check-telemetry.sh [--no-collector]" >&2
+    exit 2
+    ;;
+esac
 if ! command -v python3 >/dev/null 2>&1; then
   echo "check-telemetry.sh: python3 is not installed: the stand-ins are written in it" >&2
   exit 1
@@ -78,4 +101,20 @@ say "blood build telemetry.example.main"
 say "the program against a stand-in for Amazon SQS and one for a collector"
 python3 "$ROOT/scripts/telemetry-stand-ins.py" "$work/telemetry-example"
 
-echo "ok: the telemetry workspace is checked, linted and tested, and its program ran"
+if [ "$collector" = no ]; then
+  echo "ok: the telemetry workspace is checked, linted and tested, and its program ran" \
+    "against the stand-ins. Not against an OpenTelemetry Collector: --no-collector was given"
+  exit 0
+fi
+if [ -n "${OTELCOL:-}" ]; then
+  say "the OpenTelemetry Collector that OTELCOL names: $OTELCOL"
+  otelcol=$OTELCOL
+else
+  say "the OpenTelemetry Collector, the pinned release, fetched from github.com"
+  otelcol=$("$ROOT/scripts/fetch-otelcol.sh" "$work/otelcol")
+fi
+say "the program against a stand-in for Amazon SQS and the OpenTelemetry Collector"
+python3 "$ROOT/scripts/telemetry-stand-ins.py" --collector "$otelcol" "$work/telemetry-example"
+
+echo "ok: the telemetry workspace is checked, linted and tested, and its program ran," \
+  "against the stand-ins and against the OpenTelemetry Collector"

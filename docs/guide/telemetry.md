@@ -1,6 +1,6 @@
 ---
 title: "Telemetry: traces and metrics"
-description: Observing the calls of a program - the aws.Telemetry hook of the runtime, W3C trace context and X-Ray headers on the requests, OpenTelemetry spans with aws.otel, Prometheus metrics with aws.metrics, the trace of a Lambda invocation, and what none of it has met.
+description: Observing the calls of a program - the aws.Telemetry hook of the runtime, W3C trace context and X-Ray headers on the requests, OpenTelemetry spans with aws.otel, Prometheus metrics with aws.metrics, adding both with baws add, the trace of a Lambda invocation, and what none of it has met.
 ---
 
 # Telemetry: traces and metrics
@@ -21,14 +21,17 @@ is recorded and nothing is added to a request. No generated client changes, and 
 by the generator of 1.0.0 is observed like one of today: the layers stand around `aws.Call`, which
 every client sends through.
 
-::: warning No collector, no X-Ray, no AWS
-The spans of this page have been sent to no OpenTelemetry Collector and to no tracing backend, and
-no AWS service has read a header this page puts on a request: the project has no AWS account
+::: warning A Collector, but no backend, no X-Ray, no AWS
+The spans of this page have been shown by no tracing backend, and no AWS service has read a
+header this page puts on a request: the project has no AWS account
 ([Not verified](/project/limits#telemetry)). What is run, on every push: the tests, which are
-offline; and [the program of this page](#example) against two local stand-ins, one that answers
-as SQS and one that takes what is posted to `/v1/traces`
-([`scripts/check-telemetry.sh`](/reference/scripts#check-telemetry)). What the spans hold was
-compared by reading with the OTLP protocol and with the semantic conventions.
+offline; and [the program of this page](#example) against a local stand-in that answers as SQS,
+with its spans sent to a stand-in that takes what is posted to `/v1/traces` and, from 1.5.0, to
+the OpenTelemetry Collector itself, a pinned release of `otelcol` that takes them as protobuf
+and as JSON and writes out what it read
+([`scripts/check-telemetry.sh`](/reference/scripts#check-telemetry)). So a real Collector accepts
+the exports and finds in them what this page says a span holds. That the names are those of the
+semantic conventions was compared by reading: no tool checks it.
 :::
 
 ## The hook {#hook}
@@ -224,6 +227,19 @@ providing one costs nothing.
 
 ## Spans: `aws.otel` {#otel}
 
+```sh
+baws add otel
+```
+
+*New in 1.5.0.* [`baws add otel`](/reference/baws#add-telemetry) makes the project in the current
+directory depend on `aws.otel`: it writes the grants below into the project's `package.blood`, or
+into the `workspace.blood` of the workspace the project is in, and runs the `blood pkg add`
+commands below, in the order Blood takes them. A project that does not depend on the runtime yet
+gets it too, at the release of that `baws`; one that does gets `aws.otel` from the same commit.
+`baws add otel metrics` adds [`aws.metrics`](#metrics) in the same run, and `--dry-run` says what
+would be written and run, and changes nothing. What follows is what it does, for a project that
+does it by hand, as every project did in 1.4.0:
+
 <div class="language-sh"><pre><code>blood pkg add otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler
 blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path telemetry/otel --name aws.otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler</code></pre></div>
 
@@ -231,8 +247,9 @@ blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path t
 the tracer and the place the spans wait in are `otel`'s, and the program makes them. Its exporters
 send over HTTP with Blood's `http` package, which is where the capabilities come from: `aws.otel`
 itself opens no socket and no file. The first command stops and prints the `Grant` lines that
-`http` and what it depends on need. They go into `grants` of the project's `package.blood`, or of
-its `workspace.blood`, and the command is run again:
+`http` and what it depends on need. They go into `grants` of the project's `package.blood`, or,
+for a package of a workspace, of its `workspace.blood`: Blood reads grants from the root alone.
+Then the command is run again:
 
 ```blood
 grants: [
@@ -251,8 +268,11 @@ way through `aws.otel` needs none of its own.
 other packages, hence the `--path`. The runtime, `aws`, depends on none of this, and neither does
 anything else at the root of the repository: the packages that need one of Blood's own, which
 have to be fetched, are in [a workspace of their own](/project/contributing#telemetry-workspace).
-[`scripts/check-consumer-telemetry.sh`](/reference/scripts#check-consumer-telemetry) runs the
-commands of this page in a new project on every push.
+The second command has to come after the project depends on the runtime, `aws`: Blood otherwise
+asks for a grant for the runtime too.
+[`scripts/check-consumer-telemetry.sh`](/reference/scripts#check-consumer-telemetry) runs
+`baws add otel metrics` in a new project on every push, and then builds and runs a program that
+provides the layers of this page.
 
 <<< @/.vitepress/excerpts/telemetry-otel.blood
 
@@ -324,7 +344,8 @@ a region under a span of its own, sends the spans to a collector, and prints the
 package of the telemetry workspace, not one of the examples: in a clone,
 `scripts/telemetry.sh build telemetry.example.main -o telemetry-example` builds it. CI runs it on
 every push, against a stand-in for Amazon SQS that fails the first try and a stand-in for a
-collector, and reads what both received
+collector, and reads what both received; and, from 1.5.0, against the OpenTelemetry Collector,
+whose `file` exporter writes out the spans it accepted, which are read the same way
 ([`scripts/check-telemetry.sh`](/reference/scripts#check-telemetry)).
 
 What the program makes once, and the layers:
@@ -359,6 +380,14 @@ A seeded tracer says in the flags of its contexts that its trace ids are random,
 
 ## Metrics: `aws.metrics` {#metrics}
 
+```sh
+baws add metrics
+```
+
+*New in 1.5.0.* [`baws add metrics`](/reference/baws#add-telemetry) runs the two commands below,
+after the one that adds the runtime where the project has none. It writes no grant: `metrics`
+asks for none.
+
 <div class="language-sh"><pre><code>blood pkg add metrics
 blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path telemetry/metrics --name aws.metrics --caps Clock,Env,Random</code></pre></div>
 
@@ -383,7 +412,10 @@ it goes above `aws.otel.Tracing`, as in [the program of this page](#example), or
 The names are this library's. OpenTelemetry has no conventions for the metrics of an AWS SDK
 client, and these are not OpenTelemetry metrics: nothing here sends them over OTLP. The labels
 are names of services and operations and codes of errors, which the services decide: as many
-series as the services called have operations and codes.
+series as the services called have operations and codes. The text is one a Prometheus scraper
+reads: CI has the OpenTelemetry Collector scrape what [the program of this page](#example)
+printed, with its `prometheus` receiver, and finds the counter and the histogram of the call in
+what the Collector read.
 
 ## In a Lambda function {#lambda}
 
@@ -414,4 +446,5 @@ answers: Lambda may freeze the program as soon as the answer is in.
 - **No sampling by AWS X-Ray's rules**, no X-Ray id generator, and nothing that writes X-Ray
   segments: a program that wants its spans in X-Ray sends them to a collector that does.
 - **No baggage**: `tracestate` goes on the requests, the `baggage` header does not.
-- **Nothing was run against a collector or against AWS**: [Limits](/project/limits#telemetry).
+- **Nothing was run against a tracing backend or against AWS.** The OpenTelemetry Collector
+  takes the spans, in CI; what shows them to a person has not: [Limits](/project/limits#telemetry).

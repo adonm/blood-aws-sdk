@@ -14,6 +14,7 @@ installs the CRT archive of a release as [`scripts/install-crt.sh
 
 ```sh
 baws add kinesis          # the client of a service, into the project here
+baws add otel metrics     # the telemetry packages, aws.otel and aws.metrics, into the project here
 baws list kin             # the services of the catalog with `kin` in a name
 baws doctor               # what the project needs on this machine, and how to mend it
 baws crt install          # the CRT archive of the release the project pins, checked, under /usr/local
@@ -193,6 +194,69 @@ The options are [the generator's](/guide/generating#options), with the same mean
 file. The exit statuses are [the generator's](/guide/generating#exit), 0 to 6. When a generator is
 built, 1 also says that it did not build, with Blood's own words above the message, and 2 that the
 lock file names no runtime, no `blood` was found, or what the lock file says is not to be trusted.
+
+### `baws add otel` and `baws add metrics` {#add-telemetry}
+
+*New in 1.5.0.*
+
+```text
+baws add otel|metrics [--project DIR] [--dry-run] [--no-check]
+                      [--repository ADDRESS] [--tag TAG | --rev COMMIT]
+```
+
+`otel` and `metrics` are no services: they name the two [telemetry packages](/guide/telemetry)
+of this library, `aws.otel` and `aws.metrics`, and `add` then generates nothing. It makes the
+project at `DIR`, or in the current directory, depend on the one that is named, or on both when
+both are (`baws add otel metrics`). No service of the catalog is called `otel` or `metrics`,
+which a test of `baws` holds the catalog to; in 1.4.0 either name ended with status 2. What it
+does, in this order:
+
+1. **Asks Blood which grants it wants**, for `otel` alone: `blood pkg add otel --dry-run`, which
+   changes nothing, stops and prints them for a project that has not granted what `otel` sends
+   spans with.
+2. **Writes those grants** into the `grants` of the manifest Blood reads them from: the
+   `workspace.blood` of the workspace the project is in, else the project's `package.blood`. The
+   list is made where there is none, and lines are added to one that is there; everything else
+   in the file stays byte for byte, in the indentation and with the line ends the file has.
+3. **Runs `blood pkg add`** for Blood's `otel` and `metrics`, then for the runtime, `aws`, where
+   the project's `package.blood` does not name it, then for `aws.otel` (`--path telemetry/otel`)
+   and `aws.metrics` (`--path telemetry/metrics`).
+4. **Runs `blood check`** in the project, unless `--no-check` is given.
+
+| Option | Meaning |
+|---|---|
+| `--project DIR` | The project, as for a client |
+| `--dry-run` | Say which grants would be written into which file and which commands would be run, and change nothing. Blood is still asked, as in step 1 |
+| `--no-check` | Do not run `blood check` at the end |
+| `--repository ADDRESS`, `--tag TAG`, `--rev COMMIT` | For a project that has no runtime yet: where this library is taken from, as `blood pkg add` takes an address, a tag and a full commit id. Without them: this repository, at the tag of the release this `baws` is of. For a fork, and for [the check that runs the command against a checkout](/reference/scripts#check-consumer-telemetry) |
+
+- **The packages are of the commit of the runtime.** A project whose `package.lock` records
+  `aws` gets the two packages from the same address, at the same tag, or at the same commit where
+  the lock file names no tag: they depend on the runtime, and the three have to be of one
+  commit. `--repository`, `--tag` and `--rev` are refused there. What the lock file says is
+  checked before it goes to a command, as for [a generator that is built](#version-rule). A
+  runtime before 1.4.0 has no telemetry packages, and the command says so.
+- **Only the four grants of the guide are written.** A grant hands a package capabilities. `baws`
+  writes a grant Blood asks for when it is [one of the four the guide
+  gives](/guide/telemetry#otel), and for any other it stops, shows the line, and changes
+  nothing: that one is yours to approve. A project that depends on `http` itself is asked for
+  three, and gets three.
+- **Running it again changes nothing.** Blood asks for no grant that is there and answers a
+  `blood pkg add` that is done with "unchanged". A run that stopped half way is run again.
+- **A manifest it cannot place lines in is left alone**: a `Package { ... }` written on one line,
+  or a `grants` that already has a line for the same way with other capabilities. The command
+  prints the lines to write by hand.
+- **In a clone of this repository nothing is added**: the two packages are members of its second
+  workspace, [`telemetry/`](/project/contributing#telemetry-workspace).
+- The options of a client (`--out`, `--namespace`, `--model`, `--test` and the others) are
+  refused with status 2, and so is a service named beside `otel` or `metrics`.
+
+| Status | Meaning |
+|---|---|
+| 0 | The project depends on the packages; with `--dry-run`, what would be done was printed |
+| 1 | Blood asked for a grant that is not one of the four, the grants could not be put into the manifest, a `blood pkg add` did not pass, or a file could not be read or written. Blood's own words are in the message |
+| 2 | The arguments were wrong; there is no project or no `package.blood` at `DIR`; it is a clone; its runtime is before 1.4.0 or its lock file is not to be trusted; or no `blood` was found |
+| 6 | The packages are added, and `blood check` did not pass |
 
 ## `baws list` {#list}
 
@@ -557,6 +621,11 @@ and the status is 2.
   lock file leads to, and every finding of `doctor`, present and absent, on a disk and with
   programs that are part of the test. The system is part of the test too: what `baws` does on
   Linux, on macOS and on Windows is tested on each of them.
+- [`scripts/check-consumer-telemetry.sh`](/reference/scripts#check-consumer-telemetry) runs
+  `baws add otel metrics` for real, from 1.5.0: in a project `blood new` just made, with Blood's
+  own packages fetched from GitHub, and then builds and runs a program on what the command
+  added. In CI on Linux x86-64. The tests of the package play Blood: every answer it can give
+  to the question for grants, and each manifest the grants go into.
 - [`scripts/crt-pins.sh --check`](/reference/scripts#crt-pins) holds the table of the CRT that
   `doctor` carries against `build-crt.sh` and the patches; `check-add-client.sh` runs it.
 - [`scripts/check-add-client.sh --baws PROGRAM`](/reference/scripts#check-add-client) runs the

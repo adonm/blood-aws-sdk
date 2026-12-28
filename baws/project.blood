@@ -34,6 +34,10 @@ priv struct Project {
     /// The Blood it pins: the `toolchain` of the nearest `workspace.blood`, or with no
     /// workspace that of its `package.blood`. Empty when nothing pins one.
     priv pin: str = ""
+    /// The directory of the nearest `workspace.blood`, in the project or above it: the root
+    /// Blood reads `grants` from. Empty when the project is in no workspace, and its own
+    /// `package.blood` is that root.
+    priv workspace_dir: str = ""
 }
 
 /// The text of the file at `path`; empty when there is no such file.
@@ -77,6 +81,7 @@ priv fn read_project(dir: str) -> Project needs { std.sys.Fs } fails { Halt } {
             let above = text_or_empty(under(at, "workspace.blood"))?
             if !above.is_empty() {
                 project.pin = manifest_field(above, "Workspace", "toolchain") ?? ""
+                project.workspace_dir = at.clone()
                 pinned = true
             }
         }

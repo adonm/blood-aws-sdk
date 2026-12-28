@@ -412,7 +412,10 @@ jobs:
     # telemetry/ is a workspace of its own: `aws.otel`, `aws.metrics` and the program of the
     # guide depend on packages of Blood's own repository, which are fetched, and the
     # workspace at the root depends on nothing that is (scripts/telemetry.sh says how the
-    # runtime gets into the second one). Neither stand-in is AWS or a collector.
+    # runtime gets into the second one). Its program is run against a stand-in for Amazon
+    # SQS, and its spans go to a stand-in for a collector and then to the OpenTelemetry
+    # Collector itself: a pinned release of `otelcol`, fetched from github.com and held
+    # against a SHA-256 (scripts/fetch-otelcol.sh). Nothing here is AWS.
     name: Telemetry workspace
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
     runs-on: ubuntu-24.04
@@ -420,11 +423,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
-      - name: Fetch, check, lint and test the telemetry workspace, and run its program against two stand-ins
+      - name: Fetch, check, lint and test the telemetry workspace, and run its program against two stand-ins and the OpenTelemetry Collector
         run: scripts/check-telemetry.sh
       - name: Install the CRT where a fetched package finds it
         run: sudo scripts/install-crt.sh
-      - name: A program outside the repository depends on aws.otel and aws.metrics from Git
+      - name: A program outside the repository gets aws.otel and aws.metrics from Git with one baws add
         run: scripts/check-consumer-telemetry.sh
       # Once more, with the commit under test fetched from GitHub, as a user's
       # `blood pkg add` fetches it. A pull request's merge commit is on no branch.

@@ -18,9 +18,10 @@ its top. Run them from the root of the repository.
 | [`check-prebuilt.sh`](#check-prebuilt) | Checks such an archive and the installer that takes it. |
 | [`check-consumer.sh`](#check-consumer) | Makes such a program, and fetches, checks, builds and runs it |
 | [`telemetry.sh`](#telemetry) | Runs a `blood` command in the telemetry workspace, `telemetry/`, after copying the runtime into it. New in 1.4.0 |
-| [`check-telemetry.sh`](#check-telemetry) | Fetches, checks, lints and tests the telemetry workspace, and runs its program against two local stand-ins. New in 1.4.0 |
-| [`telemetry-stand-ins.py`](#telemetry-stand-ins) | The two stand-ins, for Amazon SQS and for an OpenTelemetry collector, and what is checked of what they received. New in 1.4.0 |
-| [`check-consumer-telemetry.sh`](#check-consumer-telemetry) | `check-consumer.sh` for `aws.otel` and `aws.metrics`. New in 1.4.0 |
+| [`check-telemetry.sh`](#check-telemetry) | Fetches, checks, lints and tests the telemetry workspace, and runs its program against two local stand-ins and, from 1.5.0, against the OpenTelemetry Collector. New in 1.4.0 |
+| [`telemetry-stand-ins.py`](#telemetry-stand-ins) | The two stand-ins, for Amazon SQS and for an OpenTelemetry collector, and what is checked of what they received; from 1.5.0 also of what a real Collector received. New in 1.4.0 |
+| [`fetch-otelcol.sh`](#fetch-otelcol) | Fetches the pinned release of the OpenTelemetry Collector that `check-telemetry.sh` runs, held against a SHA-256. New in 1.5.0 |
+| [`check-consumer-telemetry.sh`](#check-consumer-telemetry) | `check-consumer.sh` for `aws.otel` and `aws.metrics`: from 1.5.0, with `baws add otel metrics`. New in 1.4.0 |
 | [`check-real-aws.sh`](#check-real-aws) | Sends one request to the real Amazon SQS, without an account |
 | [`check-lambda.sh`](#check-lambda) | Packages a function written with `aws.lambda_runtime` and runs it under AWS's emulator of the Lambda Runtime API. New in 1.3.0 |
 | [`fetch-models.sh`](#fetch-models) | Fetches AWS's Smithy models at the pinned commit |
@@ -488,6 +489,8 @@ two `workspace.blood` files pin different toolchains. Its exit status is that of
 
 ```sh
 scripts/check-telemetry.sh
+OTELCOL=/path/to/otelcol scripts/check-telemetry.sh
+scripts/check-telemetry.sh --no-collector
 ```
 
 Checks the telemetry workspace with the runtime of the checkout, through `telemetry.sh`:
@@ -500,12 +503,23 @@ packages and of the program; `blood build telemetry.example.main`; and one run o
 through [`telemetry-stand-ins.py`](#telemetry-stand-ins). It needs the CRT, in `aws/crt/vendor` or
 installed, and `python3`. CI runs it in the job "Telemetry workspace".
 
+*New in 1.5.0.* It then runs the program against the OpenTelemetry Collector itself, through
+`telemetry-stand-ins.py --collector`. The Collector is the program `OTELCOL` names, or, without
+that variable, the pinned release that [`fetch-otelcol.sh`](#fetch-otelcol) fetches from
+github.com into a scratch directory, about 50 MB, which is the second step that needs a network.
+That script has a pin for Linux on x86-64 alone: on another system the check fails at this step
+unless `OTELCOL` names a Collector that is installed, or `--no-collector` says to leave the step
+out, which the last line then says. The option and the variable are those of a check of the
+repository: [the promise](/project/compatibility) covers the scripts a program's author runs, and
+this is none of them.
+
 ## `telemetry-stand-ins.py` {#telemetry-stand-ins}
 
 *New in 1.4.0.*
 
 ```sh
 scripts/telemetry-stand-ins.py PROGRAM
+scripts/telemetry-stand-ins.py --collector OTELCOL PROGRAM
 ```
 
 Starts two servers on ports of the machine that the system picks, runs `PROGRAM`, the built
@@ -525,8 +539,46 @@ one call that took two tries. Each stand-in answers every connection on a thread
 stand-in is the real thing: what Amazon SQS, AWS X-Ray or a
 collector make of what the program sends, [nothing here shows](/project/limits#telemetry).
 
-The exit status is 0, 1 when a check fails or the program does, 2 for a wrong command line. It
-needs Python 3.8 or later and nothing outside its standard library.
+*New in 1.5.0.* With `--collector OTELCOL`, the second server is not started: `OTELCOL`, the
+`otelcol` of a release of the OpenTelemetry Collector, is, with a configuration this script
+writes into a scratch directory: an OTLP/HTTP receiver on a port of this machine, a `file`
+exporter that writes each batch of spans it accepted as one line of OTLP/JSON, and no port of
+its own telemetry. The program is run twice, sending protobuf (`http/protobuf`) and then JSON
+(`http/json`), each time against the stand-in for SQS. What has to hold is what holds above,
+read from what the Collector wrote out and not from what the program sent: two spans of one
+trace from the resource `blood-aws-example`, the CLIENT span `SQS.ListQueues` under the span of
+the program, its trace and span ids those of the `traceparent` the stand-in for SQS saw, the
+attributes, and the `aws.attempt` events. Then the Collector scrapes the metrics the program
+printed, which this script serves on one more port, with its `prometheus` receiver, and the
+counter of the two tries and the histogram of the one call have to be in what it read. A
+Collector that does not listen, write or scrape within 30 seconds fails the run, with the end of
+what it logged. The Collector is ended and the scratch directory removed whatever the outcome.
+
+The exit status is 0, 1 when a check fails or the program or the Collector does, 2 for a wrong
+command line. It needs Python 3.8 or later and nothing outside its standard library.
+
+## `fetch-otelcol.sh` {#fetch-otelcol}
+
+*New in 1.5.0.*
+
+```sh
+scripts/fetch-otelcol.sh DIR
+```
+
+Fetches `otelcol`, the core distribution of the OpenTelemetry Collector, of the release the
+script pins, from the assets of
+[opentelemetry-collector-releases](https://github.com/open-telemetry/opentelemetry-collector-releases)
+on github.com, over HTTPS; holds the archive against the SHA-256 the script carries; and only
+then unpacks the one file `otelcol` into `DIR`, and prints its path. An archive with another sum
+is not unpacked.
+
+The pin is for Linux on x86-64, where CI runs it. The release carries no file of sums beside its
+archives, so the sum was taken from the archive as GitHub served it on the day the pin was
+written, when the program in it was run: it says that the archive is still that one, not who
+built it. On another system the script ends with status 3; name a Collector that is installed
+to the check with `OTELCOL`. The exit status is otherwise 0, 1 when the archive could not be
+fetched or is another, 2 for a wrong command line. It needs `curl`, `tar`, and `sha256sum` or
+`shasum`.
 
 ## `check-consumer-telemetry.sh` {#check-consumer-telemetry}
 
@@ -542,15 +594,25 @@ scripts/check-consumer-telemetry.sh github:OWNER/NAME TAG
 forms and the same scratch repository. Without arguments that repository holds the files git
 tracks in the checkout, each as it stands in the working tree: a change to a tracked file is in
 it whether it is committed or not, a file that is not tracked is not, and a tracked file that is
-deleted but still in the index fails the script, as does any other failure of the copying. A program made with `blood new` adds Blood's `otel`, which
-has to be refused until the project has [the grants of the guide](/guide/telemetry#otel) and is
-added once they are in `package.blood`; then Blood's `metrics`, the runtime, the binding and the
-SQS client, and `aws.otel` and `aws.metrics` with `--path telemetry/otel` and
-`--path telemetry/metrics`. So it shows that the two are found in a directory that is no member of
-the root workspace, and that the runtime they depend on is the one of the same commit. The
-program, which provides `aws.otel.Tracing` and `aws.metrics.Recorded`, is checked, built and run
-against a local port nothing listens on: it has to make one span `SQS.ListQueues`, count one call
-that failed with `ConnectionError`, and end with that error.
+deleted but still in the index fails the script, as does any other failure of the copying.
+
+*From 1.5.0* the packages are added by [`baws add otel metrics`](/reference/baws#add-telemetry),
+with a `baws` the script builds from the checkout and tells the repository (`--repository`, and
+`--tag` or `--rev`). In a program `blood new` just made, with no dependency and no grant:
+
+1. `baws add otel metrics --dry-run` has to name [the four grants of the
+   guide](/guide/telemetry#otel), which is what Blood asks for, and to change no file.
+2. `baws add otel metrics`, that one command, has to leave a `package.blood` with the four
+   grants and with Blood's `otel` and `metrics`, the runtime, `aws.otel` and `aws.metrics` among
+   its `deps`. So it shows that the two packages are found in a directory that is no member of
+   the root workspace, and that the runtime they depend on is the one of the same commit.
+3. A program that provides `aws.otel.Tracing` and `aws.metrics.Recorded` is checked, built and
+   run on that alone: no CRT is linked and no client added.
+4. The command is run again, and `package.blood` and `package.lock` have to stay byte for byte.
+5. With the binding and the SQS client added by `blood pkg add`, the program of 1.4.0's check,
+   which calls a service, is checked, built and run against a local port nothing listens on: it
+   has to make one span `SQS.ListQueues`, count one call that failed with `ConnectionError`, and
+   end with that error.
 
 Blood's own packages come from Blood's repository on GitHub unless the package cache holds them,
 in every form. It needs the CRT that `install-crt.sh` installs. CI runs it as it runs
