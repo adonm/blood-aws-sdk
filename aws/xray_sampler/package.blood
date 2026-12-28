@@ -1,0 +1,19 @@
+/// Sampling by the rules of AWS X-Ray: a sampler that fetches the sampling rules of an account
+/// (`GetSamplingRules`) and its share of their reservoirs (`GetSamplingTargets`), and says for
+/// each request that starts a trace whether it is to be recorded. Written by hand, over the
+/// generated `aws.xray`. New in 1.6.0.
+///
+/// It depends on nothing that is fetched from elsewhere, and on no tracing library: it
+/// answers with a decision, and `aws.otel.start_decided` starts a span of Blood's `otel` by
+/// one.
+Package {
+    name: "aws.xray_sampler"
+    version: "1.5.0"
+    caps: [.Clock, .Env, .Random]
+    test_caps: [.Scheduler]
+    deps: [
+        Dep { name: "aws", caps: [.Clock, .Env, .Random] }
+        Dep { name: "aws.xray", caps: [.Clock, .Env, .Random] }
+    ]
+    test_deps: [Dep { name: "aws.xraytest", caps: [.Clock, .Env, .Random] }]
+}

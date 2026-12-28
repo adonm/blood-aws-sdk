@@ -1,0 +1,628 @@
+namespace aws.xray_sampler
+
+// The rules, held against the remote sampler for AWS X-Ray of the OpenTelemetry SDK for
+// Python: `open-telemetry/opentelemetry-python-contrib` at commit
+// 90085e176fc807c390a349a196b214325259dd58, the directory
+// `sdk-extension/opentelemetry-sdk-extension-aws/tests/trace/sampler`. Each test names the
+// file and the test of that directory whose cases and numbers it has; a test that names
+// none is of this package alone. The time and the draw are arguments here, where the
+// reference mocks a clock and patches its ratio sampler.
+//
+// One thing is not as the reference has it, on purpose: a reservoir that is borrowed from,
+// and the one of the default, start here with their second saved up, where the reference
+// starts every reservoir empty. The tests that have the numbers of the reference say where
+// they empty one first, and "a rule that borrows records the first request" is the
+// difference itself.
+
+/// The time of the reference's mocked clock: `datetime.fromtimestamp(1707551387.0)`.
+const T0: u64 = 1_707_551_387_000_000_000
+const SECOND: u64 = 1_000_000_000
+const CLIENT_ID: str = "12345678901234567890abcd"
+
+/// A draw no fixed rate under 1 takes, and one every rate above 0 takes.
+const NEVER: u64 = 0xFFFF_FFFF_FFFF_FFFF
+const ALWAYS: u64 = 0
+
+fn map_of(pairs: Vec<(str, str)>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for pair in pairs { out.insert(pair.0.clone(), pair.1.clone()) }
+    out
+}
+
+/// A rule that matches every request, as the reference writes its rules out.
+fn rule(name: str, priority: i32) -> aws.xray.SamplingRule {
+    aws.xray.SamplingRule {
+        rule_name: .Some(name.clone()),
+        rule_arn: .Some("arn:aws:xray:us-east-1:999999999999:sampling-rule/${name}"),
+        resource_arn: "*",
+        priority,
+        fixed_rate: 0.11,
+        reservoir_size: 1,
+        service_name: "*",
+        service_type: "*",
+        host: "*",
+        http_method: "*",
+        url_path: "*",
+        version: 1,
+    }
+}
+
+fn target(name: str, rate: f64, quota: i32, until_ns: u64, interval: i32) -> aws.xray.SamplingTargetDocument {
+    aws.xray.SamplingTargetDocument {
+        rule_name: .Some(name.clone()),
+        fixed_rate: .Some(rate),
+        reservoir_quota: .Some(quota),
+        reservoir_quota_ttl: .Some(std.time.Timestamp { ns: until_ns.to_i64() }),
+        interval: .Some(interval),
+    }
+}
+
+fn answer(targets: Vec<aws.xray.SamplingTargetDocument>, changed_ns: u64) -> aws.xray.GetSamplingTargetsResult {
+    aws.xray.GetSamplingTargetsResult {
+        sampling_target_documents: .Some(targets.clone()),
+        last_rule_modification: .Some(std.time.Timestamp { ns: changed_ns.to_i64() }),
+    }
+}
+
+/// How many of `n` requests a reservoir takes at `now_ns`.
+fn taken(mut r: Reservoir, n: u64, now_ns: u64) -> u64 {
+    let count: u64 = 0
+    for _i in 0..n {
+        if r.take(now_ns) { count += 1 }
+    }
+    count
+}
+
+/// How many of `n` requests are recorded at `now_ns`, with a draw no fixed rate takes.
+fn recorded(mut rules: Rules, n: u64, now_ns: u64) -> u64 {
+    let count: u64 = 0
+    for _i in 0..n {
+        if rules.decide(Request {}, NEVER, now_ns).sampled { count += 1 }
+    }
+    count
+}
+
+// test_matcher.py: test_wild_card_match. Its `None` for a text is the empty text here.
+test "a pattern matches as the reference's matcher: * for any run, ? for one character" {
+    let cases: Vec<(str, str)> = [
+        ("", "*"),
+        ("HelloWorld", "*"),
+        ("HelloWorld", "HelloWorld"),
+        ("HelloWorld", "Hello*"),
+        ("HelloWorld", "*World"),
+        ("HelloWorld", "?ello*"),
+        ("HelloWorld", "Hell?W*d"),
+        ("Hello.World", "*.World"),
+        ("Bye.World", "*.World"),
+    ]
+    for c in cases {
+        assert wildcard_match(c.1, c.0)
+    }
+}
+
+// test_matcher.py: test_wild_card_not_match. A text that is missing does not match a
+// pattern that asks for something, and a pattern that is missing matches nothing that is.
+test "a missing text matches only *, and an empty pattern only an empty text" {
+    assert !wildcard_match("Hello*", "")
+    assert !wildcard_match("", "HelloWorld")
+    assert wildcard_match("", "")
+}
+
+// Of this package: what the pattern syntax does not have, the documented two apart.
+test "a pattern has no other special character, and case counts" {
+    assert !wildcard_match("hello*", "HelloWorld")
+    assert !wildcard_match("GET", "get")
+    assert wildcard_match("a.c", "a.c")
+    assert !wildcard_match("a.c", "abc")
+    assert !wildcard_match("[a-c]", "b")
+    assert wildcard_match("/api/*/items/?", "/api/v1/shop/items/7")
+    assert !wildcard_match("/api/*/items/?", "/api/v1/items/77")
+    assert wildcard_match("*a*b*", "xxaxxbxx")
+    assert !wildcard_match("*a*b", "xxbxxa")
+    assert wildcard_match("**", "")
+    assert !wildcard_match("?", "")
+    // One character, not one byte.
+    assert wildcard_match("caf?", "café")
+}
+
+// test_matcher.py: test_attribute_matching, test_attribute_matching_without_rule_attributes,
+// test_attribute_matching_without_span_attributes.
+test "the attributes of a rule are all to be matched, and a rule without any matches" {
+    let attributes = map_of([("dog", "bark"), ("cat", "meow"), ("cow", "mooo")])
+    assert attributes_match(map_of([("dog", "bar?"), ("cow", "mooo")]), attributes)
+    assert attributes_match(Map.new(), attributes)
+    assert !attributes_match(map_of([("dog", "bar?"), ("cow", "mooo")]), Map.new())
+    // Of this package: one of two is not enough, and neither is a name that is missing.
+    assert !attributes_match(map_of([("dog", "bar?"), ("cow", "moo")]), attributes)
+    assert !attributes_match(map_of([("dog", "bar?"), ("pig", "*")]), attributes)
+}
+
+// test_sampling_rule_applier.py: test_applier_matches_with_all_attributes, with the span
+// attributes of the HTTP conventions and then with the older ones.
+test "a rule that names every field matches the request that has them all" {
+    let named = rule("test", 20)
+    named.attributes = .Some(map_of([("abc", "123"), ("def", "4?6"), ("ghi", "*89")]))
+    named.http_method = "GET"
+    named.host = "localhost"
+    named.resource_arn = "arn:aws:lambda:us-west-2:123456789012:function:my-function"
+    named.service_name = "myServiceName"
+    named.service_type = "AWS::Lambda::Function"
+    named.url_path = "/helloworld"
+    let resource = map_of([("service.name", "myServiceName"), ("cloud.platform", "aws_lambda")])
+    let span = map_of([
+        ("server.address", "localhost"),
+        ("http.request.method", "GET"),
+        ("cloud.resource_id", "arn:aws:lambda:us-west-2:123456789012:function:my-function"),
+        ("url.full", "http://127.0.0.1:5000/helloworld"),
+        ("abc", "123"),
+        ("def", "456"),
+        ("ghi", "789"),
+        ("http.host", "deprecated and will not be used in matching"),
+        ("http.method", "deprecated and will not be used in matching"),
+        ("faas.id", "deprecated and will not be used in matching"),
+        ("http.url", "deprecated and will not be used in matching"),
+    ])
+    let request = Request.from_attributes(resource, span)
+    assert request.url_path == "/helloworld"
+    assert request.service_type == "AWS::Lambda::Function"
+    assert rule_matches(named, request)
+    let older = map_of([
+        ("http.host", "localhost"),
+        ("http.method", "GET"),
+        ("faas.id", "arn:aws:lambda:us-west-2:123456789012:function:my-function"),
+        ("http.url", "http://127.0.0.1:5000/helloworld"),
+        ("abc", "123"),
+        ("def", "456"),
+        ("ghi", "789"),
+    ])
+    assert rule_matches(named, Request.from_attributes(resource, older))
+    // Of this package: each field is needed.
+    let other = Request.from_attributes(resource, older)
+    other.http_method = "POST"
+    assert !rule_matches(named, other)
+    let elsewhere = Request.from_attributes(map_of([("service.name", "myServiceName"), ("cloud.platform", "aws_ec2")]), older)
+    assert !rule_matches(named, elsewhere)
+}
+
+// test_sampling_rule_applier.py: test_applier_wild_card_attributes_matches_span_attributes.
+test "the attributes of a rule take wildcards" {
+    let wild = rule("test", 20)
+    wild.attributes = .Some(map_of([
+        ("attr1", "*"), ("attr2", "*"), ("attr3", "HelloWorld"), ("attr4", "Hello*"), ("attr5", "*World"),
+        ("attr6", "?ello*"), ("attr7", "Hell?W*d"), ("attr8", "*.World"), ("attr9", "*.World"),
+    ]))
+    let span = map_of([
+        ("attr1", ""), ("attr2", "HelloWorld"), ("attr3", "HelloWorld"), ("attr4", "HelloWorld"), ("attr5", "HelloWorld"),
+        ("attr6", "HelloWorld"), ("attr7", "HelloWorld"), ("attr8", "Hello.World"), ("attr9", "Bye.World"),
+    ])
+    assert rule_matches(wild, Request.from_attributes(Map.new(), span))
+}
+
+// test_sampling_rule_applier.py: test_applier_wild_card_attributes_matches_http_span_attributes
+// and test_applier_wild_card_attributes_matches_with_empty_attributes.
+test "a rule of wildcards matches a request with fields, and one with none" {
+    let wild = rule("test", 20)
+    let span = map_of([("server.address", "localhost"), ("http.request.method", "GET"), ("url.full", "http://127.0.0.1:5000/helloworld")])
+    assert rule_matches(wild, Request.from_attributes(Map.new(), span))
+    let older = map_of([("http.host", "localhost"), ("http.method", "GET"), ("http.url", "http://127.0.0.1:5000/helloworld")])
+    assert rule_matches(wild, Request.from_attributes(Map.new(), older))
+    let resource = map_of([("service.name", "myServiceName"), ("cloud.platform", "aws_ec2")])
+    assert rule_matches(wild, Request.from_attributes(resource, Map.new()))
+    assert rule_matches(wild, Request.from_attributes(Map.new(), Map.new()))
+    assert rule_matches(wild, Request {})
+}
+
+// test_sampling_rule_applier.py: test_applier_does_not_match_without_http_target and
+// test_applier_matches_with_http_target.
+test "a rule with a path matches the path of the request, and not a request without one" {
+    let resource = map_of([("service.name", "myServiceName"), ("cloud.platform", "aws_ec2")])
+    let exact = rule("test", 20)
+    exact.url_path = "/helloworld"
+    assert !rule_matches(exact, Request.from_attributes(resource, Map.new()))
+    let prefix = rule("test", 20)
+    prefix.url_path = "/hello*"
+    assert rule_matches(prefix, Request.from_attributes(resource, map_of([("url.path", "/helloworld")])))
+    assert rule_matches(prefix, Request.from_attributes(resource, map_of([("http.target", "/helloworld")])))
+    // Of this package: a request without a path is matched as `/`.
+    let root = rule("test", 20)
+    root.url_path = "/"
+    assert rule_matches(root, Request.from_attributes(resource, Map.new()))
+    assert Request.from_attributes(resource, map_of([("url.full", "https://example.com/a/b?c=d#e")])).url_path == "/a/b"
+    assert Request.from_attributes(resource, map_of([("url.full", "https://example.com")])).url_path == "/"
+}
+
+// test_sampling_rule_applier.py: test_applier_matches_with_span_attributes and
+// test_applier_does_not_match_with_less_span_attributes.
+test "a request with fewer attributes than the rule names does not match it" {
+    let named = rule("test", 20)
+    named.attributes = .Some(map_of([("abc", "123"), ("def", "456"), ("ghi", "789")]))
+    let resource = map_of([("service.name", "myServiceName"), ("cloud.platform", "aws_eks")])
+    let all = map_of([("server.address", "localhost"), ("http.request.method", "GET"), ("url.full", "http://127.0.0.1:5000/helloworld"), ("abc", "123"), ("def", "456"), ("ghi", "789")])
+    assert rule_matches(named, Request.from_attributes(resource, all))
+    let fewer = map_of([("http.host", "localhost"), ("http.request.method", "GET"), ("url.full", "http://127.0.0.1:5000/helloworld"), ("abc", "123")])
+    assert !rule_matches(named, Request.from_attributes(resource, fewer))
+}
+
+// _sampling_rule_applier.py: the table `cloud.platform` is read by, and the ARN of a
+// container, which is of the resource.
+test "the type and the ARN of a request are read from the resource as the reference reads them" {
+    assert service_type_of("aws_lambda") == "AWS::Lambda::Function"
+    assert service_type_of("aws_elastic_beanstalk") == "AWS::ElasticBeanstalk::Environment"
+    assert service_type_of("aws_ec2") == "AWS::EC2::Instance"
+    assert service_type_of("aws_ecs") == "AWS::ECS::Container"
+    assert service_type_of("aws_eks") == "AWS::EKS::Container"
+    assert service_type_of("gcp_cloud_run") == ""
+    let container = Request.from_attributes(map_of([("cloud.platform", "aws_ecs"), ("aws.ecs.container.arn", "arn:aws:ecs:eu-west-1:123456789012:container/abc")]), Map.new())
+    assert container.resource_arn == "arn:aws:ecs:eu-west-1:123456789012:container/abc"
+    assert container.service_type == "AWS::ECS::Container"
+    // Off AWS Lambda, an ARN among the attributes of the span is not the resource's.
+    let instance = Request.from_attributes(map_of([("cloud.platform", "aws_ec2")]), map_of([("cloud.resource_id", "arn:aws:lambda:eu-west-1:123456789012:function:f")]))
+    assert instance.resource_arn == ""
+}
+
+// test_rate_limiter.py: test_try_spend. Thirty a second, nothing saved up at the start.
+test "a reservoir gives its quota a second, and saves up no more than one second" {
+    let r = Reservoir.empty(30, T0)
+    assert taken(mut r, 100, T0) == 0
+    assert taken(mut r, 100, T0 + SECOND / 2) == 15
+    assert taken(mut r, 100, T0 + SECOND / 2 + 1000 * SECOND) == 30
+}
+
+// test_rate_limiting_sampler.py: test_should_sample.
+test "a reservoir of thirty gives thirty a second however long it rested" {
+    let r = Reservoir.empty(30, T0)
+    let now = T0
+    assert taken(mut r, 100, now) == 0
+    now += SECOND / 2
+    assert taken(mut r, 100, now) == 15
+    now += SECOND
+    assert taken(mut r, 100, now) == 30
+    now += 5 * SECOND / 2
+    assert taken(mut r, 100, now) == 30
+    now += 1000 * SECOND
+    assert taken(mut r, 100, now) == 30
+}
+
+// test_rate_limiting_sampler.py: test_should_sample_with_quota_of_one.
+test "a reservoir of one gives one a second" {
+    let r = Reservoir.empty(1, T0)
+    let now = T0
+    assert taken(mut r, 50, now) == 0
+    now += SECOND / 2
+    assert taken(mut r, 50, now) == 0
+    now += SECOND / 2
+    assert taken(mut r, 50, now) == 1
+    now += 1000 * SECOND
+    assert taken(mut r, 50, now) == 1
+}
+
+// Of this package: a clock that goes back gives nothing, and takes nothing away.
+test "a reservoir is not confused by a clock that goes back" {
+    let r = Reservoir.full(2, T0)
+    assert taken(mut r, 10, T0 - 5 * SECOND) == 2
+    assert taken(mut r, 10, T0 - SECOND) == 0
+    assert taken(mut r, 10, T0 + SECOND / 2) == 1
+    let none = Reservoir.empty(0, T0)
+    assert taken(mut none, 10, T0 + 100 * SECOND) == 0
+}
+
+// test_fallback_sampler.py: test_should_sample, whose fixed rate is switched off as the
+// draw `NEVER` switches it off here. The reference's reservoir starts empty; so does this
+// one, emptied by hand.
+test "the default gives one request a second, as the reference's fallback" {
+    let rules = Rules.new(CLIENT_ID, T0)
+    rules.fallback = Reservoir.empty(1, T0)
+    let now = T0
+    assert recorded(mut rules, 31, now) == 0
+    now += 400_000_000
+    assert recorded(mut rules, 30, now) == 0
+    now += 400_000_000
+    assert recorded(mut rules, 30, now) == 0
+    now += 400_000_000
+    assert recorded(mut rules, 30, now) == 1
+    now += 400_000_000
+    assert recorded(mut rules, 30, now) == 0
+    now += 400_000_000
+    assert recorded(mut rules, 30, now) == 0
+    now += 400_000_000
+    assert recorded(mut rules, 30, now) == 1
+    now += 100 * SECOND
+    assert recorded(mut rules, 30, now) == 1
+}
+
+// Of this package, by AWS's words: "the SDK records the first request each second, and five
+// percent of any additional requests"
+// (https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html).
+test "without rules the first request of each second is recorded, and five percent of the others" {
+    let rules = Rules.new(CLIENT_ID, T0)
+    assert rules.stale(T0)
+    assert rules.decide(Request {}, NEVER, T0) == Decision { sampled: true, rule: "", how: .Borrowed }
+    assert rules.decide(Request {}, NEVER, T0) == Decision { sampled: false, rule: "", how: .NotSampled }
+    assert rules.decide(Request {}, ALWAYS, T0) == Decision { sampled: true, rule: "", how: .FixedRate }
+    assert rules.decide(Request {}, NEVER, T0 + SECOND) == Decision { sampled: true, rule: "", how: .Borrowed }
+    // Five percent: of 10 000 draws spread evenly from 0, the 501 lowest.
+    let count: u64 = 0
+    for i in 0..10_000 {
+        let draw: u64 = i * (NEVER / 10_000)
+        if rules.decide(Request {}, draw, T0 + SECOND).sampled { count += 1 }
+    }
+    assert count == 501
+    assert rules.report(T0 + SECOND).is_empty()
+}
+
+// Of this package: the edges of a fixed rate.
+test "a fixed rate takes its share of the draws, all of them at 1 and none at 0" {
+    assert rate_takes(1.0, NEVER)
+    assert rate_takes(1.5, NEVER)
+    assert !rate_takes(0.0, ALWAYS)
+    assert !rate_takes(-0.5, ALWAYS)
+    assert !rate_takes(0.0 / 0.0, ALWAYS)
+    assert rate_takes(0.5, (1 << 63) - 1)
+    assert !rate_takes(0.5, 1 << 63)
+    assert rate_takes(0.000_001, ALWAYS)
+    assert !rate_takes(0.999_999, NEVER)
+}
+
+// test_sampling_rule.py: test_sampling_rule_ordering, and test_rule_cache.py:
+// test_cache_update_rules_and_sorts_rules.
+test "rules are tried by priority, and those of one priority by name" {
+    let rules = Rules.new(CLIENT_ID, T0)
+    assert rules.names().is_empty()
+    rules.update([rule("only_one_rule", 200)], T0)
+    assert rules.names() == ["only_one_rule"]
+    rules.update([rule("abcdef", 200), rule("abc", 100), rule("Abc", 100), rule("ab", 100), rule("A", 100), rule("abcdef", 1)], T0)
+    assert rules.names() == ["abcdef", "A", "Abc", "ab", "abc", "abcdef"]
+}
+
+// test_rule_cache.py: test_rule_cache_expiration_logic. The reference's cache is fresh
+// from its making; this one is stale until the rules were fetched once, so that the default
+// decides before that, as `AwsXRayRemoteSampler.should_sample` has it by other means.
+test "rules are decided by for an hour after they were fetched, and not longer" {
+    let rules = Rules.new(CLIENT_ID, T0)
+    assert rules.stale(T0)
+    rules.update([rule("test", 20)], T0)
+    assert !rules.stale(T0)
+    assert !rules.stale(T0 + (RULES_TTL_S - 5) * SECOND)
+    assert rules.stale(T0 + (RULES_TTL_S + 1) * SECOND)
+    // Stale rules decide nothing: the default does, and nothing is counted for the rule.
+    let late = T0 + (RULES_TTL_S + 1) * SECOND
+    assert rules.decide(Request {}, NEVER, late).rule == ""
+    assert rules.report(late)[0].request_count == 0
+}
+
+// test_rule_cache.py: test_update_cache_with_only_one_rule_changed. The reference compares
+// objects; here a rule that was kept still has what was counted for it.
+test "a rule that did not change keeps its state when the rules are fetched again" {
+    let rules = Rules.new(CLIENT_ID, T0)
+    rules.update([rule("abcdef", 1), rule("ab", 10), rule("Abc", 100)], T0)
+    let abc = Request { service_name: "c" }
+    // One decision for each rule, by a service name only that rule takes.
+    let first = rule("abcdef", 1)
+    first.service_name = "a"
+    let second = rule("ab", 10)
+    second.service_name = "b"
+    rules.update([first.clone(), second.clone(), rule("Abc", 100)], T0)
+    assert rules.decide(Request { service_name: "a" }, NEVER, T0).rule == "abcdef"
+    assert rules.decide(Request { service_name: "b" }, NEVER, T0).rule == "ab"
+    assert rules.decide(abc, NEVER, T0).rule == "Abc"
+    let changed = rule("Abc", 5)
+    rules.update([first, second, changed], T0 + SECOND)
+    assert rules.names() == ["abcdef", "Abc", "ab"]
+    let report = rules.report(T0 + SECOND)
+    assert report[0].request_count == 1
+    assert report[1].request_count == 0
+    assert report[2].request_count == 1
+}
+
+// test_rule_cache.py: test_update_rules_removes_older_rule.
+test "a rule that is no longer among those fetched is dropped" {
+    let rules = Rules.new(CLIENT_ID, T0)
+    rules.update([rule("first_rule", 200)], T0)
+    assert rules.names() == ["first_rule"]
+    rules.update([rule("second_rule", 200)], T0)
+    assert rules.names() == ["second_rule"]
+}
+
+// _rule_cache.py: update_sampling_rules leaves out a rule without a name and one of a
+// version other than 1.
+test "a rule without a name or of another version is left out" {
+    let rules = Rules.new(CLIENT_ID, T0)
+    let unnamed = rule("", 1)
+    unnamed.rule_name = .None
+    let newer = rule("v2", 2)
+    newer.version = 2
+    rules.update([unnamed, newer, rule("kept", 3)], T0)
+    assert rules.names() == ["kept"]
+}
+
+// test_rule_cache.py: test_update_sampling_targets.
+test "targets give their rules a rate and a quota, and say when to ask again" {
+    let default_rule = rule("default", 10000)
+    default_rule.fixed_rate = 0.05
+    let test_rule = rule("test", 20)
+    test_rule.fixed_rate = 0.20
+    test_rule.reservoir_size = 10
+    let rules = Rules.new("", T0)
+    rules.update([default_rule, test_rule], T0)
+    // A quota of 1 until the targets come: both rules borrow.
+    assert rules.applied_as("test") == .Some((0.20, 1, true))
+    assert rules.applied_as("default") == .Some((0.05, 1, true))
+    let targets: Vec<aws.xray.SamplingTargetDocument> = [
+        target("default", 0.05, 1, T0 + 10 * SECOND, 15),
+        target("test", 0.15, 5, T0 + 10 * SECOND, 12),
+        target("associated rule does not exist", 0.15, 5, T0 + 10 * SECOND, 3),
+    ]
+    let assigned = rules.assign(answer(targets, T0 - 10 * SECOND), T0)
+    assert !assigned.refresh_rules
+    // The interval of the third target is not read: it is for no rule of this program.
+    assert assigned.interval_s == 12
+    assert rules.names() == ["test", "default"]
+    assert rules.applied_as("test") == .Some((0.15, 5, false))
+    assert rules.applied_as("default") == .Some((0.05, 1, false))
+    // A rule was changed after the rules were fetched.
+    assert rules.assign(answer(targets, T0 + SECOND), T0).refresh_rules
+}
+
+// _rule_cache.py: update_sampling_targets answers the default interval when no target
+// names one. And of this package: what X-Ray did not take is handed on.
+test "without an interval from X-Ray the targets are asked for every ten seconds" {
+    let rules = Rules.new(CLIENT_ID, T0)
+    rules.update([rule("test", 20)], T0)
+    let bare = aws.xray.GetSamplingTargetsResult {
+        sampling_target_documents: .Some([aws.xray.SamplingTargetDocument { rule_name: .Some("test"), fixed_rate: .Some(0.5) }]),
+        unprocessed_statistics: .Some([aws.xray.UnprocessedStatistics { rule_name: .Some("test"), error_code: .Some("400"), message: .Some("Unknown rule") }]),
+    }
+    let assigned = rules.assign(bare, T0)
+    assert assigned == Assigned { refresh_rules: false, interval_s: TARGETS_INTERVAL_S, unprocessed: ["test: 400 Unknown rule"] }
+    assert TARGETS_INTERVAL_S == 10
+    // "Continue borrowing from the reservoir until you are assigned a quota"
+    // (https://docs.aws.amazon.com/xray/latest/devguide/xray-api-sampling.html).
+    assert rules.applied_as("test") == .Some((0.5, 1, true))
+}
+
+// test_sampling_rule_applier.py: test_update_sampling_applier.
+test "a target replaces the rate and the reservoir of its rule, until the time it names" {
+    let rules = Rules.new(CLIENT_ID, T0)
+    rules.update([rule("test", 20)], T0)
+    assert rules.applied_as("test") == .Some((0.11, 1, true))
+    assert rules.applied[0].expires_ns == std.u64.MAX
+    let until: u64 = 1_707_764_006_000_000_000
+    rules.assign(answer([target("test", 1.0, 30, until, 10)], 0), T0)
+    assert rules.applied_as("test") == .Some((1.0, 30, false))
+    assert rules.applied[0].expires_ns == until
+}
+
+// test_sampling_rule_applier.py: test_populate_and_get_then_reset_statistics, where both
+// samplers are patched to record: here the reservoir is given room for three.
+test "what was decided by a rule is reported once, and counted from zero again" {
+    let rules = Rules.new(CLIENT_ID, T0)
+    let ten = rule("test", 20)
+    ten.reservoir_size = 10
+    rules.update([ten], T0)
+    rules.applied[0].reservoir = Reservoir.full(3, T0)
+    for _i in 0..3 { assert rules.decide(Request {}, NEVER, T0).sampled }
+    let report = rules.report(T0)
+    assert report.len() == 1
+    assert report[0].client_id == CLIENT_ID
+    assert report[0].rule_name == "test"
+    assert report[0].timestamp == std.time.Timestamp { ns: T0.to_i64() }
+    assert report[0].request_count == 3
+    assert report[0].borrow_count == .Some(3)
+    assert report[0].sampled_count == 3
+    let again = rules.report(T0)
+    assert again[0].request_count == 0
+    assert again[0].borrow_count == .Some(0)
+    assert again[0].sampled_count == 0
+}
+
+// test_rule_cache.py: test_get_all_statistics.
+test "every rule is reported, with the time of the report" {
+    let rules = Rules.new(CLIENT_ID, T0)
+    rules.update([rule("test", 1), rule("default", 2)], T0)
+    rules.applied[0].requests = 4
+    rules.applied[0].sampled = 2
+    rules.applied[0].borrowed = 2
+    rules.applied[1].requests = 5
+    rules.applied[1].sampled = 5
+    rules.applied[1].borrowed = 5
+    let at = T0 + 10 * SECOND
+    // The time has whole seconds.
+    let report = rules.report(at + 123_456_789)
+    assert report.len() == 2
+    assert report[0].rule_name == "test" && report[0].request_count == 4 && report[0].borrow_count == .Some(2) && report[0].sampled_count == 2
+    assert report[1].rule_name == "default" && report[1].request_count == 5 && report[1].borrow_count == .Some(5) && report[1].sampled_count == 5
+    assert report[0].timestamp == std.time.Timestamp { ns: at.to_i64() }
+    assert report[1].client_id == CLIENT_ID
+    // Of this package: a report that did not arrive is counted again.
+    rules.applied[0].requests = 1
+    rules.unreport(report)
+    let next = rules.report(at)
+    assert next[0].request_count == 5 && next[0].sampled_count == 2 && next[0].borrow_count == .Some(2)
+    assert next[1].request_count == 5
+}
+
+// test_sampling_rule_applier.py: test_should_sample_logic_from_reservoir. The rule's fixed
+// rate is 0, and its borrowed reservoir starts empty, as the reference's.
+test "a rule borrows one request a second, then gives its quota until that ends" {
+    let size: u64 = 10
+    let ten = rule("test", 20)
+    ten.reservoir_size = 10
+    ten.fixed_rate = 0.0
+    let rules = Rules.new(CLIENT_ID, T0)
+    rules.update([ten], T0)
+    rules.applied[0].reservoir = Reservoir.empty(1, T0)
+    let now = T0 + 2 * SECOND
+    // Borrowing: one, though two seconds passed.
+    assert recorded(mut rules, size + 10, now) == 1
+    rules.assign(answer([target("test", 0.0, 10, now + 10 * SECOND, 10)], 0), now)
+    // The whole quota, ten of ten, though two seconds passed.
+    now += 2 * SECOND
+    assert recorded(mut rules, size + 10, now) == size
+    // Half of it after half a second.
+    now += SECOND / 2
+    assert recorded(mut rules, size + 10, now) == 5
+    // The quota ended at ten seconds: nothing.
+    now += 15 * SECOND / 2
+    assert recorded(mut rules, size + 10, now) == 0
+    let report = rules.report(now)
+    assert report[0].request_count == 80
+    assert report[0].sampled_count == 16
+    assert report[0].borrow_count == .Some(1)
+}
+
+// Of this package, and where it leaves the reference: "Before receiving a quota, record
+// the first request each second, and apply the fixed rate to decide whether to record
+// additional requests" (https://docs.aws.amazon.com/xray/latest/devguide/xray-api-sampling.html).
+test "a rule that borrows records the first request, and then one each second" {
+    let rules = Rules.new(CLIENT_ID, T0)
+    rules.update([rule("test", 20)], T0)
+    assert rules.decide(Request {}, NEVER, T0) == Decision { sampled: true, rule: "test", how: .Borrowed }
+    assert rules.decide(Request {}, NEVER, T0) == Decision { sampled: false, rule: "test", how: .NotSampled }
+    assert rules.decide(Request {}, ALWAYS, T0) == Decision { sampled: true, rule: "test", how: .FixedRate }
+    assert rules.decide(Request {}, NEVER, T0 + SECOND) == Decision { sampled: true, rule: "test", how: .Borrowed }
+    let report = rules.report(T0 + SECOND)
+    assert report[0].request_count == 4
+    assert report[0].sampled_count == 3
+    assert report[0].borrow_count == .Some(2)
+}
+
+// Of this package: a rule without a reservoir never borrows, and a quota says `.Reservoir`.
+test "a rule without a reservoir decides by its fixed rate alone" {
+    let none = rule("rate-only", 1)
+    none.reservoir_size = 0
+    none.fixed_rate = 0.5
+    let rules = Rules.new(CLIENT_ID, T0)
+    rules.update([none], T0)
+    assert rules.applied_as("rate-only") == .Some((0.5, 0, false))
+    assert rules.decide(Request {}, NEVER, T0) == Decision { sampled: false, rule: "rate-only", how: .NotSampled }
+    assert rules.decide(Request {}, ALWAYS, T0) == Decision { sampled: true, rule: "rate-only", how: .FixedRate }
+    rules.assign(answer([target("rate-only", 0.5, 2, T0 + 10 * SECOND, 10)], 0), T0)
+    assert rules.decide(Request {}, NEVER, T0 + SECOND) == Decision { sampled: true, rule: "rate-only", how: .Reservoir }
+    // A quota without a time it holds until has ended.
+    let bare = aws.xray.GetSamplingTargetsResult {
+        sampling_target_documents: .Some([aws.xray.SamplingTargetDocument { rule_name: .Some("rate-only"), reservoir_quota: .Some(5) }]),
+    }
+    rules.assign(bare, T0 + SECOND)
+    assert !rules.decide(Request {}, NEVER, T0 + 3 * SECOND).sampled
+}
+
+// "Evaluate rules ... in ascending order of priority" and the first that matches decides
+// (https://docs.aws.amazon.com/xray/latest/devguide/xray-api-sampling.html); a request
+// that matches none is the default's.
+test "the first rule that matches decides, and the default when none does" {
+    let health = rule("health", 1)
+    health.url_path = "/health"
+    health.fixed_rate = 0.0
+    health.reservoir_size = 0
+    let orders = rule("orders", 50)
+    orders.service_name = "orders"
+    orders.http_method = "POST"
+    let rules = Rules.new(CLIENT_ID, T0)
+    rules.update([orders, health], T0)
+    assert rules.decide(Request { service_name: "orders", http_method: "POST", url_path: "/health" }, ALWAYS, T0) == Decision { sampled: false, rule: "health", how: .NotSampled }
+    assert rules.decide(Request { service_name: "orders", http_method: "POST", url_path: "/orders" }, NEVER, T0) == Decision { sampled: true, rule: "orders", how: .Borrowed }
+    assert rules.decide(Request { service_name: "billing", http_method: "POST", url_path: "/pay" }, NEVER, T0) == Decision { sampled: true, rule: "", how: .Borrowed }
+    let report = rules.report(T0)
+    assert report[0].rule_name == "health" && report[0].request_count == 1
+    assert report[1].rule_name == "orders" && report[1].request_count == 1
+}

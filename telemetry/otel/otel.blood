@@ -69,6 +69,32 @@ priv fn parent_context(parent: aws.TraceParent) -> otel.TraceContext {
     otel.TraceContext { span: parent.context, trace_state }
 }
 
+/// New in 1.6.0. Starts a span of `tracer` whose trace is recorded or not as something other
+/// than the sampler of the tracer decided: a sampler that looks at the request, such as
+/// `aws.xray_sampler.Sampler`, which decides by the sampling rules of AWS X-Ray.
+///
+/// ```blood
+/// let said = aws.xray_sampler.Sampler.decide(request)
+/// let span = aws.otel.start_decided(mut tracer, "GET /orders", .Server, parent, said.sampled, now_ns)
+/// ```
+///
+/// `sampled` decides for a span that starts a trace. A span with a `parent` follows its
+/// parent, whatever `sampled` says: recorded when the parent is, and not when it is not,
+/// which is how X-Ray samples too ("the sampling decision is made only once", by the first
+/// service a request meets:
+/// https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html). The
+/// sampler of the tracer is not asked, and is the tracer's again when this returns. The
+/// spans made under the one this starts (those of the calls, by `aws.otel.Tracing` with
+/// `aws.Call.Traced`) follow it when their tracer's sampler is parent-based, which is what
+/// `otel.TracerConfig {}` has.
+pub fn start_decided(mut tracer: otel.Tracer, name: str, kind: otel.SpanKind, parent: Option<otel.TraceContext>, sampled: bool, start_time_unix_nano: u64) -> otel.Span {
+    let own = tracer.sampler
+    tracer.sampler = otel.Sampler.parent_based(if sampled { otel.SampleRule.always_on() } else { otel.SampleRule.always_off() })
+    let span = tracer.start_span(name, kind, parent, start_time_unix_nano)
+    tracer.sampler = own
+    span
+}
+
 /// The name of the span of a call: `Service.Operation`, as the AWS API names them
 /// (`DynamoDB.GetItem`, `S3.ListBuckets`).
 pub fn span_name(call: aws.TelemetryCall) -> str {

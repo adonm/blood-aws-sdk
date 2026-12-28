@@ -1,8 +1,9 @@
 /// The calls of a program as OpenTelemetry traces and as metrics, for the page of the guide on
 /// telemetry (`docs/guide/telemetry.md`), which includes the parts between `// #region name`
 /// and `// #endregion name`. It is a whole program all the same: it lists the SQS queues of
-/// a region under a span of its own, sends the spans to a collector over OTLP/HTTP, and
-/// prints the metrics in the text format of Prometheus. It only reads.
+/// a region under a span of its own, which is recorded or not as the sampling rules of AWS
+/// X-Ray say, sends the spans and the metrics to a collector over OTLP/HTTP, and prints the
+/// metrics in the text format of Prometheus. It only reads, and asks X-Ray for its rules.
 ///
 ///     scripts/telemetry.sh build telemetry.example.main -o telemetry-example
 ///     AWS_REGION=eu-west-1 OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 ./telemetry/telemetry-example
@@ -13,6 +14,9 @@
 /// stand-in for Amazon SQS and one for a collector, and looks at what each of them received.
 namespace telemetry.example
 
+/// The name the program has in its traces and its metrics, and for the rules of X-Ray.
+priv const SERVICE_NAME: str = "blood-aws-example"
+
 priv fn say(line: str) needs { std.sys.Stdio } {
     std.sys.Stdio.write_out("${line}\n") ?? ()
 }
@@ -21,13 +25,37 @@ priv fn failed(what: str) -> aws.Error {
     aws.Error { kind: .Config, code: "Telemetry", message: what.clone() }
 }
 
+// #region telemetry-sampling
+/// Starts the span of a piece of work that begins a trace, recorded or not as the sampling
+/// rules of AWS X-Ray say of `request`: the sampler decides, and `aws.otel.start_decided`
+/// starts the span by what it said. The spans under it follow it.
+priv fn start_sampled(mut tracer: otel.Tracer, name: str, request: aws.xray_sampler.Request) -> (otel.Span, aws.xray_sampler.Decision) needs { aws.xray_sampler.Sampler, std.sys.Clock } {
+    let said = aws.xray_sampler.Sampler.decide(request)
+    let now_ns = std.sys.Clock.wall().ns.to_u64()
+    (aws.otel.start_decided(mut tracer, name, .Internal, .None, said.sampled, now_ns), said)
+}
+// #endregion telemetry-sampling
+
+// #region telemetry-sampling-refresh
+/// What a program that runs for long has in a task of its own: the sampler fetches the
+/// rules, tells X-Ray what it decided and takes its quotas, each when it is due, and says
+/// how long there is nothing to do. A failure is in `refreshed.failure`, for a log; the
+/// sampler goes on with what it has.
+priv fn keep_sampling() needs { aws.xray_sampler.Sampler, std.sys.Clock } {
+    while !std.tasks.scope_cancelled() {
+        let refreshed = aws.xray_sampler.Sampler.refresh()
+        std.sys.Clock.sleep(std.time.millis(std.num.max<u64>(refreshed.wait_ms, 1000).to_i64()))
+    }
+}
+// #endregion telemetry-sampling-refresh
+
 // #region telemetry-work
 /// The work of the program, as one span of its own: `aws.Call.Traced` says that the calls
 /// made under it belong to that span, and `aws.otel.Tracing`, which `main` provides, makes
 /// the span of each call a child of it. The client is provided with `aws.Call.Traced`: a
 /// layer is wired where it is provided, and `Sqs.Live` holds nothing, so that costs nothing.
-priv fn list_queues(mut tracer: otel.Tracer, spans: otel.SharedBatchProcessor) -> u64 needs { aws.Call, std.sys.Clock } fails { aws.Error } {
-    let span = tracer.start_now("list-queues", .Internal)
+priv fn list_queues(mut tracer: otel.Tracer, spans: otel.SharedBatchProcessor) -> (u64, aws.xray_sampler.Decision) needs { aws.Call, aws.xray_sampler.Sampler, std.sys.Clock } fails { aws.Error } {
+    let (span, said) = start_sampled(mut tracer, "list-queues", aws.xray_sampler.Request { service_name: SERVICE_NAME })
     let parent = aws.TraceParent { context: span.context.span }
     let listed = provide { aws.Call.Traced(parent), aws.sqs.Sqs.Live } {
         try aws.sqs.Sqs.list_queues(aws.sqs.ListQueuesRequest { max_results: .Some(100) })
@@ -37,7 +65,7 @@ priv fn list_queues(mut tracer: otel.Tracer, spans: otel.SharedBatchProcessor) -
         let _ = spans.on_end(move done)
     }
     match listed {
-        .Ok(page) => (page.queue_urls ?? []).len(),
+        .Ok(page) => ((page.queue_urls ?? []).len(), said),
         .Err(e) => fail e,
     }
 }
@@ -52,6 +80,22 @@ priv fn export(spans: otel.SharedBatchProcessor) -> u64 needs { http.Client, std
     exporter.flush_shared_all(spans)?.exported
 }
 // #endregion telemetry-export
+
+// #region telemetry-otlp-metrics
+/// Sends what the registry counted to the collector too, over OTLP/HTTP, to the address
+/// `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` or `OTEL_EXPORTER_OTLP_ENDPOINT` names, and returns
+/// how many metrics it took. `start_ns` is when the registry started to count. A program
+/// that runs for long does this from a task of its own too, every minute or so.
+priv fn export_metrics(registry: metrics.Registry, resource: otel.Resource, start_ns: u64) -> u64 needs { http.Client, std.sys.Clock, std.sys.Env } fails { otel.Error } {
+    let exporter = aws.otlp.Exporter {
+        config: aws.otlp.config_from_env()?,
+        resource: resource.clone(),
+        scope: otel.Scope.new("blood-aws", aws.VERSION),
+        start_ns,
+    }
+    exporter.export(registry)?.metrics
+}
+// #endregion telemetry-otlp-metrics
 
 // #region telemetry-lambda
 /// What a handler of `aws.lambda_runtime` does for its event as part of the trace of the
@@ -90,8 +134,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
         // #region telemetry-setup
         // Where the spans wait to be exported, and what the metrics are counted in. The
         // program makes them, and closes them when it is done.
-        let spans = otel.SharedBatchProcessor.new(otel.Resource.with_service_name("blood-aws-example"))
+        let resource = otel.Resource.with_service_name(SERVICE_NAME)
+        let spans = otel.SharedBatchProcessor.new(resource.clone())
         defer otel.SharedBatchProcessor.release(move spans)
+        let started_ns = std.sys.Clock.wall().ns.to_u64()
         let registry = metrics.Registry.new()
         defer registry.close()
         let made = try aws.metrics.Instruments.register(registry)
@@ -106,23 +152,41 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let .Some(calls) = for_calls else { fail failed("the system gave no random bytes for the ids of the spans") }
         let .Some(program) = for_program else { fail failed("the system gave no random bytes for the ids of the spans") }
 
-        let queues = provide {
+        let (queues, said, rules) = provide {
             aws.crt.Native,
             aws.crt.Live(aws.crt.Options.from_env()),
             aws.Call.Live(config),
-            // Under the retry layer: each try is told, and becomes an event of its span.
-            aws.Call.Observed.Attempts,
-            aws.Call.Retry(aws.RetryPolicy {}),
-            // What the calls are told to: the spans, and above them the metrics, which pass
-            // on what they are told.
-            aws.otel.Tracing(calls, spans, aws.otel.Options {}),
-            aws.metrics.Recorded(instruments),
-            // Above the retry layer: a call is one call however often it is tried.
-            aws.Call.Observed(config),
+            // The sampler and its client of X-Ray, wired here, to the calls as they are
+            // before anything observes them: what the sampler asks X-Ray is no work of the
+            // program, and is neither traced nor counted.
+            aws.xray.XRay.Live,
+            aws.xray_sampler.Sampler.Live(aws.xray_sampler.Options {}),
         } {
-            list_queues(mut program, spans)?
+            provide {
+                // Under the retry layer: each try is told, and becomes an event of its span.
+                aws.Call.Observed.Attempts,
+                aws.Call.Retry(aws.RetryPolicy {}),
+                // What the calls are told to: the spans, and above them the metrics, which
+                // pass on what they are told.
+                aws.otel.Tracing(calls, spans, aws.otel.Options {}),
+                aws.metrics.Recorded(instruments),
+                // Above the retry layer: a call is one call however often it is tried.
+                aws.Call.Observed(config),
+            } {
+                // Once, for a program that ends at once: one that stays has `keep_sampling`.
+                let rules = aws.xray_sampler.Sampler.refresh()
+                let (queues, said) = list_queues(mut program, spans)?
+                (queues, said, rules)
+            }
         }
         // #endregion telemetry-setup
+        if rules.failure is .Some(e) {
+            say("the sampling rules of AWS X-Ray were not fetched (${e.code}): sampling by the default")
+        } else {
+            say("sampling by ${rules.rules} rules of AWS X-Ray")
+        }
+        let by = if said.rule.is_empty() { "the default" } else { "the rule ${said.rule}" }
+        say(if said.sampled { "the trace is recorded, by ${by}" } else { "the trace is not recorded, by ${by}" })
         say("${queues} SQS queues in ${config.region_name}")
 
         // #region telemetry-collector
@@ -131,13 +195,17 @@ pub fn main() -> u8 needs { std.sys.Host } {
         // agent on the same machine, or the next container. A program whose collector is
         // reached over HTTPS on a public address leaves the two as they are.
         let to_collector = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-        let sent = provide { http.DnsLookup, http.ClientFetch(to_collector) } {
-            try export(spans)
+        let (sent, counted) = provide { http.DnsLookup, http.ClientFetch(to_collector) } {
+            (try export(spans), try export_metrics(registry, resource, started_ns))
         }
         // #endregion telemetry-collector
         match sent {
             .Ok(count) => say("the collector took ${count} spans"),
             .Err(e) => say("the collector took no spans (${why(e)}): is one listening where OTEL_EXPORTER_OTLP_ENDPOINT says?"),
+        }
+        match counted {
+            .Ok(count) => say("the collector took ${count} metrics"),
+            .Err(e) => say("the collector took no metrics (${why(e)})"),
         }
         // #region telemetry-metrics
         // What a scrape of the program would read: the calls, their tries and their failures.

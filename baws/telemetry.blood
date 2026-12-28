@@ -9,6 +9,20 @@
 ///     blood pkg add <repository> --tag <tag> --path telemetry/otel --name aws.otel --caps ...
 ///     blood pkg add <repository> --tag <tag> --path telemetry/metrics --name aws.metrics --caps ...
 ///
+/// From 1.6.0 it takes two more names the same way. `baws add otlp` is `aws.otlp`, the
+/// metrics over OTLP, which depends on Blood's `otel` and `metrics` both and so gets both,
+/// with the grants of `otel`:
+///
+///     blood pkg add <repository> --tag <tag> --path telemetry/otlp --name aws.otlp --caps ...
+///
+/// `baws add xray_sampler` is `aws.xray_sampler`, the sampler by the rules of AWS X-Ray,
+/// with the client of X-Ray it asks through, which is added first: added after it, Blood
+/// would ask for a grant on the way from the sampler to the client. Neither depends on a
+/// package of Blood's:
+///
+///     blood pkg add <repository> --tag <tag> --path aws/xray --name aws.xray --caps Clock,Env,Random
+///     blood pkg add <repository> --tag <tag> --path aws/xray_sampler --name aws.xray_sampler --caps Clock,Env,Random
+///
 /// Blood itself says which grants it wants: `blood pkg add otel --dry-run` stops and prints
 /// them, and changes nothing. `baws` writes the ones it is asked for and knows (`KNOWN_GRANTS`,
 /// the four of the guide), and no other: a grant hands a package capabilities, and one this
@@ -39,11 +53,14 @@ priv const KNOWN_GRANTS: [str; 4] = [
     "Grant { via: [\"otel\", \"http\", \"tls.io\"], caps: [.Fs, .Net] }",
 ]
 
-/// What `add` was asked when it names `otel` or `metrics`.
+/// What `add` was asked when it names `otel`, `metrics`, `otlp` or `xray_sampler`.
 priv struct TelemetryPlan {
     priv project: str = "."
     priv otel: bool = false
     priv metrics: bool = false
+    /// New in 1.6.0: `aws.otlp`, and `aws.xray_sampler` with `aws.xray`.
+    priv otlp: bool = false
+    priv xray_sampler: bool = false
     /// `--dry-run`: what would be written and run is said, and nothing is changed.
     priv dry_run: bool = false
     /// Without `--no-check`: `blood check` runs in the project once the packages are added.
@@ -65,11 +82,11 @@ priv fn telemetry_takes_value(name: str) -> bool {
     false
 }
 
-/// Whether `name` is one of the two packages `add` takes in place of a service. No service
-/// of the catalog has either for its directory, its package or its sdkId: main_tests.blood
-/// holds the catalog to that.
+/// Whether `name` is one of the packages `add` takes in place of a service. No service of
+/// the catalog has one of them for its directory, its package or its sdkId:
+/// telemetry_tests.blood holds the catalog to that.
 priv fn is_telemetry_name(name: str) -> bool {
-    name == "otel" || name == "metrics"
+    name == "otel" || name == "metrics" || name == "otlp" || name == "xray_sampler"
 }
 
 /// Whether the arguments of `add` name `otel` or `metrics` where a service is named: as an
@@ -124,6 +141,10 @@ priv fn plan_telemetry(args: Vec<str>) -> TelemetryPlan fails { Halt } {
                 plan.otel = true
             } else if arg == "metrics" {
                 plan.metrics = true
+            } else if arg == "otlp" {
+                plan.otlp = true
+            } else if arg == "xray_sampler" {
+                plan.xray_sampler = true
             } else {
                 fail halt(EXIT_USAGE, "`otel` and `metrics` are packages of this library, and `${shown(arg)}` is neither: the client of a service is added by a command of its own, `baws add ${shown(arg)}`")
             }
@@ -412,6 +433,9 @@ priv struct TelemetrySource {
     priv revision: str
     /// Whether the project has the runtime, `aws`, among the `deps` of its `package.blood`.
     priv has_runtime: bool
+    /// Whether it has a client of AWS X-Ray, `aws.xray`, among them: one it has is the one
+    /// `aws.xray_sampler` asks through, wherever it came from, and none is added.
+    priv has_xray: bool = false
 }
 
 /// Whether the manifest `text` has a `Dep` named `name`.
@@ -430,6 +454,11 @@ priv fn depends_on(manifest: str, name: str) -> bool {
 /// takes the runtime and the packages from `--repository` at `--tag` or `--rev`, which are
 /// this repository and the tag of this `baws` unless they are given.
 priv fn telemetry_source(plan: TelemetryPlan, project: Project) -> TelemetrySource fails { Halt } {
+    let found = runtime_source(plan, project)?
+    TelemetrySource { address: found.address.clone(), by: found.by.clone(), revision: found.revision.clone(), has_runtime: found.has_runtime, has_xray: depends_on(project.manifest, "aws.xray") }
+}
+
+priv fn runtime_source(plan: TelemetryPlan, project: Project) -> TelemetrySource fails { Halt } {
     let has_runtime = depends_on(project.manifest, "aws")
     let asked = !plan.repository.is_empty() || !plan.tag.is_empty() || !plan.rev.is_empty()
     if locked(project.lock, "aws").is_none() {
@@ -479,11 +508,18 @@ priv fn library_args(source: TelemetrySource, path: str, name: str, caps: str) -
 priv fn telemetry_steps(plan: TelemetryPlan, source: TelemetrySource) -> Vec<TelemetryStep> {
     let steps: Vec<TelemetryStep> = []
     let from = "${source.address} at ${if source.by == "--tag" { "the tag" } else { "the commit" }} ${source.revision}"
-    if plan.otel { steps.push(TelemetryStep { args: otel_args(), done: "otel, Blood's package" }) }
-    if plan.metrics { steps.push(TelemetryStep { args: ["pkg", "add", "metrics"], done: "metrics, Blood's package" }) }
+    if plan.otel || plan.otlp { steps.push(TelemetryStep { args: otel_args(), done: "otel, Blood's package" }) }
+    if plan.metrics || plan.otlp { steps.push(TelemetryStep { args: ["pkg", "add", "metrics"], done: "metrics, Blood's package" }) }
     if !source.has_runtime { steps.push(TelemetryStep { args: library_args(source, "aws", "", CAPS), done: "aws, the runtime, from ${from}" }) }
     if plan.otel { steps.push(TelemetryStep { args: library_args(source, "telemetry/otel", "aws.otel", OTEL_CAPS), done: "aws.otel, from ${from}" }) }
     if plan.metrics { steps.push(TelemetryStep { args: library_args(source, "telemetry/metrics", "aws.metrics", CAPS), done: "aws.metrics, from ${from}" }) }
+    if plan.otlp { steps.push(TelemetryStep { args: library_args(source, "telemetry/otlp", "aws.otlp", OTEL_CAPS), done: "aws.otlp, from ${from}" }) }
+    if plan.xray_sampler {
+        // The client first: the sampler depends on it, and Blood takes a package whose
+        // dependency the project has without asking for a grant on the way to it.
+        if !source.has_xray { steps.push(TelemetryStep { args: library_args(source, "aws/xray", "aws.xray", CAPS), done: "aws.xray, the client of AWS X-Ray, from ${from}" }) }
+        steps.push(TelemetryStep { args: library_args(source, "aws/xray_sampler", "aws.xray_sampler", CAPS), done: "aws.xray_sampler, from ${from}" })
+    }
     steps
 }
 
@@ -689,6 +725,8 @@ priv fn telemetry_closing(plan: TelemetryPlan) -> str {
     let out = ""
     if plan.otel { out.push("`aws.otel.Tracing(tracer, spans, aws.otel.Options {})` is the layer that makes a span of each call: ${TELEMETRY_GUIDE}#otel\n") }
     if plan.metrics { out.push("`aws.metrics.Recorded(instruments)` is the layer that counts the calls: ${TELEMETRY_GUIDE}#metrics\n") }
+    if plan.otlp { out.push("`aws.otlp.Exporter.new(aws.otlp.config_from_env()?, resource, scope).export(registry)` sends the metrics to a collector: ${TELEMETRY_GUIDE}#otlp-metrics\n") }
+    if plan.xray_sampler { out.push("`aws.xray_sampler.Sampler.Live(aws.xray_sampler.Options {})` is the layer that decides by the sampling rules of AWS X-Ray: ${TELEMETRY_GUIDE}#xray-sampling\n") }
     out
 }
 
@@ -704,7 +742,7 @@ priv fn add_telemetry(plan: TelemetryPlan) -> u8 needs { std.sys.Stdio, std.sys.
     let home = grants_home(project)
     let written = written_paths(project)
     refuse_links(written)?
-    let wanted: Vec<str> = if plan.otel && !depends_on(project.manifest, "otel") { wanted_grants(plan.project)? } else { [] }
+    let wanted: Vec<str> = if (plan.otel || plan.otlp) && !depends_on(project.manifest, "otel") { wanted_grants(plan.project)? } else { [] }
     let rewritten = if wanted.is_empty() { "" } else { granted(home.0, home.1, wanted)? }
 
     if plan.dry_run {

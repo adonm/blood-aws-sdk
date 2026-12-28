@@ -119,8 +119,8 @@ package of this workspace. On Windows it is the only way for now: a program outs
 ### The telemetry workspace {#telemetry-workspace}
 
 *New in 1.4.0.* `telemetry/` is a second workspace: `aws.otel` (`telemetry/otel`), `aws.metrics`
-(`telemetry/metrics`) and [the program of the guide](/guide/telemetry#example)
-(`telemetry/example`). They depend on packages of Blood's own repository, `otel`, `metrics` and
+(`telemetry/metrics`), from 1.6.0 `aws.otlp` (`telemetry/otlp`), and [the program of the
+guide](/guide/telemetry#example) (`telemetry/example`). They depend on packages of Blood's own repository, `otel`, `metrics` and
 `http`, which Blood fetches and which need grants and a `package.lock`. The workspace at the root
 depends on nothing that is fetched, and has to stay so: `blood check`, `blood test` and
 `blood build baws.main` work straight from a clone, without `blood pkg fetch`, which is how `baws`
@@ -140,7 +140,7 @@ through the script, which copies first:
 scripts/telemetry.sh pkg fetch     # once for a cache: Blood's otel, metrics and http, from GitHub
 scripts/telemetry.sh check
 scripts/telemetry.sh lint
-scripts/telemetry.sh test otel metrics example
+scripts/telemetry.sh test otel metrics otlp example
 scripts/check-telemetry.sh         # all four, then the program against two local stand-ins and the Collector
 ```
 
@@ -167,7 +167,7 @@ Depending on what you touched:
 | You changed | Also run |
 |---|---|
 | The telemetry of the runtime (`aws/telemetry.blood`, the retry layers), or anything under `telemetry/` | `scripts/check-telemetry.sh`: [the telemetry workspace](#telemetry-workspace) |
-| A public declaration of `aws`, `aws.crt`, `aws.s3transfer`, `aws.lambda_runtime`, `aws.otel` or `aws.metrics` | `scripts/check-surface.sh`. It fails when the declarations differ from `api/surface.txt`: read [Compatibility](/project/compatibility#rules) before you run it with `--update` |
+| A public declaration of `aws`, `aws.crt`, `aws.s3transfer`, `aws.lambda_runtime`, `aws.xray_sampler`, `aws.otel`, `aws.metrics` or `aws.otlp` | `scripts/check-surface.sh`. It fails when the declarations differ from `api/surface.txt`: read [Compatibility](/project/compatibility#rules) before you run it with `--update` |
 | Something that reads bytes a service sends | `scripts/fuzz.sh TARGET 90s`, for the targets that reach it |
 | The C shim, `aws/crt/shim.c` | `scripts/check-shim.sh` |
 | The generator, `codegen/` | `scripts/generate.sh MODELS_DIR`, and commit what it writes |

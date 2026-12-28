@@ -148,8 +148,8 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
 - **Every AWS service.** A generator written in Blood turns
   [AWS's Smithy models](https://github.com/aws/api-models-aws) into Blood packages: 457 of 457
   services and 20,849 of 20,849 operations. Clients for S3, EC2, IAM,
-  STS, SQS, SNS, DynamoDB, Lambda, Bedrock Runtime, EventBridge Scheduler and EventBridgeV2 are
-  checked in, and the others are [one command away](#every-service).
+  STS, SQS, SNS, DynamoDB, Lambda, Bedrock Runtime, EventBridge Scheduler, EventBridgeV2 and
+  X-Ray are checked in, and the others are [one command away](#every-service).
 - **All seven protocols, in pure Blood.** awsJson 1.0 and 1.1, restJson1, restXml, awsQuery,
   ec2Query and rpcv2Cbor, with an XML and a CBOR reader and writer of their own.
 - **Response streaming.** An S3 object of any size is read piece by piece, and a stream of
@@ -292,7 +292,7 @@ blood pkg add $REPO --path aws     --caps Clock,Env,Random
 blood pkg add $REPO --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
 blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
 
-# 5. The client of a service that is not one of the twelve checked in, into the project
+# 5. The client of a service that is not one of the thirteen checked in, into the project
 baws add kinesis
 
 # 6. What the project needs on this machine, and the command that mends what is missing
@@ -444,7 +444,7 @@ blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
 ```
 
 `scripts/check-consumer.sh` does this on every push with a program of its own, which it then
-checks, builds and runs. Only the twelve checked-in clients can be named this way.
+checks, builds and runs. Only the thirteen checked-in clients can be named this way.
 One command generates the client of any other of the 457 services into
 your project, as the namespace `<package>.aws.<name>` of your own package: `baws add kinesis` in
 the project. Without `baws` it is `sh add-client.sh kinesis` with
@@ -604,7 +604,9 @@ writes every one. A fake in a test writes those it needs.
 | `aws/lambda_runtime/` | `aws.lambda_runtime` | A runtime for AWS Lambda, written by hand: a Blood program as a Lambda function. Run under AWS's emulator of the Lambda Runtime API, never on AWS Lambda. New in 1.3.0 |
 | `telemetry/otel/` | `aws.otel` | The calls as OpenTelemetry spans, written by hand on Blood's `otel` package: one CLIENT span for each call, by the semantic conventions for AWS SDKs, and its context on the requests. The runtime has the hook, `aws.Telemetry`, and does not depend on `otel`. Tested offline and against a stand-in, sent to no collector. `telemetry/` is a workspace of its own, since its packages depend on packages of Blood's that are fetched, and the workspace at the root depends on nothing that is. New in 1.4.0 |
 | `telemetry/metrics/` | `aws.metrics` | The calls as metrics, written by hand on Blood's `metrics` package: a histogram of durations and counters of tries and of errors, as Prometheus text. New in 1.4.0 |
-| `aws/s3/`, `aws/sqs/`, ... | `aws.s3`, `aws.sqs`, ... | The twelve checked-in clients. Generated: do not edit |
+| `aws/xray_sampler/` | `aws.xray_sampler` | A sampler by the sampling rules of AWS X-Ray, written by hand over the generated client of X-Ray: it fetches the rules and the targets, and says which traces are recorded. Held against the OpenTelemetry sampler for X-Ray test by test, and never run against X-Ray. New in 1.6.0 |
+| `telemetry/otlp/` | `aws.otlp` | The metrics of a registry of Blood's `metrics`, those of `aws.metrics` among them, sent to a collector as OpenTelemetry metrics over OTLP/HTTP, in protobuf or JSON. The OpenTelemetry Collector takes them, in CI. New in 1.6.0 |
+| `aws/s3/`, `aws/sqs/`, ... | `aws.s3`, `aws.sqs`, ... | The thirteen checked-in clients; the thirteenth, `aws.xray`, from 1.6.0, for the sampler. Generated: do not edit |
 | `aws/s3test/`, `aws/sqstest/`, ... | `aws.s3test`, `aws.sqstest`, ... | The test layer of each checked-in client but Amazon EC2's, `aws.sqs.Sqs.Test`: the client for a test, which answers what the test scripted. Generated: do not edit. New in 1.3.0 |
 | `codegen/` | `aws.codegen` | The generator: Smithy JSON in, a Blood package out |
 | `conformance/` | `aws.conformance` | Runs the endpoint tests AWS's models carry |

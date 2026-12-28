@@ -1,0 +1,564 @@
+/// The rules of AWS X-Ray's sampling and what is decided by them: which rule a request
+/// matches, what the reservoir and the fixed rate of that rule make of it, and what X-Ray is
+/// told of the decisions. Nothing here reads a clock or a network: the time and the draw of
+/// each decision are arguments, so that every line can be held against what AWS documents
+/// and against the OpenTelemetry sampler for X-Ray. `Sampler.Live` is this, with a clock and
+/// the client of X-Ray. New in 1.6.0.
+///
+/// What AWS says of it is on two pages. "Configuring sampling rules"
+/// (https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html) has what a
+/// rule holds, how its fields match, and the default. "Using sampling rules with the X-Ray
+/// API" (https://docs.aws.amazon.com/xray/latest/devguide/xray-api-sampling.html) has what a
+/// client does with the rules: the order, the reservoir, borrowing, the report and the quota.
+///
+/// Where those pages leave a case open, this follows the remote sampler of the OpenTelemetry
+/// SDK for Python (`opentelemetry-sdk-extension-aws`, the directory `trace/sampler` of
+/// `open-telemetry/opentelemetry-python-contrib` at commit `90085e17`), and the tests of
+/// this package name the file of that sampler each of them is held against.
+namespace aws.xray_sampler
+
+/// The reservoir of the default when the rules of X-Ray are not known: one request a second.
+/// "By default, the SDK records the first request each second, and five percent of any
+/// additional requests" (xray-console-sampling.html).
+pub const FALLBACK_RESERVOIR: u64 = 1
+
+/// The fixed rate of that default: five percent of the requests the reservoir did not take.
+pub const FALLBACK_RATE: f64 = 0.05
+
+/// How often the rules are fetched again, in seconds. AWS's pages name no number; five
+/// minutes is what the OpenTelemetry sampler does (`DEFAULT_RULES_POLLING_INTERVAL_SECONDS`
+/// in `aws_xray_remote_sampler.py`), and `GetSamplingTargets` says earlier when a rule has
+/// changed (`LastRuleModification`).
+pub const RULES_INTERVAL_S: u64 = 300
+
+/// How often X-Ray is told of the decisions and asked for quotas, in seconds, until it
+/// names an interval of its own (`SamplingTargetDocument.Interval`): the statistics are "for
+/// the last 10 seconds unless the service has been assigned a longer reporting interval"
+/// (https://docs.aws.amazon.com/xray/latest/api/API_SamplingStatisticsDocument.html).
+pub const TARGETS_INTERVAL_S: u64 = 10
+
+/// For how long rules that could not be fetched again are still used, in seconds. After an
+/// hour without an answer the sampler decides by the default (`CACHE_TTL_SECONDS` in
+/// `_rule_cache.py`).
+pub const RULES_TTL_S: u64 = 3600
+
+/// How many statistics one `GetSamplingTargets` takes
+/// (https://docs.aws.amazon.com/xray/latest/api/API_GetSamplingTargets.html): more rules
+/// than that are reported in several calls.
+pub const STATISTICS_PER_CALL: u64 = 25
+
+priv const NS: u64 = 1_000_000_000
+
+/// What is known of a request when its trace starts: what the rules of X-Ray match on. A
+/// field that is empty is one the request does not have: it matches a rule that says `*`
+/// there, and no rule that names a value.
+@derive(std.Eq)
+pub struct Request {
+    /// The name of the service that decides, as it is on the trace map: the `service.name`
+    /// of the resource of the program.
+    pub service_name: str = ""
+    /// Where the service runs, as X-Ray names origins: `AWS::EC2::Instance`,
+    /// `AWS::ECS::Container`, `AWS::EKS::Container`, `AWS::ElasticBeanstalk::Environment`,
+    /// `AWS::Lambda::Function`.
+    pub service_type: str = ""
+    /// The host of the HTTP request, from its `Host` header.
+    pub host: str = ""
+    /// The method of the HTTP request.
+    pub http_method: str = ""
+    /// The path of the URL of the HTTP request. A request without one is matched as `/`.
+    pub url_path: str = ""
+    /// The ARN of the AWS resource the service runs on.
+    pub resource_arn: str = ""
+    /// What else is known of the request, by name: a rule with `Attributes` matches when
+    /// each of them is here with a value its pattern matches.
+    pub attributes: Map<str, str> = Map.new()
+}
+
+priv fn code_points(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in std.text.chars(s) {
+        let code: u32 = c
+        out.push(code)
+    }
+    out
+}
+
+/// Whether `text` matches `pattern`, as the fields of a sampling rule match: "String values
+/// can use wildcards to match a single character (?) or zero or more characters (*)"
+/// (xray-console-sampling.html). Anything else in the pattern is itself, and upper and lower
+/// case differ. `*` alone matches everything, a missing value too.
+pub fn wildcard_match(pattern: str, text: str) -> bool {
+    if pattern == "*" { return true }
+    let p = code_points(pattern)
+    let t = code_points(text)
+    let pi: u64 = 0
+    let ti: u64 = 0
+    // Where the last `*` of the pattern was, and how much of the text it has taken so far.
+    let star: u64 = std.u64.MAX
+    let taken: u64 = 0
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == 63 || (p[pi] != 42 && p[pi] == t[ti])) {
+            pi += 1
+            ti += 1
+        } else if pi < p.len() && p[pi] == 42 {
+            star = pi
+            taken = ti
+            pi += 1
+        } else if star != std.u64.MAX {
+            pi = star + 1
+            taken += 1
+            ti = taken
+        } else {
+            return false
+        }
+    }
+    while pi < p.len() && p[pi] == 42 { pi += 1 }
+    pi == p.len()
+}
+
+/// Whether the attributes of a request satisfy those of a rule: every attribute the rule
+/// names is among `attributes` with a value its pattern matches. A rule that names none is
+/// satisfied by any request.
+pub fn attributes_match(rule: Map<str, str>, attributes: Map<str, str>) -> bool {
+    if rule.len() == 0 { return true }
+    if attributes.len() == 0 || rule.len() > attributes.len() { return false }
+    let matched: u64 = 0
+    for key in rule.keys_view() {
+        let .Some(pattern) = rule.lookup(key) else { continue }
+        let .Some(value) = attributes.lookup(key) else { continue }
+        if wildcard_match(pattern, value) { matched += 1 }
+    }
+    matched == rule.len()
+}
+
+/// Whether `request` matches `rule`: its attributes, and then each of the six fields against
+/// the pattern of the rule, in the order `_SamplingRuleApplier.matches` has them.
+pub fn rule_matches(rule: aws.xray.SamplingRule, request: Request) -> bool {
+    let path = if request.url_path.is_empty() { "/" } else { request.url_path.clone() }
+    attributes_match(rule.attributes ?? Map.new(), request.attributes)
+        && wildcard_match(rule.url_path, path)
+        && wildcard_match(rule.http_method, request.http_method)
+        && wildcard_match(rule.host, request.host)
+        && wildcard_match(rule.service_name, request.service_name)
+        && wildcard_match(rule.service_type, request.service_type)
+        && wildcard_match(rule.resource_arn, request.resource_arn)
+}
+
+/// The origin X-Ray names for a value of the resource attribute `cloud.platform` of the
+/// OpenTelemetry semantic conventions; empty for a platform that has none.
+pub fn service_type_of(cloud_platform: str) -> str {
+    match cloud_platform {
+        "aws_lambda" => "AWS::Lambda::Function",
+        "aws_elastic_beanstalk" => "AWS::ElasticBeanstalk::Environment",
+        "aws_ec2" => "AWS::EC2::Instance",
+        "aws_ecs" => "AWS::ECS::Container",
+        "aws_eks" => "AWS::EKS::Container",
+        _ => "",
+    }
+}
+
+priv fn first_of(attributes: Map<str, str>, name: str, older: str) -> Option<str> {
+    if attributes.lookup(name) is .Some(found) { return .Some(found) }
+    attributes.lookup(older)
+}
+
+/// The path of a URL that has a scheme: what follows the host, up to a `?` or a `#`, and `/`
+/// when nothing does. Nothing for a URL without `://`.
+priv fn path_of(url: str) -> Option<str> {
+    let .Ok(scheme_end) = (try url.find("://")) else { return .None }
+    let rest = url[scheme_end + 3..url.len()].clone()
+    let .Ok(slash) = (try rest.find("/")) else { return .Some("/") }
+    let path = rest[slash..rest.len()].clone()
+    let end = path.len()
+    if (try path.find("?")) is .Ok(q) { end = std.num.min<u64>(end, q) }
+    if (try path.find("#")) is .Ok(h) { end = std.num.min<u64>(end, h) }
+    .Some(path[0..end].clone())
+}
+
+/// The request of a span that is about to start, from the attributes OpenTelemetry gives a
+/// resource and a server span, read the way the OpenTelemetry sampler reads them
+/// (`_SamplingRuleApplier.matches`): the path from `url.path`, or `http.target`, or the path
+/// of `url.full` or `http.url`, and none without any of them, which is matched as `/`; the method from
+/// `http.request.method` or `http.method`; the host from `server.address` or `http.host`;
+/// the name from `service.name` of the resource; the type from its `cloud.platform`
+/// (`service_type_of`); the ARN from `aws.ecs.container.arn` of the resource, or on AWS
+/// Lambda from `cloud.resource_id` or `faas.id`, of the resource and then of the span. The
+/// attributes of the span are the attributes of the request.
+pub fn Request.from_attributes(resource: Map<str, str>, span: Map<str, str>) -> Request {
+    let platform = resource.lookup("cloud.platform") ?? ""
+    let url = first_of(span, "url.full", "http.url")
+    let url_path: str = if first_of(span, "url.path", "http.target") is .Some(path) {
+        path
+    } else if url is .Some(full) {
+        // A URL without a scheme gives no path, and the request is matched as `/`.
+        path_of(full) ?? ""
+    } else {
+        ""
+    }
+    let arn: str = if resource.lookup("aws.ecs.container.arn") is .Some(container) {
+        container
+    } else if platform == "aws_lambda" {
+        first_of(resource, "cloud.resource_id", "faas.id") ?? first_of(span, "cloud.resource_id", "faas.id") ?? ""
+    } else {
+        ""
+    }
+    Request {
+        service_name: resource.lookup("service.name") ?? "",
+        service_type: service_type_of(platform),
+        host: first_of(span, "server.address", "http.host") ?? "",
+        http_method: first_of(span, "http.request.method", "http.method") ?? "",
+        url_path,
+        resource_arn: arn,
+        attributes: span.clone(),
+    }
+}
+
+/// How a request came to be recorded, or not.
+@derive(std.Eq, Copy)
+pub enum How {
+    /// Taken from the quota X-Ray assigned this program of the reservoir of the rule.
+    Reservoir
+    /// Taken from the reservoir before X-Ray assigned a quota: one request a second.
+    Borrowed
+    /// Taken by the fixed rate of the rule, after the reservoir.
+    FixedRate
+    /// Not recorded.
+    NotSampled
+}
+
+/// What the sampler says of one request.
+@derive(std.Eq)
+pub struct Decision {
+    /// Whether the trace this request starts is recorded.
+    pub sampled: bool = false
+    /// The name of the rule that matched; empty when the default decided, because the
+    /// rules are not known or none matched.
+    pub rule: str = ""
+    pub how: How = .NotSampled
+}
+
+/// Support. A reservoir: so many requests a second, and never more than one second's worth
+/// saved up. It is here for the tests of the package, which hold it against the rate limiter
+/// of the OpenTelemetry sampler; a program meets it through `Rules`. It is counted in whole
+/// numbers, a billionth of a second times the quota, so that thirty a second is thirty and
+/// not twenty-nine.
+struct Reservoir {
+    priv quota: u64
+    /// What is saved up, in nanoseconds times `quota`: one request costs a second of it.
+    priv credit: u64
+    priv at_ns: u64
+}
+
+/// A reservoir that has nothing saved up at `now_ns`: the first request it takes comes
+/// after `1 / quota` seconds. It is how the OpenTelemetry sampler starts each of them
+/// (`_RateLimiter` in `_rate_limiter.py`).
+fn Reservoir.empty(quota: u64, now_ns: u64) -> Reservoir {
+    Reservoir { quota, credit: 0, at_ns: now_ns }
+}
+
+/// A reservoir that has its second saved up at `now_ns`, so that it takes the first
+/// requests it sees. It is how borrowing and the default start here: "record the first
+/// request each second" (xray-api-sampling.html).
+fn Reservoir.full(quota: u64, now_ns: u64) -> Reservoir {
+    Reservoir { quota, credit: NS.saturating_mul(quota), at_ns: now_ns }
+}
+
+fn Reservoir.take(mut r: Reservoir, now_ns: u64) -> bool {
+    if r.quota == 0 { return false }
+    let passed = std.num.min<u64>(now_ns.saturating_sub(r.at_ns), NS)
+    r.credit = std.num.min<u64>(r.credit.saturating_add(passed.saturating_mul(r.quota)), NS.saturating_mul(r.quota))
+    if now_ns > r.at_ns { r.at_ns = now_ns }
+    if r.credit < NS { return false }
+    r.credit -= NS
+    true
+}
+
+/// Whether a fixed rate takes the request whose draw is `draw`, a number that is as likely
+/// to be any `u64` as any other: `rate` of all draws are taken. A rate of 1 or more takes
+/// every request, one of 0 or less, or one that is no number, none.
+pub fn rate_takes(rate: f64, draw: u64) -> bool {
+    if rate.is_nan() || rate <= 0.0 { return false }
+    if rate >= 1.0 { return true }
+    // The upper 53 bits of the draw, as a number in [0, 1).
+    (draw >> 11).to_f64() / 9_007_199_254_740_992.0 < rate
+}
+
+/// One rule, with what is left of its reservoir and what was decided by it since the last
+/// report.
+priv struct Applied {
+    priv rule: aws.xray.SamplingRule
+    priv name: str
+    priv fixed_rate: f64
+    priv reservoir: Reservoir
+    /// Before X-Ray assigned a quota: the reservoir is borrowed from, one request a second.
+    priv borrowing: bool
+    /// Until when the quota holds, in nanoseconds since 1970; `u64.MAX` while borrowing.
+    priv expires_ns: u64
+    priv requests: i32 = 0
+    priv sampled: i32 = 0
+    priv borrowed: i32 = 0
+}
+
+/// A rule as it is before X-Ray said anything of it: its own fixed rate, and, if it has a
+/// reservoir at all, one request a second borrowed from it "until X-Ray assigns a quota"
+/// (xray-api-sampling.html).
+priv fn Applied.new(rule: aws.xray.SamplingRule, now_ns: u64) -> Applied {
+    let borrowing = rule.reservoir_size > 0
+    Applied {
+        rule: rule.clone(),
+        name: rule.rule_name.clone() ?? "",
+        fixed_rate: rule.fixed_rate,
+        reservoir: if borrowing { Reservoir.full(1, now_ns) } else { Reservoir.empty(0, now_ns) },
+        borrowing,
+        expires_ns: std.u64.MAX,
+    }
+}
+
+priv fn bump(n: i32) -> i32 {
+    if n == std.i32.MAX { n } else { n + 1 }
+}
+
+priv fn Applied.decide(mut a: Applied, draw: u64, now_ns: u64) -> Decision {
+    a.requests = bump(a.requests)
+    if now_ns < a.expires_ns && a.reservoir.take(now_ns) {
+        a.sampled = bump(a.sampled)
+        if a.borrowing { a.borrowed = bump(a.borrowed) }
+        return Decision { sampled: true, rule: a.name.clone(), how: if a.borrowing { .Borrowed } else { .Reservoir } }
+    }
+    if rate_takes(a.fixed_rate, draw) {
+        a.sampled = bump(a.sampled)
+        return Decision { sampled: true, rule: a.name.clone(), how: .FixedRate }
+    }
+    Decision { sampled: false, rule: a.name.clone(), how: .NotSampled }
+}
+
+priv fn ns_of(t: std.time.Timestamp) -> u64 {
+    if t.ns < 0 { 0 } else { t.ns.to_u64() }
+}
+
+/// What a target of X-Ray makes of a rule: its fixed rate, and a quota of the reservoir with
+/// the time it holds until. A target without a quota leaves the reservoir as it was, so a
+/// rule that was borrowing goes on borrowing: "The response from X-Ray might not include a
+/// quota the first time you call it. Continue borrowing from the reservoir until you are
+/// assigned a quota" (xray-api-sampling.html). A quota without a time is one that has ended.
+priv fn Applied.assign(mut a: Applied, target: aws.xray.SamplingTargetDocument, now_ns: u64) {
+    if target.fixed_rate is .Some(rate) { a.fixed_rate = rate }
+    let .Some(quota) = target.reservoir_quota else { return }
+    a.reservoir = Reservoir.empty(if quota > 0 { quota.to_u64() } else { 0 }, now_ns)
+    a.borrowing = false
+    a.expires_ns = if target.reservoir_quota_ttl is .Some(until) { ns_of(until) } else { now_ns }
+}
+
+priv fn same_attributes(a: Option<Map<str, str>>, b: Option<Map<str, str>>) -> bool {
+    let left = a ?? Map.new()
+    let right = b ?? Map.new()
+    if left.len() != right.len() { return false }
+    for key in left.keys_view() {
+        if left.lookup(key) != right.lookup(key) { return false }
+    }
+    true
+}
+
+/// Whether two rules are the same rule unchanged, in every field a decision reads
+/// (`_SamplingRule.__eq__` in `_sampling_rule.py`).
+priv fn same_rule(a: aws.xray.SamplingRule, b: aws.xray.SamplingRule) -> bool {
+    a.fixed_rate == b.fixed_rate && a.http_method == b.http_method && a.host == b.host && a.priority == b.priority
+        && a.reservoir_size == b.reservoir_size && a.resource_arn == b.resource_arn && a.rule_arn == b.rule_arn
+        && a.rule_name == b.rule_name && a.service_name == b.service_name && a.service_type == b.service_type
+        && a.url_path == b.url_path && a.version == b.version && same_attributes(a.attributes, b.attributes)
+}
+
+priv fn bytes_order(a: str, b: str) -> Ordering {
+    let x: [u8] = a
+    let y: [u8] = b
+    let n = std.num.min<u64>(x.len(), y.len())
+    for i in 0..n {
+        if x[i] < y[i] { return .Less }
+        if x[i] > y[i] { return .Greater }
+    }
+    if x.len() < y.len() { return .Less }
+    if x.len() > y.len() { return .Greater }
+    .Equal
+}
+
+/// The order rules are tried in: "in ascending order of priority" (xray-api-sampling.html),
+/// and two of one priority by their names (`_SamplingRule.__lt__`).
+priv fn rule_order(a: aws.xray.SamplingRule, b: aws.xray.SamplingRule) -> Ordering {
+    if a.priority < b.priority { return .Less }
+    if a.priority > b.priority { return .Greater }
+    bytes_order(a.rule_name ?? "", b.rule_name ?? "")
+}
+
+/// What `Rules.assign` found in an answer of `GetSamplingTargets`.
+@derive(std.Eq)
+pub struct Assigned {
+    /// A rule was changed after the rules were last fetched (`LastRuleModification`): they
+    /// are to be fetched again now.
+    pub refresh_rules: bool = false
+    /// In how many seconds X-Ray is to be told and asked again: the shortest `Interval` of
+    /// the targets that are for a rule this program has, or `TARGETS_INTERVAL_S`.
+    pub interval_s: u64 = TARGETS_INTERVAL_S
+    /// The statistics X-Ray did not take, as `rule: code message` each.
+    pub unprocessed: Vec<str> = []
+}
+
+/// The rules a program samples by, with what is left of their reservoirs: the whole state of
+/// a sampler. The times are nanoseconds since 1970, the same clock X-Ray's own times are on.
+pub struct Rules {
+    priv client_id: str
+    priv applied: Vec<Applied> = []
+    /// The default: one request a second and `FALLBACK_RATE` of the others.
+    priv fallback: Reservoir
+    /// When the rules were last fetched; nothing before the first time.
+    priv fetched_ns: Option<u64> = .None
+}
+
+/// A sampler that knows no rule yet, and so decides by the default. `client_id` names this
+/// program to X-Ray in its reports: "a unique identifier for the service in hexadecimal",
+/// 24 digits (API_SamplingStatisticsDocument.html).
+pub fn Rules.new(client_id: str, now_ns: u64) -> Rules {
+    Rules { client_id: client_id.clone(), fallback: Reservoir.full(FALLBACK_RESERVOIR, now_ns) }
+}
+
+/// Whether the rules are not to be decided by: they were never fetched, or the last time is
+/// more than `RULES_TTL_S` ago.
+pub fn Rules.stale(r: Rules, now_ns: u64) -> bool {
+    let .Some(fetched) = r.fetched_ns else { return true }
+    now_ns > fetched.saturating_add(RULES_TTL_S * NS)
+}
+
+/// The names of the rules, in the order they are tried in.
+pub fn Rules.names(r: Rules) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..r.applied.len() { out.push(r.applied[i].name.clone()) }
+    out
+}
+
+/// The rate and the quota a rule is applied with now, for a test or a log line: its fixed
+/// rate, the requests a second its reservoir gives, and whether that is borrowed.
+pub fn Rules.applied_as(r: Rules, rule: str) -> Option<(f64, u64, bool)> {
+    for i in 0..r.applied.len() {
+        if r.applied[i].name == rule { return .Some((r.applied[i].fixed_rate, r.applied[i].reservoir.quota, r.applied[i].borrowing)) }
+    }
+    .None
+}
+
+priv fn Rules.by_default(mut r: Rules, draw: u64, now_ns: u64) -> Decision {
+    if r.fallback.take(now_ns) { return Decision { sampled: true, how: .Borrowed } }
+    if rate_takes(FALLBACK_RATE, draw) { return Decision { sampled: true, how: .FixedRate } }
+    Decision {}
+}
+
+/// Decides for one request, at `now_ns`, with `draw`, a random `u64` that is this request's
+/// own. The rules are tried "in ascending order of priority", and the first that matches
+/// decides: its reservoir first, then its fixed rate (xray-api-sampling.html). Without rules
+/// that are fresh, or when none matches, the default decides: one request a second, and
+/// `FALLBACK_RATE` of the others. A decision by a rule is counted for the next report.
+pub fn Rules.decide(mut r: Rules, request: Request, draw: u64, now_ns: u64) -> Decision {
+    if r.stale(now_ns) { return r.by_default(draw, now_ns) }
+    for i in 0..r.applied.len() {
+        if rule_matches(r.applied[i].rule, request) {
+            return r.applied[i].decide(draw, now_ns)
+        }
+    }
+    r.by_default(draw, now_ns)
+}
+
+/// Takes the rules `GetSamplingRules` answered at `now_ns`, all of them. They are put in
+/// the order they are tried in. A rule that is as it was keeps its reservoir, its quota and
+/// what was counted for it; one that is new or changed starts over, and one that is gone is
+/// dropped. A rule without a name, or of a version other than 1, is left out, as the
+/// OpenTelemetry sampler leaves it out (`_RuleCache.update_sampling_rules`).
+pub fn Rules.update(mut r: Rules, rules: Vec<aws.xray.SamplingRule>, now_ns: u64) {
+    let sorted: Vec<aws.xray.SamplingRule> = []
+    for rule in rules {
+        if (rule.rule_name ?? "").is_empty() || rule.version != 1 { continue }
+        sorted.push(rule.clone())
+    }
+    sorted.sort_by { a, b => rule_order(a, b) }
+    let before = std.mem.take(mut r.applied)
+    let next: Vec<Applied> = []
+    for rule in sorted {
+        let kept = for i in 0..before.len() {
+            if before[i].name == (rule.rule_name ?? "") && same_rule(before[i].rule, rule) {
+                next.push(before[i].clone())
+                break true
+            }
+        } else {
+            false
+        }
+        if !kept { next.push(Applied.new(rule, now_ns)) }
+    }
+    r.applied = next
+    r.fetched_ns = .Some(now_ns)
+}
+
+/// What X-Ray is told of the decisions since the last report, one document for each rule,
+/// and counts them from zero again: how many requests matched the rule, how many of them
+/// were recorded, and how many of those were borrowed
+/// (API_SamplingStatisticsDocument.html). Every rule is reported, one that matched nothing
+/// too, since the report is also how a quota is asked for.
+pub fn Rules.report(mut r: Rules, now_ns: u64) -> Vec<aws.xray.SamplingStatisticsDocument> {
+    let out: Vec<aws.xray.SamplingStatisticsDocument> = []
+    // X-Ray's time has whole seconds.
+    let at = std.time.Timestamp { ns: ((now_ns / NS) * NS).to_i64() }
+    for i in 0..r.applied.len() {
+        out.push(aws.xray.SamplingStatisticsDocument {
+            rule_name: r.applied[i].name.clone(),
+            client_id: r.client_id.clone(),
+            timestamp: at,
+            request_count: r.applied[i].requests,
+            sampled_count: r.applied[i].sampled,
+            borrow_count: .Some(r.applied[i].borrowed),
+        })
+        r.applied[i].requests = 0
+        r.applied[i].sampled = 0
+        r.applied[i].borrowed = 0
+    }
+    out
+}
+
+/// Puts back what `report` took, when the report did not reach X-Ray: the decisions are
+/// counted again, and go with the next report.
+pub fn Rules.unreport(mut r: Rules, documents: Vec<aws.xray.SamplingStatisticsDocument>) {
+    for document in documents {
+        for i in 0..r.applied.len() {
+            if r.applied[i].name != document.rule_name { continue }
+            r.applied[i].requests = r.applied[i].requests.saturating_add(document.request_count)
+            r.applied[i].sampled = r.applied[i].sampled.saturating_add(document.sampled_count)
+            r.applied[i].borrowed = r.applied[i].borrowed.saturating_add(document.borrow_count ?? 0)
+        }
+    }
+}
+
+/// Takes an answer of `GetSamplingTargets`, at `now_ns`: each target gives the rule it names
+/// its fixed rate and its quota of the reservoir, which holds until `ReservoirQuotaTTL`. A
+/// target for a rule this program does not have is passed over. The answer also says when
+/// to ask again and whether the rules have changed since they were fetched.
+pub fn Rules.assign(mut r: Rules, answer: aws.xray.GetSamplingTargetsResult, now_ns: u64) -> Assigned {
+    let out = Assigned {}
+    let shortest: Option<u64> = .None
+    for target in answer.sampling_target_documents ?? [] {
+        let name = target.rule_name ?? ""
+        for i in 0..r.applied.len() {
+            if r.applied[i].name != name { continue }
+            r.applied[i].assign(target, now_ns)
+            if target.interval is .Some(seconds) {
+                let s: u64 = if seconds > 0 { seconds.to_u64() } else { 0 }
+                if shortest is .Some(least) {
+                    if s < least { shortest = .Some(s) }
+                } else {
+                    shortest = .Some(s)
+                }
+            }
+        }
+    }
+    if shortest is .Some(least) { out.interval_s = least }
+    if answer.last_rule_modification is .Some(changed) {
+        out.refresh_rules = ns_of(changed) > (r.fetched_ns ?? 0)
+    }
+    for missed in answer.unprocessed_statistics ?? [] {
+        out.unprocessed.push("${missed.rule_name ?? ""}: ${missed.error_code ?? ""} ${missed.message ?? ""}")
+    }
+    out
+}

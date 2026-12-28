@@ -1,0 +1,284 @@
+/// The sampler as a service: `Sampler.decide` says for a request whether its trace is
+/// recorded, and `Sampler.refresh` does what is due against AWS X-Ray. `Sampler.Live` is the
+/// one that talks to X-Ray, and `Sampler.Scripted` the one of a test. New in 1.6.0.
+namespace aws.xray_sampler
+
+/// How `Sampler.Live` is set.
+pub struct Options {
+    /// What names this program to X-Ray in its reports: 24 hexadecimal digits. Empty for
+    /// one that is drawn at random when the layer first reports, which is what a program
+    /// wants unless a test has to know it.
+    pub client_id: str = ""
+    /// How often the rules are fetched again, in seconds.
+    pub rules_interval_s: u64 = RULES_INTERVAL_S
+}
+
+/// What one `Sampler.refresh` did.
+pub struct Refreshed {
+    /// The rules were fetched in this call, and are the ones decided by from now on.
+    pub fetched_rules: bool = false
+    /// X-Ray was told of the decisions since the last report, and answered with quotas.
+    pub reported: bool = false
+    /// How many rules the sampler has now.
+    pub rules: u64 = 0
+    /// In how many milliseconds something is due again: how long the task that calls
+    /// `refresh` may sleep.
+    pub wait_ms: u64 = 0
+    /// What a call of X-Ray failed with. The sampler goes on with what it has: the rules of
+    /// the last fetch for an hour, and the default after that, or before a first fetch.
+    pub failure: Option<aws.Error> = .None
+    /// The statistics X-Ray did not take, as `rule: code message` each.
+    pub unprocessed: Vec<str> = []
+}
+
+/// Says which requests are recorded, by the sampling rules of AWS X-Ray.
+///
+/// A decision is for a request that starts a trace: "the sampling decision is made only
+/// once, typically by the first X-Ray-enabled service that handles the request", and a
+/// service that is called with a decision keeps it
+/// (https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html). So a
+/// program asks `decide` where it starts a span that has no parent, and nowhere else.
+pub shareable service Sampler {
+    /// Whether the trace that `request` starts is recorded, and by which rule. It never
+    /// waits for a network: it decides by what the last `refresh` left.
+    fn decide(request: Request) -> Decision
+
+    /// Does what is due against X-Ray, and returns at once when nothing is: fetches the
+    /// rules, the first time and every `Options.rules_interval_s` after it, or earlier when
+    /// X-Ray says one has changed; and every ten seconds, or the interval X-Ray names,
+    /// tells X-Ray of the decisions and takes its quotas. A program calls it from a task of
+    /// its own, in a loop that sleeps `Refreshed.wait_ms` between two calls. It does not
+    /// fail: what went wrong is `Refreshed.failure`, and the sampler goes on.
+    fn refresh() -> Refreshed
+}
+
+priv struct LiveState {
+    priv rules: Rules
+    priv rules_interval_ns: u64
+    priv rules_due_ns: u64 = 0
+    /// Zero until the rules were fetched a first time.
+    priv targets_due_ns: u64 = 0
+    priv targets_interval_ns: u64 = 10_000_000_000
+}
+
+priv fn new_live(options: Options) -> std.sync.Mutex<LiveState> {
+    std.sync.Mutex.new(LiveState {
+        // The default's reservoir has its second saved up from the start, whenever that is.
+        rules: Rules.new(options.client_id, 0),
+        rules_interval_ns: std.num.max<u64>(options.rules_interval_s, 1).saturating_mul(1_000_000_000),
+    })
+}
+
+priv fn wall_ns() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns < 0 { 0 } else { ns.to_u64() }
+}
+
+/// A number that is this request's own. Without random bytes from the system it is the
+/// largest, which no fixed rate under 1 takes: the reservoirs still give their requests.
+priv fn draw() -> u64 needs { std.sys.Random } {
+    let .Ok(bytes) = (try std.sys.Random.bytes(8)) else { return std.u64.MAX }
+    if bytes.len() < 8 { return std.u64.MAX }
+    let n: u64 = 0
+    for i in 0..8 { n = (n << 8) | bytes[i].to_u64() }
+    n
+}
+
+/// 24 hexadecimal digits, drawn at random.
+priv fn random_client_id() -> str needs { std.sys.Random } {
+    let bytes: Vec<u8> = (try std.sys.Random.bytes(12)).ok() ?? []
+    if bytes.len() < 12 { bytes.resize_u8(12, 0) }
+    let out = ""
+    std.enc.push_hex_in(mut out, bytes.view_of(), 12, .Lower)
+    out
+}
+
+/// Every sampling rule of the account, page after page.
+priv fn fetch_rules() -> Vec<aws.xray.SamplingRule> needs { aws.xray.XRay } fails { aws.Error } {
+    let out: Vec<aws.xray.SamplingRule> = []
+    let token: Option<str> = .None
+    // No account has a hundred pages of rules: an answer that never ends is not followed.
+    for _page in 0..100 {
+        let page = aws.xray.XRay.get_sampling_rules(aws.xray.GetSamplingRulesRequest { next_token: token.clone() })?
+        for record in page.sampling_rule_records ?? [] {
+            if record.sampling_rule is .Some(rule) { out.push(rule.clone()) }
+        }
+        let .Some(next) = page.next_token else { break }
+        if next.is_empty() { break }
+        token = .Some(next)
+    }
+    out
+}
+
+/// Fetches the rules and takes them, or says in `out` why not. After a failure the rules
+/// are asked for again when the targets are next due, not after the whole interval.
+priv fn take_rules(live: std.sync.Mutex<LiveState>, mut out: Refreshed, now_ns: u64) needs { aws.xray.XRay } {
+    let fetched = try fetch_rules()
+    match fetched {
+        .Ok(rules) => {
+            live.with { mut l =>
+                l.rules.update(rules, now_ns)
+                l.rules_due_ns = now_ns.saturating_add(l.rules_interval_ns)
+                if l.targets_due_ns == 0 { l.targets_due_ns = now_ns.saturating_add(l.targets_interval_ns) }
+            }
+            out.fetched_rules = true
+        },
+        .Err(e) => {
+            live.with { mut l => l.rules_due_ns = now_ns.saturating_add(TARGETS_INTERVAL_S * 1_000_000_000) }
+            out.failure = .Some(e)
+        },
+    }
+}
+
+/// Tells X-Ray of `documents`, `STATISTICS_PER_CALL` at a time, and takes what it answers.
+/// Returns whether the rules are to be fetched again.
+priv fn report(live: std.sync.Mutex<LiveState>, documents: Vec<aws.xray.SamplingStatisticsDocument>, mut out: Refreshed, now_ns: u64) -> bool needs { aws.xray.XRay } {
+    let refresh_rules = false
+    let interval_s: Option<u64> = .None
+    let at: u64 = 0
+    while at < documents.len() {
+        let end = std.num.min<u64>(at + STATISTICS_PER_CALL, documents.len())
+        let batch: Vec<aws.xray.SamplingStatisticsDocument> = documents.slice(at, end)
+        let answered = try aws.xray.XRay.get_sampling_targets(aws.xray.GetSamplingTargetsRequest { sampling_statistics_documents: batch.clone() })
+        match answered {
+            .Ok(answer) => {
+                let assigned = live.with { mut l => l.rules.assign(answer, now_ns) }
+                if assigned.refresh_rules { refresh_rules = true }
+                interval_s = .Some(if interval_s is .Some(least) { std.num.min<u64>(least, assigned.interval_s) } else { assigned.interval_s })
+                for line in assigned.unprocessed { out.unprocessed.push(line.clone()) }
+                out.reported = true
+            },
+            .Err(e) => {
+                // What was not told is counted again, and goes with the next report.
+                let left: Vec<aws.xray.SamplingStatisticsDocument> = documents.slice(at, documents.len())
+                live.with { mut l => l.rules.unreport(left) }
+                out.failure = .Some(e)
+                break
+            },
+        }
+        at = end
+    }
+    live.with { mut l =>
+        if interval_s is .Some(seconds) { l.targets_interval_ns = std.num.max<u64>(seconds, 1).saturating_mul(1_000_000_000) }
+        l.targets_due_ns = now_ns.saturating_add(l.targets_interval_ns)
+    }
+    refresh_rules
+}
+
+/// The sampler that asks AWS X-Ray: provide it once, beside the client of X-Ray, and call
+/// `Sampler.refresh` from a task of the program.
+///
+/// ```blood
+/// provide { ..., aws.Call.Live(config), aws.xray.XRay.Live, aws.xray_sampler.Sampler.Live(aws.xray_sampler.Options {}) } {
+///     let said = aws.xray_sampler.Sampler.decide(aws.xray_sampler.Request { service_name: "orders", http_method: "GET", url_path: "/health" })
+/// }
+/// ```
+///
+/// Until the rules were fetched a first time, when they cannot be fetched, and an hour
+/// after they last were, it decides by the default: the first request of each second, and
+/// five percent of the others. With rules, the first that matches a request decides, in
+/// ascending order of priority: a rule with a reservoir gives one request a second until
+/// X-Ray assigns this program a quota, then that quota for as long as X-Ray says, and the
+/// fixed rate of the rule decides for the requests the reservoir did not take.
+///
+/// It calls `GetSamplingRules` and `GetSamplingTargets`, which the credentials of the
+/// program have to be allowed (`xray:GetSamplingRules`, `xray:GetSamplingTargets`). It reads
+/// the wall clock, since the times X-Ray gives are on it, and random bytes of the system
+/// for the fixed rates and for the name it reports under: a `main` that needs
+/// `std.sys.Host` has both.
+pub layer Sampler.Live(options: Options): Sampler needs { aws.xray.XRay, std.sys.Clock, std.sys.Random } {
+    let live: std.sync.Mutex<LiveState> = new_live(options)
+
+    fn decide(request: Request) -> Decision {
+        let now_ns = wall_ns()
+        let own = draw()
+        live.with { mut l => l.rules.decide(request, own, now_ns) }
+    }
+
+    fn refresh() -> Refreshed {
+        let now_ns = wall_ns()
+        let out = Refreshed {}
+        if (live.with { mut l => l.rules.client_id.is_empty() }) {
+            let id = random_client_id()
+            live.with { mut l => l.rules.client_id = id.clone() }
+        }
+        if (live.with { mut l => now_ns >= l.rules_due_ns }) {
+            take_rules(live, mut out, now_ns)
+        }
+        // A report is due only once there are rules to report on.
+        let documents: Vec<aws.xray.SamplingStatisticsDocument> = live.with { mut l =>
+            if l.targets_due_ns != 0 && now_ns >= l.targets_due_ns && !l.rules.stale(now_ns) { l.rules.report(now_ns) } else { [] }
+        }
+        if !documents.is_empty() {
+            let changed = report(live, documents, mut out, now_ns)
+            // A rule changed since the rules were fetched: they are fetched again now.
+            if changed && !out.fetched_rules { take_rules(live, mut out, now_ns) }
+        }
+        live.with { mut l =>
+            out.rules = l.rules.applied.len()
+            let next = if l.targets_due_ns == 0 { l.rules_due_ns } else { std.num.min<u64>(l.rules_due_ns, l.targets_due_ns) }
+            out.wait_ms = next.saturating_sub(now_ns) / 1_000_000
+        }
+        out
+    }
+}
+
+/// What a `Sampler.Scripted` was asked: a test reads it after the code it tests has run.
+pub shareable service Asked {
+    /// The requests `decide` was asked for, in the order they came.
+    fn requests() -> Vec<Request> { [] }
+    /// How often `refresh` was called.
+    fn refreshes() -> u64 { 0 }
+}
+
+priv struct Tape {
+    priv script: Vec<Decision>
+    priv requests: Vec<Request> = []
+    priv refreshes: u64 = 0
+}
+
+priv fn new_tape(decisions: Vec<Decision>) -> std.sync.Mutex<Tape> {
+    std.sync.Mutex.new(Tape { script: decisions.clone() })
+}
+
+priv fn tape_decide(mut t: Tape, request: Request) -> Decision {
+    let at = t.requests.len()
+    t.requests.push(request.clone())
+    if at < t.script.len() { t.script[at].clone() } else { Decision {} }
+}
+
+/// A sampler for a test: it answers the requests with `decisions`, in their order, and
+/// records nothing once they are used up. Nothing is sent, no clock is read, and `Asked`
+/// says what it was asked.
+///
+/// ```blood
+/// provide { aws.xray_sampler.Sampler.Scripted([aws.xray_sampler.Decision { sampled: true, rule: "checkout", how: .Reservoir }]) } {
+///     handle(request)
+///     assert aws.xray_sampler.Asked.requests()[0].url_path == "/checkout"
+/// }
+/// ```
+///
+/// To test what the sampler itself makes of rules and quotas, provide `Sampler.Live` over
+/// `aws.xray.XRay.Test` of `aws.xraytest`, which scripts the answers of X-Ray, with
+/// `std.sys.Clock.Test` and `std.sys.Random.Fixed`; or use `Rules`, which takes the time
+/// and the draw as arguments.
+pub layer Sampler.Scripted(decisions: Vec<Decision>): Sampler, Asked {
+    let tape: std.sync.Mutex<Tape> = new_tape(decisions)
+
+    fn decide(request: Request) -> Decision {
+        tape.with { mut t => tape_decide(mut t, request) }
+    }
+
+    fn refresh() -> Refreshed {
+        tape.with { mut t => t.refreshes += 1 }
+        Refreshed { wait_ms: TARGETS_INTERVAL_S * 1000 }
+    }
+
+    fn requests() -> Vec<Request> {
+        tape.with { mut t => t.requests.clone() }
+    }
+
+    fn refreshes() -> u64 {
+        tape.with { mut t => t.refreshes }
+    }
+}

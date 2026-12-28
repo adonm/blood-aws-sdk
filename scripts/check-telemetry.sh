@@ -1,6 +1,6 @@
 #!/bin/sh
-# Checks the telemetry workspace, telemetry/: `aws.otel`, `aws.metrics` and the program of
-# the guide's page on telemetry, which depend on packages of Blood's own repository and are
+# Checks the telemetry workspace, telemetry/: `aws.otel`, `aws.metrics`, `aws.otlp` and the
+# program of the guide's page on telemetry, which depend on packages of Blood's own repository and are
 # therefore no members of the workspace at the root (scripts/telemetry.sh says why, and how
 # the runtime gets into that workspace).
 #
@@ -16,14 +16,15 @@
 #     the fetch changed it, the script shows the change, puts the file back as it was, says
 #     so, and fails. This is the one step that needs a network, and only for a cache that
 #     does not hold them;
-#   - `blood check`, `blood lint`, and `blood test` of the two packages and of the program;
+#   - `blood check`, `blood lint`, and `blood test` of the three packages and of the program;
 #   - `blood build telemetry.example.main`, and one run of the program against two stand-ins
-#     on this machine, one for Amazon SQS and one for an OpenTelemetry collector
-#     (scripts/telemetry-stand-ins.py, which says what it checks);
+#     on this machine, one for Amazon SQS and AWS X-Ray and one for an OpenTelemetry
+#     collector, which takes spans and metrics (scripts/telemetry-stand-ins.py, which says
+#     what it checks);
 #   - the program again, twice, against the stand-in for Amazon SQS and the OpenTelemetry
-#     Collector itself, the program `otelcol`: what the Collector accepted and wrote out is
-#     held to the same checks, and the Collector scrapes the metrics the program printed
-#     (the same script, with `--collector`).
+#     Collector itself, the program `otelcol`: the spans and the metrics the Collector
+#     accepted over OTLP and wrote out are held to the same checks, and the Collector
+#     scrapes the metrics the program printed (the same script, with `--collector`).
 #
 # The Collector is the one `OTELCOL` names, a program that is installed; without that
 # variable, the pinned release that scripts/fetch-otelcol.sh fetches from github.com into a
@@ -93,8 +94,8 @@ if ! grep -q '^ok: 0 lint findings' "$work/lint.out"; then
   echo "check-telemetry.sh: the linter has findings in the telemetry workspace" >&2
   exit 1
 fi
-say "blood test: aws.otel, aws.metrics, the program"
-"$ROOT/scripts/telemetry.sh" test otel metrics example
+say "blood test: aws.otel, aws.metrics, aws.otlp, the program"
+"$ROOT/scripts/telemetry.sh" test otel metrics otlp example
 
 say "blood build telemetry.example.main"
 "$ROOT/scripts/telemetry.sh" build telemetry.example.main -o "$work/telemetry-example"

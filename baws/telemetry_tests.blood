@@ -526,3 +526,82 @@ test "an add that passes keeps what it and Blood wrote" {
         ()
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// From 1.6.0: `otlp` and `xray_sampler`.
+// ---------------------------------------------------------------------------------------
+
+test "no service of the catalog is called otlp or xray_sampler, so add can take the two names too" {
+    assert ran(["list", "otlp"]).code == 2
+    for line in std.text.lines(ran(["list", "xray"]).out) {
+        let cells = std.text.split(line, "\t")
+        assert cells.len() >= 3
+        assert cells[0] != "xray_sampler" && cells[1] != "aws.xray_sampler" && cells[0] != "otlp" && cells[1] != "aws.otlp"
+    }
+    assert asks_telemetry(["otlp"]) && asks_telemetry(["xray_sampler", "--project", "/p"]) && asks_telemetry(["--dry-run", "metrics", "otlp"])
+    // The client of X-Ray is a service like any other, and so is a name that only starts so.
+    assert !asks_telemetry(["xray"]) && !asks_telemetry(["kinesis", "--namespace", "otlp"])
+    let plan = try plan_telemetry(["otlp", "xray_sampler", "--project=/p"])
+    assert plan is .Ok(p) && p.otlp && p.xray_sampler && !p.otel && !p.metrics && p.project == "/p"
+    assert telemetry_plan_text(["otlp", "xray"]).starts_with("2: `otel` and `metrics` are packages of this library, and `xray` is neither")
+}
+
+test "add otlp takes a new project from nothing: the grants of otel, Blood's otel and metrics, the runtime, then aws.otlp" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(asking(APPROVAL)) } {
+        lay_out("")?
+        let got = run_captured(["add", "otlp", "--project", "/p"])
+        assert got.err == ""
+        assert got.code == 0
+        assert std.sys.Fs.read_text("/p/package.blood")? == "Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.25\"\n${FOUR_GRANTS}}\n"
+        let from = "github:guizmaii-opensource/blood-aws --tag v${aws.VERSION}"
+        let calls = ToolLog.calls()
+        assert calls.len() == 6
+        assert calls[0] == "${OTEL_ADD} --dry-run (in /p)"
+        assert calls[1] == "${OTEL_ADD} (in /p)"
+        assert calls[2] == "blood pkg add metrics (in /p)"
+        assert calls[3] == "blood pkg add ${from} --path aws --caps Clock,Env,Random (in /p)"
+        assert calls[4] == "blood pkg add ${from} --path telemetry/otlp --name aws.otlp --caps Clock,Env,Fs,Net,Process,Random,Scheduler (in /p)"
+        assert calls[5] == "blood check (in /p) (shown)"
+        assert std.text.contains(got.out, "\nadded: aws.otlp, from github:guizmaii-opensource/blood-aws at the tag v${aws.VERSION}\n")
+        assert got.out.ends_with("sends the metrics to a collector: ${TELEMETRY_GUIDE}#otlp-metrics\n")
+        ()
+    }
+}
+
+test "add xray_sampler writes no grant and asks Blood for none: the runtime, the client of X-Ray, then the sampler" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(asking(APPROVAL)) } {
+        lay_out("")?
+        let got = run_captured(["add", "xray_sampler", "--project=/p", "--no-check", "--repository", "file:///srv/fork", "--rev", COMMIT])
+        assert got.code == 0 && got.err == ""
+        assert std.sys.Fs.read_text("/p/package.blood")? == APP_MANIFEST
+        let from = "file:///srv/fork --rev ${COMMIT}"
+        let calls = ToolLog.calls()
+        assert calls.len() == 3
+        assert calls[0] == "blood pkg add ${from} --path aws --caps Clock,Env,Random (in /p)"
+        // The client before the sampler that depends on it.
+        assert calls[1] == "blood pkg add ${from} --path aws/xray --name aws.xray --caps Clock,Env,Random (in /p)"
+        assert calls[2] == "blood pkg add ${from} --path aws/xray_sampler --name aws.xray_sampler --caps Clock,Env,Random (in /p)"
+        assert got.out.ends_with("is the layer that decides by the sampling rules of AWS X-Ray: ${TELEMETRY_GUIDE}#xray-sampling\n")
+        ()
+    }
+}
+
+test "add --dry-run of all four names says every step once, and a project that has a client of X-Ray keeps it" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(asking(APPROVAL)) } {
+        lay_out("")?
+        let got = run_captured(["add", "otel", "metrics", "otlp", "xray_sampler", "--project", "/p", "--dry-run", "--no-check"])
+        assert got.code == 0 && got.err == ""
+        assert std.sys.Fs.read_text("/p/package.blood")? == APP_MANIFEST
+        let from = "github:guizmaii-opensource/blood-aws --tag v${aws.VERSION}"
+        let steps = "    ${OTEL_ADD}\n    blood pkg add metrics\n    blood pkg add ${from} --path aws --caps Clock,Env,Random\n    blood pkg add ${from} --path telemetry/otel --name aws.otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler\n    blood pkg add ${from} --path telemetry/metrics --name aws.metrics --caps Clock,Env,Random\n    blood pkg add ${from} --path telemetry/otlp --name aws.otlp --caps Clock,Env,Fs,Net,Process,Random,Scheduler\n    blood pkg add ${from} --path aws/xray --name aws.xray --caps Clock,Env,Random\n    blood pkg add ${from} --path aws/xray_sampler --name aws.xray_sampler --caps Clock,Env,Random\nnothing was changed\n"
+        assert got.out.ends_with("would run, in `/p`:\n${steps}")
+        ()
+    }
+    // A client of X-Ray the project has, here one it generated itself, is not added again.
+    let source = TelemetrySource { address: "github:o/r", by: "--tag", revision: "v1.6.0", has_runtime: true, has_xray: true }
+    let steps = telemetry_steps(TelemetryPlan { xray_sampler: true }, source)
+    assert steps.len() == 1
+    assert steps[0].args == ["pkg", "add", "github:o/r", "--tag", "v1.6.0", "--path", "aws/xray_sampler", "--name", "aws.xray_sampler", "--caps", "Clock,Env,Random"]
+    let own = "Package {\n    name: \"app\"\n    deps: [Dep { name: \"aws\", source: .Git { url: \"u\", tag: \"v1.6.0\", path: \"aws\" } }, Dep { name: \"aws.xray\" }]\n}\n"
+    assert depends_on(own, "aws.xray") && !depends_on(RUNTIME_MANIFEST, "aws.xray")
+}

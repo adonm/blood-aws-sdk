@@ -1,7 +1,7 @@
 #!/bin/sh
-# Checks that a program outside this repository comes to depend on the two packages of the
-# telemetry workspace, `aws.otel` and `aws.metrics`, the way the guide's page on telemetry
-# says: with one command, `baws add otel metrics`, which writes the grants Blood asks for and
+# Checks that a program outside this repository comes to depend on the packages of the
+# telemetry workspace, `aws.otel`, `aws.metrics` and `aws.otlp`, and on `aws.xray_sampler`,
+# the way the guide's page on telemetry says: with one command, `baws add otel metrics`, which writes the grants Blood asks for and
 # runs the `blood pkg add` commands in order (baws/telemetry.blood). It is
 # scripts/check-consumer.sh for telemetry/.
 #
@@ -34,6 +34,11 @@
 #   - a program that provides `aws.otel.Tracing` and `aws.metrics.Recorded` then
 #     type-checks, builds and runs, with nothing else added and no CRT linked;
 #   - run a second time, the command changes no file;
+#   - `baws add otlp xray_sampler` then adds `aws.otlp`, from a third directory of that
+#     kind, and `aws.xray_sampler` with the client of X-Ray, to the project that has the
+#     runtime, with no further grant; and a program that makes an exporter of metrics from
+#     the environment and provides the sampler type-checks, builds and runs: with no
+#     network, the sampler decides by the default and records the first request;
 #   - with the binding to the CRT and one generated client added the usual way, a program
 #     that calls a service builds against an installed CRT and runs: against a local port
 #     nothing listens on, it makes one span of its call, counts the call as failed, and ends
@@ -215,6 +220,46 @@ if ! cmp -s package.blood "$work/package.blood.new" || ! cmp -s package.lock "$w
   exit 1
 fi
 
+say "baws add otlp xray_sampler: the metrics over OTLP and the sampler of AWS X-Ray, with no further grant"
+"$work/baws" add otlp xray_sampler
+if [ "$(grep -c 'Grant {' package.blood)" -ne 4 ]; then
+  echo "check-consumer-telemetry.sh: baws add otlp xray_sampler changed the grants of the project:" >&2
+  cat package.blood >&2
+  exit 1
+fi
+for name in aws.otlp aws.xray aws.xray_sampler; do
+  if ! grep -q "Dep { name: \"$name\"," package.blood; then
+    echo "check-consumer-telemetry.sh: baws add did not make the project depend on $name" >&2
+    exit 1
+  fi
+done
+cat >main.blood <<'BLOOD'
+namespace app
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let registry = metrics.Registry.new()
+    defer registry.close()
+    let .Ok(config) = (try aws.otlp.config_from_env()) else { return 1 }
+    let exporter = aws.otlp.Exporter.new(config, otel.Resource.with_service_name("consumer"), otel.Scope.new("consumer", "1.0.0"))
+    let none = aws.otlp.metrics_with_points(registry.gather().view_of())
+    // No client of X-Ray answers offline: the sampler has no rules, and decides by the default.
+    provide { aws.Call.Offline, aws.xray.XRay.Live, aws.xray_sampler.Sampler.Live(aws.xray_sampler.Options {}) } {
+        let refreshed = aws.xray_sampler.Sampler.refresh()
+        let said = aws.xray_sampler.Sampler.decide(aws.xray_sampler.Request { service_name: "consumer" })
+        std.sys.Stdio.write_out("metrics go to ${exporter.config.endpoint}, ${none} now; ${refreshed.rules} rules, the first request recorded: ${said.sampled}\n") ?? ()
+    }
+    0
+}
+BLOOD
+blood check
+blood build app.main -o "$work/second"
+second=$(OTEL_EXPORTER_OTLP_ENDPOINT=http://collector.invalid:4318 AWS_REGION=us-east-1 "$work/second")
+printf '%s\n' "$second"
+if [ "$second" != "metrics go to http://collector.invalid:4318/v1/metrics, 0 now; 0 rules, the first request recorded: true" ]; then
+  echo "check-consumer-telemetry.sh: the program with aws.otlp and aws.xray_sampler did not say what it should" >&2
+  exit 1
+fi
+
 say "blood pkg add: the binding to the CRT and one generated client, for a program that calls"
 blood pkg add "$source" "$@" --path aws/crt --name aws.crt --caps "$CAPS" --allow-ffi
 blood pkg add "$source" "$@" --path aws/sqs --name aws.sqs --caps "$CAPS"
@@ -307,4 +352,4 @@ if ! printf '%s\n' "$out" | grep -q '^aws_call_errors_total{service="SQS",operat
   echo "check-consumer-telemetry.sh: aws.metrics.Recorded did not count the call that failed" >&2
   exit 1
 fi
-say "ok: a program outside the repository gets aws.otel and aws.metrics with baws add, checks, builds and runs"
+say "ok: a program outside the repository gets aws.otel, aws.metrics, aws.otlp and aws.xray_sampler with baws add, checks, builds and runs"

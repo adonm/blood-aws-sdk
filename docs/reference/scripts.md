@@ -21,10 +21,10 @@ repository.
 | [`check-prebuilt.sh`](#check-prebuilt) | Checks such an archive and the installer that takes it. |
 | [`check-consumer.sh`](#check-consumer) | Makes such a program, and fetches, checks, builds and runs it |
 | [`telemetry.sh`](#telemetry) | Runs a `blood` command in the telemetry workspace, `telemetry/`, after copying the runtime into it. New in 1.4.0 |
-| [`check-telemetry.sh`](#check-telemetry) | Fetches, checks, lints and tests the telemetry workspace, and runs its program against two local stand-ins and, from 1.5.0, against the OpenTelemetry Collector. New in 1.4.0 |
+| [`check-telemetry.sh`](#check-telemetry) | Fetches, checks, lints and tests the telemetry workspace, and runs its program against two local stand-ins and, from 1.5.0, against the OpenTelemetry Collector; from 1.6.0 with the metrics over OTLP and the sampling rules of X-Ray. New in 1.4.0 |
 | [`telemetry-stand-ins.py`](#telemetry-stand-ins) | The two stand-ins, for Amazon SQS and for an OpenTelemetry collector, and what is checked of what they received; from 1.5.0 also of what a real Collector received. New in 1.4.0 |
 | [`fetch-otelcol.sh`](#fetch-otelcol) | Fetches the pinned release of the OpenTelemetry Collector that `check-telemetry.sh` runs, held against a SHA-256. New in 1.5.0 |
-| [`check-consumer-telemetry.sh`](#check-consumer-telemetry) | `check-consumer.sh` for `aws.otel` and `aws.metrics`: from 1.5.0, with `baws add otel metrics`. New in 1.4.0 |
+| [`check-consumer-telemetry.sh`](#check-consumer-telemetry) | `check-consumer.sh` for `aws.otel` and `aws.metrics`: from 1.5.0, with `baws add otel metrics`; from 1.6.0 for `aws.otlp` and `aws.xray_sampler` too. New in 1.4.0 |
 | [`check-real-aws.sh`](#check-real-aws) | Sends one request to the real Amazon SQS, without an account |
 | [`check-lambda.sh`](#check-lambda) | Packages a function written with `aws.lambda_runtime`, and from 1.5.0 an extension, and runs them under AWS's emulator of the Lambda Runtime API. New in 1.3.0 |
 | [`check-lambda-ways.sh`](#check-lambda-ways) | Checks that `check-lambda.sh` asks for root only when told to, and takes a temporary directory with a space in its name. New in 1.5.0 |
@@ -499,7 +499,7 @@ scripts/check-telemetry.sh --no-collector
 
 Checks the telemetry workspace with the runtime of the checkout, through `telemetry.sh`:
 `blood pkg fetch`, which is the one step that needs a network, and only while the package
-cache does not hold Blood's `otel`, `metrics` and `http` as `telemetry/package.lock` pins them,
+cache does not hold Blood's `otel`, `metrics`, `http` and `proto` as `telemetry/package.lock` pins them,
 and which has to leave that lock as it was: where the fetch changed it, the script shows the
 change, puts the file back as it was, says so, and fails;
 `blood check`; `blood lint`, which has to end with `ok: 0 lint findings`; `blood test` of the two
@@ -516,6 +516,12 @@ unless `OTELCOL` names a Collector that is installed, or `--no-collector` says t
 out, which the last line then says. The option and the variable are those of a check of the
 repository: [the promise](/project/compatibility) covers the scripts a program's author runs, and
 this is none of them.
+
+*New in 1.6.0.* The tests are those of three packages, `aws.otlp` with them, and the program
+does two things more in every run, which the same steps check: it sends its metrics over OTLP,
+and it asks AWS X-Ray for its sampling rules, which the stand-in for SQS answers. The Collector
+has to take the metrics, as protobuf and as JSON, and to write them out. No step was added, and
+the job of CI is the one it was.
 
 ## `telemetry-stand-ins.py` {#telemetry-stand-ins}
 
@@ -558,6 +564,22 @@ counter of the two tries and the histogram of the one call have to be in what it
 Collector that does not listen, write or scrape within 30 seconds fails the run, with the end of
 what it logged. The Collector is ended and the scratch directory removed whatever the outcome.
 
+*New in 1.6.0.* The server that answers as Amazon SQS answers as AWS X-Ray too, where the
+program asks for its sampling rules (`POST /GetSamplingRules`): with the `Default` rule and one
+that names the service of the program and records everything. And the second server takes what
+is posted to `/v1/metrics` as well. What has to hold besides: one request for the rules, signed
+for `xray`, with no trace header, that is no span and no count among the calls of the program;
+the lines `sampling by 2 rules of AWS X-Ray` and
+`the trace is recorded, by the rule example-queues`; and one export of two metrics from the
+resource of the program, made by `blood-aws`: `aws_call_attempts_total`, a sum that is
+cumulative and monotonic, with the value 2 for `SQS` `ListQueues`, and
+`aws_call_duration_seconds`, a cumulative histogram in seconds that counted one call in one
+more bucket than it has bounds, each point with a start and a time; and no
+`aws_call_errors_total`. With `--collector`, the Collector gets a second pipeline, from its
+OTLP receiver to a `file` exporter of its own, and the same has to hold of the metrics it took
+and wrote out, for the run that sent protobuf and for the one that sent JSON. The stand-in is
+never asked for sampling targets: the program ends before a report is due.
+
 The exit status is 0, 1 when a check fails or the program or the Collector does, 2 for a wrong
 command line. It needs Python 3.8 or later and nothing outside its standard library.
 
@@ -594,7 +616,7 @@ scripts/check-consumer-telemetry.sh github:OWNER/NAME COMMIT
 scripts/check-consumer-telemetry.sh github:OWNER/NAME TAG
 ```
 
-[`check-consumer.sh`](#check-consumer) for the two packages of `telemetry/`, with the same three
+[`check-consumer.sh`](#check-consumer) for the packages of `telemetry/`, with the same three
 forms and the same scratch repository. Without arguments that repository holds the files git
 tracks in the checkout, each as it stands in the working tree: a change to a tracked file is in
 it whether it is committed or not, a file that is not tracked is not, and a tracked file that is
@@ -617,6 +639,15 @@ with a `baws` the script builds from the checkout and tells the repository (`--r
    which calls a service, is checked, built and run against a local port nothing listens on: it
    has to make one span `SQS.ListQueues`, count one call that failed with `ConnectionError`, and
    end with that error.
+
+*From 1.6.0*, between steps 4 and 5: `baws add otlp xray_sampler` has to add `aws.otlp`,
+`aws.xray` and `aws.xray_sampler` to the project, which has the runtime by then, and to leave
+its four grants four. A program that makes an exporter of metrics from the environment and
+provides `aws.xray_sampler.Sampler.Live` over `aws.Call.Offline` is then checked, built and
+run: it has to name the address of the collector with `/v1/metrics` added, and, with no rules
+to be had, to record its first request by the default. A file git does not track is not in
+the scratch repository, so a package that is new has to be added to the index (`git add`)
+before this check sees it.
 
 Blood's own packages come from Blood's repository on GitHub unless the package cache holds them,
 in every form. It needs the CRT that `install-crt.sh` installs. CI runs it as it runs
@@ -1194,10 +1225,11 @@ are those written down in <SourceLink path="api/surface.txt" />, and that none o
 that is not covered. CI runs it on every push, and its `--self-test` too.
 
 The surface is every `pub` declaration of the hand-written packages, `aws`, `aws.crt`,
-`aws.s3transfer`, `aws.lambda_runtime`, and the two of the telemetry workspace, `aws.otel` and
-`aws.metrics` (`telemetry/otel`, `telemetry/metrics`), one fact a line, sorted. A type of Blood's
-`otel` or `metrics` package in a signature is no finding: like a type of std, it is Blood's to
-keep. A constant is listed with its value, but for `aws.VERSION`, which moves with every release,
+`aws.s3transfer`, `aws.lambda_runtime`, from 1.6.0 `aws.xray_sampler`, and those of the
+telemetry workspace, `aws.otel` and `aws.metrics` (`telemetry/otel`, `telemetry/metrics`) and
+from 1.6.0 `aws.otlp` (`telemetry/otlp`), one fact a line, sorted. A type of Blood's `otel`,
+`metrics` or, from 1.6.0, `http` package in a signature is no finding: like a type of std, it
+is Blood's to keep. A constant is listed with its value, but for `aws.VERSION`, which moves with every release,
 and `aws.otel.SEMCONV_VERSION` and `aws.otel.SCHEMA_URL`, which move with the OpenTelemetry
 conventions. Left out is what is support:
 

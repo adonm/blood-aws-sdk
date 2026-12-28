@@ -108,9 +108,17 @@ const aws.otel.ATTEMPT_EVENT: str = "aws.attempt"
 const aws.otel.RPC_SYSTEM: str = "aws-api"
 const aws.otel.SCHEMA_URL: str
 const aws.otel.SEMCONV_VERSION: str
+const aws.otlp.DEFAULT_METRICS_ENDPOINT: str = "http://localhost:4318/v1/metrics"
+const aws.otlp.TEMPORALITY_CUMULATIVE: i32 = 2
 const aws.s3transfer.MAX_PARTS: u64 = 10_000
 const aws.s3transfer.MAX_PART_SIZE: u64 = 5_368_709_120
 const aws.s3transfer.MIN_PART_SIZE: u64 = 5_242_880
+const aws.xray_sampler.FALLBACK_RATE: f64 = 0.05
+const aws.xray_sampler.FALLBACK_RESERVOIR: u64 = 1
+const aws.xray_sampler.RULES_INTERVAL_S: u64 = 300
+const aws.xray_sampler.RULES_TTL_S: u64 = 3600
+const aws.xray_sampler.STATISTICS_PER_CALL: u64 = 25
+const aws.xray_sampler.TARGETS_INTERVAL_S: u64 = 10
 derive aws.AccountIdEndpointMode: Copy
 derive aws.AccountIdEndpointMode: Eq
 derive aws.Blob: Default
@@ -284,8 +292,14 @@ derive aws.lambda_runtime.events.SqsMessage: std.Json
 derive aws.lambda_runtime.events.SqsMessageAttribute: Default
 derive aws.lambda_runtime.events.SqsMessageAttribute: std.Json
 derive aws.otel.Options: Copy
+derive aws.otlp.Exported: std.Eq
 derive aws.s3transfer.ObjectChecksum: Copy
 derive aws.s3transfer.ObjectChecksum: Eq
+derive aws.xray_sampler.Assigned: std.Eq
+derive aws.xray_sampler.Decision: std.Eq
+derive aws.xray_sampler.How: Copy
+derive aws.xray_sampler.How: std.Eq
+derive aws.xray_sampler.Request: std.Eq
 enum aws.AccountIdEndpointMode
 enum aws.Checksums
 enum aws.EndpointDiscovery
@@ -299,6 +313,7 @@ enum aws.XRaySampling
 enum aws.cloudfront_signer.Hash
 enum aws.s3transfer.ObjectChecksum
 enum aws.s3transfer.UploadAnswer
+enum aws.xray_sampler.How
 field aws.Api.auth: str = AUTH_SIGV4
 field aws.Api.discoverable: str = ""
 field aws.Api.discovered: str = ""
@@ -1179,6 +1194,14 @@ field aws.metrics.Instruments.duration: metrics.HistogramVec
 field aws.metrics.Instruments.errors: metrics.CounterVec
 field aws.otel.Options.attempt_events: bool = true
 field aws.otel.Options.xray: bool = false
+field aws.otlp.Exported.data_points: u64 = 0
+field aws.otlp.Exported.message: str = ""
+field aws.otlp.Exported.metrics: u64 = 0
+field aws.otlp.Exported.rejected: u64 = 0
+field aws.otlp.Exporter.config: otel.OtlpHttpConfig
+field aws.otlp.Exporter.resource: otel.Resource
+field aws.otlp.Exporter.scope: otel.Scope
+field aws.otlp.Exporter.start_ns: u64
 field aws.s3transfer.DownloadOptions.concurrency: u64 = DEFAULT_CONCURRENCY
 field aws.s3transfer.DownloadOptions.range_size: u64 = DEFAULT_PART_SIZE
 field aws.s3transfer.DownloadOptions.verify: bool = true
@@ -1196,6 +1219,27 @@ field aws.s3transfer.Uploaded.etag: Option<str> = .None
 field aws.s3transfer.Uploaded.parts: u64 = 0
 field aws.s3transfer.Uploaded.size: u64 = 0
 field aws.s3transfer.Uploaded.version_id: Option<str> = .None
+field aws.xray_sampler.Assigned.interval_s: u64 = TARGETS_INTERVAL_S
+field aws.xray_sampler.Assigned.refresh_rules: bool = false
+field aws.xray_sampler.Assigned.unprocessed: Vec<str> = []
+field aws.xray_sampler.Decision.how: How = .NotSampled
+field aws.xray_sampler.Decision.rule: str = ""
+field aws.xray_sampler.Decision.sampled: bool = false
+field aws.xray_sampler.Options.client_id: str = ""
+field aws.xray_sampler.Options.rules_interval_s: u64 = RULES_INTERVAL_S
+field aws.xray_sampler.Refreshed.failure: Option<aws.Error> = .None
+field aws.xray_sampler.Refreshed.fetched_rules: bool = false
+field aws.xray_sampler.Refreshed.reported: bool = false
+field aws.xray_sampler.Refreshed.rules: u64 = 0
+field aws.xray_sampler.Refreshed.unprocessed: Vec<str> = []
+field aws.xray_sampler.Refreshed.wait_ms: u64 = 0
+field aws.xray_sampler.Request.attributes: Map<str, str> = Map.new()
+field aws.xray_sampler.Request.host: str = ""
+field aws.xray_sampler.Request.http_method: str = ""
+field aws.xray_sampler.Request.resource_arn: str = ""
+field aws.xray_sampler.Request.service_name: str = ""
+field aws.xray_sampler.Request.service_type: str = ""
+field aws.xray_sampler.Request.url_path: str = ""
 fn aws.AccountIdEndpointMode.text(mode: AccountIdEndpointMode) -> str
 fn aws.Blob.from_bytes(bytes: [u8]) -> Blob
 fn aws.Blob.from_text(text: str) -> Blob
@@ -1322,6 +1366,19 @@ fn aws.metrics.Instruments.register(registry: metrics.Registry) -> Instruments f
 fn aws.metrics.error_type(result: aws.TelemetryResult) -> str
 fn aws.otel.error_type(result: aws.TelemetryResult) -> str
 fn aws.otel.span_name(call: aws.TelemetryCall) -> str
+fn aws.otel.start_decided(mut tracer: otel.Tracer, name: str, kind: otel.SpanKind, parent: Option<otel.TraceContext>, sampled: bool, start_time_unix_nano: u64) -> otel.Span
+fn aws.otlp.Exporter.export(e: Exporter, registry: metrics.Registry) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error }
+fn aws.otlp.Exporter.export_families(e: Exporter, families: [metrics.MetricFamily], now_ns: u64) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error }
+fn aws.otlp.Exporter.new(config: otel.OtlpHttpConfig, resource: otel.Resource, scope: otel.Scope) -> Exporter needs { std.sys.Clock }
+fn aws.otlp.bucket_counts(snapshot: metrics.HistogramSnapshot) -> Vec<u64>
+fn aws.otlp.config_from_env() -> otel.OtlpHttpConfig needs { std.sys.Env } fails { otel.Error }
+fn aws.otlp.data_points(families: [metrics.MetricFamily]) -> u64
+fn aws.otlp.decode_response(body: [u8], protocol: otel.OtlpProtocol) -> Exported fails { otel.Error }
+fn aws.otlp.encode_json(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], start_ns: u64, now_ns: u64) -> str
+fn aws.otlp.encode_proto(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], start_ns: u64, now_ns: u64) -> Vec<u8>
+fn aws.otlp.metrics_endpoint(base: str) -> str
+fn aws.otlp.metrics_with_points(families: [metrics.MetricFamily]) -> u64
+fn aws.otlp.unit_of(name: str) -> str
 fn aws.s3transfer.download(input: aws.s3.GetObjectRequest, options: DownloadOptions, sink: [u8] -> Result<(), aws.Error>) -> Downloaded needs { aws.s3.S3, std.tasks.Tasks } fails { aws.Error }
 fn aws.s3transfer.download_bytes(input: aws.s3.GetObjectRequest, options: DownloadOptions) -> (Vec<u8>, Downloaded) needs { aws.s3.S3, std.tasks.Tasks } fails { aws.Error }
 fn aws.s3transfer.download_file(input: aws.s3.GetObjectRequest, options: DownloadOptions, path: str) -> Downloaded needs { aws.s3.S3, std.tasks.Tasks, std.sys.Fs } fails { aws.Error }
@@ -1335,6 +1392,21 @@ fn aws.tokens.elasticache(cache: str, user: str, signing_region: str) -> str nee
 fn aws.tokens.elasticache_serverless(cache: str, user: str, signing_region: str) -> str needs { aws.Signer } fails { aws.Error }
 fn aws.tokens.memorydb(cluster: str, user: str, signing_region: str) -> str needs { aws.Signer } fails { aws.Error }
 fn aws.tokens.rds(host: str, port: u16, user: str, signing_region: str) -> str needs { aws.Signer } fails { aws.Error }
+fn aws.xray_sampler.Request.from_attributes(resource: Map<str, str>, span: Map<str, str>) -> Request
+fn aws.xray_sampler.Rules.applied_as(r: Rules, rule: str) -> Option<(f64, u64, bool)>
+fn aws.xray_sampler.Rules.assign(mut r: Rules, answer: aws.xray.GetSamplingTargetsResult, now_ns: u64) -> Assigned
+fn aws.xray_sampler.Rules.decide(mut r: Rules, request: Request, draw: u64, now_ns: u64) -> Decision
+fn aws.xray_sampler.Rules.names(r: Rules) -> Vec<str>
+fn aws.xray_sampler.Rules.new(client_id: str, now_ns: u64) -> Rules
+fn aws.xray_sampler.Rules.report(mut r: Rules, now_ns: u64) -> Vec<aws.xray.SamplingStatisticsDocument>
+fn aws.xray_sampler.Rules.stale(r: Rules, now_ns: u64) -> bool
+fn aws.xray_sampler.Rules.unreport(mut r: Rules, documents: Vec<aws.xray.SamplingStatisticsDocument>)
+fn aws.xray_sampler.Rules.update(mut r: Rules, rules: Vec<aws.xray.SamplingRule>, now_ns: u64)
+fn aws.xray_sampler.attributes_match(rule: Map<str, str>, attributes: Map<str, str>) -> bool
+fn aws.xray_sampler.rate_takes(rate: f64, draw: u64) -> bool
+fn aws.xray_sampler.rule_matches(rule: aws.xray.SamplingRule, request: Request) -> bool
+fn aws.xray_sampler.service_type_of(cloud_platform: str) -> str
+fn aws.xray_sampler.wildcard_match(pattern: str, text: str) -> bool
 impl std.Default for aws.lambda_runtime.events.EventBridgeEvent
 impl std.Default for aws.lambda_runtime.events.S3Record
 impl std.Json for aws.Blob
@@ -1489,6 +1561,8 @@ layer aws.lambda_runtime.TelemetryApi.Live(endpoint: str, name: str, options: Te
 layer aws.lambda_runtime.TelemetryApi.Scripted(batches: Vec<Vec<TelemetryEvent>>): TelemetryApi, TelemetryRecorded
 layer aws.metrics.Recorded(instruments: Instruments): aws.Telemetry needs { aws.Telemetry }
 layer aws.otel.Tracing(tracer: otel.Tracer, spans: otel.SharedBatchProcessor, options: Options): aws.Telemetry needs { std.sys.Clock }
+layer aws.xray_sampler.Sampler.Live(options: Options): Sampler needs { aws.xray.XRay, std.sys.Clock, std.sys.Random }
+layer aws.xray_sampler.Sampler.Scripted(decisions: Vec<Decision>): Sampler, Asked
 linear struct aws.Body
 linear struct aws.Duplex<I, O, E>
 linear struct aws.Events<O, E>
@@ -1546,11 +1620,16 @@ op aws.lambda_runtime.TelemetryApi.receive(wait_ms: u64) -> Vec<TelemetryEvent> 
 op aws.lambda_runtime.TelemetryApi.subscribe(subscription: TelemetrySubscription) -> TelemetrySubscribed fails { aws.Error }
 op aws.lambda_runtime.TelemetryApi.subscribe_logs(subscription: TelemetrySubscription) -> TelemetrySubscribed fails { aws.Error }
 op aws.lambda_runtime.TelemetryRecorded.subscriptions() -> Vec<Told>
+op aws.xray_sampler.Asked.refreshes() -> u64 { .. }
+op aws.xray_sampler.Asked.requests() -> Vec<Request> { .. }
+op aws.xray_sampler.Sampler.decide(request: Request) -> Decision
+op aws.xray_sampler.Sampler.refresh() -> Refreshed
 private aws.Body: has private fields without a default, so no program writes a literal of it
 private aws.Duplex: has private fields without a default, so no program writes a literal of it
 private aws.Events: has private fields without a default, so no program writes a literal of it
 private aws.Upload: has private fields without a default, so no program writes a literal of it
 private aws.lambda_runtime.ResponseStream: has private fields without a default, so no program writes a literal of it
+private aws.xray_sampler.Rules: has private fields without a default, so no program writes a literal of it
 service aws.lambda_runtime.ExtensionRecorded
 service aws.lambda_runtime.ExtensionsApi
 service aws.lambda_runtime.Recorded
@@ -1565,6 +1644,8 @@ shareable service aws.Telemetry
 shareable service aws.TokenProvider
 shareable service aws.Transport
 shareable service aws.cloudfront_signer.KeyPair
+shareable service aws.xray_sampler.Asked
+shareable service aws.xray_sampler.Sampler
 struct aws.Api
 struct aws.Blob
 struct aws.BodyOptions
@@ -1754,10 +1835,18 @@ struct aws.lambda_runtime.events.SqsMessage
 struct aws.lambda_runtime.events.SqsMessageAttribute
 struct aws.metrics.Instruments
 struct aws.otel.Options
+struct aws.otlp.Exported
+struct aws.otlp.Exporter
 struct aws.s3transfer.DownloadOptions
 struct aws.s3transfer.Downloaded
 struct aws.s3transfer.UploadOptions
 struct aws.s3transfer.Uploaded
+struct aws.xray_sampler.Assigned
+struct aws.xray_sampler.Decision
+struct aws.xray_sampler.Options
+struct aws.xray_sampler.Refreshed
+struct aws.xray_sampler.Request
+struct aws.xray_sampler.Rules
 support aws.EventInput: 1 Support operation(s) without a body
 support aws.EventUnion: 2 Support operation(s) without a body
 support aws.RestOutput: 1 Support operation(s) without a body
@@ -1803,3 +1892,7 @@ variant aws.s3transfer.ObjectChecksum.None
 variant aws.s3transfer.UploadAnswer.Found(aws.s3.HeadObjectOutput)
 variant aws.s3transfer.UploadAnswer.Multipart(aws.s3.CompleteMultipartUploadOutput)
 variant aws.s3transfer.UploadAnswer.Whole(aws.s3.PutObjectOutput)
+variant aws.xray_sampler.How.Borrowed
+variant aws.xray_sampler.How.FixedRate
+variant aws.xray_sampler.How.NotSampled
+variant aws.xray_sampler.How.Reservoir

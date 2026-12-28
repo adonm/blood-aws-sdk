@@ -73,10 +73,17 @@ is in the repository and not released; the others are not written yet.
   and to the generated test layers and changes nothing a program names; a test layer
   generated before 1.6.0 still fails these operations as `NotProvided` until it is generated
   again.
-- **OpenTelemetry metrics over OTLP.** `aws.metrics` writes Prometheus text, which the
-  OpenTelemetry Collector scrapes; it does not send metrics as OTLP.
-- **Sampling by the rules of AWS X-Ray.** `aws.otel` samples as its tracer is set to, and
-  knows nothing of the sampling rules X-Ray serves.
+- **OpenTelemetry metrics over OTLP.** *Written.* A new package, `aws.otlp`, sends what the
+  registry of `aws.metrics` holds to a collector over OTLP/HTTP, as protobuf or as JSON, by the
+  `OTEL_EXPORTER_OTLP_*` variables: [Metrics over OTLP](/guide/telemetry#otlp-metrics). CI
+  sends them to the OpenTelemetry Collector, which takes them and writes them out. Cumulative
+  sums, gauges and histograms; no deltas, no exemplars, no gRPC.
+- **Sampling by the rules of AWS X-Ray.** *Written.* A new package, `aws.xray_sampler`, fetches
+  the sampling rules and the targets of X-Ray with the generated client, which is checked in as
+  `aws.xray`, and decides by them; `aws.otel.start_decided` starts a span by its decision:
+  [Sampling by the rules of AWS X-Ray](/guide/telemetry#xray-sampling). It is held against the
+  OpenTelemetry sampler for X-Ray, test by test, and **has not met X-Ray**: that needs the
+  account of the first item. No sampling boost.
 - **`scripts/check-tools-port.sh` goes.** *Written: it is gone*, with its step in CI. It held
   the four [tools written in Blood](/reference/scripts#tools) against the Python and the
   shell of 1.4.0 for one release, and 1.5.0 was that release.

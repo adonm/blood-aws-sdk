@@ -1,0 +1,459 @@
+namespace aws.otlp
+
+// The exporter of metrics with a registry of Blood's `metrics`, a clock that is fixed and an
+// `http.Client` that is a stub: nothing here goes to a network. What a real collector makes
+// of the same bytes is scripts/check-telemetry.sh.
+
+priv const START: u64 = 1_700_000_000_000_000_000
+priv const NOW: u64 = 1_700_000_060_000_000_000
+
+priv fn resource() -> otel.Resource {
+    otel.Resource.with_service_name("orders")
+}
+
+priv fn made_by() -> otel.Scope {
+    otel.Scope.new("blood-aws", "1.6.0")
+}
+
+/// A registry as `aws.metrics.Instruments.register` leaves one after two calls, one of which
+/// failed: the same names, labels and kinds, made here with `metrics` alone, since this
+/// package does not depend on `aws.metrics`.
+priv fn counted(registry: metrics.Registry) fails { metrics.Error } {
+    let duration = registry.histogram_vec("aws_call_duration_seconds", "How long a call took.", ["service", "operation", "error_type"], [0.1, 0.5, 2.0])?
+    defer duration.close()
+    let attempts = registry.counter_vec("aws_call_attempts_total", "The tries of the calls.", ["service", "operation"])?
+    defer attempts.close()
+    let errors = registry.counter_vec("aws_call_errors_total", "The calls that failed.", ["service", "operation", "error_type"])?
+    defer errors.close()
+    duration.observe(["SQS", "ListQueues", ""], 0.25)?
+    duration.observe(["SQS", "ListQueues", ""], 0.05)?
+    duration.observe(["SQS", "ListQueues", ""], 3.0)?
+    attempts.add(["SQS", "ListQueues"], 4)?
+    errors.inc(["SQS", "SendMessage", "Throttling"])?
+}
+
+priv fn labels_text(mut r: proto.Reader, data: [u8], f: proto.Field) -> str fails { proto.Error } {
+    let pair = r.child(data, f)?
+    let key = ""
+    let value = ""
+    while pair.next(data)? is .Some(g) {
+        match g.number() {
+            1 => key = pair.string(data, g)?,
+            2 => {
+                let any = pair.child(data, g)?
+                while any.next(data)? is .Some(h) {
+                    if h.number() == 1 { value = any.string(data, h)? }
+                }
+            },
+            _ => (),
+        }
+    }
+    "${key}=${value}"
+}
+
+/// A `NumberDataPoint` or a `HistogramDataPoint` as one line.
+priv fn point_text(mut r: proto.Reader, data: [u8], f: proto.Field, histogram: bool) -> str fails { proto.Error } {
+    let point = r.child(data, f)?
+    let out = ""
+    let labels: Vec<str> = []
+    while point.next(data)? is .Some(g) {
+        let n = g.number()
+        if n == 2 {
+            out.push(" start=${point.fixed64(data, g)?}")
+        } else if n == 3 {
+            out.push(" time=${point.fixed64(data, g)?}")
+        } else if n == 4 && !histogram {
+            out.push(" value=${point.double(data, g)?}")
+        } else if n == 4 {
+            out.push(" count=${point.fixed64(data, g)?}")
+        } else if n == 5 {
+            out.push(" sum=${point.double(data, g)?}")
+        } else if n == 6 {
+            let counts: Vec<u64> = []
+            point.read_repeated_fixed64(data, g, mut counts)?
+            out.push(" buckets=${counts}")
+        } else if n == 7 && histogram {
+            let bounds: Vec<f64> = []
+            point.read_repeated_double(data, g, mut bounds)?
+            out.push(" bounds=${bounds}")
+        } else if (n == 7 && !histogram) || n == 9 {
+            labels.push(labels_text(mut point, data, g)?)
+        }
+    }
+    "point${out} {${std.text.join(labels, ",")}}"
+}
+
+/// The data of a metric (`Gauge`, `Sum` or `Histogram`) as lines.
+priv fn data_text(mut r: proto.Reader, data: [u8], f: proto.Field, kind: str, mut lines: Vec<str>) fails { proto.Error } {
+    let body = r.child(data, f)?
+    let said = kind.clone()
+    let points: Vec<str> = []
+    while body.next(data)? is .Some(g) {
+        match g.number() {
+            1 => points.push(point_text(mut body, data, g, kind == "histogram")?),
+            2 => said.push(" temporality=${body.enum_i32(data, g)?}"),
+            3 => said.push(" monotonic=${body.bool(data, g)?}"),
+            _ => (),
+        }
+    }
+    lines.push(said)
+    for p in points { lines.push(p.clone()) }
+}
+
+/// An `ExportMetricsServiceRequest` read back with Blood's `proto`, as lines: what a reader
+/// that knows only the field numbers of the protocol finds in the bytes.
+priv fn read_back(data: [u8]) -> Vec<str> fails { proto.Error } {
+    let lines: Vec<str> = []
+    let request = proto.Reader.new(data, proto.Options.standard())?
+    while request.next(data)? is .Some(a) {
+        if a.number() != 1 { continue }
+        let resource_metrics = request.child(data, a)?
+        while resource_metrics.next(data)? is .Some(b) {
+            if b.number() == 1 {
+                let about = resource_metrics.child(data, b)?
+                while about.next(data)? is .Some(c) {
+                    if c.number() == 1 { lines.push("resource ${labels_text(mut about, data, c)?}") }
+                }
+            }
+            if b.number() != 2 { continue }
+            let scope_metrics = resource_metrics.child(data, b)?
+            while scope_metrics.next(data)? is .Some(c) {
+                if c.number() == 1 {
+                    let by = scope_metrics.child(data, c)?
+                    let name = ""
+                    let version = ""
+                    while by.next(data)? is .Some(d) {
+                        if d.number() == 1 { name = by.string(data, d)? }
+                        if d.number() == 2 { version = by.string(data, d)? }
+                    }
+                    lines.push("scope ${name} ${version}")
+                }
+                if c.number() != 2 { continue }
+                let metric = scope_metrics.child(data, c)?
+                let head = "metric"
+                let body: Vec<str> = []
+                while metric.next(data)? is .Some(d) {
+                    match d.number() {
+                        1 => head.push(" ${metric.string(data, d)?}"),
+                        2 => head.push(" (${metric.string(data, d)?})"),
+                        3 => head.push(" unit=${metric.string(data, d)?}"),
+                        5 => data_text(mut metric, data, d, "gauge", mut body)?,
+                        7 => data_text(mut metric, data, d, "sum", mut body)?,
+                        9 => data_text(mut metric, data, d, "histogram", mut body)?,
+                        _ => (),
+                    }
+                }
+                lines.push(head)
+                for line in body { lines.push(line.clone()) }
+            }
+        }
+    }
+    lines
+}
+
+test "the address of the metrics signal is the address of the collector with /v1/metrics" {
+    assert metrics_endpoint("http://collector:4318") == "http://collector:4318/v1/metrics"
+    assert metrics_endpoint("http://collector:4318/") == "http://collector:4318/v1/metrics"
+    assert metrics_endpoint("  https://collector/otlp  ") == "https://collector/otlp/v1/metrics"
+    assert metrics_endpoint("http://collector:4318/v1/metrics") == "http://collector:4318/v1/metrics"
+    assert metrics_endpoint("http://collector:4318?tenant=a") == "http://collector:4318/v1/metrics?tenant=a"
+    assert metrics_endpoint("") == DEFAULT_METRICS_ENDPOINT
+    assert metrics_endpoint("   ") == DEFAULT_METRICS_ENDPOINT
+}
+
+test "without a variable the metrics go to the collector of this machine as protobuf" {
+    provide { std.sys.Env.Empty } {
+        let config = config_from_env()?
+        assert config.endpoint == "http://localhost:4318/v1/metrics"
+        assert config.protocol == .Protobuf
+        assert config.compression == .None
+        assert config.headers.is_empty()
+        assert config.timeout_ms == 10_000
+    }
+}
+
+test "the variables of every signal are read, and the endpoint gets the path of the metrics" {
+    provide {
+        std.sys.Env.Fixed(std.sys.EnvMap.from_in(.Exact, [
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", " http://collector:4318 "),
+            ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json"),
+            ("OTEL_EXPORTER_OTLP_COMPRESSION", "gzip"),
+            ("OTEL_EXPORTER_OTLP_HEADERS", "x-tenant=acme,x-key=a%20b"),
+            ("OTEL_EXPORTER_OTLP_TIMEOUT", "2500"),
+        ])?)
+    } {
+        let config = config_from_env()?
+        assert config.endpoint == "http://collector:4318/v1/metrics"
+        assert config.protocol == .Json
+        assert config.compression == .Gzip
+        assert config.headers.len() == 2
+        assert config.headers[0] == ("x-tenant", "acme")
+        assert config.headers[1] == ("x-key", "a b")
+        assert config.timeout_ms == 2500
+    }
+}
+
+test "a variable of the metrics signal goes first, and one of the spans is not read" {
+    provide {
+        std.sys.Env.Fixed(std.sys.EnvMap.from_in(.Exact, [
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4318"),
+            ("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://metrics:9000/custom"),
+            ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://traces:4318/v1/traces"),
+            ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json"),
+            ("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "http/protobuf"),
+            ("OTEL_EXPORTER_OTLP_TRACES_COMPRESSION", "gzip"),
+            ("OTEL_EXPORTER_OTLP_METRICS_HEADERS", "x-signal=metrics"),
+            ("OTEL_EXPORTER_OTLP_HEADERS", "x-signal=all"),
+            ("OTEL_EXPORTER_OTLP_METRICS_TIMEOUT", "700"),
+            ("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "Cumulative"),
+        ])?)
+    } {
+        let config = config_from_env()?
+        // The endpoint of the signal is taken as it is: no path is added to it.
+        assert config.endpoint == "http://metrics:9000/custom"
+        assert config.protocol == .Protobuf
+        assert config.compression == .None
+        assert config.headers.len() == 1
+        assert config.headers[0] == ("x-signal", "metrics")
+        assert config.timeout_ms == 700
+    }
+}
+
+priv fn refused(name: str, value: str) -> str {
+    let made = try std.sys.EnvMap.from_in(.Exact, [(name.clone(), value.clone())])
+    let .Ok(map) = made else { return "the map of the test was not made" }
+    provide { std.sys.Env.Fixed(move map) } {
+        let read = try config_from_env()
+        match read {
+            .Ok(_) => "accepted",
+            .Err(otel.Error.InvalidConfig { detail }) => detail.clone(),
+            .Err(_) => "another failure",
+        }
+    }
+}
+
+test "a value the exporter does not know is refused, and so are deltas" {
+    assert refused("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc") == "unsupported OTLP protocol for metrics: grpc"
+    assert refused("OTEL_EXPORTER_OTLP_METRICS_COMPRESSION", "zstd") == "unsupported OTLP compression: zstd"
+    assert refused("OTEL_EXPORTER_OTLP_TIMEOUT", "soon") == "invalid OTLP timeout: soon"
+    assert refused("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "delta") == "unsupported temporality preference: delta (this exporter writes cumulative points only)"
+    assert refused("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "lowmemory").starts_with("unsupported temporality preference: lowmemory")
+}
+
+test "the unit of a metric is read from the end of its name" {
+    assert unit_of("aws_call_duration_seconds") == "s"
+    assert unit_of("body_bytes") == "By"
+    assert unit_of("aws_call_attempts_total") == ""
+}
+
+test "the buckets of Prometheus become the buckets of OTLP: each its own count, and one above the last bound" {
+    let snapshot = metrics.HistogramSnapshot { bounds: [0.1, 0.5, 2.0], cumulative_counts: [1, 2, 2], count: 3, sum: 3.3 }
+    assert bucket_counts(snapshot) == [1, 1, 0, 1]
+    let empty = metrics.HistogramSnapshot { bounds: [], cumulative_counts: [], count: 7, sum: 1.0 }
+    assert bucket_counts(empty) == [7]
+}
+
+test "a registry becomes one OTLP request in protobuf: sums, a histogram, the labels as attributes" {
+    let registry = metrics.Registry.new()
+    defer registry.close()
+    counted(registry)?
+    let families = registry.gather()
+    assert data_points(families.view_of()) == 3
+    let bytes = encode_proto(resource(), made_by(), families.view_of(), START, NOW)
+    let lines = read_back(bytes.view_of())?
+    assert std.text.join(lines, "\n") == std.text.join([
+        "resource service.name=orders",
+        "scope blood-aws 1.6.0",
+        "metric aws_call_attempts_total (The tries of the calls.)",
+        "sum temporality=2 monotonic=true",
+        "point start=1700000000000000000 time=1700000060000000000 value=4.0 {service=SQS,operation=ListQueues}",
+        "metric aws_call_duration_seconds (How long a call took.) unit=s",
+        "histogram temporality=2",
+        "point start=1700000000000000000 time=1700000060000000000 count=3 sum=3.3 buckets=[1, 1, 0, 1] bounds=[0.1, 0.5, 2.0] {service=SQS,operation=ListQueues,error_type=}",
+        "metric aws_call_errors_total (The calls that failed.)",
+        "sum temporality=2 monotonic=true",
+        "point start=1700000000000000000 time=1700000060000000000 value=1.0 {service=SQS,operation=SendMessage,error_type=Throttling}",
+    ], "\n")
+}
+
+test "a registry becomes one OTLP request in JSON, by the JSON mapping of the protocol" {
+    let registry = metrics.Registry.new()
+    defer registry.close()
+    let attempts = registry.counter_vec("aws_call_attempts_total", "The tries.", ["service", "operation"])?
+    defer attempts.close()
+    attempts.add(["SQS", "ListQueues"], 4)?
+    let latency = registry.histogram_vec("aws_call_duration_seconds", "", ["service"], [0.5])?
+    defer latency.close()
+    latency.observe(["SQS"], 0.25)?
+    latency.observe(["SQS"], 1.5)?
+    let open = registry.gauge("open_calls", "Calls in flight.")?
+    defer open.close()
+    open.set(2)
+    let families = registry.gather()
+    let json = encode_json(resource(), otel.Scope.new("blood-aws", "1.6.0", "https://opentelemetry.io/schemas/1.46.0"), families.view_of(), START, NOW)
+    let times = ",\"startTimeUnixNano\":\"1700000000000000000\",\"timeUnixNano\":\"1700000060000000000\""
+    let expected = "{\"resourceMetrics\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"orders\"}}]},\"scopeMetrics\":[{\"scope\":{\"name\":\"blood-aws\",\"version\":\"1.6.0\"},\"metrics\":["
+    expected.push("{\"name\":\"aws_call_attempts_total\",\"description\":\"The tries.\",\"sum\":{\"dataPoints\":[{\"attributes\":[{\"key\":\"service\",\"value\":{\"stringValue\":\"SQS\"}},{\"key\":\"operation\",\"value\":{\"stringValue\":\"ListQueues\"}}]${times},\"asDouble\":4.0}],\"aggregationTemporality\":2,\"isMonotonic\":true}},")
+    expected.push("{\"name\":\"aws_call_duration_seconds\",\"unit\":\"s\",\"histogram\":{\"dataPoints\":[{\"attributes\":[{\"key\":\"service\",\"value\":{\"stringValue\":\"SQS\"}}]${times},\"count\":\"2\",\"sum\":1.75,\"bucketCounts\":[\"1\",\"1\"],\"explicitBounds\":[0.5]}],\"aggregationTemporality\":2}},")
+    expected.push("{\"name\":\"open_calls\",\"description\":\"Calls in flight.\",\"gauge\":{\"dataPoints\":[{\"attributes\":[]${times},\"asDouble\":2.0}]}}")
+    expected.push("],\"schemaUrl\":\"https://opentelemetry.io/schemas/1.46.0\"}]}]}")
+    assert json == expected
+    // And it is JSON a reader takes.
+    assert (try std.json.Doc.parse_bytes(json)).is_ok()
+}
+
+test "the attributes of a resource are written whatever their type" {
+    let about = otel.Resource.new([
+        otel.Attribute.str("service.name", "orders"),
+        otel.Attribute.int("process.pid", 42),
+        otel.Attribute.bool("debug", true),
+        otel.Attribute.float("load", 0.5),
+        otel.Attribute.str_array("zones", ["a", "b"]),
+    ])
+    let registry = metrics.Registry.new()
+    defer registry.close()
+    let made = registry.counter("jobs_total", "")?
+    defer made.close()
+    made.inc()
+    let families = registry.gather()
+    let json = encode_json(about, otel.Scope {}, families.view_of(), START, NOW)
+    assert json.contains("{\"key\":\"process.pid\",\"value\":{\"intValue\":\"42\"}}")
+    assert json.contains("{\"key\":\"debug\",\"value\":{\"boolValue\":true}}")
+    assert json.contains("{\"key\":\"load\",\"value\":{\"doubleValue\":0.5}}")
+    assert json.contains("{\"key\":\"zones\",\"value\":{\"arrayValue\":{\"values\":[{\"stringValue\":\"a\"},{\"stringValue\":\"b\"}]}}}")
+    // The same in protobuf is a message a reader gets through, with every attribute's key.
+    let bytes = encode_proto(about, otel.Scope {}, families.view_of(), START, NOW)
+    let lines = read_back(bytes.view_of())?
+    assert lines[0] == "resource service.name=orders"
+    assert lines[1] == "resource process.pid="
+    assert lines[4] == "resource zones="
+    assert lines[6] == "metric jobs_total"
+}
+
+priv fn body_of(request: http.ClientRequest) -> Vec<u8> {
+    match request.body {
+        .Bytes { data } => data.clone(),
+        _ => [],
+    }
+}
+
+test "an export posts the request to the collector, with the headers of the settings" {
+    let stub = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Post, .Url { url: "http://collector.local:4318/v1/metrics" }, 200, ""))
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub) } {
+        let registry = metrics.Registry.new()
+        defer registry.close()
+        counted(registry)?
+        let config = otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/v1/metrics", headers: [("X-Api-Key", "secret"), ("Content-Type", "text/plain")] }
+        let exporter = Exporter { config, resource: resource(), scope: made_by(), start_ns: START }
+        let sent = exporter.export_families(registry.gather().view_of(), NOW)?
+        assert sent == Exported { metrics: 3, data_points: 3 }
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 1
+        assert requests[0].url == "http://collector.local:4318/v1/metrics"
+        assert requests[0].headers.get("Content-Type") == .Some("application/x-protobuf")
+        assert requests[0].headers.get("X-Api-Key") == .Some("secret")
+        assert requests[0].headers.get("Content-Encoding") == .None
+        assert body_of(requests[0]) == encode_proto(resource(), made_by(), registry.gather().view_of(), START, NOW)
+    }
+}
+
+test "an export in JSON with gzip sends the JSON, compressed, and says so" {
+    let stub = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Post, .Exact { path: "/v1/metrics" }, 200, "{\"partialSuccess\":{\"rejectedDataPoints\":\"2\",\"errorMessage\":\"too many series\"}}"))
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub) } {
+        let registry = metrics.Registry.new()
+        defer registry.close()
+        counted(registry)?
+        let config = otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/v1/metrics", protocol: .Json, compression: .Gzip }
+        let exporter = Exporter { config, resource: resource(), scope: made_by(), start_ns: START }
+        let sent = exporter.export_families(registry.gather().view_of(), NOW)?
+        assert sent == Exported { metrics: 3, data_points: 3, rejected: 2, message: "too many series" }
+        let requests = http.ClientStubCtrl.requests()
+        assert requests[0].headers.get("Content-Type") == .Some("application/json")
+        assert requests[0].headers.get("Content-Encoding") == .Some("gzip")
+        let plain = std.compress.gzip.decompress(body_of(requests[0]).view_of(), 1_000_000)?
+        assert std.text.from_utf8(plain)? == encode_json(resource(), made_by(), registry.gather().view_of(), START, NOW)
+    }
+}
+
+test "a registry without a series sends nothing" {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let registry = metrics.Registry.new()
+        defer registry.close()
+        let exporter = Exporter.new(otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/v1/metrics" }, resource(), made_by())
+        assert exporter.export(registry)? == Exported {}
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "a status that says try again is tried again, and any other fails at once" {
+    let stub = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.text(.Post, .Exact { path: "/busy" }, 503, "unavailable"))
+        .with_route(http.StubRoute.text(.Post, .Exact { path: "/bad" }, 400, "bad request"))
+        .with_route(http.StubRoute.err(.Post, .Exact { path: "/gone" }, http.RequestError.Connect { detail: "refused" }))
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub) } {
+        let registry = metrics.Registry.new()
+        defer registry.close()
+        counted(registry)?
+        let families = registry.gather()
+        let busy = Exporter { config: otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/busy", max_retries: 2, initial_backoff_ms: 1, max_backoff_ms: 2 }, resource: resource(), scope: made_by(), start_ns: START }
+        let first = try busy.export_families(families.view_of(), NOW)
+        assert first is .Err(otel.Error.Http { status: 503, retryable: true, .. })
+        assert http.ClientStubCtrl.request_count() == 3
+
+        http.ClientStubCtrl.clear_requests()
+        let bad = Exporter { config: otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/bad", max_retries: 2 }, resource: resource(), scope: made_by(), start_ns: START }
+        let second = try bad.export_families(families.view_of(), NOW)
+        assert second is .Err(otel.Error.Http { status: 400, retryable: false, .. })
+        assert http.ClientStubCtrl.request_count() == 1
+
+        http.ClientStubCtrl.clear_requests()
+        let gone = Exporter { config: otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/gone", max_retries: 1, initial_backoff_ms: 1, max_backoff_ms: 2 }, resource: resource(), scope: made_by(), start_ns: START }
+        let third = try gone.export_families(families.view_of(), NOW)
+        assert third is .Err(otel.Error.Http { status: 0, retryable: true, .. })
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+}
+
+test "the answer of a collector is read in protobuf and in JSON" {
+    assert decode_response([], .Protobuf)? == Exported {}
+    assert decode_response([], .Json)? == Exported {}
+    assert decode_response("{}", .Json)? == Exported {}
+    assert decode_response("{\"partialSuccess\":{}}", .Json)? == Exported {}
+    assert decode_response("{\"partialSuccess\":{\"rejectedDataPoints\":5}}", .Json)? == Exported { rejected: 5 }
+    assert decode_response("{\"partialSuccess\":{\"rejectedDataPoints\":\"7\",\"errorMessage\":\"why\"}}", .Json)? == Exported { rejected: 7, message: "why" }
+    assert (try decode_response("not json", .Json)) is .Err(otel.Error.Encode { .. })
+    assert (try decode_response("{\"partialSuccess\":{\"rejectedDataPoints\":\"many\"}}", .Json)) is .Err(otel.Error.Encode { .. })
+    // ExportMetricsServiceResponse { partial_success { rejected_data_points: 3, error_message: "full" } }
+    let w = proto.Writer.new()
+    let partial = w.begin_message(1)
+    w.int64(1, 3)
+    w.string(2, "full")
+    w.end_message(1, partial)
+    assert decode_response(w.finish().view_of(), .Protobuf)? == Exported { rejected: 3, message: "full" }
+}
+
+test "a family without a series is left out of the request, in both encodings" {
+    let registry = metrics.Registry.new()
+    defer registry.close()
+    let attempts = registry.counter_vec("aws_call_attempts_total", "The tries of the calls.", ["service", "operation"])?
+    defer attempts.close()
+    let errors = registry.counter_vec("aws_call_errors_total", "The calls that failed.", ["service", "operation", "error_type"])?
+    defer errors.close()
+    attempts.add(["SQS", "ListQueues"], 2)?
+    // `gather` gives the families that have a series; one made by hand without any is left
+    // out by the encoders too.
+    let families = registry.gather()
+    assert families.len() == 1
+    families.push(metrics.MetricFamily { name: "aws_call_errors_total", help: "The calls that failed.", kind: .Counter, samples: [], histograms: [] })
+    assert metrics_with_points(families.view_of()) == 1 && data_points(families.view_of()) == 1
+    let lines = read_back(encode_proto(resource(), made_by(), families.view_of(), START, NOW).view_of())?
+    assert std.text.join(lines, "\n").contains("metric aws_call_attempts_total")
+    assert !std.text.join(lines, "\n").contains("aws_call_errors_total")
+    let json = encode_json(resource(), made_by(), families.view_of(), START, NOW)
+    assert json.contains("\"metrics\":[{\"name\":\"aws_call_attempts_total\"")
+    assert !json.contains("aws_call_errors_total")
+    // And a registry in which nothing counted sends nothing at all.
+    let empty = metrics.Registry.new()
+    defer empty.close()
+    assert metrics_with_points(empty.gather().view_of()) == 0
+}

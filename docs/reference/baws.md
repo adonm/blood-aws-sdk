@@ -200,9 +200,24 @@ lock file names no runtime, no `blood` was found, or what the lock file says is 
 *New in 1.5.0.*
 
 ```text
-baws add otel|metrics [--project DIR] [--dry-run] [--no-check]
+baws add otel|metrics|otlp|xray_sampler [--project DIR] [--dry-run] [--no-check]
                       [--repository ADDRESS] [--tag TAG | --rev COMMIT]
 ```
+
+*New in 1.6.0:* `otlp` and `xray_sampler` are two more names of the same kind, and what this
+section says of the two holds for the four. `baws add otlp` makes the project depend on
+[`aws.otlp`](/guide/telemetry#otlp-metrics), the metrics over OTLP (`--path telemetry/otlp`):
+it adds Blood's `otel` and `metrics` first, with the grants of `otel`, since `aws.otlp` depends
+on both. `baws add xray_sampler` makes it depend on
+[`aws.xray_sampler`](/guide/telemetry#xray-sampling) (`--path aws/xray_sampler`), after the
+client of AWS X-Ray it asks through, `aws.xray` (`--path aws/xray`): in that order, since
+Blood asks for a grant for a package whose dependency the project does not have. A project
+that has an `aws.xray` among its `deps`, one it generated with `baws add xray` for one, keeps
+it, and only the sampler is added. `xray_sampler` writes no grant and asks Blood for none. No
+service of the catalog is called `otlp` or `xray_sampler`; `baws add xray` is the client of
+the service, as before. A runtime before 1.6.0 has neither package: there the `blood pkg add`
+of the package fails, the project is put back as it was, and Blood's own words say that the
+path is not in that commit.
 
 `otel` and `metrics` are no services: they name the two [telemetry packages](/guide/telemetry)
 of this library, `aws.otel` and `aws.metrics`, and `add` then generates nothing. It makes the

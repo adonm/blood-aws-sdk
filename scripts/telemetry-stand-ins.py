@@ -10,16 +10,19 @@ this). It is run with made-up credentials against servers on ports of this machi
 system picks:
 
 - one that answers as Amazon SQS: the first request with a 500 `InternalFailure`, which the
-  retry layer gets past, and the second with two queues;
+  retry layer gets past, and the second with two queues. The same server answers as AWS
+  X-Ray where the program asks for its sampling rules (`POST /GetSamplingRules`), with two
+  rules: one for the program by its name, which records everything, and the `Default`;
 - without `--collector`, one that takes what is posted to it, as an OpenTelemetry collector
-  takes spans over OTLP/HTTP (`/v1/traces`), here as JSON;
+  takes spans (`/v1/traces`) and metrics (`/v1/metrics`) over OTLP/HTTP, here as JSON;
 - with `--collector OTELCOL`, the OpenTelemetry Collector itself: OTELCOL is the program
   `otelcol` of a release of opentelemetry-collector-releases (scripts/fetch-otelcol.sh
   fetches a pinned one). It is started here with an OTLP/HTTP receiver and its `file`
   exporter, which writes every batch it accepted as one line of OTLP/JSON, and the program
   is run against it twice: once sending protobuf (`http/protobuf`, what an exporter sends
-  when it is told nothing), once sending JSON (`http/json`). The spans that are checked
-  are then the ones the Collector decoded and wrote out, not the bytes the program sent.
+  when it is told nothing), once sending JSON (`http/json`). The spans and the metrics that
+  are checked are then the ones the Collector decoded and wrote out, not the bytes the
+  program sent: the metrics it took over OTLP go to a file of their own.
   The Collector is also given the metrics the program printed to scrape, with its
   `prometheus` receiver, from a port of this script: the text has to be one a Prometheus
   scraper reads, with the three metrics in it.
@@ -33,15 +36,26 @@ conventions name and one event a try; and the program printed the queues, what t
 took, and the metrics of one call that needed two tries. Against the stand-in for a
 collector, also that it was one export, posted as JSON to `/v1/traces`.
 
+The sampling: the program asked for the rules once, in a request signed for `xray` that
+carries no trace header and is not counted among its calls, and said that its trace was
+recorded by the rule that names it. The metrics over OTLP: one export to `/v1/metrics` of
+two metrics from the same resource, made by `blood-aws`: `aws_call_attempts_total`, a sum
+that is cumulative and monotonic, with the value 2 for `SQS` `ListQueues`, and
+`aws_call_duration_seconds`, a cumulative histogram in seconds that counted one call, with
+one more bucket than it has bounds; and no `aws_call_errors_total`, since no call failed.
+
 Each stand-in answers every connection on a thread of its own, so a client that keeps one
 connection open and opens a second is answered on both, and gives a connection that says
 nothing for REQUEST_TIMEOUT seconds up, so no thread is left reading from one.
 
 The stand-ins are not the real thing, and the Collector is one program of many that take
-OTLP: nothing here shows that Amazon SQS or AWS X-Ray accepts what the program sends, or how
-a tracing backend shows the spans. With `--collector` it does show that the OpenTelemetry
-Collector accepts the exports, in both encodings, and reads out of them what the library
-says it writes.
+OTLP: nothing here shows that Amazon SQS or AWS X-Ray accepts what the program sends, that
+X-Ray answers as the stand-in does, or how a backend shows the spans and the metrics. The
+stand-in is never asked for sampling targets (`POST /SamplingTargets`): the program ends
+before a report is due, and that half of the sampler is tested with the test layer of the
+generated client only. With `--collector` it does show that the OpenTelemetry Collector
+accepts the exports of spans and of metrics, in both encodings, and reads out of them what
+the library says it writes.
 
 The exit status: 0, 1 when a check fails or the program or the Collector does, 2 for a wrong
 command line. Python 3.8 or later, and nothing outside its standard library.
@@ -57,7 +71,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-# How long the program may take, in seconds: it makes two requests and one export.
+# How long the program may take, in seconds: it makes three requests and two exports.
 PROGRAM_TIMEOUT = 120
 
 # How long the Collector may take, in seconds: to listen once it is started, to write out
@@ -75,6 +89,7 @@ class Received:
     def __init__(self):
         self.lock = threading.Lock()
         self.aws = []
+        self.xray = []
         self.otlp = []
         # What the stand-in a scraper reads from answers with: None until there is something.
         self.metrics = None
@@ -113,7 +128,14 @@ def handler(received, kind):
             body = self.rfile.read(int(self.headers.get('content-length', '0')))
             entry = {'path': self.path, 'headers': {k.lower(): v for k, v in self.headers.items()},
                      'names': [k.lower() for k in self.headers.keys()], 'body': body}
-            if kind == 'aws':
+            if kind == 'aws' and self.path in ('/GetSamplingRules', '/SamplingTargets'):
+                # AWS X-Ray, on the address every service of the program has here.
+                with received.lock:
+                    received.xray.append(entry)
+                status, out = 200, json.dumps(SAMPLING_RULES).encode('utf-8')
+                content_type = 'application/json'
+                request_id = 'stand-in-xray'
+            elif kind == 'aws':
                 with received.lock:
                     received.aws.append(entry)
                     count = len(received.aws)
@@ -141,6 +163,23 @@ def handler(received, kind):
             pass
 
     return Handler
+
+
+def sampling_rule(name, priority, rate, reservoir, service):
+    return {'SamplingRule': {
+        'RuleName': name, 'RuleARN': 'arn:aws:xray:eu-west-1:000000000000:sampling-rule/' + name,
+        'ResourceARN': '*', 'Priority': priority, 'FixedRate': rate, 'ReservoirSize': reservoir,
+        'ServiceName': service, 'ServiceType': '*', 'Host': '*', 'HTTPMethod': '*', 'URLPath': '*',
+        'Version': 1, 'Attributes': {}}, 'CreatedAt': 0, 'ModifiedAt': 1700000000}
+
+
+# What the stand-in answers GetSamplingRules with, in the form of the X-Ray API: a rule for
+# the program by the name of its service, which records every request and has no reservoir,
+# and the rule every account has, which is tried last.
+SAMPLING_RULES = {'SamplingRuleRecords': [
+    sampling_rule('Default', 10000, 0.05, 1, '*'),
+    sampling_rule('example-queues', 10, 1.0, 0, 'blood-aws-example'),
+]}
 
 
 def attributes(holder):
@@ -181,9 +220,24 @@ def check(received, printed, documents=None):
     parent = (parents[0] if parents else '').split('-')
     expect('the traceparent has four parts', len(parent) == 4)
 
+    # The sampling rules.
+    xray = received.xray
+    expect('one request to the stand-in for X-Ray, and there were %d' % len(xray), len(xray) == 1)
+    for req in xray:
+        headers = req['headers']
+        expect('the request to X-Ray is GetSamplingRules, not %s' % req['path'], req['path'] == '/GetSamplingRules')
+        expect('the request to X-Ray is signed for xray',
+               '/eu-west-1/xray/aws4_request' in headers.get('authorization', ''))
+        expect('the request to X-Ray is no call of the program: it carries no trace header',
+               'traceparent' not in headers and 'x-amzn-trace-id' not in headers)
+        try:
+            expect('the request to X-Ray is a JSON object', isinstance(json.loads(req['body'] or b'{}'), dict))
+        except ValueError:
+            wrong.append('the request to X-Ray is not JSON that can be read')
+
     # The export.
     if documents is None:
-        otlp = received.otlp
+        otlp = [post for post in received.otlp if post['path'] != '/v1/metrics']
         expect('one export to the stand-in for a collector, and there were %d' % len(otlp), len(otlp) == 1)
         documents = []
         for post in otlp:
@@ -230,12 +284,123 @@ def check(received, printed, documents=None):
                    and second.get('aws.request_id') == 'stand-in-2' and str(second.get('http.request.resend_count')) == '1')
 
     # What the program printed.
-    for line in ('2 SQS queues in eu-west-1', 'the collector took 2 spans',
+    for line in ('sampling by 2 rules of AWS X-Ray', 'the trace is recorded, by the rule example-queues',
+                 '2 SQS queues in eu-west-1', 'the collector took 2 spans', 'the collector took 2 metrics',
                  'aws_call_attempts_total{service="SQS",operation="ListQueues"} 2',
                  'aws_call_duration_seconds_count{service="SQS",operation="ListQueues",error_type=""} 1'):
         expect('the program prints the line: %s' % line, line in printed.splitlines())
     expect('the program counts no call that failed', 'aws_call_errors_total{' not in printed)
     return wrong
+
+
+def series_of(documents, mine=lambda name: name.startswith('aws_call_')):
+    """The metrics of OTLP/JSON documents whose name `mine` takes: the name of each, with
+    the value of each of its series by its attributes. A histogram's value is how many
+    calls it counted. The latest document wins."""
+    out = {}
+    for document in documents:
+        for resource in document.get('resourceMetrics', []):
+            for scope in resource.get('scopeMetrics', []):
+                for metric in scope.get('metrics', []):
+                    if not mine(metric.get('name', '')):
+                        continue
+                    series = {}
+                    for kind in ('sum', 'gauge', 'histogram'):
+                        for point in metric.get(kind, {}).get('dataPoints', []):
+                            labels = tuple(sorted(attributes(point).items()))
+                            series[labels] = float(point.get('count', point.get('asDouble', point.get('asInt', 0))))
+                    out[metric['name']] = series
+    return out
+
+
+def check_otlp_metrics(documents):
+    """The findings on the metrics that were sent over OTLP, as OTLP/JSON documents: what
+    the stand-in for a collector was posted, or what the Collector took and wrote out. They
+    are those of one call that needed two tries."""
+    wrong = []
+
+    def expect(what, ok):
+        if not ok:
+            wrong.append(what)
+
+    metrics = {}
+    for document in documents:
+        for resource in document.get('resourceMetrics', []):
+            expect('the resource of the metrics is the program',
+                   attributes(resource.get('resource', {})).get('service.name') == 'blood-aws-example')
+            for scope in resource.get('scopeMetrics', []):
+                expect('the metrics are made by blood-aws, not %r' % scope.get('scope', {}).get('name'),
+                       scope.get('scope', {}).get('name') == 'blood-aws')
+                for metric in scope.get('metrics', []):
+                    metrics[metric.get('name')] = metric
+    expect('two metrics over OTLP, aws_call_attempts_total and aws_call_duration_seconds, and there were: %s'
+           % ', '.join(sorted(str(name) for name in metrics)),
+           sorted(metrics) == ['aws_call_attempts_total', 'aws_call_duration_seconds'])
+    call = {'service': 'SQS', 'operation': 'ListQueues'}
+
+    def times(point):
+        try:
+            start, now = int(point.get('startTimeUnixNano', 0)), int(point.get('timeUnixNano', 0))
+        except ValueError:
+            return False
+        # Since 2020, and not from the future of the start.
+        return 1577836800 * 10**9 < start <= now
+
+    attempts = metrics.get('aws_call_attempts_total')
+    if attempts is not None:
+        total = attempts.get('sum')
+        expect('aws_call_attempts_total is a sum', total is not None)
+        total = total or {}
+        expect('aws_call_attempts_total is cumulative and monotonic',
+               total.get('aggregationTemporality') == 2 and total.get('isMonotonic') is True)
+        points = total.get('dataPoints', [])
+        expect('aws_call_attempts_total has one series, and there were %d' % len(points), len(points) == 1)
+        for point in points:
+            expect('the tries are those of SQS ListQueues, not %r' % attributes(point), attributes(point) == call)
+            expect('two tries were counted, not %r' % point.get('asDouble', point.get('asInt')),
+                   float(point.get('asDouble', point.get('asInt', 0))) == 2.0)
+            expect('the tries have a start and a time', times(point))
+    duration = metrics.get('aws_call_duration_seconds')
+    if duration is not None:
+        histogram = duration.get('histogram')
+        expect('aws_call_duration_seconds is a histogram', histogram is not None)
+        histogram = histogram or {}
+        expect('aws_call_duration_seconds is in seconds, not %r' % duration.get('unit'), duration.get('unit') == 's')
+        expect('aws_call_duration_seconds is cumulative', histogram.get('aggregationTemporality') == 2)
+        points = histogram.get('dataPoints', [])
+        expect('aws_call_duration_seconds has one series, and there were %d' % len(points), len(points) == 1)
+        for point in points:
+            said = attributes(point)
+            expect('the duration is that of SQS ListQueues without an error, not %r' % said,
+                   said in (dict(call, error_type=''), call))
+            expect('one call was timed, not %r' % point.get('count'), int(point.get('count', 0)) == 1)
+            buckets = [int(count) for count in point.get('bucketCounts', [])]
+            bounds = point.get('explicitBounds', [])
+            expect('the histogram has one more bucket than bounds: %d and %d' % (len(buckets), len(bounds)),
+                   len(bounds) > 0 and len(buckets) == len(bounds) + 1)
+            expect('the buckets hold the one call', sum(buckets) == 1)
+            expect('the bounds of the buckets go up', bounds == sorted(bounds))
+            expect('the call took some time, and less than the program did',
+                   0.0 < float(point.get('sum', 0)) < PROGRAM_TIMEOUT)
+            expect('the duration has a start and a time', times(point))
+    return wrong
+
+
+def check_posted_metrics(received):
+    """The findings on what the stand-in for a collector was posted at /v1/metrics."""
+    posts = [post for post in received.otlp if post['path'] == '/v1/metrics']
+    wrong = []
+    if len(posts) != 1:
+        wrong.append('one export of metrics to the stand-in for a collector, and there were %d' % len(posts))
+    documents = []
+    for post in posts:
+        if 'json' not in post['headers'].get('content-type', ''):
+            wrong.append('the export of metrics is JSON')
+        try:
+            documents.append(json.loads(post['body']))
+        except ValueError:
+            wrong.append('the export of metrics is not JSON that can be read')
+    return wrong + check_otlp_metrics(documents)
 
 
 def free_port():
@@ -308,13 +473,15 @@ def with_stand_in(program):
             server.shutdown()
     if printed is None:
         return 1
-    return report(check(received, printed),
-                  'ok: 2 requests with the trace of their call, 1 export of 2 spans, and the metrics of 1 call')
+    return report(check(received, printed) + check_posted_metrics(received),
+                  'ok: the sampling rules fetched once, 2 requests with the trace of their call, 1 export of '
+                  '2 spans, 1 export of 2 metrics, and the metrics of 1 call printed')
 
 
 # What the Collector is started with: it takes OTLP over HTTP on one port of this machine
-# and writes every batch of spans it accepted to a file, one line of OTLP/JSON each; it
-# scrapes one address every second and writes what it read to a second file the same way.
+# and writes every batch of spans it accepted to a file, one line of OTLP/JSON each, and
+# every batch of metrics it accepted to a second; it scrapes one address every second and
+# writes what it read to a third file the same way.
 # It says nothing of itself on a port (`level: none`): this run opens the two it needs.
 COLLECTOR_CONFIG = """receivers:
   otlp:
@@ -333,6 +500,8 @@ exporters:
     path: %(traces)s
   file/metrics:
     path: %(metrics)s
+  file/otlp_metrics:
+    path: %(otlp_metrics)s
 service:
   telemetry:
     metrics:
@@ -344,6 +513,9 @@ service:
     metrics:
       receivers: [prometheus]
       exporters: [file/metrics]
+    metrics/otlp:
+      receivers: [otlp]
+      exporters: [file/otlp_metrics]
 """
 
 
@@ -368,24 +540,15 @@ def span_count(documents):
                for resource in document.get('resourceSpans', []) for scope in resource.get('scopeSpans', []))
 
 
+def metric_count(documents):
+    return sum(len(scope.get('metrics', [])) for document in documents
+               for resource in document.get('resourceMetrics', []) for scope in resource.get('scopeMetrics', []))
+
+
 def scraped(documents):
-    """What the Collector read at the address it scrapes: the name of each metric of the
-    program's, with the value of each of its series by its attributes. A histogram's value
-    is how many calls it counted. The latest scrape wins."""
-    out = {}
-    for document in documents:
-        for resource in document.get('resourceMetrics', []):
-            for scope in resource.get('scopeMetrics', []):
-                for metric in scope.get('metrics', []):
-                    if not metric.get('name', '').startswith('aws_call_'):
-                        continue
-                    series = {}
-                    for kind in ('sum', 'gauge', 'histogram'):
-                        for point in metric.get(kind, {}).get('dataPoints', []):
-                            labels = tuple(sorted(attributes(point).items()))
-                            series[labels] = float(point.get('count', point.get('asDouble', point.get('asInt', 0))))
-                    out[metric['name']] = series
-    return out
+    """What the Collector read at the address it scrapes: the metrics of the program's, as
+    `series_of` gives them."""
+    return series_of(documents)
 
 
 def check_scraped(seen):
@@ -413,11 +576,13 @@ def with_collector(program, otelcol):
     collector = None
     try:
         traces_file, metrics_file = os.path.join(work, 'traces.jsonl'), os.path.join(work, 'metrics.jsonl')
+        otlp_metrics_file = os.path.join(work, 'otlp-metrics.jsonl')
         otlp_port = free_port()
         config = os.path.join(work, 'collector.yaml')
         with open(config, 'w', encoding='utf-8') as file:
             file.write(COLLECTOR_CONFIG % {'otlp_port': otlp_port, 'metrics_port': metrics.server_address[1],
-                                           'traces': json.dumps(traces_file), 'metrics': json.dumps(metrics_file)})
+                                           'traces': json.dumps(traces_file), 'metrics': json.dumps(metrics_file),
+                                           'otlp_metrics': json.dumps(otlp_metrics_file)})
         log = open(os.path.join(work, 'collector.log'), 'wb')
         # The Collector reaches the two ports of this machine, and nothing through a proxy.
         env = {key: value for key, value in os.environ.items()
@@ -462,11 +627,13 @@ def with_collector(program, otelcol):
 
         wrong = []
         taken = 0
+        taken_metrics = 0
         printed = ''
         for protocol in ('http/protobuf', 'http/json'):
             print('-- the program, sending %s' % protocol)
             with received.lock:
                 received.aws = []
+                received.xray = []
             printed = run_program(program, aws.server_address[1], otlp_port, protocol)
             if printed is None:
                 return 1
@@ -476,6 +643,12 @@ def with_collector(program, otelcol):
             documents = lines_of(traces_file)
             wrong.extend('%s: %s' % (protocol, what) for what in check(received, printed, documents[taken:]))
             taken = len(documents)
+            if not wait_for('the Collector wrote out the two metrics it was sent as %s' % protocol,
+                            lambda: metric_count(lines_of(otlp_metrics_file)[taken_metrics:]) >= 2):
+                return 1
+            documents = lines_of(otlp_metrics_file)
+            wrong.extend('%s: %s' % (protocol, what) for what in check_otlp_metrics(documents[taken_metrics:]))
+            taken_metrics = len(documents)
 
         # The metrics of the last run, as the program printed them: everything from the first
         # `# HELP` on is the text format of Prometheus.
@@ -490,8 +663,9 @@ def with_collector(program, otelcol):
                 wrong.extend(check_scraped(scraped(lines_of(metrics_file))))
             else:
                 return 1
-        return report(wrong, 'ok: with the OpenTelemetry Collector: 2 exports of 2 spans, as protobuf and as JSON, '
-                             'each with the trace of its call, and the metrics of 1 call, scraped')
+        return report(wrong, 'ok: with the OpenTelemetry Collector: 2 exports of 2 spans and 2 exports of 2 metrics, '
+                             'as protobuf and as JSON, each with the trace of its call, taken and written out, '
+                             'and the metrics of 1 call, scraped')
     finally:
         if collector is not None and collector.poll() is None:
             collector.terminate()

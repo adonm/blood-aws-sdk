@@ -1,0 +1,21 @@
+/// OpenTelemetry metrics over OTLP/HTTP: what a registry of Blood's `metrics` package holds,
+/// the counters and histograms of `aws.metrics` among it, sent to a collector as OTLP, in
+/// protobuf or in JSON. Blood's `otel` sends spans and no metrics, and its `metrics` writes
+/// the text formats of Prometheus: this package is what is between the two. Written by hand.
+/// New in 1.6.0.
+///
+/// It is a package of its own, and not a part of `aws.otel` or of `aws.metrics`, so that
+/// neither of them asks a program for more than it did in 1.5.0. The capabilities are what
+/// `otel` and `http` ask for: this package opens no socket itself, it hands a request to
+/// `http.Client`, which the program provides. It does not depend on the runtime, `aws`.
+Package {
+    name: "aws.otlp"
+    version: "1.5.0"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "metrics", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "proto", source: .Blood }
+    ]
+}

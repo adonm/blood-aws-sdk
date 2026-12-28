@@ -185,7 +185,8 @@ The limits of these parts:
 
 *New in 1.4.0.* [Telemetry](/guide/telemetry) is tested offline, against stand-ins on the same
 machine and, from 1.5.0, against the OpenTelemetry Collector on the same machine, and that is
-all:
+all. From 1.6.0 that holds for the metrics over OTLP too, and the sampler by the rules of AWS
+X-Ray has met a stand-in and no X-Ray:
 
 - **A real Collector accepts the spans; no tracing backend has shown them.** The tests hold what
   `aws.otel` records against the JSON and the protobuf of OTLP, by value, with a tracer whose ids
@@ -257,8 +258,52 @@ all:
   at the root of the repository: `aws.otel` and `aws.metrics` are members of [a workspace of
   their own](/project/contributing#telemetry-workspace), so that a clone is checked and built
   without fetching a package.
-- **The metrics are not OpenTelemetry's.** `aws.metrics` writes Prometheus text through Blood's
-  `metrics` package, under names of its own.
+- **The metrics have names of their own.** `aws.metrics` writes Prometheus text through Blood's
+  `metrics` package, and from 1.6.0 [`aws.otlp`](/guide/telemetry#otlp-metrics) sends the same
+  series over OTLP, under the same names: OpenTelemetry has no conventions for the metrics of
+  an AWS SDK client, and these are none.
+- **A real Collector accepts the metrics over OTLP; nothing has drawn them.** *New in 1.6.0.*
+  The tests hold the request `aws.otlp` writes against the protobuf and the JSON of OTLP, by
+  value, read back field by field. In the run of [the program of the
+  guide](/guide/telemetry#example) the stand-in takes what is posted to `/v1/metrics`, and
+  `otelcol` 0.167.0 takes the metrics as protobuf and as JSON and writes out what it decoded:
+  a sum that is cumulative and monotonic with the two tries, and a histogram in seconds with
+  the one call, one more bucket than bounds. That is one release of one Collector, two metrics
+  and one export a run. Not shown: a backend that stores and draws them, and what it makes of
+  cumulative points from a program that restarts; a Collector that answers with a partial
+  success, which is tested against a stubbed `http.Client` only; gzip against a Collector,
+  which is tested the same way; and anything of load. There are no deltas
+  (`OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` is refused), no exemplars, no
+  exponential histograms, and no gRPC. The values are doubles, as Blood's `metrics` gives them.
+- **The sampler has never met AWS X-Ray.** *New in 1.6.0.*
+  [`aws.xray_sampler`](/guide/telemetry#xray-sampling) is tested with the test layer of the
+  generated client, which scripts the answers of `GetSamplingRules` and `GetSamplingTargets`,
+  and its matching and its reservoirs with the cases and the numbers of the tests of the
+  OpenTelemetry sampler for X-Ray
+  ([`opentelemetry-sdk-extension-aws`](https://github.com/open-telemetry/opentelemetry-python-contrib/tree/90085e176fc807c390a349a196b214325259dd58/sdk-extension/opentelemetry-sdk-extension-aws),
+  at that commit), each test under the name of its source. The program of the guide fetches
+  rules from a stand-in over HTTP, signed for `xray`, on every push; no stand-in is asked for
+  targets, and AWS X-Ray has answered nothing. So it is not shown that X-Ray takes the
+  statistics as they are written (the client id, the timestamp in whole seconds, a report for
+  a rule that matched nothing), that the quotas it then assigns are read as it means them, or
+  what a real account's rules look like beyond the documented fields. Where it knowingly
+  differs from the OpenTelemetry sampler is [on the page of the
+  guide](/guide/telemetry#xray-sampling-rules): the first request is recorded, the fixed rate
+  is a random draw and not a function of the trace id, and a report that failed is sent again.
+- **No sampling boost.** A rule's `SamplingRateBoost`, with which X-Ray raises a rate while
+  it sees anomalies
+  ([Configuring sampling rules](https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html)),
+  is not acted on: the sampler sends no `SamplingBoostStatisticsDocuments` and reads no
+  `SamplingBoost` of a target.
+- **The sampler decides for the spans the program starts by it, and for no other.** It is no
+  `otel.Sampler`: Blood's is a value that sees a trace id and a parent and nothing of the
+  request. A call made under no span of the program is a root span of `aws.otel.Tracing`,
+  sampled as its tracer is set to. And the sampler's own calls to X-Ray are spans and counts
+  like any other call unless its client is [provided beneath the layers that
+  observe](/guide/telemetry#xray-sampling).
+- **`aws.xray` is a generated client like the others, and its other 36 operations are as
+  untried as it.** It is checked in because the sampler needs it; nothing but
+  `GetSamplingRules` and `GetSamplingTargets` is called by anything here.
 
 ## Blood is pre-alpha {#blood}
 

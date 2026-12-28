@@ -398,3 +398,23 @@ test "one Tracing under two Call.Observed keeps the spans of calls that are open
         assert done[0].context.span.span_id != done[1].context.span.span_id && done[1].context.span.span_id != done[2].context.span.span_id
     }
 }
+
+test "a span started by a decision is recorded as the decision says, and a child as its parent is" {
+    // A tracer whose own sampler records nothing, and one whose sampler records everything.
+    let off = tracer(otel.Sampler.always_off())
+    let on = tracer(otel.Sampler.always_on())
+    let recorded = start_decided(mut off, "GET /orders", .Server, .None, true, 1_700_000_000_000_000_000)
+    assert recorded.is_recording && recorded.context.span.is_sampled()
+    assert recorded.name == "GET /orders" && recorded.kind == .Server
+    let dropped = start_decided(mut on, "GET /health", .Server, .None, false, 1_700_000_000_000_000_000)
+    assert !dropped.is_recording && !dropped.context.span.is_sampled()
+    // The sampler of the tracer is its own again.
+    assert off.sampler == otel.Sampler.always_off()
+    assert on.sampler == otel.Sampler.always_on()
+    // With a parent, the parent's decision holds, whatever this one says.
+    let under_recorded = start_decided(mut off, "child", .Internal, .Some(recorded.context.clone()), false, 1_700_000_000_000_000_001)
+    assert under_recorded.is_recording
+    assert under_recorded.context.span.trace_id == recorded.context.span.trace_id
+    let under_dropped = start_decided(mut on, "child", .Internal, .Some(dropped.context.clone()), true, 1_700_000_000_000_000_001)
+    assert !under_dropped.is_recording && !under_dropped.context.span.is_sampled()
+}

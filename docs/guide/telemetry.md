@@ -1,13 +1,14 @@
 ---
 title: "Telemetry: traces and metrics"
-description: Observing the calls of a program - the aws.Telemetry hook of the runtime, W3C trace context and X-Ray headers on the requests, OpenTelemetry spans with aws.otel, Prometheus metrics with aws.metrics, adding both with baws add, the trace of a Lambda invocation, and what none of it has met.
+description: Observing the calls of a program - the aws.Telemetry hook of the runtime, W3C trace context and X-Ray headers on the requests, OpenTelemetry spans with aws.otel, Prometheus metrics with aws.metrics, the same metrics over OTLP with aws.otlp, sampling by the rules of AWS X-Ray with aws.xray_sampler, adding them with baws add, the trace of a Lambda invocation, and what none of it has met.
 ---
 
 # Telemetry: traces and metrics
 
 *New in 1.4.0.* A program can be told of every call it makes and of every try of each call, can
 have its requests carry the trace they belong to, and can have both recorded as OpenTelemetry
-spans and as metrics. There are three parts, and a program takes as many as it wants:
+spans and as metrics. There are three parts, and from 1.6.0 two more, and a program takes as
+many as it wants:
 
 | Part | Where | What it is |
 |---|---|---|
@@ -15,6 +16,8 @@ spans and as metrics. There are three parts, and a program takes as many as it w
 | [Trace propagation](#propagation) | `aws`, the runtime | `aws.TraceParent` and the layer `aws.Call.Traced`: `traceparent`, `tracestate` and `X-Amzn-Trace-Id` on the requests |
 | [Spans](#otel) | `aws.otel`, a package of its own | `aws.Telemetry` written on Blood's `otel` package: one CLIENT span for each call |
 | [Metrics](#metrics) | `aws.metrics`, a package of its own | `aws.Telemetry` written on Blood's `metrics` package: a histogram and two counters |
+| [Metrics over OTLP](#otlp-metrics) | `aws.otlp`, a package of its own, from 1.6.0 | What the registry of those metrics holds, sent to a collector as OpenTelemetry metrics |
+| [Sampling by X-Ray's rules](#xray-sampling) | `aws.xray_sampler`, a package of its own, from 1.6.0 | A sampler that fetches the sampling rules of AWS X-Ray and decides by them which traces are recorded |
 
 A program that provides none of the layers of this page is the program it was in 1.3.0: nothing
 is recorded and nothing is added to a request. No generated client changes, and a client written
@@ -32,6 +35,13 @@ and as JSON and writes out what it read
 ([`scripts/check-telemetry.sh`](/reference/scripts#check-telemetry)). So a real Collector accepts
 the exports and finds in them what this page says a span holds. That the names are those of the
 semantic conventions was compared by reading: no tool checks it.
+
+From 1.6.0 the same program sends its metrics over OTLP, to the stand-in and to the Collector,
+which takes them in both encodings and writes out the sum and the histogram this page says they
+are. And it asks for the sampling rules of AWS X-Ray, which a stand-in answers: **the sampler
+has never met AWS X-Ray.** Its matching and its reservoirs are held, test by test, against the
+OpenTelemetry sampler for X-Ray, and that is reading and tests, not a run against the service
+([Sampling by X-Ray's rules](#xray-sampling)).
 :::
 
 ## The hook {#hook}
@@ -340,15 +350,19 @@ written as that page has them.
 ### The program of this page {#example}
 
 <SourceLink path="telemetry/example/example.blood" /> is a whole program: it lists the queues of
-a region under a span of its own, sends the spans to a collector, and prints the metrics. It is a
+a region under a span of its own, sends the spans to a collector, and prints the metrics; from
+1.6.0 it also [sends the metrics to the collector](#otlp-metrics) and has the
+[sampling rules of AWS X-Ray](#xray-sampling) decide whether its trace is recorded. It is a
 package of the telemetry workspace, not one of the examples: in a clone,
 `scripts/telemetry.sh build telemetry.example.main -o telemetry-example` builds it. CI runs it on
 every push, against a stand-in for Amazon SQS that fails the first try and a stand-in for a
 collector, and reads what both received; and, from 1.5.0, against the OpenTelemetry Collector,
-whose `file` exporter writes out the spans it accepted, which are read the same way
-([`scripts/check-telemetry.sh`](/reference/scripts#check-telemetry)).
+whose `file` exporter writes out the spans it accepted, and from 1.6.0 the metrics, which are
+read the same way ([`scripts/check-telemetry.sh`](/reference/scripts#check-telemetry)).
 
-What the program makes once, and the layers:
+What the program makes once, and the layers. The two at the end of the outer `provide` are the
+[sampler](#xray-sampling) of 1.6.0 and the client it asks through; a program that samples
+everything leaves them out, and has one `provide`:
 
 <<< @/../telemetry/example/example.blood#telemetry-setup{blood}
 
@@ -409,13 +423,216 @@ it goes above `aws.otel.Tracing`, as in [the program of this page](#example), or
 
 <<< @/../telemetry/example/example.blood#telemetry-metrics{blood}
 
-The names are this library's. OpenTelemetry has no conventions for the metrics of an AWS SDK
-client, and these are not OpenTelemetry metrics: nothing here sends them over OTLP. The labels
+The names are this library's: OpenTelemetry has no conventions for the metrics of an AWS SDK
+client. [`aws.otlp`](#otlp-metrics) sends the same series over OTLP, from 1.6.0. The labels
 are names of services and operations and codes of errors, which the services decide: as many
 series as the services called have operations and codes. The text is one a Prometheus scraper
 reads: CI has the OpenTelemetry Collector scrape what [the program of this page](#example)
 printed, with its `prometheus` receiver, and finds the counter and the histogram of the call in
 what the Collector read.
+
+## Metrics over OTLP: `aws.otlp` {#otlp-metrics}
+
+```sh
+baws add otlp
+```
+
+*New in 1.6.0.* `aws.otlp` sends what a registry of Blood's `metrics` holds to a collector as
+OpenTelemetry metrics, over OTLP/HTTP, in protobuf or in JSON: the three metrics of
+[`aws.metrics`](#metrics), and every other counter, gauge and histogram the program made in the
+same registry. Blood's `otel` sends spans and no metrics, and its `metrics` writes text for a
+scraper: this package is what is between the two, and it writes the request itself, with
+Blood's `proto`, and sends it with Blood's `http`.
+
+[`baws add otlp`](/reference/baws#add-telemetry) adds Blood's `otel` and `metrics`, with
+[the grants of `otel`](#otel), and then the package. By hand, after those:
+
+<div class="language-sh"><pre><code>blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path telemetry/otlp --name aws.otlp --caps Clock,Env,Fs,Net,Process,Random,Scheduler</code></pre></div>
+
+It asks for no grant beyond those four. The capabilities are what `otel` and `http` ask for:
+the package opens no socket itself, and does not depend on the runtime.
+
+<<< @/../telemetry/example/example.blood#telemetry-otlp-metrics{blood}
+
+| In the registry | Over OTLP |
+|---|---|
+| A counter | A `Sum` that is monotonic and cumulative |
+| A gauge | A `Gauge` |
+| A histogram | A `Histogram` that is cumulative, with the bounds of its buckets, the count of each bucket by itself, and one more bucket for what is above the last bound |
+| The labels of a series | The attributes of its data point |
+| The name and the help text | The name, as it is, and the description. The unit is `s` for a name that ends in `_seconds`, `By` for `_bytes`, and none otherwise |
+
+- **The names stay.** `aws_call_duration_seconds` is `aws_call_duration_seconds` over OTLP, so
+  that what a scrape reads and what a collector is sent are one series under one name. They
+  are not names of the OpenTelemetry semantic conventions, which have none for an AWS SDK.
+- **Cumulative only.** Every export carries the totals since the exporter's `start_ns`, which
+  is what a registry keeps. So an export that fails loses nothing: the next one carries what
+  it would have. `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` is refused, with an
+  `otel.Error.InvalidConfig` that says why, and so is `lowmemory`.
+- **The values are doubles**, which is what `metrics.Registry.gather` gives: a counter that
+  counted 2 is sent as `2.0`.
+- **Nothing exports by itself**, as with the spans: the program calls `Exporter.export`, from
+  a task of its own every minute or so, and once more before it ends. A registry in which
+  nothing counted sends no request.
+- **The resource and the scope are the program's.** Give the exporter the resource the spans
+  have, so that a backend puts the two together.
+
+`aws.otlp.config_from_env()` reads the variables the specification of the OTLP exporters names,
+the ones `otel.OtlpHttpConfig.from_env` reads for the spans. A variable of the metrics signal
+goes before the one of every signal:
+
+| Variable | What it sets |
+|---|---|
+| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | The whole address, taken as it is |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | The address of the collector, to which `/v1/metrics` is added. Without either: `http://localhost:4318/v1/metrics` |
+| `OTEL_EXPORTER_OTLP_METRICS_PROTOCOL`, `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf`, the default, or `http/json`. `grpc` is refused |
+| `OTEL_EXPORTER_OTLP_METRICS_COMPRESSION`, `OTEL_EXPORTER_OTLP_COMPRESSION` | `gzip` or `none` |
+| `OTEL_EXPORTER_OTLP_METRICS_HEADERS`, `OTEL_EXPORTER_OTLP_HEADERS` | `key=value` pairs between commas, sent with every export |
+| `OTEL_EXPORTER_OTLP_METRICS_TIMEOUT`, `OTEL_EXPORTER_OTLP_TIMEOUT` | How long one request may take, in milliseconds |
+| `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | `cumulative`, or nothing |
+
+An export that the collector answers with 429, 502, 503 or 504, or that does not reach it, is
+tried again, as often as `otel.OtlpHttpConfig.max_retries` says, after the pause the answer
+names in `Retry-After` or the one of the settings. A collector that took the request and
+rejected some of its points says so in its answer, which is `Exported.rejected` and
+`Exported.message`.
+
+CI sends the metrics of [the program of this page](#example) to the OpenTelemetry Collector,
+as protobuf and as JSON, and reads what the Collector wrote out: the sum with its two tries,
+cumulative and monotonic, and the histogram in seconds with one call in it. Nothing has sent
+them to a backend that draws them.
+
+## Sampling by the rules of AWS X-Ray: `aws.xray_sampler` {#xray-sampling}
+
+```sh
+baws add xray_sampler
+```
+
+*New in 1.6.0.* An account of AWS X-Ray has sampling rules, which say what share of which
+requests is recorded, and X-Ray hands each program that asks a share of every rule's
+reservoir. `aws.xray_sampler` is a sampler that fetches those rules, decides by them, tells
+X-Ray what it decided and takes the quotas it answers with. It is written on the generated
+client of X-Ray, `aws.xray`, and depends on nothing of Blood's own and on no tracing library:
+it answers with a decision, and [`aws.otel.start_decided`](#xray-sampling-span) starts a span
+by one.
+
+::: warning It has never met AWS X-Ray
+The project has no AWS account. The sampler is tested with the test layer of the generated
+client, which scripts X-Ray's answers; and [the program of this page](#example) fetches its
+rules from a stand-in on every push, over HTTP, signed. No request of it has reached X-Ray:
+that the service takes the report as this sampler writes it is not shown
+([Not verified](/project/limits#telemetry)).
+:::
+
+[`baws add xray_sampler`](/reference/baws#add-telemetry) adds the client of X-Ray and then the
+sampler, in that order: Blood asks for a grant for a package whose dependency the project does
+not have yet. It writes no grant. By hand:
+
+<div class="language-sh"><pre><code>blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path aws/xray --name aws.xray --caps Clock,Env,Random
+blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path aws/xray_sampler --name aws.xray_sampler --caps Clock,Env,Random</code></pre></div>
+
+A project that has generated a client of X-Ray of its own (`baws add xray`) keeps it:
+`aws.xray_sampler` asks through whichever `aws.xray` the project depends on.
+
+The sampler is a service with two operations. `Sampler.decide(request)` says whether the trace
+a request starts is recorded; it never waits for a network. `Sampler.refresh()` does what is
+due against X-Ray and says how long nothing is. The layer `Sampler.Live` is the one that asks
+X-Ray; the credentials of the program have to be allowed `xray:GetSamplingRules` and
+`xray:GetSamplingTargets`.
+
+<<< @/../telemetry/example/example.blood#telemetry-sampling{blood}
+
+A program that runs for long calls `refresh` from a task of its own, in a loop:
+
+<<< @/../telemetry/example/example.blood#telemetry-sampling-refresh{blood}
+
+Provide `aws.xray.XRay.Live` and `Sampler.Live` beneath the layers that observe, as
+[the program of this page](#example) does, in a `provide` of their own around the one with
+`aws.Call.Observed`: what the sampler asks X-Ray every ten seconds is then neither a span nor a
+count among the calls of the program. Provided in the same `provide` as `aws.Call.Observed`,
+the client is wired to the observed calls, and every report is a trace of its own.
+
+### What it does, and where AWS says so {#xray-sampling-rules}
+
+What a client does with the rules is on two pages of the X-Ray Developer Guide:
+[Configuring sampling rules](https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html)
+and
+[Using sampling rules with the X-Ray API](https://docs.aws.amazon.com/xray/latest/devguide/xray-api-sampling.html).
+
+| What | How | Where AWS says so |
+|---|---|---|
+| Which rule decides | The rules are tried in ascending order of priority, two of one priority by name, and the first that matches decides | "Evaluate rules against incoming requests in ascending order of priority" ([API page](https://docs.aws.amazon.com/xray/latest/devguide/xray-api-sampling.html)). The order by name is the OpenTelemetry sampler's |
+| What a rule matches on | The name and the type of the service, the host, the HTTP method, the path of the URL, the ARN of the resource, and attributes, each against a pattern | [Sampling rule options](https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html#xray-console-sampling-options), and the fields of [`SamplingRule`](https://docs.aws.amazon.com/xray/latest/api/API_SamplingRule.html) |
+| Patterns | `*` is any run of characters, an empty one too; `?` is one character; anything else is itself, and case counts | "String values can use wildcards to match a single character (?) or zero or more characters (*)" ([same page](https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html#xray-console-sampling-options)) |
+| The reservoir, before a quota | A rule with a reservoir records the first request of each second, and its fixed rate decides for the others | "borrow one trace per second from the reservoir until X-Ray assigns a quota. Before receiving a quota, record the first request each second, and apply the fixed rate to decide whether to record additional requests" ([API page](https://docs.aws.amazon.com/xray/latest/devguide/xray-api-sampling.html)) |
+| The quota | So many requests a second, until the time the quota holds to. Then the reservoir gives nothing, and the fixed rate decides alone, until the next quota | "ReservoirQuota", "ReservoirQuotaTTL" of [`SamplingTargetDocument`](https://docs.aws.amazon.com/xray/latest/api/API_SamplingTargetDocument.html) |
+| The report | Every 10 seconds, or the interval X-Ray names: for each rule, how many requests matched, how many were recorded, and how many of those were borrowed | [`GetSamplingTargets`](https://docs.aws.amazon.com/xray/latest/api/API_GetSamplingTargets.html), [`SamplingStatisticsDocument`](https://docs.aws.amazon.com/xray/latest/api/API_SamplingStatisticsDocument.html): "Results are for the last 10 seconds unless the service has been assigned a longer reporting interval" |
+| When the rules are fetched again | Every 5 minutes, and at once when an answer to a report says a rule changed since (`LastRuleModification`) | "If the sampling rule configuration changed since the service last retrieved it, the service should call GetSamplingRules" ([`GetSamplingTargets`](https://docs.aws.amazon.com/xray/latest/api/API_GetSamplingTargets.html)). The 5 minutes are the OpenTelemetry sampler's |
+| The default | The first request of each second, and 5% of the others: before the rules were fetched, when they cannot be, an hour after they last were, and for a request no rule matches | "By default, the SDK records the first request each second, and five percent of any additional requests" ([Configuring sampling rules](https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html)). The hour is the OpenTelemetry sampler's |
+
+Where AWS's pages leave a case open, the sampler does what the remote sampler of the
+OpenTelemetry SDK for Python does
+([`opentelemetry-sdk-extension-aws`](https://github.com/open-telemetry/opentelemetry-python-contrib/tree/90085e176fc807c390a349a196b214325259dd58/sdk-extension/opentelemetry-sdk-extension-aws/src/opentelemetry/sdk/extension/aws/trace/sampler),
+at the commit of that link). Its tests of matching, of the reservoir, of the order and of the
+targets are in <SourceLink path="aws/xray_sampler/rules_tests.blood" />, each under the name
+of the file and the test it was taken from, with the numbers of the original.
+
+It differs from that sampler in four things:
+
+- **The first request is recorded.** A reservoir that is borrowed from, and the one of the
+  default, start with their second saved up, so a program records the first request it
+  sees, as AWS's sentence above says. The OpenTelemetry sampler starts every reservoir empty,
+  and records nothing in its first second. A quota X-Ray assigned starts empty here too.
+- **The fixed rate is a draw, not a function of the trace id.** `decide` is asked before the
+  span, and so before its trace id, exists. Two services that each decide for the same trace
+  by a fixed rate would not agree; X-Ray has only the first service of a trace decide, and
+  so does [`start_decided`](#xray-sampling-span).
+- **A rule that changed starts over, one that did not keeps its reservoir**, as in that
+  sampler; and a report that did not reach X-Ray is counted again and goes with the next,
+  where that sampler drops it.
+- **No sampling boost.** A rule's `SamplingRateBoost`, which has X-Ray raise the rate of a
+  rule while it sees anomalies, is read and not acted on: the sampler reports no boost
+  statistics and takes no boost from the targets.
+
+A request is what the program knows when a trace starts:
+
+| Field of `Request` | Matched against | From OpenTelemetry attributes (`Request.from_attributes`) |
+|---|---|---|
+| `service_name` | `ServiceName` | `service.name` of the resource |
+| `service_type` | `ServiceType` | `cloud.platform` of the resource: `aws_ec2` is `AWS::EC2::Instance`, `aws_ecs` `AWS::ECS::Container`, `aws_eks` `AWS::EKS::Container`, `aws_elastic_beanstalk` `AWS::ElasticBeanstalk::Environment`, `aws_lambda` `AWS::Lambda::Function` |
+| `host` | `Host` | `server.address`, or `http.host` |
+| `http_method` | `HTTPMethod` | `http.request.method`, or `http.method` |
+| `url_path` | `URLPath`. A request without a path is matched as `/` | `url.path`, or `http.target`, or the path of `url.full` or `http.url` |
+| `resource_arn` | `ResourceARN` | `aws.ecs.container.arn` of the resource; on AWS Lambda `cloud.resource_id`, or `faas.id` |
+| `attributes` | `Attributes`: every attribute the rule names has to be there, with a value its pattern matches | The attributes of the span |
+
+A field that is empty matches a rule that says `*` there, and no rule that names a value.
+
+### A span by a decision {#xray-sampling-span}
+
+`aws.otel.start_decided(mut tracer, name, kind, parent, sampled, start_time_unix_nano)` starts
+a span of Blood's `otel` that is recorded as `sampled` says, whatever the sampler of the tracer
+is. With a `parent`, the parent decides: X-Ray's sampling is decided once for a trace, "by the
+first X-Ray-enabled service that handles the request"
+([Configuring sampling rules](https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html)),
+and a service that is called with a decision keeps it. So a server asks the sampler for a
+request that came without a trace, and passes the parent on for one that came with one.
+
+The spans of the calls made under such a span follow it: `aws.otel.Tracing` makes each a child
+of the context `aws.Call.Traced` names, and the sampler of its tracer, parent-based unless the
+program said otherwise, records a child when its parent is recorded. A call that is made under
+no span of the program is still a root span, and the sampler of the tracer decides for it, not
+the rules of X-Ray.
+
+### Testing {#xray-sampling-testing}
+
+`Sampler.Scripted(decisions)` answers the requests with the decisions a test gives it, in
+their order, and `Asked.requests()` says what it was asked. Nothing is sent and no clock is
+read. To test what the sampler makes of rules, provide `Sampler.Live` over
+`aws.xray.XRay.Test` of `aws.xraytest`, which scripts the answers of `GetSamplingRules` and
+`GetSamplingTargets`, with `std.sys.Clock.Test` and `std.sys.Random.Fixed`: the tests of the
+package, <SourceLink path="aws/xray_sampler/sampler_tests.blood" />, do. `Rules` is the state
+of the sampler without a clock: every function of it takes the time and the draw.
 
 ## In a Lambda function {#lambda}
 
@@ -440,11 +657,16 @@ answers: Lambda may freeze the program as soon as the answer is in.
 
 ## What is not there {#missing}
 
-- **No OpenTelemetry metrics and no logs over OTLP.** `aws.metrics` is Prometheus text.
+- **No logs over OTLP**, and no metrics as deltas or with exemplars:
+  [`aws.otlp`](#otlp-metrics) sends cumulative sums, gauges and histograms.
 - **No span for a try**, no span for reading a streamed body, none for resolving credentials or
   an endpoint, and no attribute of one service: see [above](#hook-limits).
-- **No sampling by AWS X-Ray's rules**, no X-Ray id generator, and nothing that writes X-Ray
-  segments: a program that wants its spans in X-Ray sends them to a collector that does.
+- **No X-Ray id generator, and nothing that writes X-Ray segments**: a program that wants its
+  spans in X-Ray sends them to a collector that does. The [sampler](#xray-sampling) decides by
+  X-Ray's rules and takes no sampling boost; and it is no `otel.Sampler`, which is a value
+  that knows the trace id and nothing of the request, so the program asks it and starts the
+  span by its answer.
 - **No baggage**: `tracestate` goes on the requests, the `baggage` header does not.
 - **Nothing was run against a tracing backend or against AWS.** The OpenTelemetry Collector
-  takes the spans, in CI; what shows them to a person has not: [Limits](/project/limits#telemetry).
+  takes the spans and the metrics, in CI; what shows them to a person has not, and AWS X-Ray
+  has answered no request of the sampler: [Limits](/project/limits#telemetry).
