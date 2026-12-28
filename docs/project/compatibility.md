@@ -58,7 +58,11 @@ variant, operation, derived trait and implementation. 1.3.0 adds 213, of which
 `aws.lambda_runtime` has 423 (388 of them the [events of seven more sources](/guide/lambda#more-events),
 35 the [Extensions API](/guide/lambda#extensions)), [`aws.cloudfront_signer`](/guide/cloudfront)
 17, `aws.tokens` 3, and `aws.crt.CloudFrontKey` and `aws.Upload.discarding` one each, and
-changes none of the 924 of 1.4.0. That file is the list. A declaration that is
+changes none of the 924 of 1.4.0. 1.6.0 adds 460, of which `aws.lambda_runtime` has 412 (305 of
+them the [events of four more sources](/guide/lambda#events-1-6-0), 107 the
+[Telemetry API and the Logs API](/guide/lambda#telemetry)), [`aws.otlp`](/guide/telemetry#otlp-metrics)
+25, [`aws.UploadScript`](/guide/testing#scripted-uploads) and what it keeps 22, and
+`aws.otel.start_decided` one, and changes none of the 1,369 of 1.5.0. That file is the list. A declaration that is
 not in it is not covered, whatever its `pub` says.
 
 ## The three kinds of release {#releases}
@@ -284,7 +288,7 @@ These may change in any release:
 ## When Blood moves {#blood}
 
 Each release names one version of Blood, in <SourceLink path="workspace.blood" />, and is built
-and tested with that one. 1.5.0 is written for Blood {{ $facts.blood_version }}. A release is
+and tested with that one. 1.6.0 is written for Blood {{ $facts.blood_version }}. A release is
 promised for the Blood it names and for no other.
 
 <table>

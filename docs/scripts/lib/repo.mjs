@@ -199,6 +199,8 @@ export function repoFacts() {
     'aws.crt': testsIn(crtAll),
     'aws.s3transfer': testsIn(transferAll),
     'aws.lambda_runtime': testsIn(lambdaAll),
+    // The sampler by the rules of AWS X-Ray, a package of the root workspace. New in 1.6.0.
+    'aws.xray_sampler': testsIn(exists('aws/xray_sampler/package.blood') ? files('aws/xray_sampler', isBlood) : []),
     'aws.codegen': testsIn(codegenAll),
     examples: testsIn(examplesAll),
     baws: testsIn(bawsAll),
@@ -206,7 +208,7 @@ export function repoFacts() {
   }
   // The tests of the telemetry workspace are not among those `blood test` runs at the root, and
   // so not in the total: scripts/check-telemetry.sh runs them.
-  const telemetryTests = { 'aws.otel': testsIn(otelAll), 'aws.metrics': testsIn(metricsAll) }
+  const telemetryTests = { 'aws.otel': testsIn(otelAll), 'aws.metrics': testsIn(metricsAll), 'aws.otlp': testsIn(exists('telemetry/otlp/package.blood') ? files('telemetry/otlp', isBlood) : []) }
 
   const crt = []
   for (const line of read('scripts/build-crt.sh').split('\n')) {
@@ -224,7 +226,7 @@ export function repoFacts() {
     models_commit: capture(read('scripts/fetch-models.sh'), /^COMMIT=([0-9a-f]{40})$/m, 'COMMIT in scripts/fetch-models.sh'),
     emulator_key: capture(read('scripts/install-aws-emulator.sh'), /^FINGERPRINT=([0-9A-F]{40})$/m, 'FINGERPRINT in scripts/install-aws-emulator.sh'),
     crt,
-    tests: { ...tests, total: Object.values(tests).reduce((a, b) => a + b, 0), ...telemetryTests, telemetry: telemetryTests['aws.otel'] + telemetryTests['aws.metrics'] },
+    tests: { ...tests, total: Object.values(tests).reduce((a, b) => a + b, 0), ...telemetryTests, telemetry: telemetryTests['aws.otel'] + telemetryTests['aws.metrics'] + telemetryTests['aws.otlp'] },
     lines: {
       runtime: linesOf(runtime),
       runtime_tests: linesOf(awsAll.filter(isTest)),

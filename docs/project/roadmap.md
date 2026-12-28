@@ -1,17 +1,19 @@
 ---
 title: Roadmap
-description: What 1.0.0 is and what it is not, what 1.1.0, 1.2.0, 1.3.0, 1.4.0 and 1.5.0 add, what 1.6.0 is to bring, what each release before held, and what remains - a request accepted by AWS itself, HTTP/2 against a service, and what waits on Blood and on aws-c-http.
+description: What 1.0.0 is and what it is not, what 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0 and 1.6.0 add, what 1.7.0 is to bring, what each release before held, and what remains - a request accepted by AWS itself, HTTP/2 against a service, and what waits on Blood and on aws-c-http.
 ---
 
 # Roadmap
 
-1.5.0 is the version these pages describe. 1.0.0 was the first that
+1.6.0 is the version these pages describe. 1.0.0 was the first that
 [promises to keep programs compiling](/project/compatibility), 1.1.0 was the first minor
 release under that promise, 1.2.0 is the one that follows Blood to 0.0.25, 1.3.0 adds a
 runtime for AWS Lambda and a test layer for each client, 1.4.0 adds telemetry, more of
-Lambda and newer models of AWS, and 1.5.0 adds what 1.4.0 left: signing for Amazon CloudFront,
-tokens for Amazon ElastiCache and Amazon MemoryDB, and the Lambda Extensions API. It is not the end
-of the list: [1.6.0](#planned-1-6-0) is planned, and
+Lambda and newer models of AWS, 1.5.0 adds what 1.4.0 left: signing for Amazon CloudFront,
+tokens for Amazon ElastiCache and Amazon MemoryDB, and the Lambda Extensions API, and 1.6.0 adds
+the Lambda Telemetry API, metrics over OTLP, a sampler by the rules of AWS X-Ray and test
+layers that script an upload. It is not the end
+of the list: [1.7.0](#planned-1-7-0) is planned, and
 [What remains](#what-remains) says what separates blood-aws from an SDK you would run in production
 without a second thought. Nothing to come has a date.
 
@@ -28,42 +30,70 @@ without a second thought. Nothing to come has a date.
 | 1.3.0 | A Lambda runtime, a generated test layer for each client, tokens for a database, S3 presigned POST, and `baws` under the promise | <a :href="$facts.repository + '/issues/11'" target="_blank" rel="noreferrer">#11</a>, but for what moved to 1.4.0. Released. No program on 1.2.0 has anything to change: [below](#released-1-3-0) |
 | 1.4.0 | Telemetry: a hook on every call, trace propagation, OpenTelemetry spans and metrics; more of Lambda: six more typed events and response streaming; the models of AWS of 23 December 2026 | <a :href="$facts.repository + '/issues/12'" target="_blank" rel="noreferrer">#12</a>, but for what moved to 1.5.0. Released. No program on 1.3.0 has anything to change, and an update of the models [changed seven declarations of generated clients](/guide/upgrading#models-1-4-0): [below](#released-1-4-0) |
 | 1.5.0 | What 1.4.0 left: a signer for Amazon CloudFront, tokens for Amazon ElastiCache and Amazon MemoryDB, the Lambda Extensions API and seven more typed events, checks written in Blood, CI on arm64 | Released, but for what moved to 1.6.0. No program on 1.4.0 has anything to change: [below](#released-1-5-0) |
-| 1.6.0 | Proof on AWS itself, the Lambda Telemetry and Logs APIs, the events that are left, test layers that script an upload, OpenTelemetry metrics, X-Ray's sampling rules | Planned: [below](#planned-1-6-0) |
+| 1.6.0 | The Lambda Telemetry and Logs APIs, the events that were left, test layers that script an upload, OpenTelemetry metrics over OTLP, X-Ray's sampling rules | Released, but for what moved to 1.7.0. No program on 1.5.0 has anything to change: [below](#released-1-6-0) |
+| 1.7.0 | Proof on AWS itself; the sampler of X-Ray under the promise, once it has met X-Ray | Planned: [below](#planned-1-7-0) |
 
 The plan has fewer releases than it had. The issues were written when this work was planned as more
 versions, and what was left moved up twice: 0.5.0 was released as one version where four were
 planned, and 0.6.0 holds what issues #6 and #7 list, where each had a version of its own. An issue
 may still carry an older number in its title. This page is the plan.
 
-## Planned: 1.6.0 {#planned-1-6-0}
+## Planned: 1.7.0 {#planned-1-7-0}
 
-Nothing in it may change a program on 1.5.0, and nothing has a date. An item marked *written*
-is in the repository and not released; the others are not written yet.
+Nothing in it may change a program on 1.6.0. Nothing here is written yet, and nothing has a
+date.
 
 - **Proof on AWS itself.** No request of this library has been accepted by AWS with real
-  credentials, no function or extension written with it has run on AWS Lambda, and no token or
-  signed URL it makes has been given to the service it is for. One read-only call to a handful
-  of services, a function and an extension deployed once, a token given to a cache and a URL
-  to a distribution would say whether AWS agrees with the emulators and the documentation this
+  credentials, no function or extension written with it has run on AWS Lambda, no telemetry of
+  Lambda has reached it, and no token or signed URL it makes has been given to the service it
+  is for. One read-only call to a handful of services, a function and an extension deployed
+  once, with a subscription to the Telemetry API, a token given to a cache and a URL to a
+  distribution would say whether AWS agrees with the emulators and the documentation this
   library was held against. **This needs an AWS account, which the project does not have**:
   it is first in the plan, and the one item that does not depend on the work alone. It was
-  planned for 1.5.0, as "a run on AWS Lambda itself".
-- **The Lambda Telemetry API and the Logs API**, for an extension. *Written.*
+  planned for 1.5.0, as "a run on AWS Lambda itself", and then for 1.6.0.
+- **`aws.xray_sampler` under the compatibility promise**, once it has met AWS X-Ray: once
+  X-Ray has taken the statistics it writes and it has read the quotas X-Ray assigns. That is
+  part of the first item. Until then the package stays experimental,
+  [outside the promise](/project/compatibility#xray-sampler).
+- **What 1.6.0 names as not done**, in [Limits](/project/limits#telemetry), and nothing of it
+  is promised for 1.7.0: the sampling boost of a rule of X-Ray; for the metrics over OTLP,
+  deltas, exemplars, exponential histograms and gRPC; for the Telemetry API, the protocol
+  `TCP`; an internal extension; and a structure for the event of a rule of AWS IoT, which is
+  what the rule selects.
+
+Not in the plan, because it is done: **ECDSA keys for Amazon CloudFront**, which were to be
+looked at "if CloudFront's documentation has them". It has them, and
+[1.5.0 signs with a key of ECDSA on P-256](#released-1-5-0), beside RSA:
+[The key](/guide/cloudfront#key).
+
+## Released in 1.6.0 {#released-1-6-0}
+
+1.6.0 changes nothing a program on 1.5.0 names in the hand-written packages:
+<SourceLink path="api/surface.txt" /> has 460 lines more and none less or changed.
+[From 1.5.0 to 1.6.0](/guide/upgrading#to-1-6-0) is the whole move, with
+[what behaves differently](/guide/upgrading#behaviour-1-6-0) beside the library. It is written
+for Blood 0.0.25, as 1.5.0 is, pins the models of AWS that 1.4.0 and 1.5.0 pin, and is built
+on the CRT of 1.5.0 with the C file of 1.5.0. Each of its items was planned for it, but for
+the two commands of `baws`.
+
+- **The Lambda Telemetry API and the Logs API**, for an extension.
   [`TelemetryApi`](/guide/lambda#telemetry) subscribes to either, and its live layer listens for
   what Lambda sends while the extension waits for its events, and reads the events AWS documents
   into typed records. AWS's emulator takes the subscription and sends nothing, so a delivery
-  has been read from a server of the tests alone: [Limits](/project/limits#not-verified).
-- **The triggers of an Amazon Cognito user pool that are left.** *Written.* 1.5.0 reads seven:
-  pre sign-up, post confirmation, pre and post authentication, pre token generation in its two
+  has been read from a server of the tests alone, and **no telemetry of Lambda has reached this
+  code**: [Limits](/project/limits#not-verified).
+- **The triggers of an Amazon Cognito user pool that were left.** 1.5.0 reads seven: pre
+  sign-up, post confirmation, pre and post authentication, pre token generation in its two
   forms, and custom message. The others (the three of a custom challenge, migrate user, the
   custom e-mail and SMS senders, inbound federation) have [structures](/guide/lambda#events-1-6-0)
   now, so every trigger AWS's guide lists has one.
-- **Typed events for Amazon MQ, Amazon DocumentDB and AWS IoT.** *Written*:
+- **Typed events for Amazon MQ, Amazon DocumentDB and AWS IoT**:
   [ActiveMQ and RabbitMQ, a change stream of DocumentDB, and the custom authorizer and the
   pre-provisioning hook of AWS IoT Core](/guide/lambda#events-1-6-0). A rule of AWS IoT with a
   Lambda action has no structure: its event is what the rule selects.
 - **Generated test layers that script the operations whose request body is streamed.**
-  *Written.* Up to 1.5.0 the `_upload` form of an operation failed as `NotProvided` under a
+  Up to 1.5.0 the `_upload` form of an operation failed as `NotProvided` under a
   generated test layer, and a layer of the test's own answered it, with
   [`aws.Upload.discarding`](/guide/testing#upload-layer). The generated layer
   [scripts them now](/guide/testing#scripted-uploads): such an operation has an
@@ -73,26 +103,28 @@ is in the repository and not released; the others are not written yet.
   and to the generated test layers and changes nothing a program names; a test layer
   generated before 1.6.0 still fails these operations as `NotProvided` until it is generated
   again.
-- **OpenTelemetry metrics over OTLP.** *Written.* A new package, `aws.otlp`, sends what the
+- **OpenTelemetry metrics over OTLP.** A new package, `aws.otlp`, sends what the
   registry of `aws.metrics` holds to a collector over OTLP/HTTP, as protobuf or as JSON, by the
   `OTEL_EXPORTER_OTLP_*` variables: [Metrics over OTLP](/guide/telemetry#otlp-metrics). CI
-  sends them to the OpenTelemetry Collector, which takes them and writes them out. Cumulative
-  sums, gauges and histograms; no deltas, no exemplars, no gRPC.
-- **Sampling by the rules of AWS X-Ray.** *Written.* A new package, `aws.xray_sampler`, fetches
+  sends them to the OpenTelemetry Collector, which takes them and writes them out, and **no
+  backend has stored or drawn them**. Cumulative sums, gauges and histograms; no deltas, no
+  exemplars, no gRPC.
+- **Sampling by the rules of AWS X-Ray.** A new package, `aws.xray_sampler`, fetches
   the sampling rules and the targets of X-Ray with the generated client, which is checked in as
-  `aws.xray`, and decides by them; `aws.otel.start_decided` starts a span by its decision:
-  [Sampling by the rules of AWS X-Ray](/guide/telemetry#xray-sampling). It is held against the
-  OpenTelemetry sampler for X-Ray, test by test, and **has not met X-Ray**: that needs the
-  account of the first item. Until then the package is experimental, [outside the
-  compatibility promise](/project/compatibility#xray-sampler). No sampling boost.
-- **`scripts/check-tools-port.sh` goes.** *Written: it is gone*, with its step in CI. It held
+  `aws.xray`, the thirteenth, and decides by them; `aws.otel.start_decided` starts a span by
+  its decision: [Sampling by the rules of AWS X-Ray](/guide/telemetry#xray-sampling). It is
+  held against the OpenTelemetry sampler for X-Ray, test by test, and **has not met X-Ray**:
+  that needs the account of the first item of [1.7.0](#planned-1-7-0). Until then the package
+  is experimental, [outside the compatibility promise](/project/compatibility#xray-sampler).
+  No sampling boost.
+- **`baws add otlp` and `baws add xray_sampler`** add the two packages to a project, as
+  `baws add otel` and `baws add metrics` add theirs: [the command](/reference/baws#add-telemetry).
+- **`scripts/check-tools-port.sh` is gone**, with its step in CI. It held
   the four [tools written in Blood](/reference/scripts#tools) against the Python and the
   shell of 1.4.0 for one release, and 1.5.0 was that release.
 
-Not in the plan, because it is done: **ECDSA keys for Amazon CloudFront**, which were to be
-looked at "if CloudFront's documentation has them". It has them, and
-[1.5.0 signs with a key of ECDSA on P-256](#released-1-5-0), beside RSA:
-[The key](/guide/cloudfront#key).
+What 1.6.0 leaves, of what was planned for it: proof on AWS itself, which needs an AWS
+account. It is the first item of [1.7.0](#planned-1-7-0).
 
 ## Released in 1.5.0 {#released-1-5-0}
 
@@ -135,7 +167,7 @@ or before, but for the token of Amazon MemoryDB and the seven events.
   what a layer that stands in for a client
   [answers an `_upload` operation with](/guide/testing#upload-layer). The generated test
   layers of 1.5.0 do not script those operations: a layer of the test's own over one answers
-  them, and [1.6.0](#planned-1-6-0) has them scripted. It was planned for 1.4.0.
+  them, and [1.6.0](#released-1-6-0) has them scripted. It was planned for 1.4.0.
 - **The Lambda Extensions API, and more typed events.**
   [`ExtensionsApi`](/guide/lambda#extensions) makes a Blood program an external extension, which
   registers, is told of invocations and of the shutdown, and reports a failure;
@@ -181,7 +213,8 @@ or before, but for the token of Amazon MemoryDB and the seven events.
   file, and [the two services AWS took out of its models](/guide/upgrading#models-1-4-0).
 
 What 1.5.0 leaves, of what was planned for it: a run on AWS Lambda itself, which needs an AWS
-account. It is the first item of [1.6.0](#planned-1-6-0), with the rest of AWS.
+account. It was the first item of the plan for 1.6.0, with the rest of AWS, and is the first
+of [1.7.0](#planned-1-7-0).
 
 ## Released in 1.4.0 {#released-1-4-0}
 
@@ -768,7 +801,7 @@ the transfer manager does not do.
 
 ## The main risk
 
-Blood itself: pre-alpha, with an FFI and a capability model that may change. 1.5.0 is written for
+Blood itself: pre-alpha, with an FFI and a capability model that may change. 1.6.0 is written for
 Blood {{ $facts.blood_version }}, and [a minor version follows Blood](/project/compatibility#blood)
 when it refuses code it took, with what a program has to change. The split used here
 limits the exposure. The FFI surface is {{ $facts.native_functions }} C functions, the generated

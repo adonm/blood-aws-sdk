@@ -9,8 +9,10 @@ From 0.7.0 to 1.0.0, which is most of this page, [from 1.0.0 to 1.1.0](#to-1-1-0
 for nothing, [from 1.1.0 to 1.2.0](#to-1-2-0), which asks for a newer Blood, and
 [from 1.2.0 to 1.3.0](#to-1-3-0), which asks for nothing again,
 [from 1.3.0 to 1.4.0](#to-1-4-0), which asks for nothing of the code and has
-[three things to read](#behaviour-1-4-0), and [from 1.4.0 to 1.5.0](#to-1-5-0), which asks for
-nothing of the code either and has [two things to read](#behaviour-1-5-0). A program on
+[three things to read](#behaviour-1-4-0), [from 1.4.0 to 1.5.0](#to-1-5-0), which asks for
+nothing of the code either and has [two things to read](#behaviour-1-5-0), and
+[from 1.5.0 to 1.6.0](#to-1-6-0), which asks for nothing and has
+[nothing that behaves differently in the library](#behaviour-1-6-0). A program on
 [a release before 0.7.0](#before-0-7) has more to read, at the end.
 
 1.0.0 is the first version that [promises to keep programs compiling](/project/compatibility).
@@ -28,7 +30,8 @@ listed under [behaviour](#behaviour).
 A program that is on 1.0.0 already has nothing to change for 1.1.0:
 [From 1.0.0 to 1.1.0](#to-1-1-0), near the end of this page. From there
 [to 1.2.0](#to-1-2-0) it moves to Blood 0.0.25, and [to 1.3.0](#to-1-3-0),
-[to 1.4.0](#to-1-4-0) and [to 1.5.0](#to-1-5-0) it changes the tag and nothing else.
+[to 1.4.0](#to-1-4-0), [to 1.5.0](#to-1-5-0) and [to 1.6.0](#to-1-6-0) it changes the tag and
+nothing else.
 
 ## Move to the new version {#move}
 
@@ -795,6 +798,110 @@ Three things changed that are no part of the library, for who runs them:
   and no AWS service has taken one: [Limits](/project/limits#telemetry).
 
 To move `baws` itself, install the one of `v1.5.0`: [Getting it](/reference/baws#install).
+
+## From 1.5.0 to 1.6.0 {#to-1-6-0}
+
+Nothing breaks in the hand-written packages. A program on 1.5.0 compiles against 1.6.0 as it
+is, and 1.6.0 is written for Blood 0.0.25, as 1.5.0 is. <SourceLink path="api/surface.txt" />
+has 460 lines more than in 1.5.0, and no line of 1.5.0 is gone or changed.
+
+1. Write `v1.6.0` where `package.blood` says `v1.5.0`, in the line of every package of blood-aws:
+   the runtime, the binding, and each client you fetch, `aws.otel` and `aws.metrics` among them.
+2. Fetch, and check.
+
+```sh
+blood pkg lock
+blood check
+```
+
+What stays as it was:
+
+- **Blood.** 0.0.25, and the pin of your project.
+- **AWS's models.** The pin is that of 1.5.0 and of 1.4.0, the commit of 23 December 2026: 457
+  services and 20,849 operations. No client has a declaration more or less.
+- **The checked-in clients.** Each of the twelve of 1.5.0 is what it was but for one line: the
+  comment in `service.blood` that [records the generator](/reference/generated-packages) says
+  1.6.0. There is a thirteenth, `aws.xray`, the client of AWS X-Ray as the generator writes it
+  for any project, checked in for [the sampler](/guide/telemetry#xray-sampling).
+- **Clients you generated into your project.** Those the generators of 1.0.0, 1.1.0, 1.2.0,
+  1.3.0, 1.4.0 and 1.5.0 wrote compile against the runtime of 1.6.0 as they are:
+  [a check in CI](/project/compatibility#generated-yours) builds them with the six generators.
+  Generating one again gives the client of 1.5.0, with the new line.
+- **The CRT, and the C file.** The nine libraries, their pins, the patch and the script that
+  builds them are those of 1.5.0, and of every release since 0.7.0: the archives of `v1.6.0`
+  hold the libraries those of `v1.5.0` hold. `aws/crt/shim.c` is the file of 1.5.0, byte for
+  byte, and so is the rest of the package `aws.crt` but for its version. An installed CRT of
+  1.5.0 serves a program on 1.6.0, and nothing has to be installed again;
+  `baws crt install --version v1.6.0` puts the same libraries there under the new number.
+- **`baws`** has every command and option of 1.5.0, with the same meaning, and
+  [two names more](#new-1-6-0) for `baws add`. One service is answered differently:
+  [below](#behaviour-1-6-0).
+- **What goes over the wire.** No request of a client is made differently.
+
+### What behaves differently {#behaviour-1-6-0}
+
+In the hand-written packages, nothing a program on 1.5.0 can observe but one message. An
+upload over a request that names no service, which only a request written by hand does, said
+its misuse (bytes written after `finish`, a body longer than the length that was said) with a
+message that began with a space and the name of the operation; it begins with the name of the
+operation between backticks now. The kind and the code of the error, `InvalidRequest`, are
+those of 1.5.0, and an upload of a generated client says what it said.
+
+Four things changed beside the library, for who uses them:
+
+- **The test layers of 1.6.0 script an upload.** The script of a generated test layer has a
+  field more for each operation whose request body is streamed, an
+  [`aws.UploadScript`](/guide/testing#scripted-uploads) under the name of the `_upload` form:
+  `put_object_upload` and three more in `aws.s3test`, and one in `aws.lambdatest`. A test that
+  gave such an operation no answer sees what it saw under 1.5.0, in other words: the call
+  fails as `NotProvided`, with the message of a scripted operation that has no answer left. A script written field by field compiles as it is, since each field has a
+  default. A test layer you generated into your project before 1.6.0 is not touched, and fails
+  these operations as `NotProvided` until it is generated again. A layer of the test's own
+  with [`aws.Upload.discarding`](/guide/testing#upload-layer) works as before.
+- **`baws add xray` adds nothing to a project any more, and says what does.** The client of
+  AWS X-Ray is a package of this library from 1.6.0, so the command answers as it does for
+  the other checked-in clients: it names the `blood pkg add` that adds `aws.xray`, writes
+  nothing, and ends with status 5. The `baws` of 1.5.0 generated the client into the project.
+  A client of X-Ray that is in your project already stays and compiles as it is.
+- **`baws add otlp` and `baws add xray_sampler` are commands now.** In 1.5.0 either ended with
+  status 2, as the name of no service. No service of AWS's models has either name.
+- **`scripts/check-tools-port.sh` is gone**, with its step in CI, as 1.5.0 said it would be:
+  it held the [tools written in Blood](/reference/scripts#tools) against the Python and the
+  shell of 1.4.0 for that one release. And
+  [`scripts/check-telemetry.sh`](/reference/scripts#check-telemetry) and
+  [`scripts/check-consumer-telemetry.sh`](/reference/scripts#check-consumer-telemetry) run
+  more: the metrics over OTLP and the sampler, with a stand-in that answers as AWS X-Ray too.
+  They are [scripts for contributors](/project/compatibility#not-covered), outside the promise.
+
+### What is new {#new-1-6-0}
+
+- **The Lambda Telemetry API and the Logs API.** [`TelemetryApi`](/guide/lambda#telemetry)
+  lets an extension subscribe to either: `TelemetryApi.Live` is the Extensions API as well,
+  listens for what Lambda sends and reads it into typed events, `run_telemetry_extension` is
+  the loop, and `TelemetryApi.Scripted` plays it in a test. AWS's emulator takes the
+  subscription and sends nothing, so a delivery was read from a server of the tests alone, and
+  never from AWS Lambda: [Limits](/project/limits#not-verified).
+- **Typed events for four more sources**: the seven triggers of an Amazon Cognito user pool
+  that 1.5.0 left, so that every trigger AWS's guide lists has a structure, Amazon MQ (ActiveMQ
+  and RabbitMQ), a change stream of Amazon DocumentDB, and the custom authorizer and the
+  pre-provisioning hook of AWS IoT Core. [The events of 1.6.0](/guide/lambda#events-1-6-0).
+- **Generated test layers script an upload.** [`aws.UploadScript`](/guide/testing#scripted-uploads)
+  gives the output or the failure of each call of an `_upload` operation, and says afterwards
+  what each upload was written: the first 16 MiB of a body and the count of all of it.
+- **Metrics over OTLP.** A new package, [`aws.otlp`](/guide/telemetry#otlp-metrics), sends what
+  a registry of Blood's `metrics` holds, the metrics of `aws.metrics` among them, to a
+  collector over OTLP/HTTP, as protobuf or as JSON. The OpenTelemetry Collector takes them in
+  CI, and no backend has drawn them: [Limits](/project/limits#telemetry).
+- **Sampling by the rules of AWS X-Ray, experimental.** A new package,
+  [`aws.xray_sampler`](/guide/telemetry#xray-sampling), fetches the sampling rules and the
+  targets of X-Ray through the client `aws.xray` and decides by them, and
+  `aws.otel.start_decided` starts a span by its decision. **It has never met X-Ray**, and
+  until it has it is [outside the compatibility promise](/project/compatibility#xray-sampler):
+  its declarations and what it decides may change in a minor release.
+- **`baws add otlp` and `baws add xray_sampler`** add the two packages to a project, with the
+  packages and the grants they need, in order: [the command](/reference/baws#add-telemetry).
+
+To move `baws` itself, install the one of `v1.6.0`: [Getting it](/reference/baws#install).
 
 ## From a release before 0.7.0 {#before-0-7}
 

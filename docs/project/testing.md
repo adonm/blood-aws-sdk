@@ -13,14 +13,16 @@ description: The tests behind blood-aws - unit tests, SigV4 test vectors, fuzzin
 | `aws.crt` (the binding) | {{ $n($facts.tests['aws.crt']) }} |
 | `aws.s3transfer` (the transfer manager) | {{ $n($facts.tests['aws.s3transfer']) }} |
 | `aws.lambda_runtime` (the Lambda runtime) | {{ $n($facts.tests['aws.lambda_runtime']) }} |
+| `aws.xray_sampler` (the sampler by the rules of AWS X-Ray, new in 1.6.0) | {{ $n($facts.tests['aws.xray_sampler']) }} |
 | `aws.codegen` (the generator, and the generated clients) | {{ $n($facts.tests['aws.codegen']) }} |
 | `examples` (the snippets of this site, and the function for AWS Lambda) | {{ $n($facts.tests.examples) }} |
 | `baws` (the command-line tool) | {{ $n($facts.tests.baws) }} |
 | `aws.tools` (the repository's own tools, new in 1.5.0) | {{ $n($facts.tests['aws.tools']) }} |
 
-The two packages of [the telemetry workspace](/project/contributing#telemetry-workspace), new in
-1.4.0, have {{ $n($facts.tests.telemetry) }} more, {{ $n($facts.tests['aws.otel']) }} of `aws.otel` and
-{{ $n($facts.tests['aws.metrics']) }} of `aws.metrics`, which `blood test` at the root does not run:
+The three packages of [the telemetry workspace](/project/contributing#telemetry-workspace), new in
+1.4.0, have {{ $n($facts.tests.telemetry) }} more, {{ $n($facts.tests['aws.otel']) }} of `aws.otel`,
+{{ $n($facts.tests['aws.metrics']) }} of `aws.metrics` and {{ $n($facts.tests['aws.otlp']) }} of `aws.otlp`, which is
+new in 1.6.0, and `blood test` at the root does not run them:
 `scripts/check-telemetry.sh` does. The tests of the hook they are written on, `aws.Telemetry`, are
 among those of the runtime.
 
@@ -33,7 +35,10 @@ it adds is the tests of the signer for Amazon CloudFront, of the tokens for Amaz
 and Amazon MemoryDB and of `aws.Upload.discarding`, of the Extensions API and of the events of
 seven more sources, of `baws add otel` and `baws lambda package --extension`, and those of
 [the repository's own tools](/reference/scripts#tools): what `scripts/check-surface.sh
---self-test` ran in Python up to 1.4.0 is among them.
+--self-test` ran in Python up to 1.4.0 is among them. 1.6.0 has 1,697. What it adds is the tests
+of the Telemetry API and the Logs API, of the events of four more sources, of `aws.UploadScript`
+and of the generated test layers that script an upload, of the sampler by the rules of AWS X-Ray,
+and of `baws add otlp` and `baws add xray_sampler`.
 
 With the other checks:
 

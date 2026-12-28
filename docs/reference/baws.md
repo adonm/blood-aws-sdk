@@ -46,13 +46,13 @@ the tag of a release: there is no "latest", so the line installs the same progra
 year.
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.5.0/scripts/install-baws.sh | sh -s -- --version v1.5.0
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.6.0/scripts/install-baws.sh | sh -s -- --version v1.6.0
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
-$f = Join-Path $env:TEMP 'install-baws-v1.5.0.ps1'; try { irm https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.5.0/scripts/install-baws.ps1 -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f -Version v1.5.0 } catch { throw }
+$f = Join-Path $env:TEMP 'install-baws-v1.6.0.ps1'; try { irm https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.6.0/scripts/install-baws.ps1 -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f -Version v1.6.0 } catch { throw }
 ```
 
 The line saves the bootstrap under a name of its own in your temporary directory and runs that
@@ -78,9 +78,9 @@ machine, where `baws version` has to name the version of the tag, and gets a Git
 attestation before it is attached. To ask GitHub who built a program you downloaded:
 
 ```sh
-gh attestation verify baws-v1.5.0-linux-x86_64 --repo guizmaii-opensource/blood-aws \
+gh attestation verify baws-v1.6.0-linux-x86_64 --repo guizmaii-opensource/blood-aws \
   --signer-workflow guizmaii-opensource/blood-aws/.github/workflows/release-crt.yml \
-  --source-ref refs/tags/v1.5.0 --deny-self-hosted-runners
+  --source-ref refs/tags/v1.6.0 --deny-self-hosted-runners
 ```
 
 What the attestation says is which workflow built the file, from which commit, on whose machine.
@@ -213,10 +213,13 @@ project that has none. `baws add xray_sampler` makes it depend on
 [`aws.xray_sampler`](/guide/telemetry#xray-sampling) (`--path aws/xray_sampler`), after the
 client of AWS X-Ray it asks through, `aws.xray` (`--path aws/xray`): in that order, since
 Blood asks for a grant for a package whose dependency the project does not have. A project
-that has an `aws.xray` among its `deps`, one it generated with `baws add xray` for one, keeps
-it, and only the sampler is added. `xray_sampler` writes no grant and asks Blood for none. No
-service of the catalog is called `otlp` or `xray_sampler`; `baws add xray` is the client of
-the service, as before. A runtime before 1.6.0 has neither package: there the `blood pkg add`
+that has an `aws.xray` among its `deps` keeps it, and only the sampler is added.
+`xray_sampler` writes no grant and asks Blood for none. No service of the catalog is called
+`otlp` or `xray_sampler`. `baws add xray` names the client of the service, which is
+[checked in](/guide/your-project#any-service-checked-in) from 1.6.0: where the `baws` of 1.5.0
+generated it into the project, that of 1.6.0 writes nothing, names the `blood pkg add` that
+adds the package `aws.xray`, and ends with status 5, as for the other twelve. A runtime before
+1.6.0 has neither package: there the `blood pkg add`
 of the package fails, the project is put back as it was, and Blood's own words say that the
 path is not in that commit.
 
@@ -426,7 +429,7 @@ The three are [`scripts/install-crt.sh`](/reference/scripts#install-crt) `--preb
 `--provenance` and `--remove`, written again in Blood: the same options under the same names, the
 same environment, the same checks in the same order, the same exit statuses, and the same last
 line. Where [the guide](/guide/your-project#crt-archive) writes
-`scripts/install-crt.sh --prebuilt --version v1.5.0`, `baws crt install --version v1.5.0` does the
+`scripts/install-crt.sh --prebuilt --version v1.6.0`, `baws crt install --version v1.6.0` does the
 same, and needs no clone and no script.
 
 What it installs is the AWS Common Runtime that release was built and tested with: one tag of each
@@ -488,7 +491,7 @@ refused as by the script: such a manifest is one `baws` does not read (status 1)
 name no archive (status 3).
 
 The version is a tag, `vX.Y.Z` or `vX.Y.Z-rc.N`. `baws` refuses a number written with a zero
-in front (`v09.9.9`, `v1.01.0`, `v1.5.0-rc.01`), which is the tag of no release; the script takes any
+in front (`v09.9.9`, `v1.01.0`, `v1.6.0-rc.01`), which is the tag of no release; the script takes any
 digits there, and then finds no such release.
 
 The temporary directory is made in `TMPDIR` (`TEMP` on Windows), or in `/tmp`. A `TMPDIR` that
