@@ -79,6 +79,103 @@ pub struct ScriptedEvents<O, E> {
     pub events: Vec<E> = []
 }
 
+/// The most a generated `Test` layer keeps of the body of one upload, in bytes (16 MiB):
+/// `UploadSeen.body` is what was written up to there, and `UploadSeen.written` counts all of
+/// it.
+pub const UPLOAD_SEEN_MOST: u64 = 16_777_216
+
+/// One scripted answer of an operation that takes its body as it comes, the `_upload` form,
+/// whose output is an `O`.
+pub enum ScriptedUpload<O> {
+    /// The call hands an upload out, and its `finish` gives the output.
+    Value(O)
+    /// The call fails: no upload is handed out.
+    Failure(Error)
+    /// The call hands an upload out, which takes what is written, and its `finish` fails.
+    FinishFailure(Error)
+}
+
+/// What a generated `Test` layer saw of one call of an operation that takes its body as it
+/// comes: what the program said of the body, what it wrote, and how far it took the upload.
+pub struct UploadSeen {
+    /// An upload was handed out. Not so for a call the script failed, and for one it had no
+    /// answer for: the rest then says nothing.
+    pub opened: bool = false
+    /// The second argument of the call.
+    pub options: BodyOptions = BodyOptions {}
+    /// The bytes that were written, in order, as one: the first `aws.UPLOAD_SEEN_MOST` of
+    /// them where the body is longer.
+    pub body: Vec<u8> = []
+    /// How many bytes were written, kept or not.
+    pub written: u64 = 0
+    /// `finish` was called and the body was the length it said: the upload gave its answer,
+    /// or the failure the script has for it.
+    pub finished: bool = false
+    /// `close` was called.
+    pub closed: bool = false
+}
+
+/// The script of one operation that takes its body as it comes, in the `Test` layer of its
+/// client: what `aws.Script` is to the other operations. A test gives the answers, each the
+/// output of the operation (`O`), the program writes the body, and the test reads afterwards
+/// the inputs of the calls (`I`) and what each upload was written.
+pub struct UploadScript<I, O> {
+    /// Given in order, one a call.
+    pub queued: Vec<ScriptedUpload<O>> = []
+    /// Its last element is given to every call once `queued` is used up. Without one such a
+    /// call fails.
+    pub always: Vec<ScriptedUpload<O>> = []
+    /// The inputs of the calls so far, in the order they came, those of calls that failed
+    /// among them. A test leaves it empty in the script it writes.
+    pub requests: Vec<I> = []
+    /// What each call was written, in the script `S3Test.script()` gives back: `uploads[i]` is
+    /// of the call `requests[i]`. A test leaves it empty in the script it writes.
+    pub uploads: Vec<UploadSeen> = []
+}
+
+/// The next call hands an upload out whose `finish` answers with `output`.
+pub fn UploadScript.returns<I, O>(mut s: UploadScript<I, O>, move output: O) {
+    s.queued.push(.Value(output))
+}
+
+/// The next call fails with `e`, and hands no upload out.
+pub fn UploadScript.fails_with<I, O>(mut s: UploadScript<I, O>, move e: Error) {
+    s.queued.push(.Failure(e))
+}
+
+/// The next call hands an upload out that takes what is written, and whose `finish` fails
+/// with `e`: a service that refuses the body at its end.
+pub fn UploadScript.finish_fails_with<I, O>(mut s: UploadScript<I, O>, move e: Error) {
+    s.queued.push(.FinishFailure(e))
+}
+
+/// Every call after the queued answers hands an upload out whose `finish` answers with
+/// `output`.
+pub fn UploadScript.always_returns<I, O>(mut s: UploadScript<I, O>, move output: O) {
+    s.always.push(.Value(output))
+}
+
+/// Every call after the queued answers fails with `e`.
+pub fn UploadScript.always_fails_with<I, O>(mut s: UploadScript<I, O>, move e: Error) {
+    s.always.push(.Failure(e))
+}
+
+/// Support. Keeps `input` and gives the next answer, with the number of the call among those
+/// of the operation, from 0: what a generated `Test` layer calls, and hands to
+/// `aws.internal.scripted_upload`. `operation` is the operation by its full name,
+/// `aws.s3.S3.put_object_upload`.
+pub fn UploadScript.next<I: std.Clone, O: std.Clone>(mut s: UploadScript<I, O>, operation: str, input: I) -> (u64, Result<ScriptedUpload<O>, Error>) {
+    let at = s.requests.len()
+    s.requests.push(input.clone())
+    if at < s.queued.len() { return (at, .Ok(s.queued[at].clone())) }
+    if !s.always.is_empty() { return (at, .Ok(s.always[s.always.len() - 1].clone())) }
+    (at, .Err(Error {
+        kind: .Config,
+        code: aws.error.NOT_PROVIDED,
+        message: "`${operation}` was called ${at + 1} times, and the test scripted ${s.queued.len()} answers for it: give it one more with `returns`, `fails_with` or `finish_fails_with`, or one for every call with `always_returns`",
+    }))
+}
+
 /// An error of a service as `aws.Call.Live` makes one of an error response: `code` is one of
 /// the constants of the client's `error` namespace.
 pub fn Error.of_service(code: str, status: u16) -> Error {
@@ -118,4 +215,80 @@ pub fn scripted_duplex<I, O: std.Clone, E: std.Clone>(answer: Result<aws.Scripte
         .Ok(a) => aws.Duplex.from_events(a.output.clone(), a.events.clone()),
         .Err(e) => fail e.clone(),
     }
+}
+
+/// What the uploads a generated `Test` layer handed out were written: the layer has one, each
+/// upload a share of it, and `uploads_seen` reads it for the script the layer gives back.
+pub struct UploadTape {
+    priv taped: Vec<UploadTaped> = []
+}
+
+/// One upload on a tape: of which call of which operation it is.
+priv struct UploadTaped {
+    operation: str
+    call: u64
+    seen: aws.UploadSeen
+}
+
+/// The tape of a `Test` layer: the state the generated layer of a service with an `_upload`
+/// operation keeps beside its script.
+pub fn upload_tape() -> std.sync.Shared<std.sync.Mutex<UploadTape>> {
+    std.sync.Shared.new_mutex<UploadTape>(UploadTape {})
+}
+
+/// `scripted` for an operation that takes its body as it comes: an upload on no wire, which
+/// `tape` keeps what is written to, and whose `finish` gives the scripted output or failure.
+/// `call` is what `aws.UploadScript.next` gave, and `options` the caller's.
+pub fn scripted_upload<O: std.Clone>(tape: std.sync.Shared<std.sync.Mutex<UploadTape>>, operation: str, options: aws.BodyOptions, call: (u64, Result<aws.ScriptedUpload<O>, aws.Error>)) -> aws.Upload<O> fails { aws.Error } {
+    let (number, answer) = call
+    let output: Option<O> = .None
+    let refusal: Option<aws.Error> = .None
+    match answer {
+        .Err(e) => fail e.clone(),
+        .Ok(scripted) => match scripted {
+            .Value(o) => { output = .Some(o.clone()) },
+            .Failure(e) => fail e.clone(),
+            .FinishFailure(e) => { refusal = .Some(e.clone()) },
+        },
+    }
+    let name = operation.clone()
+    let said = options.clone()
+    let at = std.sync.Shared.with_mutex<UploadTape, u64>(tape, |mut t: UploadTape| -> u64 {
+        t.taped.push(UploadTaped { operation: name.clone(), call: number, seen: aws.UploadSeen { opened: true, options: said.clone() } })
+        t.taped.len() - 1
+    })
+    aws.Upload.scripted<O>(output, refusal, options, operation, tape, at)
+}
+
+/// What the upload `at` of `tape` was written next: `aws.Upload.write` says it.
+pub fn upload_tape_wrote(tape: view std.sync.Shared<std.sync.Mutex<UploadTape>>, at: u64, piece: [u8]) {
+    std.sync.Shared.with_mutex<UploadTape, ()>(tape, |mut t: UploadTape| {
+        let have = t.taped[at].seen.body.len()
+        let room = if have < aws.UPLOAD_SEEN_MOST { aws.UPLOAD_SEEN_MOST - have } else { 0 }
+        let take = if piece.len() < room { piece.len() } else { room }
+        if take > 0 { t.taped[at].seen.body.push_bytes(piece[0..take]) }
+        t.taped[at].seen.written += piece.len()
+    })
+}
+
+/// The upload `at` of `tape` was finished, or else closed: `aws.Upload` says it.
+pub fn upload_tape_ended(tape: view std.sync.Shared<std.sync.Mutex<UploadTape>>, at: u64, finished: bool) {
+    std.sync.Shared.with_mutex<UploadTape, ()>(tape, |mut t: UploadTape| {
+        if finished { t.taped[at].seen.finished = true } else { t.taped[at].seen.closed = true }
+    })
+}
+
+/// What `tape` holds of the calls of `operation`, one element for each of its `calls` calls,
+/// in their order: what a generated `Test` layer puts in `uploads` of the script it gives
+/// back. A call that was handed no upload has an element that says so.
+pub fn uploads_seen(tape: view std.sync.Shared<std.sync.Mutex<UploadTape>>, operation: str, calls: u64) -> Vec<aws.UploadSeen> {
+    let name = operation.clone()
+    std.sync.Shared.with_mutex<UploadTape, Vec<aws.UploadSeen>>(tape, |mut t: UploadTape| -> Vec<aws.UploadSeen> {
+        let out: Vec<aws.UploadSeen> = []
+        for _ in 0..calls { out.push(aws.UploadSeen {}) }
+        for taped in t.taped {
+            if taped.operation == name && taped.call < calls { out[taped.call] = taped.seen.clone() }
+        }
+        out
+    })
 }

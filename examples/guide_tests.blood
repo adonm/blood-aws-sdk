@@ -902,6 +902,31 @@ test "a report that is written as it comes, to a client that keeps nothing" {
 }
 // #endregion test-upload-layer
 
+// #region test-upload-script
+test "a report that is written as it comes, and read back from the test layer of the client" {
+    let script = aws.s3.S3Script {}
+    // The answer of each call, in order: an upload whose `finish` gives this output, then one
+    // that takes its body and fails at its end, as a service that refuses it there does.
+    script.put_object_upload.returns(aws.s3.PutObjectOutput { etag: .Some("\"abc\"") })
+    script.put_object_upload.finish_fails_with(aws.Error.of_service("EntityTooLarge", 400))
+
+    // Writing to an upload needs an `aws.Call`, and a scripted one asks it for nothing.
+    provide { aws.Call.Offline, aws.s3.S3.Test(script) } {
+        assert write_report("reports", ["one", "two", "three"])? == "14 bytes, ETag \"abc\""
+        let refused = try write_report("reports", ["too much"])
+        assert refused is .Err(e) && e.is("EntityTooLarge")
+
+        // What each call was given, and what its upload was written.
+        let seen = aws.s3.S3Test.script().put_object_upload
+        assert seen.requests[0].bucket == "reports" && seen.requests[0].key == "report.txt"
+        assert std.text.from_utf8_lossy(seen.uploads[0].body) == "one\ntwo\nthree\n"
+        assert seen.uploads[0].written == 14 && seen.uploads[0].finished && seen.uploads[0].closed
+        assert seen.uploads[0].options.length is .None
+        assert std.text.from_utf8_lossy(seen.uploads[1].body) == "too much\n"
+    }
+}
+// #endregion test-upload-script
+
 // #region test-events-call
 /// An answer in events: each message as the service frames it, one after the other.
 priv fn events(messages: Vec<aws.eventstream.Message>) -> Result<aws.HttpResponse, aws.Error> {

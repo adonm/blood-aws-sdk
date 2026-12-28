@@ -500,15 +500,24 @@ shows how a test uses it. The file is in the client's namespace and declares thr
 
 | Declaration | What it is |
 |---|---|
-| `pub struct SqsScript` | One field for each operation, under the operation's name: an `aws.Script<Input, Answer>`, empty by default. A test fills in the ones it needs and gives the structure to the layer |
+| `pub struct SqsScript` | One field for each operation, under the operation's name: an `aws.Script<Input, Answer>`, empty by default, and an `aws.UploadScript<Input, Output>` for an `_upload` form. A test fills in the ones it needs and gives the structure to the layer |
 | `pub shareable service SqsTest` | One operation, `script()`, which gives the script back as it stands: the answers, and in `requests` the inputs of the calls so far. It is called `script_seen()` in a client whose service has an operation `script` |
-| `pub layer Sqs.Test(script: SqsScript): Sqs, SqsTest` | The layer. Each operation keeps its input and gives the next answer of its script, through `aws.internal.scripted` and its three siblings for answers that arrive |
+| `pub layer Sqs.Test(script: SqsScript): Sqs, SqsTest` | The layer. Each operation keeps its input and gives the next answer of its script, through `aws.internal.scripted` and its siblings: three for answers that arrive, and `scripted_upload` for a body that is written |
 
 `Input` is the input of the operation, and `()` for an operation that takes none. `Answer` is its
 output, `()` when it has none, `aws.ScriptedBody<Output>` for a `_stream` form, and
 `aws.ScriptedEvents<Output, Events>` for an operation that answers with events, sent events or
-not. An `_upload` form has no field: the layer does not write it, so it fails as
-`aws.error.NOT_PROVIDED`, as every operation does in a layer that leaves it out.
+not.
+
+*New in 1.6.0.* An `_upload` form has a field too, an `aws.UploadScript<Input, Output>`, whose
+answers are the outputs themselves (`aws.NoOutput` for an operation without one). Its layer
+hands out an upload on no wire and keeps what that upload is written on a tape, a piece of
+state of its own beside the script (`aws.internal.upload_tape()`), and `script()` puts what
+the tape holds in `uploads` of the script it gives back:
+[With the test layer of the client](/guide/testing#scripted-uploads). A layer of a service
+without such an operation has no tape. Up to 1.5.0 an `_upload` form had no field, and the
+layer left it to fail as `aws.error.NOT_PROVIDED`; a `test.blood` written by an earlier
+generator stays that way until it is generated again.
 
 Where the file goes depends on where the client is:
 

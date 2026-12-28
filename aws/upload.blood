@@ -90,14 +90,25 @@ pub linear struct Upload<O> {
     priv written: u64
     /// `finish` was called: nothing more is written.
     priv finished: bool
-    /// On no wire: what is written is counted and dropped (`Upload.discarding`).
+    /// On no wire: what is written is counted and dropped (`Upload.discarding`), or counted
+    /// and kept on `tape` (`Upload.scripted`).
     priv discards: bool = false
+    /// Where the upload of a generated `Test` layer says what it was written, under `tape_at`:
+    /// the layer reads it there. A share of the layer's own, released by `close`.
+    priv tape: Option<std.sync.Shared<std.sync.Mutex<aws.internal.UploadTape>>> = .None
+    priv tape_at: u64 = 0
+    /// What `finish` fails with, where a test scripted that (`UploadScript.finish_fails_with`).
+    priv refusal: Option<Error> = .None
 }
 
 priv fn upload_misuse(request: Request, message: str) -> Error {
     // An upload that discards is of no operation: `Upload.discarding` knows none.
     if request.operation.is_empty() {
         return Error { kind: .Config, code: aws.error.INVALID_REQUEST, message: "an upload that discards what is written: ${message}" }
+    }
+    // One a test layer handed out is of an operation, and of no service that was asked.
+    if request.api.sdk_id.is_empty() {
+        return Error { kind: .Config, code: aws.error.INVALID_REQUEST, message: "`${request.operation}`, an upload the test scripted: ${message}" }
     }
     Error { kind: .Config, code: aws.error.INVALID_REQUEST, message: "${request.api.sdk_id} ${request.operation}: ${message}" }
 }
@@ -174,6 +185,29 @@ pub fn Upload.discarding<O>(move output: O, options: BodyOptions = BodyOptions {
     }
 }
 
+/// Support. The upload a generated `Test` layer hands out for the call `at` of `tape`
+/// (`aws.internal.scripted_upload`): `Upload.discarding`, but for three things. What is
+/// written is kept on the tape, up to `aws.UPLOAD_SEEN_MOST` bytes, with whether the upload
+/// was finished and closed; `finish` fails with `refusal` where there is one, and gives
+/// `output` otherwise; and a misuse names `operation`, the operation by its full name.
+pub fn Upload.scripted<O>(move output: Option<O>, refusal: Option<Error>, options: BodyOptions, operation: str, tape: std.sync.Shared<std.sync.Mutex<aws.internal.UploadTape>>, at: u64) -> Upload<O> {
+    let given: Vec<O> = []
+    if output is .Some(o) { given.push(o) }
+    Upload {
+        output: given,
+        request: Request { api: Api { sdk_id: "", endpoint_prefix: "", signing_name: "", version: "", protocol: "" }, operation: operation.clone(), method: "", path: "", headers: [], body: [] },
+        id: 0,
+        kept: [],
+        length: options.length,
+        written: 0,
+        finished: false,
+        discards: true,
+        tape: .Some(tape.share()),
+        tape_at: at,
+        refusal: refusal.clone(),
+    }
+}
+
 /// What an upload fails as when its exchange ended before its body: the error the service
 /// answered with, or what broke.
 priv fn ended_early(request: Request, id: u64) -> Error needs { Call } {
@@ -209,6 +243,7 @@ pub fn Upload.write<O>(mut u: Upload<O>, piece: [u8]) needs { Call } fails { Err
         fail upload_misuse(u.request, "its body is longer than the ${n} bytes it said")
     }
     if u.discards {
+        if u.tape is .Some(tape) { aws.internal.upload_tape_wrote(tape, u.tape_at, piece) }
         u.written += piece.len()
         return
     }
@@ -244,6 +279,8 @@ priv fn upload_answer<O>(mut u: Upload<O>) -> HttpResponse needs { Call } fails 
     if u.discards {
         // No service answered: `Upload.finish` gives the output the upload was made with, and
         // a caller of this function gets the response of a success that says nothing.
+        if u.tape is .Some(tape) { aws.internal.upload_tape_ended(tape, u.tape_at, true) }
+        if u.refusal is .Some(e) { fail e.clone() }
         return HttpResponse { status: 200, headers: [], body: [] }
     }
     if u.id == 0 {
@@ -278,6 +315,13 @@ pub fn Upload.written<O>(u: Upload<O>) -> u64 {
 /// Closes the upload. Before `finish` the request is given up, and its connection with it;
 /// after it, nothing is lost.
 pub fn Upload.close<O>(move u: Upload<O>) needs { Call } {
-    let Upload { id, .. } = u
+    let Upload { id, tape, tape_at, .. } = u
+    match tape {
+        .Some(shared) => {
+            aws.internal.upload_tape_ended(shared, tape_at, false)
+            std.sync.Shared.release_mutex<aws.internal.UploadTape>(move shared)
+        },
+        .None => {},
+    }
     if id != 0 { Call.close(id) }
 }

@@ -8,6 +8,7 @@ const aws.STREAMING_UNSIGNED_TRAILER: str = "STREAMING-UNSIGNED-PAYLOAD-TRAILER"
 const aws.TRACEPARENT_HEADER: str = "traceparent"
 const aws.TRACESTATE_HEADER: str = "tracestate"
 const aws.UNSIGNED_PAYLOAD: str = "UNSIGNED-PAYLOAD"
+const aws.UPLOAD_SEEN_MOST: u64 = 16_777_216
 const aws.VERSION: str
 const aws.XRAY_TRACE_HEADER: str = "X-Amzn-Trace-Id"
 const aws.error.BAD_GATEWAY: str = "BadGateway" stable
@@ -249,6 +250,7 @@ enum aws.PostCondition
 enum aws.RegionalEndpoints
 enum aws.S3AddressingStyle
 enum aws.Scripted<O>
+enum aws.ScriptedUpload<O>
 enum aws.XRaySampling
 enum aws.cloudfront_signer.Hash
 enum aws.s3transfer.ObjectChecksum
@@ -375,6 +377,16 @@ field aws.TraceParent.xray: bool = false
 field aws.TraceParent.xray_fields: str = ""
 field aws.TraceParent.xray_sampling: XRaySampling = .Decided
 field aws.UnknownMember.name: str = ""
+field aws.UploadScript.always: Vec<ScriptedUpload<O>> = []
+field aws.UploadScript.queued: Vec<ScriptedUpload<O>> = []
+field aws.UploadScript.requests: Vec<I> = []
+field aws.UploadScript.uploads: Vec<UploadSeen> = []
+field aws.UploadSeen.body: Vec<u8> = []
+field aws.UploadSeen.closed: bool = false
+field aws.UploadSeen.finished: bool = false
+field aws.UploadSeen.opened: bool = false
+field aws.UploadSeen.options: BodyOptions = BodyOptions {}
+field aws.UploadSeen.written: u64 = 0
 field aws.WaitOptions.max_delay_s: Option<u64> = .None
 field aws.WaitOptions.max_wait_s: u64
 field aws.WaitOptions.min_delay_s: Option<u64> = .None
@@ -947,6 +959,11 @@ fn aws.Upload.discarding<O>(move output: O, options: BodyOptions = BodyOptions {
 fn aws.Upload.finish<O: RestOutput>(mut u: Upload<O>) -> O needs { Call } fails { Error }
 fn aws.Upload.write<O>(mut u: Upload<O>, piece: [u8]) needs { Call } fails { Error }
 fn aws.Upload.written<O>(u: Upload<O>) -> u64
+fn aws.UploadScript.always_fails_with<I, O>(mut s: UploadScript<I, O>, move e: Error)
+fn aws.UploadScript.always_returns<I, O>(mut s: UploadScript<I, O>, move output: O)
+fn aws.UploadScript.fails_with<I, O>(mut s: UploadScript<I, O>, move e: Error)
+fn aws.UploadScript.finish_fails_with<I, O>(mut s: UploadScript<I, O>, move e: Error)
+fn aws.UploadScript.returns<I, O>(mut s: UploadScript<I, O>, move output: O)
 fn aws.bearer_token_from_env(signing_name: str) -> str needs { std.sys.Env } fails { Error }
 fn aws.cloudfront_signer.Policy.statement(p: Policy) -> str fails { aws.Error }
 fn aws.cloudfront_signer.canned_policy(url: str, expires: std.time.Timestamp) -> str fails { aws.Error }
@@ -1212,6 +1229,8 @@ struct aws.TelemetryCall
 struct aws.TelemetryResult
 struct aws.TraceParent
 struct aws.UnknownMember
+struct aws.UploadScript<I, O>
+struct aws.UploadSeen
 struct aws.WaitOptions
 struct aws.cloudfront_signer.Policy
 struct aws.crt.Options
@@ -1358,6 +1377,9 @@ variant aws.S3AddressingStyle.Path
 variant aws.S3AddressingStyle.Virtual
 variant aws.Scripted.Failure(Error)
 variant aws.Scripted.Value(O)
+variant aws.ScriptedUpload.Failure(Error)
+variant aws.ScriptedUpload.FinishFailure(Error)
+variant aws.ScriptedUpload.Value(O)
 variant aws.XRaySampling.Decided
 variant aws.XRaySampling.Requested
 variant aws.XRaySampling.Unknown

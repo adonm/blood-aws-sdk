@@ -5,7 +5,9 @@ namespace aws.lambda
 /// `aws.Script` for each operation, by the operation's name. `script.send.returns(output)` is the
 /// answer of the next call of `send`, `fails_with(error)` its failure, and `always_returns(output)`
 /// the answer of every call after those. An operation the test gave no answer fails as
-/// `aws.error.NOT_PROVIDED` when it is called.
+/// `aws.error.NOT_PROVIDED` when it is called. An operation that takes its body as it comes, as
+/// `invoke_async_upload`, has an `aws.UploadScript`, which is given answers the same way and keeps
+/// what each upload was written.
 pub struct LambdaScript {
     pub add_layer_version_permission: aws.Script<AddLayerVersionPermissionRequest, AddLayerVersionPermissionResponse> = aws.Script { queued: [], always: [], requests: [] }
     pub add_permission: aws.Script<AddPermissionRequest, AddPermissionResponse> = aws.Script { queued: [], always: [], requests: [] }
@@ -59,6 +61,7 @@ pub struct LambdaScript {
     pub get_runtime_management_config: aws.Script<GetRuntimeManagementConfigRequest, GetRuntimeManagementConfigResponse> = aws.Script { queued: [], always: [], requests: [] }
     pub invoke: aws.Script<InvocationRequest, InvocationResponse> = aws.Script { queued: [], always: [], requests: [] }
     pub invoke_async: aws.Script<InvokeAsyncRequest, InvokeAsyncResponse> = aws.Script { queued: [], always: [], requests: [] }
+    pub invoke_async_upload: aws.UploadScript<InvokeAsyncRequest, InvokeAsyncResponse> = aws.UploadScript { queued: [], always: [], requests: [], uploads: [] }
     pub invoke_with_response_stream: aws.Script<InvokeWithResponseStreamRequest, aws.ScriptedEvents<InvokeWithResponseStreamResponse, InvokeWithResponseStreamResponseEvent>> = aws.Script { queued: [], always: [], requests: [] }
     pub list_aliases: aws.Script<ListAliasesRequest, ListAliasesResponse> = aws.Script { queued: [], always: [], requests: [] }
     pub list_capacity_providers: aws.Script<ListCapacityProvidersRequest, ListCapacityProvidersResponse> = aws.Script { queued: [], always: [], requests: [] }
@@ -111,7 +114,8 @@ pub struct LambdaScript {
 /// What `Lambda.Test` was asked: a test reads it after the code it tests has run.
 pub shareable service LambdaTest {
     /// The script as it stands: `requests` of an operation holds the inputs of its calls, in the
-    /// order they came, and `queued` and `always` the answers the test gave it.
+    /// order they came, and `queued` and `always` the answers the test gave it. `uploads` of an
+    /// operation that takes its body as it comes holds what each of its calls was written.
     fn script() -> LambdaScript { LambdaScript {} }
 }
 
@@ -252,6 +256,7 @@ priv struct LambdaScriptPart3 {
     get_runtime_management_config: aws.Script<GetRuntimeManagementConfigRequest, GetRuntimeManagementConfigResponse>
     invoke: aws.Script<InvocationRequest, InvocationResponse>
     invoke_async: aws.Script<InvokeAsyncRequest, InvokeAsyncResponse>
+    invoke_async_upload: aws.UploadScript<InvokeAsyncRequest, InvokeAsyncResponse>
     invoke_with_response_stream: aws.Script<InvokeWithResponseStreamRequest, aws.ScriptedEvents<InvokeWithResponseStreamResponse, InvokeWithResponseStreamResponseEvent>>
     list_aliases: aws.Script<ListAliasesRequest, ListAliasesResponse>
     list_capacity_providers: aws.Script<ListCapacityProvidersRequest, ListCapacityProvidersResponse>
@@ -263,7 +268,6 @@ priv struct LambdaScriptPart3 {
     list_function_url_configs: aws.Script<ListFunctionUrlConfigsRequest, ListFunctionUrlConfigsResponse>
     list_function_versions_by_capacity_provider: aws.Script<ListFunctionVersionsByCapacityProviderRequest, ListFunctionVersionsByCapacityProviderResponse>
     list_functions: aws.Script<ListFunctionsRequest, ListFunctionsResponse>
-    list_functions_by_code_signing_config: aws.Script<ListFunctionsByCodeSigningConfigRequest, ListFunctionsByCodeSigningConfigResponse>
 }
 
 priv fn test_part_3(script: LambdaScript) -> std.sync.Mutex<LambdaScriptPart3> {
@@ -272,6 +276,7 @@ priv fn test_part_3(script: LambdaScript) -> std.sync.Mutex<LambdaScriptPart3> {
         get_runtime_management_config: script.get_runtime_management_config.clone(),
         invoke: script.invoke.clone(),
         invoke_async: script.invoke_async.clone(),
+        invoke_async_upload: script.invoke_async_upload.clone(),
         invoke_with_response_stream: script.invoke_with_response_stream.clone(),
         list_aliases: script.list_aliases.clone(),
         list_capacity_providers: script.list_capacity_providers.clone(),
@@ -283,7 +288,6 @@ priv fn test_part_3(script: LambdaScript) -> std.sync.Mutex<LambdaScriptPart3> {
         list_function_url_configs: script.list_function_url_configs.clone(),
         list_function_versions_by_capacity_provider: script.list_function_versions_by_capacity_provider.clone(),
         list_functions: script.list_functions.clone(),
-        list_functions_by_code_signing_config: script.list_functions_by_code_signing_config.clone(),
     })
 }
 
@@ -292,6 +296,7 @@ priv fn test_seen_3(part: view std.sync.Mutex<LambdaScriptPart3>) -> LambdaScrip
 }
 
 priv struct LambdaScriptPart4 {
+    list_functions_by_code_signing_config: aws.Script<ListFunctionsByCodeSigningConfigRequest, ListFunctionsByCodeSigningConfigResponse>
     list_layer_versions: aws.Script<ListLayerVersionsRequest, ListLayerVersionsResponse>
     list_layers: aws.Script<ListLayersRequest, ListLayersResponse>
     list_provisioned_concurrency_configs: aws.Script<ListProvisionedConcurrencyConfigsRequest, ListProvisionedConcurrencyConfigsResponse>
@@ -307,11 +312,11 @@ priv struct LambdaScriptPart4 {
     put_function_scaling_config: aws.Script<PutFunctionScalingConfigRequest, PutFunctionScalingConfigResponse>
     put_provisioned_concurrency_config: aws.Script<PutProvisionedConcurrencyConfigRequest, PutProvisionedConcurrencyConfigResponse>
     put_resource_policy: aws.Script<PutResourcePolicyRequest, PutResourcePolicyResponse>
-    put_runtime_management_config: aws.Script<PutRuntimeManagementConfigRequest, PutRuntimeManagementConfigResponse>
 }
 
 priv fn test_part_4(script: LambdaScript) -> std.sync.Mutex<LambdaScriptPart4> {
     std.sync.Mutex.new(LambdaScriptPart4 {
+        list_functions_by_code_signing_config: script.list_functions_by_code_signing_config.clone(),
         list_layer_versions: script.list_layer_versions.clone(),
         list_layers: script.list_layers.clone(),
         list_provisioned_concurrency_configs: script.list_provisioned_concurrency_configs.clone(),
@@ -327,7 +332,6 @@ priv fn test_part_4(script: LambdaScript) -> std.sync.Mutex<LambdaScriptPart4> {
         put_function_scaling_config: script.put_function_scaling_config.clone(),
         put_provisioned_concurrency_config: script.put_provisioned_concurrency_config.clone(),
         put_resource_policy: script.put_resource_policy.clone(),
-        put_runtime_management_config: script.put_runtime_management_config.clone(),
     })
 }
 
@@ -336,6 +340,7 @@ priv fn test_seen_4(part: view std.sync.Mutex<LambdaScriptPart4>) -> LambdaScrip
 }
 
 priv struct LambdaScriptPart5 {
+    put_runtime_management_config: aws.Script<PutRuntimeManagementConfigRequest, PutRuntimeManagementConfigResponse>
     remove_layer_version_permission: aws.Script<RemoveLayerVersionPermissionRequest, ()>
     remove_permission: aws.Script<RemovePermissionRequest, ()>
     resume_durable_execution: aws.Script<ResumeDurableExecutionRequest, ResumeDurableExecutionResponse>
@@ -351,11 +356,11 @@ priv struct LambdaScriptPart5 {
     update_code_signing_config: aws.Script<UpdateCodeSigningConfigRequest, UpdateCodeSigningConfigResponse>
     update_event_source_mapping: aws.Script<UpdateEventSourceMappingRequest, EventSourceMappingConfiguration>
     update_function_code: aws.Script<UpdateFunctionCodeRequest, FunctionConfiguration>
-    update_function_configuration: aws.Script<UpdateFunctionConfigurationRequest, FunctionConfiguration>
 }
 
 priv fn test_part_5(script: LambdaScript) -> std.sync.Mutex<LambdaScriptPart5> {
     std.sync.Mutex.new(LambdaScriptPart5 {
+        put_runtime_management_config: script.put_runtime_management_config.clone(),
         remove_layer_version_permission: script.remove_layer_version_permission.clone(),
         remove_permission: script.remove_permission.clone(),
         resume_durable_execution: script.resume_durable_execution.clone(),
@@ -371,7 +376,6 @@ priv fn test_part_5(script: LambdaScript) -> std.sync.Mutex<LambdaScriptPart5> {
         update_code_signing_config: script.update_code_signing_config.clone(),
         update_event_source_mapping: script.update_event_source_mapping.clone(),
         update_function_code: script.update_function_code.clone(),
-        update_function_configuration: script.update_function_configuration.clone(),
     })
 }
 
@@ -380,6 +384,7 @@ priv fn test_seen_5(part: view std.sync.Mutex<LambdaScriptPart5>) -> LambdaScrip
 }
 
 priv struct LambdaScriptPart6 {
+    update_function_configuration: aws.Script<UpdateFunctionConfigurationRequest, FunctionConfiguration>
     update_function_event_invoke_config: aws.Script<UpdateFunctionEventInvokeConfigRequest, FunctionEventInvokeConfig>
     update_function_url_config: aws.Script<UpdateFunctionUrlConfigRequest, UpdateFunctionUrlConfigResponse>
     update_layer: aws.Script<UpdateLayerRequest, UpdateLayerResponse>
@@ -387,6 +392,7 @@ priv struct LambdaScriptPart6 {
 
 priv fn test_part_6(script: LambdaScript) -> std.sync.Mutex<LambdaScriptPart6> {
     std.sync.Mutex.new(LambdaScriptPart6 {
+        update_function_configuration: script.update_function_configuration.clone(),
         update_function_event_invoke_config: script.update_function_event_invoke_config.clone(),
         update_function_url_config: script.update_function_url_config.clone(),
         update_layer: script.update_layer.clone(),
@@ -451,6 +457,7 @@ priv fn test_script(move p0: LambdaScriptPart0, move p1: LambdaScriptPart1, move
         get_runtime_management_config: p3.get_runtime_management_config,
         invoke: p3.invoke,
         invoke_async: p3.invoke_async,
+        invoke_async_upload: p3.invoke_async_upload,
         invoke_with_response_stream: p3.invoke_with_response_stream,
         list_aliases: p3.list_aliases,
         list_capacity_providers: p3.list_capacity_providers,
@@ -462,7 +469,7 @@ priv fn test_script(move p0: LambdaScriptPart0, move p1: LambdaScriptPart1, move
         list_function_url_configs: p3.list_function_url_configs,
         list_function_versions_by_capacity_provider: p3.list_function_versions_by_capacity_provider,
         list_functions: p3.list_functions,
-        list_functions_by_code_signing_config: p3.list_functions_by_code_signing_config,
+        list_functions_by_code_signing_config: p4.list_functions_by_code_signing_config,
         list_layer_versions: p4.list_layer_versions,
         list_layers: p4.list_layers,
         list_provisioned_concurrency_configs: p4.list_provisioned_concurrency_configs,
@@ -478,7 +485,7 @@ priv fn test_script(move p0: LambdaScriptPart0, move p1: LambdaScriptPart1, move
         put_function_scaling_config: p4.put_function_scaling_config,
         put_provisioned_concurrency_config: p4.put_provisioned_concurrency_config,
         put_resource_policy: p4.put_resource_policy,
-        put_runtime_management_config: p4.put_runtime_management_config,
+        put_runtime_management_config: p5.put_runtime_management_config,
         remove_layer_version_permission: p5.remove_layer_version_permission,
         remove_permission: p5.remove_permission,
         resume_durable_execution: p5.resume_durable_execution,
@@ -494,18 +501,26 @@ priv fn test_script(move p0: LambdaScriptPart0, move p1: LambdaScriptPart1, move
         update_code_signing_config: p5.update_code_signing_config,
         update_event_source_mapping: p5.update_event_source_mapping,
         update_function_code: p5.update_function_code,
-        update_function_configuration: p5.update_function_configuration,
+        update_function_configuration: p6.update_function_configuration,
         update_function_event_invoke_config: p6.update_function_event_invoke_config,
         update_function_url_config: p6.update_function_url_config,
         update_layer: p6.update_layer,
     }
 }
 
+priv fn test_uploads(move seen: LambdaScript, tape: view std.sync.Shared<std.sync.Mutex<aws.internal.UploadTape>>) -> LambdaScript {
+    seen.invoke_async_upload.uploads = aws.internal.uploads_seen(tape, "aws.lambda.Lambda.invoke_async_upload", seen.invoke_async_upload.requests.len())
+    seen
+}
+
 /// `Lambda` for a test: nothing is sent. Each operation keeps its input and gives the next answer
 /// `script` has for it, and one that has none left fails as `aws.error.NOT_PROVIDED`, with a
 /// message that names it. `LambdaTest.script()` says what was asked. The layer is `shareable`:
 /// tasks that run side by side call it, and each call takes its answer under a lock. An operation
-/// that takes its body as it comes (`aws.Upload`) is not scripted, and fails as not provided.
+/// that takes its body as it comes (`aws.Upload`) hands out an upload on no wire, which takes what
+/// the program writes and whose `finish` gives the scripted answer: `uploads` of its script says
+/// afterwards what each was written, the first `aws.UPLOAD_SEEN_MOST` bytes of a body and the count
+/// of all of them. Writing to it `needs { aws.Call }`, of which it asks nothing.
 pub layer Lambda.Test(script: LambdaScript): Lambda, LambdaTest {
     let part_0: std.sync.Mutex<LambdaScriptPart0> = test_part_0(script)
     let part_1: std.sync.Mutex<LambdaScriptPart1> = test_part_1(script)
@@ -514,6 +529,7 @@ pub layer Lambda.Test(script: LambdaScript): Lambda, LambdaTest {
     let part_4: std.sync.Mutex<LambdaScriptPart4> = test_part_4(script)
     let part_5: std.sync.Mutex<LambdaScriptPart5> = test_part_5(script)
     let part_6: std.sync.Mutex<LambdaScriptPart6> = test_part_6(script)
+    let upload_tape: std.sync.Shared<std.sync.Mutex<aws.internal.UploadTape>> = aws.internal.upload_tape()
 
     fn add_layer_version_permission(input: AddLayerVersionPermissionRequest) -> AddLayerVersionPermissionResponse fails { aws.Error } {
         aws.internal.scripted(part_0.with { mut s => s.add_layer_version_permission.next("aws.lambda.Lambda.add_layer_version_permission", input) })?
@@ -723,6 +739,10 @@ pub layer Lambda.Test(script: LambdaScript): Lambda, LambdaTest {
         aws.internal.scripted(part_3.with { mut s => s.invoke_async.next("aws.lambda.Lambda.invoke_async", input) })?
     }
 
+    fn invoke_async_upload(input: InvokeAsyncRequest, options: aws.BodyOptions) -> aws.Upload<InvokeAsyncResponse> fails { aws.Error } {
+        aws.internal.scripted_upload(upload_tape, "aws.lambda.Lambda.invoke_async_upload", options, part_3.with { mut s => s.invoke_async_upload.next("aws.lambda.Lambda.invoke_async_upload", input) })?
+    }
+
     fn invoke_with_response_stream(input: InvokeWithResponseStreamRequest) -> aws.Events<InvokeWithResponseStreamResponse, InvokeWithResponseStreamResponseEvent> fails { aws.Error } {
         aws.internal.scripted_events(part_3.with { mut s => s.invoke_with_response_stream.next("aws.lambda.Lambda.invoke_with_response_stream", input) })?
     }
@@ -768,7 +788,7 @@ pub layer Lambda.Test(script: LambdaScript): Lambda, LambdaTest {
     }
 
     fn list_functions_by_code_signing_config(input: ListFunctionsByCodeSigningConfigRequest) -> ListFunctionsByCodeSigningConfigResponse fails { aws.Error } {
-        aws.internal.scripted(part_3.with { mut s => s.list_functions_by_code_signing_config.next("aws.lambda.Lambda.list_functions_by_code_signing_config", input) })?
+        aws.internal.scripted(part_4.with { mut s => s.list_functions_by_code_signing_config.next("aws.lambda.Lambda.list_functions_by_code_signing_config", input) })?
     }
 
     fn list_layer_versions(input: ListLayerVersionsRequest) -> ListLayerVersionsResponse fails { aws.Error } {
@@ -832,7 +852,7 @@ pub layer Lambda.Test(script: LambdaScript): Lambda, LambdaTest {
     }
 
     fn put_runtime_management_config(input: PutRuntimeManagementConfigRequest) -> PutRuntimeManagementConfigResponse fails { aws.Error } {
-        aws.internal.scripted(part_4.with { mut s => s.put_runtime_management_config.next("aws.lambda.Lambda.put_runtime_management_config", input) })?
+        aws.internal.scripted(part_5.with { mut s => s.put_runtime_management_config.next("aws.lambda.Lambda.put_runtime_management_config", input) })?
     }
 
     fn remove_layer_version_permission(input: RemoveLayerVersionPermissionRequest) fails { aws.Error } {
@@ -896,7 +916,7 @@ pub layer Lambda.Test(script: LambdaScript): Lambda, LambdaTest {
     }
 
     fn update_function_configuration(input: UpdateFunctionConfigurationRequest) -> FunctionConfiguration fails { aws.Error } {
-        aws.internal.scripted(part_5.with { mut s => s.update_function_configuration.next("aws.lambda.Lambda.update_function_configuration", input) })?
+        aws.internal.scripted(part_6.with { mut s => s.update_function_configuration.next("aws.lambda.Lambda.update_function_configuration", input) })?
     }
 
     fn update_function_event_invoke_config(input: UpdateFunctionEventInvokeConfigRequest) -> FunctionEventInvokeConfig fails { aws.Error } {
@@ -912,6 +932,6 @@ pub layer Lambda.Test(script: LambdaScript): Lambda, LambdaTest {
     }
 
     fn script() -> LambdaScript {
-        test_script(test_seen_0(part_0), test_seen_1(part_1), test_seen_2(part_2), test_seen_3(part_3), test_seen_4(part_4), test_seen_5(part_5), test_seen_6(part_6))
+        test_uploads(test_script(test_seen_0(part_0), test_seen_1(part_1), test_seen_2(part_2), test_seen_3(part_3), test_seen_4(part_4), test_seen_5(part_5), test_seen_6(part_6)), upload_tape)
     }
 }

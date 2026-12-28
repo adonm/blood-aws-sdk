@@ -5,7 +5,8 @@ namespace aws.s3
 /// each operation, by the operation's name. `script.send.returns(output)` is the answer of the next
 /// call of `send`, `fails_with(error)` its failure, and `always_returns(output)` the answer of
 /// every call after those. An operation the test gave no answer fails as `aws.error.NOT_PROVIDED`
-/// when it is called.
+/// when it is called. An operation that takes its body as it comes, as `put_object_upload`, has an
+/// `aws.UploadScript`, which is given answers the same way and keeps what each upload was written.
 pub struct S3Script {
     pub abort_multipart_upload: aws.Script<AbortMultipartUploadRequest, AbortMultipartUploadOutput> = aws.Script { queued: [], always: [], requests: [] }
     pub complete_multipart_upload: aws.Script<CompleteMultipartUploadRequest, CompleteMultipartUploadOutput> = aws.Script { queued: [], always: [], requests: [] }
@@ -109,8 +110,10 @@ pub struct S3Script {
     pub put_bucket_versioning: aws.Script<PutBucketVersioningRequest, ()> = aws.Script { queued: [], always: [], requests: [] }
     pub put_bucket_website: aws.Script<PutBucketWebsiteRequest, ()> = aws.Script { queued: [], always: [], requests: [] }
     pub put_object: aws.Script<PutObjectRequest, PutObjectOutput> = aws.Script { queued: [], always: [], requests: [] }
+    pub put_object_upload: aws.UploadScript<PutObjectRequest, PutObjectOutput> = aws.UploadScript { queued: [], always: [], requests: [], uploads: [] }
     pub put_object_acl: aws.Script<PutObjectAclRequest, PutObjectAclOutput> = aws.Script { queued: [], always: [], requests: [] }
     pub put_object_annotation: aws.Script<PutObjectAnnotationRequest, PutObjectAnnotationOutput> = aws.Script { queued: [], always: [], requests: [] }
+    pub put_object_annotation_upload: aws.UploadScript<PutObjectAnnotationRequest, PutObjectAnnotationOutput> = aws.UploadScript { queued: [], always: [], requests: [], uploads: [] }
     pub put_object_legal_hold: aws.Script<PutObjectLegalHoldRequest, PutObjectLegalHoldOutput> = aws.Script { queued: [], always: [], requests: [] }
     pub put_object_lock_configuration: aws.Script<PutObjectLockConfigurationRequest, PutObjectLockConfigurationOutput> = aws.Script { queued: [], always: [], requests: [] }
     pub put_object_retention: aws.Script<PutObjectRetentionRequest, PutObjectRetentionOutput> = aws.Script { queued: [], always: [], requests: [] }
@@ -124,14 +127,17 @@ pub struct S3Script {
     pub update_bucket_metadata_journal_table_configuration: aws.Script<UpdateBucketMetadataJournalTableConfigurationRequest, ()> = aws.Script { queued: [], always: [], requests: [] }
     pub update_object_encryption: aws.Script<UpdateObjectEncryptionRequest, UpdateObjectEncryptionResponse> = aws.Script { queued: [], always: [], requests: [] }
     pub upload_part: aws.Script<UploadPartRequest, UploadPartOutput> = aws.Script { queued: [], always: [], requests: [] }
+    pub upload_part_upload: aws.UploadScript<UploadPartRequest, UploadPartOutput> = aws.UploadScript { queued: [], always: [], requests: [], uploads: [] }
     pub upload_part_copy: aws.Script<UploadPartCopyRequest, UploadPartCopyOutput> = aws.Script { queued: [], always: [], requests: [] }
     pub write_get_object_response: aws.Script<WriteGetObjectResponseRequest, ()> = aws.Script { queued: [], always: [], requests: [] }
+    pub write_get_object_response_upload: aws.UploadScript<WriteGetObjectResponseRequest, aws.NoOutput> = aws.UploadScript { queued: [], always: [], requests: [], uploads: [] }
 }
 
 /// What `S3.Test` was asked: a test reads it after the code it tests has run.
 pub shareable service S3Test {
     /// The script as it stands: `requests` of an operation holds the inputs of its calls, in the
-    /// order they came, and `queued` and `always` the answers the test gave it.
+    /// order they came, and `queued` and `always` the answers the test gave it. `uploads` of an
+    /// operation that takes its body as it comes holds what each of its calls was written.
     fn script() -> S3Script { S3Script {} }
 }
 
@@ -406,16 +412,16 @@ priv struct S3ScriptPart6 {
     put_bucket_versioning: aws.Script<PutBucketVersioningRequest, ()>
     put_bucket_website: aws.Script<PutBucketWebsiteRequest, ()>
     put_object: aws.Script<PutObjectRequest, PutObjectOutput>
+    put_object_upload: aws.UploadScript<PutObjectRequest, PutObjectOutput>
     put_object_acl: aws.Script<PutObjectAclRequest, PutObjectAclOutput>
     put_object_annotation: aws.Script<PutObjectAnnotationRequest, PutObjectAnnotationOutput>
+    put_object_annotation_upload: aws.UploadScript<PutObjectAnnotationRequest, PutObjectAnnotationOutput>
     put_object_legal_hold: aws.Script<PutObjectLegalHoldRequest, PutObjectLegalHoldOutput>
     put_object_lock_configuration: aws.Script<PutObjectLockConfigurationRequest, PutObjectLockConfigurationOutput>
     put_object_retention: aws.Script<PutObjectRetentionRequest, PutObjectRetentionOutput>
     put_object_tagging: aws.Script<PutObjectTaggingRequest, PutObjectTaggingOutput>
     put_public_access_block: aws.Script<PutPublicAccessBlockRequest, ()>
     rename_object: aws.Script<RenameObjectRequest, RenameObjectOutput>
-    restore_object: aws.Script<RestoreObjectRequest, RestoreObjectOutput>
-    select_object_content: aws.Script<SelectObjectContentRequest, aws.ScriptedEvents<SelectObjectContentOutput, SelectObjectContentEventStream>>
 }
 
 priv fn test_part_6(script: S3Script) -> std.sync.Mutex<S3ScriptPart6> {
@@ -426,16 +432,16 @@ priv fn test_part_6(script: S3Script) -> std.sync.Mutex<S3ScriptPart6> {
         put_bucket_versioning: script.put_bucket_versioning.clone(),
         put_bucket_website: script.put_bucket_website.clone(),
         put_object: script.put_object.clone(),
+        put_object_upload: script.put_object_upload.clone(),
         put_object_acl: script.put_object_acl.clone(),
         put_object_annotation: script.put_object_annotation.clone(),
+        put_object_annotation_upload: script.put_object_annotation_upload.clone(),
         put_object_legal_hold: script.put_object_legal_hold.clone(),
         put_object_lock_configuration: script.put_object_lock_configuration.clone(),
         put_object_retention: script.put_object_retention.clone(),
         put_object_tagging: script.put_object_tagging.clone(),
         put_public_access_block: script.put_public_access_block.clone(),
         rename_object: script.rename_object.clone(),
-        restore_object: script.restore_object.clone(),
-        select_object_content: script.select_object_content.clone(),
     })
 }
 
@@ -444,24 +450,32 @@ priv fn test_seen_6(part: view std.sync.Mutex<S3ScriptPart6>) -> S3ScriptPart6 {
 }
 
 priv struct S3ScriptPart7 {
+    restore_object: aws.Script<RestoreObjectRequest, RestoreObjectOutput>
+    select_object_content: aws.Script<SelectObjectContentRequest, aws.ScriptedEvents<SelectObjectContentOutput, SelectObjectContentEventStream>>
     update_bucket_metadata_annotation_table_configuration: aws.Script<UpdateBucketMetadataAnnotationTableConfigurationRequest, ()>
     update_bucket_metadata_inventory_table_configuration: aws.Script<UpdateBucketMetadataInventoryTableConfigurationRequest, ()>
     update_bucket_metadata_journal_table_configuration: aws.Script<UpdateBucketMetadataJournalTableConfigurationRequest, ()>
     update_object_encryption: aws.Script<UpdateObjectEncryptionRequest, UpdateObjectEncryptionResponse>
     upload_part: aws.Script<UploadPartRequest, UploadPartOutput>
+    upload_part_upload: aws.UploadScript<UploadPartRequest, UploadPartOutput>
     upload_part_copy: aws.Script<UploadPartCopyRequest, UploadPartCopyOutput>
     write_get_object_response: aws.Script<WriteGetObjectResponseRequest, ()>
+    write_get_object_response_upload: aws.UploadScript<WriteGetObjectResponseRequest, aws.NoOutput>
 }
 
 priv fn test_part_7(script: S3Script) -> std.sync.Mutex<S3ScriptPart7> {
     std.sync.Mutex.new(S3ScriptPart7 {
+        restore_object: script.restore_object.clone(),
+        select_object_content: script.select_object_content.clone(),
         update_bucket_metadata_annotation_table_configuration: script.update_bucket_metadata_annotation_table_configuration.clone(),
         update_bucket_metadata_inventory_table_configuration: script.update_bucket_metadata_inventory_table_configuration.clone(),
         update_bucket_metadata_journal_table_configuration: script.update_bucket_metadata_journal_table_configuration.clone(),
         update_object_encryption: script.update_object_encryption.clone(),
         upload_part: script.upload_part.clone(),
+        upload_part_upload: script.upload_part_upload.clone(),
         upload_part_copy: script.upload_part_copy.clone(),
         write_get_object_response: script.write_get_object_response.clone(),
+        write_get_object_response_upload: script.write_get_object_response_upload.clone(),
     })
 }
 
@@ -573,31 +587,46 @@ priv fn test_script(move p0: S3ScriptPart0, move p1: S3ScriptPart1, move p2: S3S
         put_bucket_versioning: p6.put_bucket_versioning,
         put_bucket_website: p6.put_bucket_website,
         put_object: p6.put_object,
+        put_object_upload: p6.put_object_upload,
         put_object_acl: p6.put_object_acl,
         put_object_annotation: p6.put_object_annotation,
+        put_object_annotation_upload: p6.put_object_annotation_upload,
         put_object_legal_hold: p6.put_object_legal_hold,
         put_object_lock_configuration: p6.put_object_lock_configuration,
         put_object_retention: p6.put_object_retention,
         put_object_tagging: p6.put_object_tagging,
         put_public_access_block: p6.put_public_access_block,
         rename_object: p6.rename_object,
-        restore_object: p6.restore_object,
-        select_object_content: p6.select_object_content,
+        restore_object: p7.restore_object,
+        select_object_content: p7.select_object_content,
         update_bucket_metadata_annotation_table_configuration: p7.update_bucket_metadata_annotation_table_configuration,
         update_bucket_metadata_inventory_table_configuration: p7.update_bucket_metadata_inventory_table_configuration,
         update_bucket_metadata_journal_table_configuration: p7.update_bucket_metadata_journal_table_configuration,
         update_object_encryption: p7.update_object_encryption,
         upload_part: p7.upload_part,
+        upload_part_upload: p7.upload_part_upload,
         upload_part_copy: p7.upload_part_copy,
         write_get_object_response: p7.write_get_object_response,
+        write_get_object_response_upload: p7.write_get_object_response_upload,
     }
+}
+
+priv fn test_uploads(move seen: S3Script, tape: view std.sync.Shared<std.sync.Mutex<aws.internal.UploadTape>>) -> S3Script {
+    seen.put_object_upload.uploads = aws.internal.uploads_seen(tape, "aws.s3.S3.put_object_upload", seen.put_object_upload.requests.len())
+    seen.put_object_annotation_upload.uploads = aws.internal.uploads_seen(tape, "aws.s3.S3.put_object_annotation_upload", seen.put_object_annotation_upload.requests.len())
+    seen.upload_part_upload.uploads = aws.internal.uploads_seen(tape, "aws.s3.S3.upload_part_upload", seen.upload_part_upload.requests.len())
+    seen.write_get_object_response_upload.uploads = aws.internal.uploads_seen(tape, "aws.s3.S3.write_get_object_response_upload", seen.write_get_object_response_upload.requests.len())
+    seen
 }
 
 /// `S3` for a test: nothing is sent. Each operation keeps its input and gives the next answer
 /// `script` has for it, and one that has none left fails as `aws.error.NOT_PROVIDED`, with a
 /// message that names it. `S3Test.script()` says what was asked. The layer is `shareable`: tasks
 /// that run side by side call it, and each call takes its answer under a lock. An operation that
-/// takes its body as it comes (`aws.Upload`) is not scripted, and fails as not provided.
+/// takes its body as it comes (`aws.Upload`) hands out an upload on no wire, which takes what the
+/// program writes and whose `finish` gives the scripted answer: `uploads` of its script says
+/// afterwards what each was written, the first `aws.UPLOAD_SEEN_MOST` bytes of a body and the count
+/// of all of them. Writing to it `needs { aws.Call }`, of which it asks nothing.
 pub layer S3.Test(script: S3Script): S3, S3Test {
     let part_0: std.sync.Mutex<S3ScriptPart0> = test_part_0(script)
     let part_1: std.sync.Mutex<S3ScriptPart1> = test_part_1(script)
@@ -607,6 +636,7 @@ pub layer S3.Test(script: S3Script): S3, S3Test {
     let part_5: std.sync.Mutex<S3ScriptPart5> = test_part_5(script)
     let part_6: std.sync.Mutex<S3ScriptPart6> = test_part_6(script)
     let part_7: std.sync.Mutex<S3ScriptPart7> = test_part_7(script)
+    let upload_tape: std.sync.Shared<std.sync.Mutex<aws.internal.UploadTape>> = aws.internal.upload_tape()
 
     fn abort_multipart_upload(input: AbortMultipartUploadRequest) -> AbortMultipartUploadOutput fails { aws.Error } {
         aws.internal.scripted(part_0.with { mut s => s.abort_multipart_upload.next("aws.s3.S3.abort_multipart_upload", input) })?
@@ -1016,12 +1046,20 @@ pub layer S3.Test(script: S3Script): S3, S3Test {
         aws.internal.scripted(part_6.with { mut s => s.put_object.next("aws.s3.S3.put_object", input) })?
     }
 
+    fn put_object_upload(input: PutObjectRequest, options: aws.BodyOptions) -> aws.Upload<PutObjectOutput> fails { aws.Error } {
+        aws.internal.scripted_upload(upload_tape, "aws.s3.S3.put_object_upload", options, part_6.with { mut s => s.put_object_upload.next("aws.s3.S3.put_object_upload", input) })?
+    }
+
     fn put_object_acl(input: PutObjectAclRequest) -> PutObjectAclOutput fails { aws.Error } {
         aws.internal.scripted(part_6.with { mut s => s.put_object_acl.next("aws.s3.S3.put_object_acl", input) })?
     }
 
     fn put_object_annotation(input: PutObjectAnnotationRequest) -> PutObjectAnnotationOutput fails { aws.Error } {
         aws.internal.scripted(part_6.with { mut s => s.put_object_annotation.next("aws.s3.S3.put_object_annotation", input) })?
+    }
+
+    fn put_object_annotation_upload(input: PutObjectAnnotationRequest, options: aws.BodyOptions) -> aws.Upload<PutObjectAnnotationOutput> fails { aws.Error } {
+        aws.internal.scripted_upload(upload_tape, "aws.s3.S3.put_object_annotation_upload", options, part_6.with { mut s => s.put_object_annotation_upload.next("aws.s3.S3.put_object_annotation_upload", input) })?
     }
 
     fn put_object_legal_hold(input: PutObjectLegalHoldRequest) -> PutObjectLegalHoldOutput fails { aws.Error } {
@@ -1049,11 +1087,11 @@ pub layer S3.Test(script: S3Script): S3, S3Test {
     }
 
     fn restore_object(input: RestoreObjectRequest) -> RestoreObjectOutput fails { aws.Error } {
-        aws.internal.scripted(part_6.with { mut s => s.restore_object.next("aws.s3.S3.restore_object", input) })?
+        aws.internal.scripted(part_7.with { mut s => s.restore_object.next("aws.s3.S3.restore_object", input) })?
     }
 
     fn select_object_content(input: SelectObjectContentRequest) -> aws.Events<SelectObjectContentOutput, SelectObjectContentEventStream> fails { aws.Error } {
-        aws.internal.scripted_events(part_6.with { mut s => s.select_object_content.next("aws.s3.S3.select_object_content", input) })?
+        aws.internal.scripted_events(part_7.with { mut s => s.select_object_content.next("aws.s3.S3.select_object_content", input) })?
     }
 
     fn update_bucket_metadata_annotation_table_configuration(input: UpdateBucketMetadataAnnotationTableConfigurationRequest) fails { aws.Error } {
@@ -1076,6 +1114,10 @@ pub layer S3.Test(script: S3Script): S3, S3Test {
         aws.internal.scripted(part_7.with { mut s => s.upload_part.next("aws.s3.S3.upload_part", input) })?
     }
 
+    fn upload_part_upload(input: UploadPartRequest, options: aws.BodyOptions) -> aws.Upload<UploadPartOutput> fails { aws.Error } {
+        aws.internal.scripted_upload(upload_tape, "aws.s3.S3.upload_part_upload", options, part_7.with { mut s => s.upload_part_upload.next("aws.s3.S3.upload_part_upload", input) })?
+    }
+
     fn upload_part_copy(input: UploadPartCopyRequest) -> UploadPartCopyOutput fails { aws.Error } {
         aws.internal.scripted(part_7.with { mut s => s.upload_part_copy.next("aws.s3.S3.upload_part_copy", input) })?
     }
@@ -1084,7 +1126,11 @@ pub layer S3.Test(script: S3Script): S3, S3Test {
         aws.internal.scripted(part_7.with { mut s => s.write_get_object_response.next("aws.s3.S3.write_get_object_response", input) })?
     }
 
+    fn write_get_object_response_upload(input: WriteGetObjectResponseRequest, options: aws.BodyOptions) -> aws.Upload<aws.NoOutput> fails { aws.Error } {
+        aws.internal.scripted_upload(upload_tape, "aws.s3.S3.write_get_object_response_upload", options, part_7.with { mut s => s.write_get_object_response_upload.next("aws.s3.S3.write_get_object_response_upload", input) })?
+    }
+
     fn script() -> S3Script {
-        test_script(test_seen_0(part_0), test_seen_1(part_1), test_seen_2(part_2), test_seen_3(part_3), test_seen_4(part_4), test_seen_5(part_5), test_seen_6(part_6), test_seen_7(part_7))
+        test_uploads(test_script(test_seen_0(part_0), test_seen_1(part_1), test_seen_2(part_2), test_seen_3(part_3), test_seen_4(part_4), test_seen_5(part_5), test_seen_6(part_6), test_seen_7(part_7)), upload_tape)
     }
 }

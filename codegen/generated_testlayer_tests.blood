@@ -169,15 +169,88 @@ test "a waiter polls the answers of a test layer on a clock that does not wait" 
     }
 }
 
-test "an operation that takes its body as it comes is not scripted, and fails as not provided" {
-    provide { aws.Call.Offline, aws.s3.S3.Test(aws.s3.S3Script {}) } {
-        let opened = try aws.s3.S3.put_object_upload(aws.s3.PutObjectRequest { bucket: "b", key: "k" }, aws.BodyOptions {})
-        match opened {
-            .Ok(upload) => {
-                upload.close()
-                assert false
-            },
-            .Err(e) => assert e.code == aws.error.NOT_PROVIDED && e.message.contains("aws.s3.S3.put_object_upload"),
+/// What code under test does with the upload of an object: writes the pieces, and gives the
+/// ETag of what was stored.
+priv fn put_pieces(key: str, pieces: Vec<str>) -> str needs { aws.s3.S3, aws.Call } fails { aws.Error } {
+    let size: u64 = 0
+    for piece in pieces { size += piece.len() }
+    let upload = aws.s3.S3.put_object_upload(aws.s3.PutObjectRequest { bucket: "b", key: key.clone(), content_type: .Some("text/plain") }, aws.BodyOptions { length: .Some(size) })?
+    defer upload.close()
+    for piece in pieces { upload.write(std.bytes.of_str(piece))? }
+    upload.finish()?.etag ?? ""
+}
+
+test "a test layer scripts an operation that takes its body as it comes, and says what the upload was written" {
+    let script = aws.s3.S3Script {}
+    script.put_object_upload.returns(aws.s3.PutObjectOutput { etag: .Some("\"one\"") })
+    script.put_object_upload.fails_with(aws.Error.of_service(aws.s3.error.NO_SUCH_BUCKET, 404))
+    script.put_object_upload.finish_fails_with(aws.Error.of_service("EntityTooLarge", 400))
+    // `Call.Offline` fails every call: writing to a scripted upload asks nothing of it.
+    provide { aws.Call.Offline, aws.s3.S3.Test(script) } {
+        assert put_pieces("a.txt", ["he", "llo"])? == "\"one\""
+        let missing = try put_pieces("b.txt", ["x"])
+        assert missing is .Err(e) && e.is(aws.s3.error.NO_SUCH_BUCKET) && e.status == 404
+        let refused = try put_pieces("c.txt", ["too", " much"])
+        assert refused is .Err(e) && e.is("EntityTooLarge")
+        let unscripted = try put_pieces("d.txt", ["x"])
+        assert unscripted is .Err(e) && e.code == aws.error.NOT_PROVIDED && e.message.contains("`aws.s3.S3.put_object_upload` was called 4 times, and the test scripted 3 answers for it")
+
+        // The inputs, typed, and what each upload was written: one of each a call.
+        let seen = aws.s3.S3Test.script().put_object_upload
+        assert seen.requests.len() == 4 && seen.uploads.len() == 4
+        assert seen.requests[0].key == "a.txt" && (seen.requests[0].content_type ?? "") == "text/plain"
+        assert seen.uploads[0].opened && seen.uploads[0].finished && seen.uploads[0].closed
+        assert std.text.from_utf8_lossy(seen.uploads[0].body) == "hello" && seen.uploads[0].written == 5
+        assert seen.uploads[0].options.length == .Some(5)
+        // The call that failed handed no upload out.
+        assert seen.requests[1].key == "b.txt" && !seen.uploads[1].opened
+        // The one whose end failed took its body first.
+        assert std.text.from_utf8_lossy(seen.uploads[2].body) == "too much" && seen.uploads[2].finished
+        assert !seen.uploads[3].opened
+        // The whole form of the same operation has a script of its own.
+        assert aws.s3.S3Test.script().put_object.requests.is_empty()
+        ()
+    }
+}
+
+test "a test layer keeps the uploads of each operation apart, and one without an output answers with none" {
+    let script = aws.s3.S3Script {}
+    script.upload_part_upload.always_returns(aws.s3.UploadPartOutput { etag: .Some("\"part\"") })
+    script.write_get_object_response_upload.returns(aws.NoOutput {})
+    provide { aws.Call.Offline, aws.s3.S3.Test(script) } {
+        let numbers: Vec<i32> = [1, 2]
+        for n in numbers {
+            let part = aws.s3.S3.upload_part_upload(aws.s3.UploadPartRequest { bucket: "b", key: "k", upload_id: "u", part_number: n }, aws.BodyOptions {})?
+            defer part.close()
+            part.write(std.bytes.of_str("part ${n}"))?
+            assert (part.finish()?.etag ?? "") == "\"part\""
+        }
+        let answer = aws.s3.S3.write_get_object_response_upload(aws.s3.WriteGetObjectResponseRequest { request_route: "r", request_token: "t" }, aws.BodyOptions {})?
+        defer answer.close()
+        answer.write("transformed")?
+        let _ = answer.finish()?
+
+        let seen = aws.s3.S3Test.script()
+        assert seen.upload_part_upload.uploads.len() == 2
+        assert std.text.from_utf8_lossy(seen.upload_part_upload.uploads[1].body) == "part 2" && seen.upload_part_upload.requests[1].part_number == 2
+        assert seen.write_get_object_response_upload.uploads.len() == 1
+        assert std.text.from_utf8_lossy(seen.write_get_object_response_upload.uploads[0].body) == "transformed"
+        assert seen.put_object_upload.uploads.is_empty()
+        ()
+    }
+}
+
+test "the uploads of a test layer that run side by side are each kept with their input" {
+    let script = aws.s3.S3Script {}
+    script.put_object_upload.always_returns(aws.s3.PutObjectOutput { etag: .Some("\"e\"") })
+    provide { aws.Call.Offline, aws.s3.S3.Test(script), std.tasks.PoolTasks } {
+        let keys: Vec<str> = ["a", "b", "c", "d", "e", "f", "g", "h"]
+        let etags = std.tasks.par_map(keys, { key => (try put_pieces(key, ["body of ", key.clone()])).ok() ?? "" })
+        for etag in etags { assert etag == "\"e\"" }
+        let seen = aws.s3.S3Test.script().put_object_upload
+        assert seen.requests.len() == 8 && seen.uploads.len() == 8
+        for i in 0..8 {
+            assert std.text.from_utf8_lossy(seen.uploads[i].body) == "body of ${seen.requests[i].key}"
         }
         ()
     }
@@ -200,7 +273,8 @@ test "a test layer answers a call that goes both ways with the events a test scr
 }
 
 /// A layer of a test's own over the test layer of S3: it answers the one operation that
-/// takes its body as it comes, and `..` passes every other one on to the script.
+/// takes its body as it comes by its request, and `..` passes every other one on to the
+/// script.
 priv layer TakesUploads: aws.s3.S3 needs { aws.s3.S3 } {
     fn put_object_upload(input: aws.s3.PutObjectRequest, options: aws.BodyOptions) -> aws.Upload<aws.s3.PutObjectOutput> fails { aws.Error } {
         aws.Upload.discarding(aws.s3.PutObjectOutput { etag: .Some("\"${input.key}\"") }, options)
@@ -218,9 +292,11 @@ test "a layer over the test layer answers an upload with one that discards, and 
         upload.write("llo")?
         assert upload.written() == 5
         assert upload.finish()?.etag == .Some("\"k\"")
-        // Every other operation still goes to the script.
+        // Every other operation still goes to the script, and the upload did not.
         let _ = aws.s3.S3.head_bucket(aws.s3.HeadBucketRequest { bucket: "b" })?
-        assert aws.s3.S3Test.script().head_bucket.requests.len() == 1
+        let seen = aws.s3.S3Test.script()
+        assert seen.head_bucket.requests.len() == 1
+        assert seen.put_object_upload.requests.is_empty() && seen.put_object_upload.uploads.is_empty()
         ()
     }
 }

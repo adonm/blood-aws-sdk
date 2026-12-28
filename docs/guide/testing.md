@@ -1,6 +1,6 @@
 ---
 title: Testing your code
-description: Stub layers, the generated test layer of a client, a fake aws.Call under the real clients, answers that arrive in pieces, bodies that are written in pieces, a virtual clock, fixed randomness, and AWS Emulator.
+description: Stub layers, the generated test layer of a client, which scripts uploads too, a fake aws.Call under the real clients, answers that arrive in pieces, bodies that are written in pieces, a virtual clock, fixed randomness, and AWS Emulator.
 ---
 
 # Testing your code
@@ -95,10 +95,10 @@ The other kinds of operation are scripted too:
 | `aws.Streamed<O>`, the `_stream` form | `aws.ScriptedBody { output, body }` | `output`, and `body` as a payload that arrives |
 | `aws.Events<O, E>` | `aws.ScriptedEvents { output, events }` | `output`, then the events in order |
 | `aws.Duplex<I, O, E>` | `aws.ScriptedEvents { output, events }` | The same; what the program sends goes nowhere |
-| `aws.Upload<O>`, the `_upload` form | Not scripted | Fails as `aws.error.NOT_PROVIDED`. A layer of your own over the test layer [answers it](#upload-layer) |
+| `aws.Upload<O>`, the `_upload` form | The output, on an `aws.UploadScript`: [below](#scripted-uploads). *New in 1.6.0* | An upload on no wire, whose `finish` gives the output; the script says afterwards what it was written |
 
-Reading a scripted payload or scripted events still `needs { aws.Call }`:
-[`aws.Call.Offline`](#streams) is the one to provide. Paginators and waiters run over the test
+Reading a scripted payload or scripted events, and writing to a scripted upload, still
+`needs { aws.Call }`: [`aws.Call.Offline`](#streams) is the one to provide. Paginators and waiters run over the test
 layer as they do over the real client, a waiter with `std.sys.Clock.Test` so that it does not
 wait.
 
@@ -270,7 +270,8 @@ What it does and does not:
   `finish` and a second `finish`. Pass the `options` of the operation on, as the layer above
   does, and the test sees a length the code got wrong.
 - **It keeps nothing.** A body of any size passes, and `written()` says how many bytes came.
-  To assert the bytes themselves, test under the real client with
+  To assert the bytes themselves, use [the test layer of the client](#scripted-uploads), which
+  keeps them, or test under the real client with
   [a fake that only sends](#a-fake-that-only-sends).
 - **A failure of the service is the layer's to make**, as the `NoSuchBucket` above: the
   operation fails, and no upload is handed out. An upload that fails half way is
@@ -279,8 +280,62 @@ What it does and does not:
   one to provide.
 
 The same operation in a layer over a generated test layer, ended with `..`, answers the upload
-while [the script](#test-layer) answers every other call. The test layer itself does not script
-an `_upload` operation, and fails it as `aws.error.NOT_PROVIDED`.
+by its request while [the script](#test-layer) answers every other call.
+
+### With the test layer of the client {#scripted-uploads}
+
+*New in 1.6.0.* [The test layer of a client](#test-layer) scripts an `_upload` operation as it
+scripts the others. Up to 1.5.0 it left them out, and such a call failed as
+`aws.error.NOT_PROVIDED`; a test layer written by an earlier generator still does, until it is
+generated again (`baws add SERVICE --test`).
+
+The script of such an operation is an `aws.UploadScript` where the others have an `aws.Script`.
+The test gives it the answer of each call, the program writes its body, and the test reads
+afterwards what was written, with which input:
+
+<<< @/../examples/guide_tests.blood#test-upload-script{blood}
+
+The package names `aws.s3test` among its `test_deps`, as [above](#test-layer).
+
+| On the script of an `_upload` operation | Its next call then |
+|---|---|
+| `returns(output)` | Hands out an upload whose `finish` gives `output` |
+| `fails_with(error)` | Fails with `error`: no upload is handed out |
+| `finish_fails_with(error)` | Hands out an upload that takes what is written, and whose `finish` fails with `error` |
+| `always_returns(output)`, `always_fails_with(error)` | The same as the first two, for every call after the ones above |
+| Nothing | Fails as `aws.error.NOT_PROVIDED`, with a message that names the operation and counts its calls |
+
+An operation without an output, as `write_get_object_response_upload` of Amazon S3, is scripted
+with `returns(aws.NoOutput {})`.
+
+What the script holds afterwards, in the one `S3Test.script()` gives back:
+
+| Of an `_upload` operation | Is |
+|---|---|
+| `requests` | The inputs of its calls, in the order they came, a failed call among them |
+| `uploads` | One `aws.UploadSeen` for each call: `uploads[i]` is of the call `requests[i]` |
+| `uploads[i].opened` | Whether the call handed an upload out. Not for a call the script failed or had no answer for, and the rest then says nothing |
+| `uploads[i].options` | The `aws.BodyOptions` of the call: the length and the SHA-256 the program said |
+| `uploads[i].body` | The bytes that were written, in order, as one |
+| `uploads[i].written` | How many bytes were written |
+| `uploads[i].finished`, `.closed` | Whether the program called `finish`, with a body of the length it said, and `close` |
+
+What it does and does not:
+
+- **It keeps the first {{ $size(16777216) }} of a body** (`aws.UPLOAD_SEEN_MOST`), and
+  counts the rest: `written` is of the whole body, and `body` is shorter than `written` for a
+  longer one. A test of a larger body asserts the count, or what a
+  [fake that takes the pieces](#a-fake-that-takes-the-pieces) saw.
+- **It checks what an upload checks**, as `aws.Upload.discarding` does: a body longer or
+  shorter than the length in the options fails as `InvalidRequest`, and so do a `write` after
+  `finish` and a second `finish`. The message names the operation.
+- **What it holds is there at once.** A test may read the script while an upload is open:
+  `body` is what was written so far.
+- **The uploads of tasks that run side by side are kept apart**, each under its own call.
+- **Nothing is encoded, signed or sent**, as for every operation of the test layer: no
+  checksum is computed, and `aws.BodyOptions.sha256` is kept and not checked against the
+  body. An upload that the service cuts half way, with an answer before the end of the body,
+  is still [a fake that takes the pieces](#a-fake-that-takes-the-pieces).
 
 ## Code that makes a call that goes both ways {#duplex}
 

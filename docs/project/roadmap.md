@@ -37,8 +37,8 @@ may still carry an older number in its title. This page is the plan.
 
 ## Planned: 1.6.0 {#planned-1-6-0}
 
-Nothing in it may change a program on 1.5.0. Nothing here is written yet, and nothing has a
-date.
+Nothing in it may change a program on 1.5.0. Two items are written, and say so; the others
+are not, and nothing has a date.
 
 - **Proof on AWS itself.** No request of this library has been accepted by AWS with real
   credentials, no function or extension written with it has run on AWS Lambda, and no token or
@@ -56,17 +56,29 @@ date.
   forms, and custom message. The others (the three of a custom challenge, migrate user, the
   custom senders, inbound federation) are read by a structure of your own or as raw JSON.
 - **Typed events for Amazon MQ, Amazon DocumentDB and AWS IoT.**
-- **Generated test layers that script the operations whose request body is streamed.** The
-  `_upload` form of an operation fails as `NotProvided` under a generated test layer, and a
-  layer of the test's own answers it, with [`aws.Upload.discarding`](/guide/testing#upload-layer)
-  from 1.5.0. The plan is for the generated layer to script them as it scripts the rest.
+- **Generated test layers that script the operations whose request body is streamed.**
+  *Written.* Up to 1.5.0 the `_upload` form of an operation failed as `NotProvided` under a
+  generated test layer, and a layer of the test's own answered it, with
+  [`aws.Upload.discarding`](/guide/testing#upload-layer). The generated layer
+  [scripts them now](/guide/testing#scripted-uploads): such an operation has an
+  `aws.UploadScript`, which a test gives the output or the failure of each call, and which
+  says afterwards what each upload was written, the first 16 MiB of a body and the count of
+  all of it, with the input and the `aws.BodyOptions` of the call. It adds to the runtime
+  and to the generated test layers and changes nothing a program names; a test layer
+  generated before 1.6.0 still fails these operations as `NotProvided` until it is generated
+  again.
 - **OpenTelemetry metrics over OTLP.** `aws.metrics` writes Prometheus text, which the
   OpenTelemetry Collector scrapes; it does not send metrics as OTLP.
 - **Sampling by the rules of AWS X-Ray.** `aws.otel` samples as its tracer is set to, and
   knows nothing of the sampling rules X-Ray serves.
-- **`scripts/check-tools-port.sh` goes.** It holds the four tools written in Blood against the
-  Python and the shell of 1.4.0, [for one release](/reference/scripts#check-tools-port): 1.5.0
-  is that release.
+- **`scripts/check-tools-port.sh` goes.** *Written: it is gone*, with its step in CI. It held
+  the four [tools written in Blood](/reference/scripts#tools) against the Python and the
+  shell of 1.4.0 for one release, and 1.5.0 was that release.
+
+Not in the plan, because it is done: **ECDSA keys for Amazon CloudFront**, which were to be
+looked at "if CloudFront's documentation has them". It has them, and
+[1.5.0 signs with a key of ECDSA on P-256](#released-1-5-0), beside RSA:
+[The key](/guide/cloudfront#key).
 
 ## Released in 1.5.0 {#released-1-5-0}
 
@@ -108,8 +120,8 @@ or before, but for the token of Amazon MemoryDB and the seven events.
   upload that takes and discards what is written, and answers with the output it was given:
   what a layer that stands in for a client
   [answers an `_upload` operation with](/guide/testing#upload-layer). The generated test
-  layers still do not script those operations: a layer of the test's own over one answers
-  them, and [1.6.0](#planned-1-6-0) is to have them scripted. It was planned for 1.4.0.
+  layers of 1.5.0 do not script those operations: a layer of the test's own over one answers
+  them, and [1.6.0](#planned-1-6-0) has them scripted. It was planned for 1.4.0.
 - **The Lambda Extensions API, and more typed events.**
   [`ExtensionsApi`](/guide/lambda#extensions) makes a Blood program an external extension, which
   registers, is told of invocations and of the shutdown, and reports a failure;
@@ -138,8 +150,8 @@ or before, but for the token of Amazon MemoryDB and the seven events.
   carries. The first three were Python, and the reader of Blood declarations they shared is Blood
   now, so no check behind the compatibility promise needs `python3`. Their scripts remain, and
   start the tools; for this release
-  [a check](/reference/scripts#check-tools-port) holds the tools against the Python of 1.4.0, byte
-  for byte. [What stays in shell](/reference/scripts#tools) is said with them: what builds or
+  [a check](/reference/scripts#tools) held the tools against the Python of 1.4.0, byte
+  for byte, and 1.6.0 removed it. [What stays in shell](/reference/scripts#tools) is said with them: what builds or
   installs the CRT, what people run before they have Blood, and the checks that only start
   programs and compare what they print.
 - **A native arm64 leg in CI** for what a push ran for arm64 under QEMU alone: the Lambda
@@ -290,7 +302,7 @@ of 1.0.0, and the checked-in clients declare what they declared.
   release of the generator and the commit of AWS's models its model was held against.
   `baws doctor` reads it.
 - **The generators of 1.0.0 and 1.1.0 are held against every later runtime.**
-  `api/generator-compat.txt` lists `v1.0.0`, `v1.1.0`, `v1.2.0`, `v1.3.0` and `v1.4.0`, and CI builds clients with the generator
+  `api/generator-compat.txt` lists `v1.0.0`, `v1.1.0`, `v1.2.0`, `v1.3.0`, `v1.4.0` and `v1.5.0`, and CI builds clients with the generator
   of each against the runtime of each push.
 
 What 1.1.0 left, for `baws`: the program for Windows was best effort in a release, no release

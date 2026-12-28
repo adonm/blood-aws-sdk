@@ -157,8 +157,8 @@ runs the same comparison on every push, in the job of
 [`scripts/check-generator-compat.sh`](/reference/scripts#check-generator-compat): for each release
 listed in <SourceLink path="api/generator-compat.txt" /> it compares the clients checked in at
 that release with those of the commit under test, and fails on a difference that changes or
-removes when the two have the same minor version. The list holds `v1.0.0`, `v1.1.0`, `v1.2.0`, `v1.3.0` and `v1.4.0`, so the clients of every
-later commit are compared with those of each of the five releases. The script's own test of the comparison
+removes when the two have the same minor version. The list holds `v1.0.0`, `v1.1.0`, `v1.2.0`, `v1.3.0`, `v1.4.0` and `v1.5.0`, so the clients of every
+later commit are compared with those of each of the six releases. The script's own test of the comparison
 runs in CI as well.
 
 A member follows its model: a required member is a plain field, an optional one an `Option`, an
@@ -169,7 +169,9 @@ script has a field for each operation, with a default, and its own service one o
 body: a model that gains an operation adds to both, and one that loses or renames an operation
 changes them the way it changes the client. `check-models-update.sh` compares the packages of
 the test layers with the clients. What the layer keeps its state in is private, and may change
-in any release.
+in any release. 1.6.0 added a field to each script for an operation that had none, the
+`_upload` forms: a script written field by field, `aws.s3.S3Script {}` with the fields a
+test needs, is not touched by it.
 
 ### Names {#names}
 
@@ -194,7 +196,7 @@ then on, and it is not generated again when you move to a newer release.
   of any earlier release of that major wrote. You can move the runtime without generating again.
   [`scripts/check-generator-compat.sh`](/reference/scripts#check-generator-compat) checks it in
   CI, for the releases listed in <SourceLink path="api/generator-compat.txt" />. The list holds
-  `v1.0.0`, the first release of the major, `v1.1.0`, `v1.2.0`, `v1.3.0` and `v1.4.0`: code written by the generator of 0.7.0
+  `v1.0.0`, the first release of the major, `v1.1.0`, `v1.2.0`, `v1.3.0`, `v1.4.0` and `v1.5.0`: code written by the generator of 0.7.0
   or earlier is not kept compiling.
 - **Generating again can change it.** A later generator reads later models. What it writes can
   differ in the ways a minor allows for a checked-in client, whatever the kind of the release.
@@ -216,7 +218,7 @@ which holds for the rest. The rule is at the top of
 <SourceLink path="api/generator-compat.txt" />. `check-generator-compat.sh` holds it on every
 push, for the listed releases and for the commit under test: it builds that generator from its own
 sources, generates 26 clients that between them reach every name generated code uses of the
-runtime, 197 today, and type-checks them against the runtime of the checkout. A generator that
+runtime, 202 today, and type-checks them against the runtime of the checkout. A generator that
 writes test layers writes those of the 26 as well, and their names count.
 
 ## Errors {#errors}

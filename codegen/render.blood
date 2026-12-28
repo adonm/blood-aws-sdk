@@ -1538,17 +1538,37 @@ priv struct TestOp {
     priv answer: str
     /// The function of `aws.internal` that makes the operation's result of such an answer.
     priv gives: str
+    /// It takes its body as it comes: its script is an `aws.UploadScript`, which keeps what
+    /// the upload is written beside the input.
+    priv upload: bool = false
+}
+
+/// The type of the script of the operation, and the script no test has written in yet.
+priv fn test_script_type(op: TestOp) -> str {
+    if op.upload { return "aws.UploadScript<${op.input}, ${op.answer}>" }
+    "aws.Script<${op.input}, ${op.answer}>"
+}
+
+priv fn test_script_empty(op: TestOp) -> str {
+    if op.upload { return "aws.UploadScript { queued: [], always: [], requests: [], uploads: [] }" }
+    "aws.Script { queued: [], always: [], requests: [] }"
 }
 
 /// The operations a test layer answers, in the order of the service: every function of the
-/// client but the variants that take a body as it comes, which return what the program
-/// drives itself (`aws.Upload`), and which a test layer leaves to fail as not provided.
+/// client. A variant that takes its body as it comes (`aws.Upload`) has been among them
+/// since 1.6.0.
 priv fn test_ops(p: Plan) -> Vec<TestOp> {
     let out: Vec<TestOp> = []
     for op in p.ops {
-        if !op.skipped.is_empty() || !op.sends_whole.is_empty() { continue }
+        if !op.skipped.is_empty() { continue }
         let input = if op.input.is_empty() { "()" } else { op.input.clone() }
         let output = if op.output.is_empty() { "()" } else { op.output.clone() }
+        if !op.sends_whole.is_empty() {
+            // What `finish` gives: `op_signature` has the same.
+            let stored = if op.output.is_empty() { "aws.NoOutput" } else { op.output.clone() }
+            out.push(TestOp { name: op.name.clone(), input, answer: stored, gives: "scripted_upload", upload: true })
+            continue
+        }
         let made = if op.answer == "bytes" {
             TestOp { name: op.name.clone(), input, answer: "aws.ScriptedBody<${output}>", gives: "scripted_stream" }
         } else if op.answer == "events" {
@@ -1594,17 +1614,23 @@ priv fn render_test_layer(p: Plan) -> str {
     let ops = test_ops(p)
     let script = "${p.service}Script"
     let readback = test_readback(p)
+    let uploads: Vec<str> = []
+    for op in ops {
+        if op.upload { uploads.push(op.name.clone()) }
+    }
+    let script_uploads = if uploads.is_empty() { "" } else { " An operation that takes its body as it comes, as `${uploads[0]}`, has an `aws.UploadScript`, which is given answers the same way and keeps what each upload was written." }
     let out = header(p)
     out.push("namespace ${p.package}\n\n")
-    out.push(doc_lines("The answers a test gives the operations of `${p.service}`, and what `${p.service}.Test` takes: one `aws.Script` for each operation, by the operation's name. `script.send.returns(output)` is the answer of the next call of `send`, `fails_with(error)` its failure, and `always_returns(output)` the answer of every call after those. An operation the test gave no answer fails as `aws.error.NOT_PROVIDED` when it is called.", ""))
+    out.push(doc_lines("The answers a test gives the operations of `${p.service}`, and what `${p.service}.Test` takes: one `aws.Script` for each operation, by the operation's name. `script.send.returns(output)` is the answer of the next call of `send`, `fails_with(error)` its failure, and `always_returns(output)` the answer of every call after those. An operation the test gave no answer fails as `aws.error.NOT_PROVIDED` when it is called.${script_uploads}", ""))
     out.push("pub struct ${script} {\n")
     for op in ops {
-        out.push("    pub ${op.name}: aws.Script<${op.input}, ${op.answer}> = aws.Script { queued: [], always: [], requests: [] }\n")
+        out.push("    pub ${op.name}: ${test_script_type(op)} = ${test_script_empty(op)}\n")
     }
     out.push("}\n\n")
     out.push(doc_lines("What `${p.service}.Test` was asked: a test reads it after the code it tests has run.", ""))
     out.push("pub shareable service ${p.service}Test {\n")
-    out.push(doc_lines("The script as it stands: `requests` of an operation holds the inputs of its calls, in the order they came, and `queued` and `always` the answers the test gave it.", "    "))
+    let seen_uploads = if uploads.is_empty() { "" } else { " `uploads` of an operation that takes its body as it comes holds what each of its calls was written." }
+    out.push(doc_lines("The script as it stands: `requests` of an operation holds the inputs of its calls, in the order they came, and `queued` and `always` the answers the test gave it.${seen_uploads}", "    "))
     out.push("    fn ${readback}() -> ${script} { ${script} {} }\n")
     out.push("}\n")
     let parts = (ops.len() + TEST_PART - 1) / TEST_PART
@@ -1614,7 +1640,7 @@ priv fn render_test_layer(p: Plan) -> str {
         let part = "${script}Part${k}"
         out.push("\npriv struct ${part} {\n")
         for i in from..to {
-            out.push("    ${ops[i].name}: aws.Script<${ops[i].input}, ${ops[i].answer}>\n")
+            out.push("    ${ops[i].name}: ${test_script_type(ops[i])}\n")
         }
         out.push("}\n\n")
         out.push("priv fn test_part_${k}(script: ${script}) -> std.sync.Mutex<${part}> {\n")
@@ -1641,23 +1667,43 @@ priv fn render_test_layer(p: Plan) -> str {
     }
     out.push("    }\n")
     out.push("}\n\n")
-    out.push(doc_lines("`${p.service}` for a test: nothing is sent. Each operation keeps its input and gives the next answer `script` has for it, and one that has none left fails as `aws.error.NOT_PROVIDED`, with a message that names it. `${p.service}Test.${readback}()` says what was asked. The layer is `shareable`: tasks that run side by side call it, and each call takes its answer under a lock. An operation that takes its body as it comes (`aws.Upload`) is not scripted, and fails as not provided.", ""))
+    let tape = "std.sync.Shared<std.sync.Mutex<aws.internal.UploadTape>>"
+    if !uploads.is_empty() {
+        // What the uploads were written is on the tape of the layer, not in the script the
+        // lock holds: the script that is given back has it put in.
+        out.push("priv fn test_uploads(move seen: ${script}, tape: view ${tape}) -> ${script} {\n")
+        for name in uploads {
+            let named = string_literal("${p.package}.${p.service}.${name}")
+            out.push("    seen.${name}.uploads = aws.internal.uploads_seen(tape, ${named}, seen.${name}.requests.len())\n")
+        }
+        out.push("    seen\n")
+        out.push("}\n\n")
+    }
+    let layer_uploads = if uploads.is_empty() { "" } else { " An operation that takes its body as it comes (`aws.Upload`) hands out an upload on no wire, which takes what the program writes and whose `finish` gives the scripted answer: `uploads` of its script says afterwards what each was written, the first `aws.UPLOAD_SEEN_MOST` bytes of a body and the count of all of them. Writing to it `needs { aws.Call }`, of which it asks nothing." }
+    out.push(doc_lines("`${p.service}` for a test: nothing is sent. Each operation keeps its input and gives the next answer `script` has for it, and one that has none left fails as `aws.error.NOT_PROVIDED`, with a message that names it. `${p.service}Test.${readback}()` says what was asked. The layer is `shareable`: tasks that run side by side call it, and each call takes its answer under a lock.${layer_uploads}", ""))
     out.push("pub layer ${p.service}.Test(script: ${script}): ${p.service}, ${p.service}Test {\n")
     for k in 0..parts {
         out.push("    let part_${k}: std.sync.Mutex<${script}Part${k}> = test_part_${k}(script)\n")
     }
+    if !uploads.is_empty() { out.push("    let upload_tape: ${tape} = aws.internal.upload_tape()\n") }
     let at: u64 = 0
     for op in p.ops {
-        if !op.skipped.is_empty() || !op.sends_whole.is_empty() { continue }
+        if !op.skipped.is_empty() { continue }
         let passed = if op.input.is_empty() { "()" } else { "input" }
         let named = string_literal("${p.package}.${p.service}.${op.name}")
+        let next = "part_${at / TEST_PART}.with { mut s => s.${op.name}.next(${named}, ${passed}) }"
         out.push("\n    ${op_signature(op)} {\n")
-        out.push("        aws.internal.${ops[at].gives}(part_${at / TEST_PART}.with { mut s => s.${op.name}.next(${named}, ${passed}) })?\n")
+        if ops[at].upload {
+            out.push("        aws.internal.scripted_upload(upload_tape, ${named}, options, ${next})?\n")
+        } else {
+            out.push("        aws.internal.${ops[at].gives}(${next})?\n")
+        }
         out.push("    }\n")
         at += 1
     }
+    let given = "test_script(${std.text.join(seen, ", ")})"
     out.push("\n    fn ${readback}() -> ${script} {\n")
-    out.push("        test_script(${std.text.join(seen, ", ")})\n")
+    out.push("        ${if uploads.is_empty() { given } else { "test_uploads(${given}, upload_tape)" }}\n")
     out.push("    }\n")
     out.push("}\n")
     out

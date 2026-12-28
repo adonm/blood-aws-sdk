@@ -44,7 +44,6 @@ repository.
 | [`watch-models.sh`](#watch-models) | Says whether AWS's models have moved past the pinned commit, and what the newer ones would do to the checked-in clients. Run daily by a workflow, which keeps one issue about it. New in 1.3.0 |
 | [`check-generator-compat.sh`](#check-generator-compat) | Builds clients written by the generators of earlier releases, and by the one of the commit under test, against this runtime |
 | [`tools/`](#tools) | No script: the package `aws.tools`, in Blood, which `check-surface.sh`, `check-models-update.sh`, `check-generator-compat.sh --coverage` and `crt-pins.sh` run. New in 1.5.0 |
-| [`check-tools-port.sh`](#check-tools-port) | Holds those tools against the Python of 1.4.0 they replace, byte for byte. New in 1.5.0, and for that release alone |
 | [`crt-pins.sh`](#crt-pins) | Writes the table of the CRT that `baws doctor` carries. New in 1.1.0 |
 | [`install-baws.sh`, `install-baws.ps1`](#install-baws) | Install `baws` from the program a release carries, without Blood and without a clone. New in 1.1.0 |
 | [`check-install-baws.sh`](#check-install-baws) | Checks `install-baws.sh` against releases made up in a temporary directory. New in 1.1.0 |
@@ -1404,7 +1403,7 @@ every key of an `@aws....(...)` attribute, with its value where the value picks 
 runtime. The first ten are the clients people use most, one for each protocol and kind of code,
 and each of the others brings a name the first ten do not use. `--coverage OUT` checks the choice:
 it reads a workspace written by `generate.sh --all --test`, collects those names over every service
-and its test layer, 197 of them over the 457 models of today, 73 in `aws.internal`, and fails when the 26 clients reach
+and its test layer, 202 of them over the 457 models of today, 77 in `aws.internal`, and fails when the 26 clients reach
 one of them by none, naming it and a service that uses it. CI runs it in the job that generates
 every client. From 1.5.0 it is written in Blood, [`coverage` of `aws.tools`](#tools); the rest of
 the script is shell, as it was.
@@ -1746,7 +1745,9 @@ contributors. It holds what four scripts did in Python or in shell up to 1.4.0:
 The scripts are kept, each a few lines that start the tool in the root of the repository: their
 names are in `api/surface.txt`, in `baws/crt_pins.blood`, in the messages and in what people have
 written down, and nothing that runs one has to change. A tool says what its script said, on the
-same stream and with the same status, and writes the same bytes. `decls` has no script: it prints
+same stream and with the same status, and writes the same bytes: for 1.5.0, and for that
+release alone, a script held the tools against the Python of 1.4.0 on every push, byte for byte
+(`check-tools-port.sh`, which 1.6.0 removed; the tag `v1.5.0` has it). `decls` has no script: it prints
 the lines the reader gives for a directory, which is how to look at what `surface` and
 `models-update` compare.
 
@@ -1773,32 +1774,6 @@ What stays as it is, and why:
 | The `check-*.sh` that make a project, a release or a machine up and run `blood`, `baws` or an installer in it; `integration.sh`, `fuzz.sh`, `generate.sh`, `telemetry.sh`, `watch-models.sh` | They start programs, mostly `blood` itself, and hold what those print and how they end against what is expected. That is what a shell is for, and a port would be the same calls with more words |
 | `fuzz-diff.py` | Its decoders are written apart from the library, in another language, on purpose: a reader in Blood held against a reader in Blood shares what it gets wrong |
 | `telemetry-stand-ins.py` | Two HTTP servers that stand in for a service and a collector, written against Python's own server so that they share nothing with the client under test |
-
-## `check-tools-port.sh` {#check-tools-port}
-
-*New in 1.5.0, and to be removed when 1.6.0 is prepared.*
-
-```sh
-scripts/check-tools-port.sh          # against the Python of v1.4.0
-scripts/check-tools-port.sh REF      # against that of another commit that has it
-```
-
-Holds [the tools in Blood](#tools) against the Python they replace. The Python is no longer in the
-checkout: the script reads it out of the tag `v1.4.0` with `git archive`, into a temporary
-directory, and has both read this checkout. What they print, on both streams, and how they end has
-to be the same, byte for byte, in nine runs: `check-surface.sh` and its `--print`;
-`check-models-update.sh`, with `--adds` and without, on the checked-in clients of `v1.3.0` and
-those of the checkout, in both orders, so that one is an update that only adds and the other one
-that removes; and `check-generator-compat.sh --coverage` on the checked-in clients, with a list of
-services that reaches everything, with one that does not, and with one that names a service that
-is not there.
-
-`crt-pins.sh` is not in it: [`check-add-client.sh`](#check-add-client) already holds the checked-in
-`baws/crt_pins.blood`, which the shell script of 1.4.0 wrote, against what the tool writes.
-
-It needs Blood, `git`, `python3` and `tar`. A clone without the two tags fetches them from
-`origin`, each alone. CI runs it on every push, in the job "Check, test, lint". The exit status is
-0, 1 when a run differs, with the difference, and 2 when it could not compare.
 
 ## Fuzzing weekly {#fuzz-weekly}
 
