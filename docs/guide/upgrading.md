@@ -10,9 +10,10 @@ for nothing, [from 1.1.0 to 1.2.0](#to-1-2-0), which asks for a newer Blood, and
 [from 1.2.0 to 1.3.0](#to-1-3-0), which asks for nothing again,
 [from 1.3.0 to 1.4.0](#to-1-4-0), which asks for nothing of the code and has
 [three things to read](#behaviour-1-4-0), [from 1.4.0 to 1.5.0](#to-1-5-0), which asks for
-nothing of the code either and has [two things to read](#behaviour-1-5-0), and
-[from 1.5.0 to 1.6.0](#to-1-6-0), which asks for nothing and has
-[nothing that behaves differently in the library](#behaviour-1-6-0). A program on
+nothing of the code either and has [two things to read](#behaviour-1-5-0), [from 1.5.0 to 1.6.0](#to-1-6-0), which asks for nothing and has
+[nothing that behaves differently in the library](#behaviour-1-6-0), and
+[from 1.6.0 to 1.7.0](#to-1-7-0), which asks for nothing of the code and
+[removes one script](#behaviour-1-7-0). A program on
 [a release before 0.7.0](#before-0-7) has more to read, at the end.
 
 1.0.0 is the first version that [promises to keep programs compiling](/project/compatibility).
@@ -30,8 +31,9 @@ listed under [behaviour](#behaviour).
 A program that is on 1.0.0 already has nothing to change for 1.1.0:
 [From 1.0.0 to 1.1.0](#to-1-1-0), near the end of this page. From there
 [to 1.2.0](#to-1-2-0) it moves to Blood 0.0.25, and [to 1.3.0](#to-1-3-0),
-[to 1.4.0](#to-1-4-0), [to 1.5.0](#to-1-5-0) and [to 1.6.0](#to-1-6-0) it changes the tag and
-nothing else.
+[to 1.4.0](#to-1-4-0), [to 1.5.0](#to-1-5-0), [to 1.6.0](#to-1-6-0) and
+[to 1.7.0](#to-1-7-0) it changes the tag and nothing else, unless something of yours runs
+`scripts/add-client.sh`.
 
 ## Move to the new version {#move}
 
@@ -903,6 +905,67 @@ Four things changed beside the library, for who uses them:
   packages and the grants they need, in order: [the command](/reference/baws#add-telemetry).
 
 To move `baws` itself, install the one of `v1.6.0`: [Getting it](/reference/baws#install).
+
+## From 1.6.0 to 1.7.0 {#to-1-7-0}
+
+Nothing breaks in the hand-written packages. A program on 1.6.0 compiles against 1.7.0 as it
+is, and 1.7.0 is written for Blood 0.0.25, as 1.6.0 is. <SourceLink path="api/surface.txt" />
+has 37 lines more than in 1.6.0, and no line of 1.6.0 is gone or changed.
+
+1. Write `v1.7.0` where `package.blood` says `v1.6.0`, in the line of every package of blood-aws.
+2. Fetch, and check.
+3. If a script or a CI job of yours runs `scripts/add-client.sh`, make it run
+   [`baws add`](#behaviour-1-7-0).
+
+```sh
+blood pkg lock
+blood check
+```
+
+What stays as it was:
+
+- **Blood.** 0.0.25, and the pin of your project.
+- **AWS's models.** The pin is that of 1.6.0, the commit of 23 December 2026: 457 services and
+  20,849 operations. No client has a declaration more or less.
+- **The checked-in clients.** Each of the thirteen is what it was but for the line that
+  [records the generator](/reference/generated-packages), which says 1.7.0.
+- **Clients you generated into your project.** Those the generators of 1.0.0 to 1.6.0 wrote
+  compile against the runtime of 1.7.0 as they are:
+  [a check in CI](/project/compatibility#generated-yours) builds them with the seven generators.
+- **The CRT, and the C file.** The nine libraries, their pins, the patch and the script that
+  builds them are those of 1.6.0, and `aws/crt/shim.c` is the file of 1.6.0, byte for byte. An
+  installed CRT of 1.6.0 serves a program on 1.7.0.
+- **`baws`** has every command and option of 1.6.0, with the same meaning.
+- **What goes over the wire.** No request of a client is made differently, and an extension or
+  an exporter of metrics that changes nothing asks and sends what it did.
+
+### What behaves differently {#behaviour-1-7-0}
+
+In the hand-written packages, nothing a program on 1.6.0 can observe. One thing changed beside
+the library, and it is a promise this project made and did not keep:
+
+- **`scripts/add-client.sh` is gone.** It was [covered](/project/compatibility#deprecation)
+  from 1.0.0, and was to stay through 1.x. [`baws add`](/reference/baws#add) does what it did,
+  and the project keeps one way and not two. `sh add-client.sh SERVICE [OPTIONS]` becomes
+  `baws add SERVICE [OPTIONS]`: the options and the exit statuses are the generator's in both.
+  Where the script built the generator of the project's commit on every run,
+  `baws add --build-generator` does, and
+  [`baws add` alone does it when it has to](/reference/baws#version-rule). `baws list` prints
+  the catalog of its own release, and says so when the project has another.
+
+### What is new {#new-1-7-0}
+
+- **Metrics over OTLP as deltas.** [`Exporter.export_delta`](/guide/telemetry#otlp-deltas)
+  sends what was counted since the export before, for a backend that wants deltas, and
+  `aws.otlp.Settings.from_env()` reads the temporality the environment asks for:
+  `cumulative`, `delta` or `lowmemory`. `aws.otlp.config_from_env()` and `Exporter.export` are
+  those of 1.6.0, and send totals.
+- **Something to do after each invocation.** [`run_then` and `run_raw_then`](/guide/lambda#after)
+  are `run` and `run_raw` with a second closure, called once Lambda has the answer and before
+  the next invocation is asked for, and `RuntimeApi.WithExtension` registers the function as
+  an extension of itself, so that Lambda waits for it.
+- **The Telemetry API over TCP.** `TelemetryOptions.protocol` may be `.Tcp`: one connection
+  and a line of JSON for each event. `.Http`, which AWS recommends, stays the default.
 
 ## From a release before 0.7.0 {#before-0-7}
 
