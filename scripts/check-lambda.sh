@@ -233,6 +233,68 @@ beside() {
   esac
 }
 
+# alive: true while the emulator this script started runs. Its state is read, in /proc, and
+# no signal is tried on it (`kill -0`): the emulator that sudo started is root's, and a
+# signal from this user is refused whether it runs or not, which read as an emulator that
+# had ended whenever the first look at its port came before it listened. A process that
+# ended and was not waited for yet (Z) has ended.
+alive() {
+  if [ -r "/proc/$emulator/stat" ]; then
+    # The state is the field after the name, which is in brackets and may have spaces.
+    state=$(sed -n '1{s/.*) //;s/ .*//;p;}' "/proc/$emulator/stat" 2>/dev/null) || state=''
+    [ -n "$state" ] && [ "$state" != Z ] && [ "$state" != X ]
+  elif [ -r /proc/self/stat ]; then
+    return 1
+  else
+    # No /proc to read: the signal, through sudo for what sudo started (end_emulator).
+    case "$PRIVATE:${LAMBDA_CHECK_UNSHARE:-}" in
+      sudo:* | named:sudo*) sudo -n kill -0 "$emulator" 2>/dev/null ;;
+      *) kill -0 "$emulator" 2>/dev/null ;;
+    esac
+  fi
+}
+
+# did_not_start WHY: the end of the script when the emulator does not listen, with what is
+# known of it: how it was started, what it wrote, and who holds its ports.
+did_not_start() {
+  {
+    echo "== the emulator did not start: $1"
+    echo "== it was started ${PRIVATE:+in a mount namespace ($PRIVATE), }as the process $emulator, with the log level $LOG_LEVEL, for $bootstrap"
+    echo "== its log ($(wc -c <"$work/emulator.log" | tr -d ' ') bytes):"
+    cat "$work/emulator.log"
+    for port in "$PORT" "$API_PORT"; do
+      if taken "$port"; then echo "== something answers on 127.0.0.1:$port"; else echo "== nothing answers on 127.0.0.1:$port"; fi
+    done
+    listeners
+  } >&2
+  fail "the emulator did not start: $1"
+}
+
+# listeners: says who listens on the two ports, where a command can tell.
+listeners() {
+  if command -v ss >/dev/null 2>&1; then
+    echo "== the listeners on $PORT and $API_PORT, as \`ss\` has them:"
+    ss -H -ltnp "( sport = :$PORT or sport = :$API_PORT )" 2>&1 || :
+  fi
+}
+
+# ports_free: waits until nothing answers on the two ports. stop_emulator has waited for the
+# emulator to end, which closes them: this holds the next start to it, and says who is there
+# when one is still held after 10 seconds, instead of an emulator that cannot listen.
+ports_free() {
+  for port in "$PORT" "$API_PORT"; do
+    tries=0
+    while taken "$port"; do
+      tries=$((tries + 1))
+      if [ "$tries" -gt 50 ]; then
+        listeners >&2
+        fail "127.0.0.1:$port is still held after the emulator before was ended and waited for"
+      fi
+      sleep 0.2
+    done
+  done
+}
+
 # start BOOTSTRAP [NAME=value...]: the emulator on that program, with those variables for
 # it. The emulator starts the program at the first event it is sent. It logs what
 # $LOG_LEVEL says: its warnings, but for the one check that reads what it says it did.
@@ -240,15 +302,19 @@ LOG_LEVEL=warn
 start() {
   bootstrap=$1
   shift
+  ports_free
   beside env "$@" "$work/aws-lambda-rie" --log-level "$LOG_LEVEL" --runtime-api-address "127.0.0.1:$API_PORT" \
     --runtime-interface-emulator-address "127.0.0.1:$PORT" "$bootstrap" >>"$work/emulator.log" 2>&1 &
   emulator=$!
+  # Until it listens, for as long as it runs: 30 seconds are for a machine that is busy, and
+  # an emulator that ended is seen at once.
   tries=0
   until taken "$PORT"; do
     tries=$((tries + 1))
-    if [ "$tries" -gt 50 ] || ! kill -0 "$emulator" 2>/dev/null; then
-      cat "$work/emulator.log" >&2
-      fail "the emulator did not start"
+    if ! alive; then
+      did_not_start "it ended before it listened on 127.0.0.1:$PORT"
+    elif [ "$tries" -gt 150 ]; then
+      did_not_start "it runs, and after 30 seconds nothing listens on 127.0.0.1:$PORT"
     fi
     sleep 0.2
   done

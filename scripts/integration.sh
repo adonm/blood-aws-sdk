@@ -37,7 +37,7 @@
 #     $BLOOD_AWS_LOAD_TASKS (default 64) how many tasks there are; examples/load.blood names
 #     the other variables, which pass through.
 #   - kinesis is no checked-in example: its client is not checked in. The script copies the
-#     workspace (workspace.blood, aws, codegen, conformance, examples, baws, tools) into its temporary
+#     workspace (workspace.blood and the members it names, read from it) into its temporary
 #     directory, generates the client there the way from a clone, `blood run aws.codegen.main
 #     -- add kinesis`, which downloads one model from GitHub, puts scripts/emulator/kinesis.blood
 #     among the examples of the copy and runs it. It is a copy, not the clone with a clean-up
@@ -229,8 +229,22 @@ run_generated() {
   copy=$LOGS/clone
   rm -rf "$copy"
   mkdir "$copy"
-  for part in workspace.blood aws codegen conformance examples baws tools; do
-    cp -R "$ROOT/$part" "$copy/"
+  # What is copied is what workspace.blood names, read from it: `blood` refuses a workspace
+  # one of whose members is not there ("is not a directory inside the checkout"), so a list
+  # written here by hand breaks the day a member is added. A member that ends in `/*` is
+  # the directory before it, and a member under one already copied came with it.
+  cp "$ROOT/workspace.blood" "$copy/"
+  members=$(sed -n 's/.*members: *\[\([^]]*\)\].*/\1/p' "$ROOT/workspace.blood" | tr ',' '\n' |
+    sed -n 's/^ *"\([^"]*\)" *$/\1/p' | sed 's|/\*$||' | sort -u)
+  if [ -z "$members" ]; then
+    echo "could not read the members of workspace.blood" >&2
+    rm -rf "$copy"
+    return 1
+  fi
+  for member in $members; do
+    [ -e "$copy/$member" ] && continue
+    mkdir -p "$(dirname -- "$copy/$member")"
+    cp -R "$ROOT/$member" "$copy/$member"
   done
   # A client or an example of that name in the clone is somebody's own: here the script's are used.
   rm -rf "$copy/aws/$1" "$copy/examples/$1.blood"
