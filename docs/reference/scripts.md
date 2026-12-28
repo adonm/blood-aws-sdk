@@ -83,6 +83,9 @@ here:
   </tbody>
 </table>
 
+[Compatibility](/project/compatibility#crt-releases) has the same table for every release, and says
+what a release promises about these libraries.
+
 A tag can be moved, and this is the code that speaks TLS and signs requests. So after it has fetched a
 tag, the script compares the commit it got with the pinned one, and builds nothing from a checkout that
 differs. To move to another release, change the tag and the commit together; the comment above the
@@ -1320,6 +1323,12 @@ and compares in the C locale (`LC_ALL=C`), so that it writes the same file on ev
 program runs no script, so `baws` carries the table as a constant; this script keeps the two one.
 Run it after a pin or a patch changes. `check-add-client.sh` runs it with `--check`, and ends with
 status 1 and the difference when the file is stale.
+
+`--check` also reads <SourceLink path="docs/data/crt-history.json" />, the file behind
+[the table of which CRT each release was built on](/project/compatibility#crt-releases): its first
+entry has to name the same libraries, tags, commits and patches, and the same `build-crt.sh`. So a
+pin that moves fails here until `node docs/scripts/crt-history.mjs --write` has been run and what
+it wrote is checked in.
 
 ## `install-baws.sh` and `install-baws.ps1` {#install-baws}
 

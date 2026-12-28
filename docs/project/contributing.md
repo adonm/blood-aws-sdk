@@ -178,6 +178,7 @@ Depending on what you touched:
 | The generator's `add` or `list`, the catalog, or `COMMIT` of `scripts/fetch-models.sh` | `scripts/check-add-client.sh MODELS_DIR` |
 | The release workflow, a workflow it calls, or a script they run | [A dry run](#rehearsal) of the release workflow on your branch, once it is pushed |
 | `scripts/watch-models.sh`, or the workflow that runs it | `scripts/watch-models.sh --self-test` |
+| A pin of `scripts/build-crt.sh`, a patch under `aws/crt/patches`, or the script itself | `scripts/crt-pins.sh`, then `node docs/scripts/crt-history.mjs --write`: the first writes what `baws doctor` knows, the second [which CRT each release has](/project/compatibility#crt-releases). `scripts/crt-pins.sh --check` and the build of this site fail until both are checked in |
 | This website, `docs/` | `cd docs && npm ci && npm run build` |
 
 [Scripts](/reference/scripts) describes each of them.
@@ -462,6 +463,14 @@ Blood has no registry, so a release is a tag of this repository: `v` and the ver
    `git grep -F` on the old version finds all of these. The pages of this site follow `aws.VERSION`,
    except the line of [In a project of your own](/guide/your-project#missing) that says which Blood
    each release was written against: add the new release to it.
+
+   Then run `node docs/scripts/crt-history.mjs --write` and check in what it writes. It lists the
+   new version in <SourceLink path="docs/data/crt-history.json" /> with the Blood it is written for
+   and the CRT it is built on, and writes the table of the README from it, which is also
+   [the table of Compatibility](/project/compatibility#crt-releases). Until then the build of this
+   site fails: its newest release has to be `aws.VERSION`, and its first entry the CRT of the
+   checkout. When a pin, a patch or `build-crt.sh` moved since the last release, say so in the
+   notes, with the old and the new tag of each library.
 
    `render_package` of the generator writes `aws.VERSION` and does not hold the version
    itself.

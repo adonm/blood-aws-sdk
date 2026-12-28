@@ -280,10 +280,18 @@ Each release names one version of Blood, in <SourceLink path="workspace.blood" /
 and tested with that one. 1.4.0 is written for Blood {{ $facts.blood_version }}. A release is
 promised for the Blood it names and for no other.
 
-| Release | Written for |
-|---|---|
-| 1.4.0, 1.3.0, 1.2.0 | Blood 0.0.25 |
-| 1.1.0, 1.0.0 | Blood 0.0.23 |
+<table>
+  <thead><tr><th>Release</th><th>Written for</th><th>AWS Common Runtime</th></tr></thead>
+  <tbody>
+    <tr v-for="row in $facts.crt_releases.filter((r) => !r.pending && r.releases.some((v) => !v.startsWith('0.')))" :key="row.releases[0]">
+      <td>{{ row.releases.filter((v) => !v.startsWith('0.')).join(', ') }}</td>
+      <td>Blood {{ row.blood }}</td>
+      <td><a href="#crt-releases">its {{ $word(row.libraries.length) }} pinned libraries</a></td>
+    </tr>
+  </tbody>
+</table>
+
+[The CRT](#crt-releases) has the same table from 0.1.0 on, with the libraries a release was built on.
 
 1.2.0 is the first release that followed a Blood this way. Blood 0.0.24 began to refuse two lines
 of the runtime, and 0.0.25 refuses them too, so neither takes a release before 1.2.0 back to
@@ -348,9 +356,68 @@ Linux with musl and macOS on x86-64 among them, is not supported.
 
 ## The CRT {#crt}
 
+The AWS Common Runtime has no version number of its own. It is
+{{ $word($facts.crt.length) }} C libraries that AWS releases one by one, and a release of blood-aws
+targets one tag of each: it pins the tag and the commit, builds them with
+{{ $facts.crt_since.patches }},
+and is built and tested with that CRT and no other. {{ $facts.crt_since.newest }} targets these:
+
+<table>
+  <thead><tr><th>Library</th><th>Tag</th><th>Commit</th><th>Patches</th></tr></thead>
+  <tbody>
+    <tr v-for="lib in $facts.crt_released.libraries" :key="lib.name">
+      <td><a :href="lib.repository" target="_blank" rel="noreferrer">{{ lib.name }}</a></td>
+      <td><a :href="lib.url" target="_blank" rel="noreferrer"><code>{{ lib.tag }}</code></a></td>
+      <td><a :href="lib.repository + '/commit/' + lib.commit" target="_blank" rel="noreferrer"><code>{{ lib.commit.slice(0, 12) }}</code></a></td>
+      <td><span v-for="patch in lib.patches" :key="patch"><a :href="$facts.repository + '/blob/v' + $facts.crt_since.newest + '/' + patch" target="_blank" rel="noreferrer">{{ patch.split('/').pop() }}</a> </span></td>
+    </tr>
+  </tbody>
+</table>
+
+On Windows the CRT uses the system's own TLS and cryptography, so s2n-tls and AWS-LC are left out
+there.
+
+### The CRT of each release {#crt-releases}
+
+<table>
+  <thead><tr><th>Release</th><th>Blood</th><th>AWS Common Runtime</th></tr></thead>
+  <tbody>
+    <tr v-for="row in $facts.crt_releases" :key="row.releases[0] || 'next'">
+      <td>{{ row.pending ? 'The next release (the main branch)' : row.releases.join(', ') }}</td>
+      <td>{{ row.blood }}</td>
+      <td>
+        <template v-if="row.same_crt">The same CRT.</template>
+        <template v-else-if="row.same">The same {{ $word(row.libraries.length) }} tags. {{ row.note_text }}</template>
+        <template v-else>
+          <span v-for="(lib, at) in row.libraries" :key="lib.name"><a :href="lib.url" target="_blank" rel="noreferrer">{{ lib.name }} {{ lib.tag }}</a>{{ lib.patches.length > 0 ? ' (patched)' : '' }}{{ at === row.libraries.length - 1 ? '. ' : ', ' }}</span>{{ row.note_text }}
+        </template>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+The {{ $word($facts.crt_since.libraries) }} tags of {{ $facts.crt_since.newest }} are those of every
+release since {{ $facts.crt_since.tags }}. Its CRT, with the commits, {{ $facts.crt_since.the_patches }}
+and the script that builds it, is that of
+every release since {{ $facts.crt_since.built }}: the archives of those releases were built from the
+same sources in the same way.
+
+The table is <SourceLink path="docs/data/crt-history.json" />, which is written when a version is
+set and which the build of this site holds against the checkout:
+[Releasing](/project/contributing#releasing). The authority for a release is its own tag:
+
+- `scripts/build-crt.sh --pins`, in a clone at the tag, prints each library with its tag and its
+  commit. It is the table at the top of <SourceLink path="scripts/build-crt.sh" />, and
+  <SourceLink path="aws/crt/patches" /> holds the patches.
+- Each archive says what it was built from in its `MANIFEST.txt`, in the lines `library:`, `patch:`
+  and `build-script:`. Installed, it is `/usr/local/lib/blood-aws-crt/MANIFEST.txt`.
+
+### What the promise says {#crt-promise}
+
 - **Each release pins each library of the AWS Common Runtime** by its tag and its commit:
   `scripts/build-crt.sh --pins` prints them. A pin may move in any release, a patch included,
-  which is how a fix in one of those libraries arrives.
+  which is how a fix in one of those libraries arrives. The release notes say so, and
+  [the table above](#crt-releases) gets a row.
 - **A release is promised with the CRT it pins**, built by `build-crt.sh` or installed from the
   archives of that release. One machine has one `/usr/local/lib/blood-aws-crt`: two projects on
   two releases share it, and whether the CRT of a later release serves an earlier one is not
@@ -361,6 +428,24 @@ Linux with musl and macOS on x86-64 among them, is not supported.
   with archives of its own. The sums a program recorded stay good.
 - **One patch to aws-c-http is carried**, a check that is missing upstream:
   [Limits](/project/limits#http). It goes when a release of aws-c-http has the check.
+
+### A CRT of your own {#crt-own}
+
+"Targets" means built with and tested with. Nothing is tested with another tag of any of the
+libraries, so the pinned ones are the only ones known to work, and the promise is made with them
+alone.
+
+- **Another tag may build and may work.** The binding is one C file compiled against the headers of
+  the pinned tags, and nothing in the build refuses others. No one has tried them.
+- **`baws doctor` reads the manifest of an installed archive**, and only that. One that names the
+  release the project's binding is at settles it. One of another release is held against the pins
+  of the release that `baws` is of: the libraries with their tags and commits, the patches with
+  their SHA-256, and the SHA-256 of `build-crt.sh`. The same CRT under another number is a note,
+  and another CRT is a finding that names the first thing that differs:
+  [`baws doctor`](/reference/baws#doctor).
+- **A CRT built on the machine has no manifest.** `doctor` notes that, and has nothing to hold its
+  files against: it does not look into the libraries to tell their versions. What was built is then
+  what `scripts/build-crt.sh --pins` printed in the checkout that built it.
 
 ## `baws` {#baws}
 

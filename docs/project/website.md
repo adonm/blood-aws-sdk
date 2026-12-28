@@ -83,6 +83,12 @@ A count that the sources, the models or a program settle is not typed into a pag
   sources each time the site is built (<SourceLink path="docs/scripts/lib/repo.mjs" />).
 - **What no file settles**, such as how long a build takes, is in
   <SourceLink path="docs/data/facts.json" />, each with where it was measured.
+- **What only a tag settles.** Which AWS Common Runtime each release was built on, and which Blood
+  it was written for, is in <SourceLink path="docs/data/crt-history.json" />: a build of the site
+  has no tags to read. <SourceLink path="docs/scripts/crt-history.mjs" /> `--write` adds the version
+  of the checkout and writes the same table into the README, and the build stops when the file's
+  newest release is not `aws.VERSION`, when its first entry is not the CRT the checkout pins, or
+  when the README's table is another: [Compatibility](/project/compatibility#crt-releases).
 
 Two texts are shown as the repository has them, numbers included: the
 [research write-up](/research), and the table of the README's section "Where a call goes", which
@@ -115,8 +121,8 @@ Those pages are not checked in.
 | `docs/index.md` | The landing page |
 | `docs/guide/`, `docs/services/`, `docs/reference/`, `docs/project/` | The hand-written pages |
 | `docs/research.md` | The research write-up, as it is in the repository |
-| `docs/data/` | `coverage.json`, `conformance.json` and `facts.json` |
-| `docs/scripts/` | `pages.mjs`, `excerpts.mjs`, `coverage.mjs`, `conformance.mjs`, `card.mjs`, and what they share |
+| `docs/data/` | `coverage.json`, `conformance.json`, `crt-history.json` and `facts.json` |
+| `docs/scripts/` | `pages.mjs`, `excerpts.mjs`, `coverage.mjs`, `conformance.mjs`, `card.mjs`, `crt-history.mjs`, and what they share |
 | `docs/.vitepress/config.mts` | Navigation, search, highlighting, and the imports every page gets |
 | `docs/.vitepress/theme/` | The theme: colours, the landing page, the components the pages use |
 | `docs/.vitepress/languages/` | Blood's grammar for the highlighter |

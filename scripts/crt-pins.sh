@@ -13,6 +13,11 @@
 # the constant and the table one: run it after a pin, a patch or scripts/build-crt.sh changes.
 # scripts/check-add-client.sh runs it with --check.
 #
+# --check also holds docs/data/crt-history.json, which says which CRT each release was built on
+# (the table of README.md and of the website), against the same three things: its first entry
+# has to be this CRT. `node docs/scripts/crt-history.mjs --write` writes that one, and the build
+# of the website checks the rest of it.
+#
 # Needs sha256sum or shasum.
 set -eu
 # The patches are listed in the order of their names as bytes, whatever the locale.
@@ -93,7 +98,27 @@ if [ "$check" = yes ]; then
     exit 1
   fi
   echo "baws/crt_pins.blood is what scripts/build-crt.sh and aws/crt/patches give"
+  # The first entry of the history, as docs/scripts/crt-history.mjs writes it: a library, a
+  # patch and the script's sum each on a line of its own, down to the first "build_script".
+  HISTORY=$ROOT/docs/data/crt-history.json
+  awk '{ print } /"build_script":/ { exit }' "$HISTORY" >"$work/first"
+  stale=''
+  while IFS='|' read -r name url tag commit; do
+    grep -q -F "{ \"name\": \"$name\", \"repository\": \"$url\", \"tag\": \"$tag\", \"commit\": \"$commit\" }" "$work/first" || stale="$name $tag"
+  done <"$work/pins"
+  while IFS='|' read -r sum path; do
+    grep -q -F "{ \"path\": \"$path\", \"sha256\": \"$sum\" }" "$work/first" || stale=$path
+  done <"$work/patches"
+  grep -q -F "\"build_script\": \"$(sha256 "$ROOT/scripts/build-crt.sh")\"" "$work/first" || stale=${stale:-scripts/build-crt.sh}
+  [ "$(grep -c '"name":' "$work/first")" -eq "$(wc -l <"$work/pins" | tr -d ' ')" ] || stale=${stale:-'the number of libraries'}
+  [ "$(grep -c '"path":' "$work/first")" -eq "$(wc -l <"$work/patches" | tr -d ' ')" ] || stale=${stale:-'the number of patches'}
+  if [ -n "$stale" ]; then
+    echo "crt-pins.sh: docs/data/crt-history.json does not start with the CRT of this checkout ($stale differs): run node docs/scripts/crt-history.mjs --write" >&2
+    exit 1
+  fi
+  echo "docs/data/crt-history.json starts with that CRT"
 else
   cp "$work/crt_pins.blood" "$FILE"
   echo "wrote baws/crt_pins.blood"
+  echo "which CRT each release has is docs/data/crt-history.json: node docs/scripts/crt-history.mjs --write"
 fi

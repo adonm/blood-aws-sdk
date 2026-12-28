@@ -80,9 +80,9 @@ const features = computed(() => [
   {
     icon: 'chip',
     title: "AWS's C runtime underneath",
-    text: 'HTTP, TLS, Signature Version 4 and the default credential chain are the AWS Common Runtime: the code under most official AWS SDKs.',
-    href: withBase('/project/architecture'),
-    more: 'Architecture',
+    text: `HTTP, TLS, Signature Version 4 and the default credential chain are the AWS Common Runtime: the code under most official AWS SDKs. It has no version of its own: each release pins one tag of each of its ${facts.crt.length} libraries.`,
+    href: withBase('/project/compatibility#crt'),
+    more: 'Which CRT a release targets',
   },
   {
     icon: 'retry',

@@ -67,8 +67,10 @@ two scripts it stands for,
 
 ## 3. Install the AWS Common Runtime {#crt}
 
-The library binds AWS's C libraries, the AWS Common Runtime (CRT). Each release carries them
-built, as an archive for each system:
+The library binds AWS's C libraries, the AWS Common Runtime (CRT). The CRT has no version of its
+own: each release of blood-aws pins one tag of each of its {{ $word($facts.crt.length) }} libraries,
+and [Compatibility](/project/compatibility#crt-releases) lists them for every release. Each release
+carries them built, as an archive for each system:
 
 ```sh
 baws crt install --version v1.4.0

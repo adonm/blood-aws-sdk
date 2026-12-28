@@ -18,6 +18,7 @@ import { DOCS, clients, examples, exists, read, runtimeSources } from './lib/rep
 import { docToMarkdown, escapeHtml, firstSentence, modelOperations, scanSource } from './lib/blood.mjs'
 import { excerpts } from './excerpts.mjs'
 import { cardProblem } from './card.mjs'
+import { crtHistoryProblems } from './crt-history.mjs'
 
 /** A client with more operations than this lists them in the page, not in the outline beside it. */
 const OUTLINED_OPERATIONS = 40
@@ -661,6 +662,14 @@ function main() {
   const card = cardProblem()
   if (card) {
     console.error(`pages.mjs: ${card}`)
+    process.exit(1)
+  }
+
+  // Which CRT each release was built on is checked in as well, with the table of README.md:
+  // a pin that moved or a version that was set has to be in both.
+  const history = crtHistoryProblems()
+  if (history.length > 0) {
+    for (const problem of history) console.error(`pages.mjs: ${problem}`)
     process.exit(1)
   }
 

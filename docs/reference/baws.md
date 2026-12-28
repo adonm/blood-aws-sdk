@@ -278,6 +278,8 @@ What it looks at, in this order:
    line that installs the CRT is `baws crt install --version` for a release from 0.7.0 on, the
    first with archives, and for an earlier one the lines that build it in a clone of that tag. A
    runtime of another release than this `baws` is a note, which says what `add` will do.
+   This is all `doctor` knows of a CRT: it reads a manifest and never the libraries, so
+   [a CRT of your own](/project/compatibility#crt-own) with other tags is not told apart by it.
 5. **Generated clients.** Every directory of the project, five levels down and hidden ones left
    out, that holds a `service.blood` the generator wrote. Each is read for its model and for
    [the generator's line](/reference/generated-packages#generator-line):
@@ -329,6 +331,11 @@ same environment, the same checks in the same order, the same exit statuses, and
 line. Where [the guide](/guide/your-project#crt-archive) writes
 `scripts/install-crt.sh --prebuilt --version v1.4.0`, `baws crt install --version v1.4.0` does the
 same, and needs no clone and no script.
+
+What it installs is the AWS Common Runtime that release was built and tested with: one tag of each
+of its libraries, built by the release workflow.
+[Compatibility](/project/compatibility#crt-releases) lists them for every release, and the
+installed `MANIFEST.txt` says the same of the archive itself.
 
 | Option | Meaning |
 |---|---|

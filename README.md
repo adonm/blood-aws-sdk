@@ -460,6 +460,45 @@ On Windows the bootstrap is `install-baws.ps1`, and [`baws`][site-baws] has the 
 fetches and runs it in PowerShell, every command and what each way checks.
 There is no `baws` for a Mac with an Intel processor: Blood has no toolchain for that system.
 
+## Which AWS Common Runtime a release targets
+
+The AWS Common Runtime (CRT) has no version number of its own. It is nine C libraries that AWS
+releases one by one, and a release of blood-aws targets one tag of each: it pins the tag and the
+commit, builds them with one patch to aws-c-http, and is tested with that build and no other.
+
+<!-- crt-releases:start (written by docs/scripts/crt-history.mjs --write, from docs/data/crt-history.json) -->
+| blood-aws | Blood | AWS Common Runtime |
+|---|---|---|
+| 1.4.0, 1.3.0, 1.2.0 | 0.0.25 | [aws-lc v5.19.0](https://github.com/aws/aws-lc/releases/tag/v5.19.0), [s2n-tls v1.7.16](https://github.com/aws/s2n-tls/releases/tag/v1.7.16), [aws-c-common v1.0.8](https://github.com/awslabs/aws-c-common/releases/tag/v1.0.8), [aws-c-cal v1.0.0](https://github.com/awslabs/aws-c-cal/releases/tag/v1.0.0), [aws-c-io v1.1.5](https://github.com/awslabs/aws-c-io/releases/tag/v1.1.5), [aws-c-compression v1.0.0](https://github.com/awslabs/aws-c-compression/releases/tag/v1.0.0), [aws-c-http v1.3.2](https://github.com/awslabs/aws-c-http/releases/tag/v1.3.2) + [one patch](aws/crt/patches/aws-c-http/shutdown-without-a-stream.patch), [aws-c-sdkutils v1.0.1](https://github.com/awslabs/aws-c-sdkutils/releases/tag/v1.0.1), [aws-c-auth v1.2.1](https://github.com/awslabs/aws-c-auth/releases/tag/v1.2.1). |
+| 1.1.0, 1.0.0, 0.7.0 | 0.0.23 | The same CRT. |
+| 0.6.0, 0.5.0, 0.4.0 | 0.0.23 | The same nine tags. Built from source only, by an earlier `build-crt.sh`: 0.7.0 is the first release with archives. |
+| 0.3.0, 0.2.0 | 0.0.22 | The same CRT. |
+| 0.1.0 | 0.0.19 | The same nine tags. Built from source only. Each library was pinned by its tag alone, with no commit, and aws-c-http was built without the patch. |
+
+The nine tags of 1.4.0 are those of every release since 0.1.0, and its CRT, with the commits, the patch and the script that builds it, is that of every release since 0.7.0.
+<!-- crt-releases:end -->
+
+- **The archive of a release is that CRT.** What `baws crt install --version v1.4.0` and
+  `scripts/install-crt.sh --prebuilt` install was built by the release workflow from exactly
+  these tags, at the pinned commits, with the patch. On Windows the archive holds seven of the
+  nine: the CRT uses Windows's own TLS and cryptography there, so s2n-tls and AWS-LC are left out.
+- **Where the list is.** `scripts/build-crt.sh --pins`, in a clone at the tag, prints each
+  library with its tag and its commit: the table at the top of
+  [scripts/build-crt.sh](scripts/build-crt.sh) is the authority, and
+  [aws/crt/patches](aws/crt/patches) holds the patch. Each archive says the same of itself in its
+  `MANIFEST.txt`, in the lines `library:`, `patch:` and `build-script:`; installed, that file is
+  `/usr/local/lib/blood-aws-crt/MANIFEST.txt`.
+- **A CRT you build yourself.** Only the pinned tags are built and tested, so they are the only
+  ones known to work: the binding is compiled against these headers, and nothing says what
+  another tag of a library does. `baws doctor` reads the manifest of an installed archive. One
+  of another release than the project's is held against the pins of the release `baws` is of:
+  the same CRT under another number is a note, and another CRT is a finding that names the
+  first library, patch or build script that differs. A CRT built on the machine has no manifest:
+  `doctor` notes that, and has nothing to hold it against.
+- **When a pin moves** the release notes say so, and this table gets a row.
+  [Compatibility][site-compatibility-crt] has the table with the commits and what the promise
+  says about the CRT.
+
 ## Every service
 
 The runtime speaks all the protocols of AWS's models, so every service can be generated. On
@@ -801,6 +840,7 @@ Made with 🩸 by <a href="https://github.com/guizmaii">Jules Ivanic</a>
 [site-zio-aws]: https://guizmaii-opensource.github.io/blood-aws/project/zio-aws
 [site-research]: https://guizmaii-opensource.github.io/blood-aws/research
 [site-compatibility]: https://guizmaii-opensource.github.io/blood-aws/project/compatibility
+[site-compatibility-crt]: https://guizmaii-opensource.github.io/blood-aws/project/compatibility#crt
 [site-upgrading]: https://guizmaii-opensource.github.io/blood-aws/guide/upgrading
 [site-upgrading-1-2-0]: https://guizmaii-opensource.github.io/blood-aws/guide/upgrading#to-1-2-0
 [site-upgrading-1-3-0]: https://guizmaii-opensource.github.io/blood-aws/guide/upgrading#to-1-3-0
