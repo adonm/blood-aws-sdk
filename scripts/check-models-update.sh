@@ -51,8 +51,10 @@
 # It reads the sources and builds nothing. It needs Blood. CI runs --self-test, and, for
 # each release listed in api/generator-compat.txt, compares the checked-in clients of that
 # release with those of the commit under test (the job "Clients written by an earlier
-# generator still build"). When the pinned models move (codegen/index.blood) it is run by
-# hand on every client, before the release is cut.
+# generator still build"). When the pinned models move (codegen/index.blood) it is run on
+# every client by `scripts/watch-models.sh --verdict`, which CI runs on the branch that
+# moves the pin, and which fails on a line this prints under "Changes or removes" until
+# api/models-accepted.txt has it.
 set -eu
 
 usage() {

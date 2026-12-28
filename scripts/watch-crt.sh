@@ -222,7 +222,7 @@ text() {
     echo
     echo "A new CRT is new code under every request, so this is not merged on a green run alone:"
     echo
-    echo "- [ ] **CI is green on this branch.** A comment below links the run, which was started by hand: see the note under the list. It builds the CRT from the new sources on the four systems, packs and installs the archives a release would carry (\"CRT archives\"), runs \`scripts/check-shim.sh\` plain and under the sanitizers, the tests, the examples against AWS Emulator, and \`scripts/crt-pins.sh --check\`."
+    echo "- [ ] **CI is green on this branch.** A comment below links the run, which the job started: see the note under the list. It builds the CRT from the new sources on the four systems, packs and installs the archives a release would carry (\"CRT archives\"), runs \`scripts/check-shim.sh\` plain and under the sanitizers, the tests, the examples against AWS Emulator, and \`scripts/crt-pins.sh --check\`."
     echo "- [ ] **The release notes above are read**, for a default that changed and for anything about TLS, the trust store or signing: \`aws/crt/shim.c\` is written against the behaviour of the pinned releases."
     if [ -s "$out/patches" ]; then
         echo "- [ ] **Each patch is looked at again**: whether the newer release has what the patch adds. A patch that goes, or changes, changes the CRT once more: \`scripts/crt-pins.sh\`, then \`node docs/scripts/crt-history.mjs --write\`, and the sentences that name the release it was written against (the head of the patch, \`aws/crt/crt_check.c\`, \`aws/crt/shim_check.c\`)."
@@ -232,7 +232,7 @@ text() {
     echo "- [ ] **The first entry of \`docs/data/crt-history.json\` is right.** \`crt-history.mjs --write\` lists the new CRT as that of the next release. Where the version of the checkout was set and not yet tagged, its line is moved into the first entry by hand."
     echo "- [ ] **The notes of the release that carries this say so**: a pin may move in any release, and [the promise](https://github.com/guizmaii-opensource/blood-aws/blob/main/docs/project/compatibility.md#crt-promise) is that the notes name it. The archives of a release are built by its own workflow, from the pins of its tag: nothing of them is checked in here."
     echo
-    echo "GitHub starts no workflow for a push or a pull request that a workflow made with its own token, so the checks below this text are those of the run the job started on the branch (\`workflow_dispatch\`). They are attached to the commit, and a push by a person to this branch starts CI as any push does. This branch is the job's: it is replaced as a whole when another release appears or the default branch goes on, unless somebody else has committed to it, and then it is left alone."
+    echo "GitHub holds the workflows of a pull request that a workflow opened with its own token: its \`pull_request\` runs are listed as waiting for approval. They do not need it. For a branch of this repository those runs skip every job, because a push is what CI runs on, and a push made with that token starts none. So the job started CI on the branch itself (\`workflow_dispatch\`): that run is the one to read, its checks are attached to the commit, and a push by a person to this branch starts CI as any push does. This branch is the job's: it is replaced as a whole when another release appears or the default branch goes on, unless somebody else has committed to it, and then it is left alone."
     echo
     echo '---'
     echo
@@ -414,7 +414,7 @@ pr() {
                 echo "opened #$number: $title"
             fi
             if [ "$pushed" = yes ]; then
-                # A push with the token of a workflow starts none: CI is started by hand.
+                # A push with the token of a workflow starts none: the job starts CI itself.
                 act workflow run ci.yml --ref "$BRANCH"
                 run=''
                 tries=0

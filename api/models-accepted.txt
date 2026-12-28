@@ -1,0 +1,19 @@
+# What the update of AWS's models that is under way changes or removes, and a person has
+# accepted: one line of `scripts/check-models-update.sh` a line, as it prints them under
+# "Changes or removes".
+#
+# The generated clients are part of the promise (docs/project/compatibility.md): what a
+# program may name of them only grows within a minor version. AWS's models do not keep to
+# that: a service is withdrawn, a member becomes optional, a value of an enum goes. So when
+# the pin of scripts/fetch-models.sh moves on a branch, CI compares every client written
+# from the models the default branch pins with every client written from the newer ones
+# (`scripts/watch-models.sh --verdict`, in the job "Check, test, lint"), and fails while a
+# line that changes or removes is not in this file, or a line of this file is not of that
+# update. The daily pull request "AWS models: <pinned> → <latest>" is therefore red when it
+# breaks something, and names what.
+#
+# To accept what an update breaks, on its branch: `scripts/watch-models.sh --accept`, which
+# writes the lines below this head, and commit the file. The review then sees them, the
+# release that carries them is a minor one, and its notes list them. The next update of the
+# models starts from the head alone: `scripts/watch-models.sh --apply` removes the lines,
+# since they are of an update the default branch has by then.

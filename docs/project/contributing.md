@@ -227,7 +227,7 @@ a page, and those are not compiled: prefer a region. See
 - Blood's version is pinned in `workspace.blood`. CI installs the version it names, and so should you.
 - AWS's models are pinned by commit in `scripts/fetch-models.sh`, and the CRT's libraries by tag in
   `scripts/build-crt.sh`. A workflow looks every day whether the models have moved, and
-  [keeps one issue about it](#models-move).
+  [keeps one pull request that takes them](#models-move).
 - `blood lint` stays at zero findings.
 - Generated packages are checked in, so that a program builds without the models or the generator.
 - The numbers in the documentation are computed from the sources or read from
@@ -245,7 +245,7 @@ every generated client in parallel shards, and one final job to require.
 
 | Job | What it does |
 |---|---|
-| Check, test, lint | `blood check`, `blood test`, which runs the fuzz targets from a fixed seed, `scripts/check-surface.sh` and its `--self-test`, and the `--self-test` of `scripts/check-models-update.sh` (all new in 1.0.0) and of `scripts/watch-models.sh` (new in 1.3.0), `blood lint`, the {{ $facts.examples.length }} examples built against the CRT, `scripts/check-real-aws.sh`, which sends one request to the real Amazon SQS, and `scripts/check-consumer.sh`, twice: a program outside the workspace that depends on the packages from a repository made out of the checkout, then from the pushed commit as GitHub serves it. For a pushed tag, a third time, by the tag's name. Also `scripts/check-add-client.sh`, with the models fetched by `scripts/fetch-models.sh`: the client of a service that is not checked in, generated into such a program. Since 1.1.0 also `baws`: built and run where there is nothing, `scripts/check-add-client.sh --baws`, `scripts/check-install-baws.sh`, `scripts/check-baws-runs.sh --tag` with the tag this commit would get, and `scripts/check-brew-formula.sh` |
+| Check, test, lint | `blood check`, `blood test`, which runs the fuzz targets from a fixed seed, `scripts/check-surface.sh` and its `--self-test`, and the `--self-test` of `scripts/check-models-update.sh` (all new in 1.0.0) and of `scripts/watch-models.sh` (new in 1.3.0), on a branch that moves the pin of the models [the verdict on the update](#models-move) (new in 1.7.0), `blood lint`, the {{ $facts.examples.length }} examples built against the CRT, `scripts/check-real-aws.sh`, which sends one request to the real Amazon SQS, and `scripts/check-consumer.sh`, twice: a program outside the workspace that depends on the packages from a repository made out of the checkout, then from the pushed commit as GitHub serves it. For a pushed tag, a third time, by the tag's name. Also `scripts/check-add-client.sh`, with the models fetched by `scripts/fetch-models.sh`: the client of a service that is not checked in, generated into such a program. Since 1.1.0 also `baws`: built and run where there is nothing, `scripts/check-add-client.sh --baws`, `scripts/check-install-baws.sh`, `scripts/check-baws-runs.sh --tag` with the tag this commit would get, and `scripts/check-brew-formula.sh` |
 | macOS (arm64), Linux (arm64), Windows (x86-64) | The same, without the lint, on the other platforms Blood publishes a toolchain for. On Windows also without `scripts/check-consumer.sh`: a fetched package [finds no CRT there](/project/limits#platform). The jobs of the other rows run on Linux x86-64. macOS and Linux also run `scripts/check-add-client.sh`, with the model fetched from GitHub, and Windows runs `blood run aws.codegen.main -- add kms` in the checkout. Since 1.1.0 each builds `baws` and runs it where there is nothing; Windows runs `scripts/check-install-baws-ps1.sh`, the check of the bootstrap for PowerShell, and macOS names `baws` as a release does and runs the named file |
 | CRT archives / Build and pack | For Linux x86-64, Linux arm64 and Windows x86-64: `scripts/package-crt.sh --build`, the CRT built the way a release builds it and packed. The job runs nothing else, hands the archive over as an artifact and gives its SHA-256. The Linux archives are built on Ubuntu 22.04, the oldest system GitHub runs. The archive for macOS is built and checked by steps of the macOS job above |
 | CRT archives / Install and link | On another machine, the artifact is compared with that SHA-256. Then `scripts/check-prebuilt.sh --install`: the installer refuses what it must, installs the archive under `/usr/local`, and `scripts/check-consumer.sh` links a program outside the workspace against it. Then `scripts/install-crt.sh --prebuilt --vendor` unpacks the archive into the clone, an example is built on it and `scripts/check-real-aws.sh` runs it. On Windows `check-prebuilt.sh` runs without `--install`, and the `--vendor` steps are the whole use of the archive. |
@@ -408,28 +408,88 @@ How it is put together:
 
 ### When AWS's models move {#models-move}
 
-New in 1.3.0. <SourceLink path=".github/workflows/models.yml" /> runs
-[`scripts/watch-models.sh`](/reference/scripts#watch-models) every day at 04:43 UTC. When the
+New in 1.3.0, and a pull request from 1.7.0. <SourceLink path=".github/workflows/models.yml" />
+runs [`scripts/watch-models.sh`](/reference/scripts#watch-models) every day at 04:43 UTC. When the
 latest commit of [AWS's models](https://github.com/aws/api-models-aws) is the pinned one, the run
-ends and says nothing. When it is another, the script writes the checked-in clients anew from the
-newer models in a scratch copy of the checkout, and `scripts/check-models-update.sh` says whether
-the update only adds. The result is one issue, `AWS models moved: <pinned> → <latest>`, with the
-label `models`: the two commits, the services and operations before and after, the services that
-came or went, the verdict, and the commands that take the update. The issue is rewritten each day
-while the pin is behind, which notifies nobody, and closed when the pin has caught up.
+ends and says nothing. When it is another, the script makes the update in a scratch copy of the
+checkout, and the result is one pull request, `AWS models: <pinned> → <latest>`, from the branch
+`deps/aws-models`. Its commit, by `github-actions[bot]`, holds everything a program can write for
+the update:
 
-The workflow pushes nothing, and its run is green whatever the models did: a red run means that it
-could not look. The job that reads the models and runs the generator may write nothing, and the
-job that writes the issue runs nothing that was built.
+- the pin, `COMMIT` in `scripts/fetch-models.sh`, and the same commit where tests of the
+  generator and two pages of this site quote it;
+- `codegen/index.blood`, the catalog of `baws add` and `baws list`, and the number of services
+  `codegen/catalog_tests.blood` asserts;
+- the checked-in clients, written anew by the generator of this repository;
+- `docs/data/coverage.json` and `docs/data/conformance.json`, written from every client and from
+  the endpoint tests of the newer models, and the date of the models in `docs/data/facts.json`.
 
-To see the same on your machine, or to try it on two `models` directories:
+The pull request is rewritten each day while the pin is behind, and closed, with its branch, when
+the pin has caught up. Nothing is merged for you.
+
+**It is red when the update breaks something.** AWS's models do not keep to
+[what a minor version may change](/project/compatibility#generated): a service is withdrawn, a
+member becomes optional, a value of an enum goes. So on every branch that moves the pin, the
+workflow's or yours, a step of CI writes every client from the models the default branch pins
+and from the newer ones, with the generator of the branch, and
+[`scripts/check-models-update.sh`](/reference/scripts#check-models-update) compares them
+(`scripts/watch-models.sh --verdict`). The step fails, and names each line, while a line that
+changes or removes is not in <SourceLink path="api/models-accepted.txt" />. The text of the pull
+request starts with those lines, and with what to do:
 
 ```sh
-scripts/watch-models.sh
+git fetch origin && git switch deps/aws-models
+scripts/watch-models.sh --accept          # writes the lines into api/models-accepted.txt
+git add api/models-accepted.txt && git commit -m "Accept what the models change or remove" && git push
+```
+
+The review then sees the lines in the diff, the release that carries them is a minor one, and its
+notes list them. The step also fails on a line of that file that the update does not change: the
+next update starts from the head of the file alone.
+
+Four things to know about that pull request:
+
+- **Nobody has read the newer models.** The job that runs the generator on them may write nothing
+  and keeps no token. The job that pushes runs nothing the first one made: it takes the two
+  commits, a date and a number, each held to its shape, and makes the edits of the pin itself;
+  and it takes the generated files as text, only into the directories of the checked-in clients,
+  `codegen/index.blood` and the two files of numbers, and refuses the whole update over a link,
+  an executable file or any other path. It writes the text of the pull request itself, with
+  what came out of the models inside code blocks. So the pull request cannot change a script, a
+  workflow or a hand-written source. What it does carry is generated code that CI then compiles and runs. A
+  green run says that it compiles and passes the tests, not that a model says what the service
+  does: read the summary, and the diff of a client you use.
+- **Its CI was started by the workflow**, as for [the CRT](#crt-moves): a push made with the token
+  of a workflow starts none, and the `pull_request` runs GitHub lists as waiting for approval skip
+  every job for a branch of this repository. The job starts CI and the build of this site on the
+  branch, and a comment links the run.
+- **The branch is the workflow's.** It is replaced as a whole when the models move again or the
+  default branch goes on. Once somebody else has committed to it, to accept what it breaks or to
+  bring a page up to date, the workflow leaves it alone, and says so in its log.
+- **Closing it without merging is an answer.** A pull request of the same title is not opened
+  again. The next commit of the models changes the title.
+
+What stays yours before merging, and the text lists it: the numbers that prose states (the README
+and [the research page](/research) say how many services and operations there are, per protocol
+too; the text has the lines that still state the old ones), the picture of the link preview, and
+the notes of the release in [Upgrading](/guide/upgrading).
+
+When no tree can be written, there is no pull request to make: the generator refuses the newer
+model of a checked-in client, or AWS withdrew a service this repository has a client of. Then one
+issue says so, `AWS models moved: <pinned> → <latest>`, with the label `models`, as it did for
+every update up to 1.6.0. It is closed when a pull request can be made again.
+
+To see the same on your machine, to take the update there, or to try it on two `models`
+directories:
+
+```sh
+scripts/watch-models.sh                 # asks GitHub, and prints the pull request when the models moved
+scripts/watch-models.sh --apply         # and takes the update in this checkout; it commits nothing
+scripts/watch-models.sh --verdict       # on a branch that moved the pin: what the update changes or removes
 scripts/watch-models.sh --local OLD_MODELS NEW_MODELS
 ```
 
-To take the update, on a branch. The issue has these lines with the two commits written out:
+By hand, the update is these lines, on a branch:
 
 ```sh
 sed -i.bak 's/^COMMIT=.*/COMMIT=NEW_COMMIT/' scripts/fetch-models.sh && rm scripts/fetch-models.sh.bak
@@ -443,9 +503,9 @@ scripts/check-add-client.sh "$models/models"
 ```
 
 The second line moves the commit where tests of the generator and two pages of this site quote
-it. The issue speaks for the checked-in clients only. Before a release,
-[`scripts/check-models-update.sh`](/reference/scripts#check-models-update) is run on every
-client, and [Releasing](#releasing), step 2, says which kind of release carries the update.
+it. [Numbers are computed](/project/website#numbers) has the two files of `docs/data`, and
+[Releasing](#releasing), step 2, says which kind of release carries the update. The repository
+has to let workflows open pull requests, [as for the CRT](#crt-moves).
 
 ### When Blood moves {#blood-moves}
 
@@ -491,11 +551,12 @@ to aws-c-http, whose head says when it goes, and the first entry of `docs/data/c
 
 Three things to know about that pull request:
 
-- **Its CI was started by the workflow, not by the pull request.** GitHub starts no workflow for
-  a push or a pull request made with the token of a workflow. So the job starts CI on the
-  branch itself, and a comment links the run. That run builds the CRT from the new sources on
-  the four systems and builds the archives. A commit you push to the branch starts CI as any
-  push does.
+- **Its CI was started by the workflow, not by the pull request.** A push made with the token
+  of a workflow starts no workflow. GitHub does list `pull_request` runs for such a pull
+  request, waiting for an approval: they do not need it, since for a branch of this repository
+  those runs skip every job. So the job starts CI on the branch itself, and a comment links the
+  run. That run builds the CRT from the new sources on the four systems and builds the
+  archives. A commit you push to the branch starts CI as any push does.
 - **The branch is the workflow's.** It is replaced as a whole when another release appears or
   the default branch goes on. Once somebody else has committed to it, the workflow leaves it
   alone, and says so in its log.
@@ -558,8 +619,9 @@ Blood has no registry, so a release is a tag of this repository: `v` and the ver
    itself.
 2. Decide the kind of the release by [Compatibility](/project/compatibility#releases). When the
    pinned models moved since the last release, `scripts/check-models-update.sh` says whether the
-   update only adds: CI compares the checked-in clients with those of the listed releases, and
-   the run over every client is by hand. When `api/surface.txt` changed, its diff says what the
+   update only adds: CI compares the checked-in clients with those of the listed releases, and,
+   from 1.7.0, every client on the branch that moved the pin, where
+   <SourceLink path="api/models-accepted.txt" /> holds the lines the notes have to list. When `api/surface.txt` changed, its diff says what the
    notes have to name.
 3. Push, and wait for CI to pass on that commit.
    When the release workflow, the scripts it runs or the installers changed since the last

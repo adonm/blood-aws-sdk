@@ -1,7 +1,8 @@
-# What scripts/watch-blood.sh, scripts/watch-crt.sh and scripts/watch-tools.sh share: how the
-# release tags of a repository are read, and how one issue is opened, rewritten and closed. It
-# is read by those scripts (`. scripts/watch-lib.sh`) and is no command of its own. Each of
-# them sets `me` first, and for `issue` also LABEL, PREFIX, LABEL_COLOR and LABEL_SAYS.
+# What scripts/watch-blood.sh, scripts/watch-crt.sh, scripts/watch-models.sh and
+# scripts/watch-tools.sh share: how the release tags of a repository are read, and how one
+# issue is opened, rewritten and closed. It is read by those scripts
+# (`. scripts/watch-lib.sh`) and is no command of its own. Each of them sets `me` first, and
+# for `issue` also LABEL, PREFIX, LABEL_COLOR and LABEL_SAYS.
 #
 # A release tag is `v`, then two to four numbers with dots between them: v1.38, v1.7.16. Any
 # other tag is not looked at, so a pre-release (v1.2.0-rc.1, v0.168.0-nightly.202612280211)
@@ -89,8 +90,8 @@ fenced() {
 # title that starts with PREFIX. For the state `moved` it is rewritten, title and text, or
 # opened when there is none; an edit sends no notification. For `current` it is closed with
 # a comment. Any older open one of that label and title is closed as replaced. The label is
-# made when the repository has none of that name. This is what scripts/watch-models.sh does
-# for its own issue.
+# made when the repository has none of that name. scripts/watch-models.sh keeps its issue
+# this way too, for the days when it cannot make a pull request.
 issue() {
     dir=$1
     how=$2

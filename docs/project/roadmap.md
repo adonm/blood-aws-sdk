@@ -101,10 +101,11 @@ after it. What follows is upkeep:
   it can refuse code the last one took: [When Blood moves](/project/compatibility#blood). A job
   looks at Blood's releases once a day, type-checks the repository with a newer one, and says
   what it found in an issue: [`watch-blood.sh`](/reference/scripts#watch-blood).
-- **A minor release when AWS's models bring something worth having.** A job looks at
-  [AWS's models](https://github.com/aws/api-models-aws) once a day, and says in an issue of the
-  repository when they have moved and what taking them would change:
-  [`watch-models.sh`](/reference/scripts#watch-models).
+- **A release when AWS's models bring something worth having.** A job looks at
+  [AWS's models](https://github.com/aws/api-models-aws) once a day and opens a pull request that
+  takes them, for a person to read and merge. Its CI is red when the update changes or removes
+  something a program may name, until those lines are accepted, and the release is then a minor
+  one: [`watch-models.sh`](/reference/scripts#watch-models).
 - **A patch release for a bug**, and for a fix in the AWS Common Runtime. A job looks at the
   releases of the pinned C libraries once a day and opens a pull request that moves the pins,
   for a person to read and merge: [`watch-crt.sh`](/reference/scripts#watch-crt).

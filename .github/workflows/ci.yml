@@ -52,10 +52,25 @@ jobs:
       # "Clients written by an earlier generator still build"), on trees written for it.
       - name: The comparison of generated clients finds what it has to find
         run: scripts/check-models-update.sh --self-test
-      # What looks for newer models once a day (.github/workflows/models.yml): its counting,
-      # the text of its issue and what it asks of `gh`, on models and a `gh` written for it.
-      - name: The watch of AWS's models counts, writes its issue and keeps one open
+      # What takes newer models once a day (.github/workflows/models.yml): its counting, its
+      # texts, what it takes of an update and what it refuses, its verdict, and what it
+      # pushes and asks of `gh`, on models, a repository and a `gh` written for it.
+      - name: The watch of AWS's models takes an update, refuses what is none, and keeps one branch and one pull request
         run: scripts/watch-models.sh --self-test
+      # On a branch that moves the pin of scripts/fetch-models.sh, by that workflow or by
+      # hand: every client is written from the models the default branch pins and from the
+      # newer ones, and the two are compared. A line that changes or removes what a program
+      # may name fails this step, which names it, until api/models-accepted.txt has it:
+      # that is what makes the daily pull request red when AWS breaks something. A branch
+      # that pins what the default branch pins is done here in a second.
+      - name: An update of AWS's models changes or removes nothing a program may name
+        if: github.ref_type == 'branch' && github.ref_name != github.event.repository.default_branch
+        env:
+          BASE: ${{ github.base_ref || github.event.repository.default_branch }}
+          MODELS_WATCH_DIR: ${{ runner.temp }}/models-watch
+        run: |
+          git fetch -q --depth 1 origin "+refs/heads/$BASE:refs/remotes/origin/$BASE"
+          scripts/watch-models.sh --verdict "origin/$BASE"
       # What looks for a newer Blood once a day (.github/workflows/blood.yml): how it reads
       # release tags, the text of its issue and what it asks of `gh`.
       - name: The watch of Blood reads the release tags, writes its issue and keeps one open

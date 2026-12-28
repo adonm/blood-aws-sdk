@@ -1,37 +1,66 @@
 name: AWS models
 
 # Looks, once a day, whether AWS's API models (https://github.com/aws/api-models-aws) have
-# moved past the commit this repository pins (COMMIT in scripts/fetch-models.sh), and says
-# what it finds in one issue. It pushes nothing: taking the update is a change a person
-# makes, with the commands the issue gives. Also by hand: Actions, "AWS models", "Run
-# workflow".
+# moved past the commit this repository pins (COMMIT in scripts/fetch-models.sh), and keeps
+# one pull request that takes them: "AWS models: <pinned> → <latest>", from the branch
+# `deps/aws-models`. Also by hand: Actions, "AWS models", "Run workflow".
 #
-# All of the looking is scripts/watch-models.sh, which runs the same way on a clone:
+# All of it is scripts/watch-models.sh, which runs the same way on a clone:
 #
-#   - the latest commit of the models is the pinned one: the run ends, green, and says
-#     nothing. An issue that is still open is closed;
-#   - it is another: the checked-in clients are written anew from the newer models by the
-#     generator of this repository, in a scratch copy of the checkout, and
-#     scripts/check-models-update.sh says whether the update only adds, or changes or
-#     removes something a program may name. The services and operations of all models are
-#     counted before and after. The issue "AWS models moved: <pinned> → <latest>" (label
-#     `models`) is opened, or rewritten when it is open already: there is one, not one a
-#     day, and rewriting it notifies nobody.
+#   - the latest commit of the models is the pinned one: the run ends, green. A pull
+#     request that is still open is closed, and the branch deleted;
+#   - it is another: the update is made in a scratch copy of the checkout. The pin moves,
+#     with the commit where tests and pages quote it; the generator of this repository
+#     writes the catalog and the checked-in clients anew; the numbers of the website are
+#     written from every client and from the endpoint tests of the newer models. What that
+#     changed is committed as github-actions[bot] on `deps/aws-models`, and the pull request
+#     is opened, or rewritten when it is open already. Nothing is merged by this workflow.
 #
-# The run is green in both cases, and when the update breaks something or the generator
-# refuses one of the newer models too: those are findings, and the issue says them. It is
-# red only when it could not look: GitHub did not answer, Blood could not be installed, the
-# generator did not build or crashed, the script itself is broken. So a red run is about
-# this repository, never about what AWS published.
+# The run is green in both cases, and when the update breaks something too: that is a
+# finding. It is CI on the pull request that is red then: scripts/check-models-update.sh
+# compares every client written from the pinned models with every client written from the
+# newer ones, and the step "An update of AWS's models changes or removes nothing a program
+# may name" of ci.yml fails while a line that changes or removes is not accepted in
+# api/models-accepted.txt. The text of the pull request starts with those lines. This run
+# is red only when it could not look or could not write: GitHub did not answer, Blood could
+# not be installed, the generator did not build or crashed, the repository does not let
+# workflows open pull requests, the script itself is broken.
+#
+# When no tree can be written (the generator refuses the newer model of a checked-in client,
+# or AWS withdrew a service this repository has a client of), there is nothing to commit:
+# the issue "AWS models moved: <pinned> → <latest>" (label `models`) says why, as it did up
+# to 1.6.0, and is closed when a pull request can be made again.
+#
+# CI on the pull request. A push made with the token of a workflow starts no workflow, and
+# the `pull_request` runs GitHub lists for such a pull request wait for an approval; for a
+# branch of this repository they would skip every job anyway (ci.yml). So the job that
+# pushed starts CI and the build of the website on the branch itself (`gh workflow run`),
+# and links the run in a comment.
+#
+# Once, in the settings of the repository: Settings, Actions, General, "Workflow
+# permissions", "Allow GitHub Actions to create and approve pull requests". Without it the
+# branch is pushed, the job fails and says so.
 #
 # What each job may do:
 #   look   reads the repository and fetches the models. It runs the generator on models
-#          nobody here has read yet, and Blood, which is fetched from elsewhere: so it may
-#          write nothing, and what it found leaves it as an artifact.
-#   issue  may write issues, and nothing else. It builds nothing and runs nothing that was
-#          built: it checks out the script and hands the title and the text of the artifact
-#          to `gh` as they are. What comes out of a model is inside code blocks of that text
-#          (see scripts/watch-models.sh).
+#          nobody here has read yet, programs built from what the generator wrote, and
+#          Blood, which is fetched from elsewhere: so it may write nothing, its checkout
+#          keeps no token, and what it made leaves it as an artifact: two commits, a date,
+#          the counts, the texts, and update.tar with the generated files that changed.
+#   pull   may push, write pull requests and issues and start a workflow, and nothing else.
+#          It builds nothing and runs nothing the other job made. It checks out the
+#          repository and takes the artifact as data: the commits, the date and the number
+#          of services each held to its shape, with which it makes the edits of the pin
+#          itself; and update.tar, which it reads entry by entry and refuses whole unless
+#          every entry is a plain file of text, not executable, whose path is
+#          codegen/index.blood, a file of a checked-in client's directory, or one of the
+#          two files of numbers under docs/data. No script, workflow or hand-written
+#          source can come out of the artifact. The title of the pull request is written
+#          from the two commits, and its text by this job's own script from the lists of
+#          the artifact, each inside a code block: the text the other job wrote is for the
+#          summary of the run alone. It pushes to `deps/aws-models` and to no
+#          other branch, and leaves that branch alone when somebody else has committed to
+#          it. It runs on the default branch only.
 # No secret is used but the token GitHub gives each job. A schedule runs on the default
 # branch only; GitHub switches the schedules of a repository off after sixty days without
 # a commit, and says so by e-mail.
@@ -63,16 +92,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Blood alone: the generator links no CRT, and `blood check` builds none.
+      # Blood alone: the generator and the endpoint tests link no CRT, and `blood check`
+      # builds none.
       - uses: ./.github/actions/setup
         with:
           crt: "false"
-      - name: Compare the pinned models with the latest
+      - name: Compare the pinned models with the latest, and make the update
         env:
           MODELS_WATCH_DIR: ${{ runner.temp }}/models
           MODELS_WATCH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          scripts/watch-models.sh --out "$RUNNER_TEMP/watch"
+          scripts/watch-models.sh --out "$RUNNER_TEMP/watch" > /dev/null
           {
             echo "### $(cat "$RUNNER_TEMP/watch/summary")"
             if [ -f "$RUNNER_TEMP/watch/body.md" ]; then
@@ -87,26 +117,37 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  issue:
-    name: One issue says it
+  pull:
+    name: One pull request takes them
     needs: look
+    # A run started by hand on another branch looks, and stops there.
+    if: github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
-      # For the script, which is all this job runs.
-      contents: read
-      # To open, rewrite and close the issue, and to make its label once.
+      # To push the branch `deps/aws-models`, and to delete it.
+      contents: write
+      # To open, rewrite, comment on and close the pull request.
+      pull-requests: write
+      # To start CI and the build of the website on the branch, and to find the run.
+      actions: write
+      # To close the issue of the days without a pull request, and to open it when no
+      # tree can be written.
       issues: write
     steps:
+      # The whole history, to tell the commits of the branch from those of the default
+      # branch; and the token stays with Git, which pushes with it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
+          fetch-depth: 0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: models-watch
           path: ${{ runner.temp }}/watch
-      - name: Open, rewrite or close the issue
+      - name: Push the branch, and open, rewrite or close the pull request
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: scripts/watch-models.sh --issue "$RUNNER_TEMP/watch"
+          MODELS_WATCH_BASE: ${{ github.event.repository.default_branch }}
+          MODELS_WATCH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: scripts/watch-models.sh --pr "$RUNNER_TEMP/watch"

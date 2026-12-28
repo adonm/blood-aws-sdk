@@ -40,7 +40,7 @@ repository.
 | [`fuzz-diff.py`](#fuzz-diff) | Holds the CBOR, JSON and event-stream readers against decoders written apart from the library |
 | [`check-surface.sh`](#check-surface) | Compares the public declarations the compatibility promise covers with `api/surface.txt`, and says which kind of release a difference needs |
 | [`check-models-update.sh`](#check-models-update) | Says whether a models update only adds to the generated clients, or changes or removes |
-| [`watch-models.sh`](#watch-models) | Says whether AWS's models have moved past the pinned commit, and what the newer ones would do to the checked-in clients. Run daily by a workflow, which keeps one issue about it. New in 1.3.0 |
+| [`watch-models.sh`](#watch-models) | Says whether AWS's models have moved past the pinned commit, makes the update, and says what it changes or removes. Run daily by a workflow, which keeps one pull request that takes it, red when it breaks something. New in 1.3.0, a pull request from 1.7.0 |
 | [`watch-blood.sh`](#watch-blood) | Says whether Blood has a release newer than the pinned one, and whether this repository type-checks with it. Run daily by a workflow, which keeps one issue about it. New in 1.7.0 |
 | [`watch-crt.sh`](#watch-crt) | Says whether a library of the CRT has a release newer than its pin, and moves the pins. Run daily by a workflow, which keeps one pull request that does. New in 1.7.0 |
 | [`watch-tools.sh`](#watch-tools) | Says whether a tool the checks fetch at a pinned version has a newer release. Run daily by a workflow, which keeps one issue about it. New in 1.7.0 |
@@ -1316,86 +1316,157 @@ and `fails` included. The exit status is the answer:
 checks that each is put in its class. CI runs it on every push. CI also runs the comparison
 itself, through [`check-generator-compat.sh`](#check-generator-compat): for each release listed in
 `api/generator-compat.txt`, the clients checked in at that release against those of the commit
-under test. When the pinned models move it is run by hand on every client, before the release is
-cut. From 1.5.0 the comparison is written in Blood, [`models-update` of `aws.tools`](#tools);
+under test. When the pinned models move it is run on every client: from 1.7.0 by CI, on the
+branch that moves the pin ([`watch-models.sh --verdict`](#watch-models)). From 1.5.0 the comparison is written in Blood, [`models-update` of `aws.tools`](#tools);
 `--self-test` is still the script's own, in shell, and runs the tool on the trees it writes. It
 needs Blood, and builds nothing of what it compares.
 
 ## `watch-models.sh` {#watch-models}
 
-New in 1.3.0.
+New in 1.3.0. From 1.7.0 it makes the update and keeps a pull request, where it kept an issue.
 
 ```sh
 scripts/watch-models.sh                                  # asks GitHub where AWS's models are
 scripts/watch-models.sh --local OLD_MODELS NEW_MODELS    # two directories of this machine, no network
-scripts/watch-models.sh --out DIR ...                    # keeps what it found in DIR
-scripts/watch-models.sh --issue DIR                      # makes the issues say what DIR says
-scripts/watch-models.sh --print DIR                      # prints the `gh` commands --issue would run
+scripts/watch-models.sh --out DIR ...                    # keeps what it found, and the update, in DIR
+scripts/watch-models.sh --apply [DIR]                    # takes the update in this checkout
+scripts/watch-models.sh --pr DIR                         # makes the pull requests say what DIR says
+scripts/watch-models.sh --print DIR                      # prints what --pr would push and ask of `gh`
+scripts/watch-models.sh --verdict [BASE]                 # what the update of this branch changes or removes
+scripts/watch-models.sh --accept [BASE]                  # writes those lines into api/models-accepted.txt
 scripts/watch-models.sh --self-test
 ```
 
 Says whether [AWS's models](https://github.com/aws/api-models-aws) have moved past the commit
-[`fetch-models.sh`](#fetch-models) pins, and what taking the newer ones would do to the checked-in
-clients. It changes nothing in the checkout. What it finds is the title and the text of one GitHub
-issue, and [a workflow](#models-daily) runs it once a day.
+[`fetch-models.sh`](#fetch-models) pins, makes the update in a scratch copy of the checkout, and
+says what it does to the clients. [A workflow](#models-daily) runs it once a day and keeps one
+pull request that takes the update. Without `--apply` and `--accept` it changes nothing in the
+checkout.
 
 Without `--local` it asks GitHub for the latest commit of the models' default branch. When that is
 the pinned commit it says so and ends. Otherwise it fetches the models at both commits with
-`fetch-models.sh`, into `$MODELS_WATCH_DIR` (default `~/.cache/blood-aws/models-watch`), and
-compares them. `--local` compares two `models` directories as they are: `OLD_MODELS` stands for
-the pinned models, `NEW_MODELS` for the latest, and it prints the title and the text.
-`MODELS_OLD_COMMIT` and `MODELS_NEW_COMMIT` name the two commits in that text.
+`fetch-models.sh`, into `$MODELS_WATCH_DIR` (default `~/.cache/blood-aws/models-watch`). `--local`
+takes two `models` directories as they are: `OLD_MODELS` stands for the pinned models,
+`NEW_MODELS` for the latest. `MODELS_OLD_COMMIT` and `MODELS_NEW_COMMIT` name the two commits;
+without them it compares and makes no update, and it makes one when `NEW_MODELS` is a whole Git
+checkout at `MODELS_NEW_COMMIT`, which [`index-models.sh`](#index-models) asks for.
 
-The comparison has three steps, and only the first is the script's own:
+The update has four steps:
 
 1. It reads every model of both directories and counts the services and their operations, the
    way the [coverage of this site](/services/) counts them. It names the services that came or
    went and the models that changed. When no model changed, it ends here.
-2. It copies the files of the checkout into a scratch directory and runs
-   [`generate.sh`](#generate) on the newer models there: the generator of the checkout writes the
-   checked-in clients anew, and `blood check` type-checks the workspace with them.
-3. [`check-models-update.sh --adds`](#check-models-update) compares the checked-in clients with
-   the new ones. Its status is the answer: the update only adds, or it changes or removes
-   something a program may name.
+2. It makes the edits that need no program, in the copy: `COMMIT` in `fetch-models.sh`; the same
+   commit in the tracked files of `codegen/` and `docs/` that quote it; the date of the models in
+   `docs/data/facts.json`; the number of services `codegen/catalog_tests.blood` asserts; and
+   `api/models-accepted.txt`, which goes back to its head.
+3. It runs the repository's own programs on the newer models, in the copy:
+   [`index-models.sh`](#index-models) for `codegen/index.blood`, [`generate.sh`](#generate) for
+   the checked-in clients, with its `blood check`, then `generate.sh --all` for every client,
+   from which `docs/scripts/coverage.mjs` writes `docs/data/coverage.json`, and
+   `aws.conformance.main` with `docs/scripts/conformance.mjs` writes `docs/data/conformance.json`.
+   The last two need `node`; without it they are left, and the text says so.
+4. [`check-models-update.sh --adds`](#check-models-update) judges, twice: the checked-in clients
+   of the checkout against those of the copy, and every client written from the pinned models
+   against every client written from the newer ones (`generate.sh --all --test`, both by the
+   generator of the copy). Its status is the answer: the update only adds, or it changes or
+   removes something a program may name. `check-surface.sh` is run on the copy as well.
 
-"Old" is always the clients as they are checked in, which CI holds to what the generator writes
-from the pinned models on every push. `OLD_MODELS` is read for the counts alone. The clients of
-the services that are not checked in are not generated: the commands in the text of the issue do
-that, by hand, before a release.
+`api/surface.txt` is not written: it holds the hand-written packages, which no model changes.
+What no program writes is listed in the text for a person: the numbers the README and the
+research page state in prose, the picture of the link preview, the notes of the release.
 
 With `--out DIR`, the directory holds what was found:
 
 | File | What it holds |
 |---|---|
 | `state` | `current`: the pin is the latest commit, or no model changed since. `moved` otherwise |
-| `class` | For `moved`. `same`: the checked-in clients come out as they are. `adds`: the update only adds. `breaking`: it changes or removes. `gone`: a service this repository has a client of is no longer among the models, and the generator was not run. `failed`: the generator refuses one of the newer models, the clients only gained something and the workspace no longer type-checks, or the comparison cannot read what was generated. The text has the end of the log |
-| `checks` | For `moved`. `no` when the clients were written and the workspace did not type-check with them: code of this repository names something that went. `breaking` then stands, and the text has the end of the log |
-| `title` | `AWS models moved: <pinned> → <latest>`, seven digits of each commit |
-| `body.md` | The text of the issue: both commits, the services and operations before and after, the verdict, what `check-models-update.sh` printed, the models that changed, and the commands that take the update |
+| `class` | For `moved`, what the update does to the checked-in clients. `same`, `adds`, `breaking`. `gone`: a service this repository has a client of is no longer among the models, and the generator was not run. `failed`: the generator refuses the newer model of a checked-in client, the catalog cannot be written, the clients only gained something and the workspace no longer type-checks, or the comparison cannot read what was generated |
+| `how` | For `moved`. `pr`: an update was made. `issue`: `gone` or `failed`, so there is no tree to commit, and an issue says why. `text`: a `--local` run without commits, the comparison alone |
+| `every` | For `pr`, what the update does to every client: `same`, `adds`, `breaking`, or `unknown` |
+| `old`, `new`, `date` | For `pr`: the two commits, and the day of the newer one |
+| `update.tar`, `deleted` | For `pr`: the files step 3 changed, and the files of a checked-in client that went |
+| `checks` | `no` when the clients were written and the workspace did not type-check with them: code of this repository names something that went |
+| `title` | `AWS models: <pinned> → <latest>`, seven digits of each commit; for `issue`, `AWS models moved: ...` |
+| `body.md` | The text of the pull request. It starts with the verdict, and for an update that breaks with every line that changes or removes. Then both commits, the services and operations before and after, what the commit changes, what to do before merging, what the person who merges is trusting, and what `check-models-update.sh` printed |
 | `summary` | One line, for a log |
-| `counts.txt`, `generate.log`, `update.out` | What the text was written from |
+| `counts.txt`, `generate.log`, `update.out`, `every.out`, `stat`, `refused`, `numbers`, `notes` | What the text was written from |
 
-`--issue DIR` keeps at most one issue open: the newest open one with the label `models` and a
-title that starts `AWS models moved:`. For `moved` it rewrites that issue, title and text, or
-opens one when there is none. An edit sends no notification, so a pin that stays behind for a
-month is one notification. For `current` it closes the issue with a comment. An older open one
-of the same label and title is closed as replaced, and the label is made when the repository has
-none of that name. It needs `gh`, `GH_TOKEN` and `GH_REPO`. `--print DIR` runs the commands that
-read and prints the ones that would write.
+`--apply DIR` takes that update in the checkout, and `--apply` alone looks first. The pin of the
+checkout has to be `old`. It makes the edits of step 2 again, itself, from `old`, `new`, `date` and
+the number of services, each held to its shape: forty hexadecimal digits, a day, a number. Then
+it reads `update.tar`, with its own reader and not with `tar`, and refuses the whole archive,
+writing nothing, unless every entry is:
+
+- a plain file: no symbolic or hard link, no directory, no device;
+- not executable, at most 32 MiB, UTF-8 text without control characters, and there once;
+- at a path that is `codegen/index.blood`, `docs/data/coverage.json`, `docs/data/conformance.json`,
+  or `aws/<package>/<name>.blood` or `aws/<package>test/<name>.blood` for a `<package>` of the
+  `generate` lines of the checkout's `generate.sh`.
+
+A file keeps the mode it has, and nothing is written through a link of the checkout. So what an
+update can change is generated Blood, two files of numbers and five edits the script made itself:
+no script, no workflow, and no source outside the directories of the generated clients.
+
+`--pr DIR` is for the workflow, and keeps one pull request, from the branch `deps/aws-models`:
+
+- For `moved` with an update, it takes the update as `--apply` does, commits it as
+  `github-actions[bot]`, and pushes that one commit to the branch, which it makes or replaces. It
+  pushes to no other branch, and only when the files of the branch would change. It opens the
+  pull request, or rewrites its title and text. Both are written again by `--pr` itself, from
+  the two commits and from the lists of `DIR`, each inside a code block: the `title` and
+  `body.md` that `DIR` came with are not used. When it
+  pushed, it starts CI and the build of the site on the branch (`gh workflow run`), since a push
+  made with the token of a workflow starts none, and a comment links the run and says when the
+  run is expected to be red. An open issue `AWS models moved:` is closed, with the number of the
+  pull request.
+- For `moved` without one (`gone`, `failed`), it keeps the issue
+  `AWS models moved: <pinned> → <latest>`, with the label `models`, the way
+  [`watch-blood.sh`](#watch-blood) keeps its own. A pull request that is open stays as it is.
+- For `current` it closes the pull request, deletes the branch, and closes the issue.
+
+A branch that holds a commit of somebody else is left as it is, and a pull request of the same
+title that was closed without merging is not opened again. When the repository does not let
+workflows open pull requests, it fails and names the setting. It needs `gh`, `GH_TOKEN`, `GH_REPO`
+and a checkout that may push. `--print DIR` runs the commands that read and prints the push and
+the commands that would write.
+
+`--verdict [BASE]` is the step of CI that makes a pull request red when its update breaks
+something; `BASE` is a Git revision, `origin/main` by default. When the checkout pins the models
+`BASE` pins, there is nothing to judge, and it says so in a second. Otherwise it fetches both
+model sets, writes every client from each with the generator of the checkout, and runs
+`check-models-update.sh`. It ends with the status 1, naming each line:
+
+- when the update changes or removes something a program may name and
+  <SourceLink path="api/models-accepted.txt" /> does not have that line;
+- when that file has a line the update does not change or remove.
+
+`--accept [BASE]` makes the same comparison and writes its lines under "Changes or removes" below
+the head of that file. Commit it on the branch: the review sees what is accepted, and
+[the release is a minor one](/project/compatibility#generated) whose notes list those lines.
 
 Everything that comes out of a model goes into the text inside code blocks, cut to a length GitHub
 takes, and never into a command: a name in a model cannot mention a person or start a link.
 
 The exit status is 0 whenever the script could say what it found. A breaking update and a
-generator that refuses a newer model are findings, and the issue says them. It is 1 when the
-self-test fails, and 2 when the script could not look: a usage error, no `python3`, no Blood when
-models changed, GitHub did not answer, a directory that holds no models, a generator that did not
-build, crashed or was killed, `gh` refused.
+generator that refuses a newer model are findings, and the text says them. It is 1 when the
+self-test fails or `--verdict` finds a line that is not accepted, and 2 when the script could not
+look or could not write: a usage error, no `python3`, no Blood when models changed, GitHub did not
+answer, a directory that holds no models, a generator that did not build, crashed or was killed,
+a `DIR` that was written for another pin or holds something that is refused, `git` or `gh`
+refused.
 
 `--self-test` needs no models, no Blood and no network. It counts models it writes itself, writes
-the text for each class, checks that nothing of a model is outside a code block, and runs
-`--issue` against a `gh` of its own for an issue to open, one to rewrite, an older one to close
-and a pin that caught up. CI runs it on every push.
+the text for each thing an update can do and checks that the lines that break come first and that
+nothing of a model is outside a code block, and judges lines that are accepted, accepted in part,
+and of an earlier update. It takes an update in a repository it makes, and holds what `--apply`
+changed against a list. It has archives refused, each for its reason and with nothing
+written: a workflow, a script, a hand-written source, a path that climbs out, an absolute one, a
+symbolic link, a hard link, an executable file, a file that is no text, a file of more than
+32 MiB, a list that deletes a script. And it runs `--pr` against that repository and a `gh` of its
+own: a first pull request, the day after, a default branch that went on, an update that breaks,
+a pull request a person closed, an archive that is refused, an update that could not be made, a
+branch somebody committed to, and a pin that caught up. CI runs it on every push.
 
 It needs `python3`, `git` and `tar`, and for models that changed what `generate.sh` needs.
 
@@ -1942,18 +2013,24 @@ the rest.
 
 ## The models, daily {#models-daily}
 
-New in 1.3.0. <SourceLink path=".github/workflows/models.yml" /> is no script either. It runs
-[`watch-models.sh`](#watch-models) every day at 04:43 UTC, and by hand from the Actions page.
+New in 1.3.0, and a pull request from 1.7.0. <SourceLink path=".github/workflows/models.yml" /> is
+no script either. It runs [`watch-models.sh`](#watch-models) every day at 04:43 UTC, and by hand
+from the Actions page.
 
 | Job | What it does | What it may do |
 |---|---|---|
-| Where AWS's models are | Installs Blood and runs `watch-models.sh --out`. What it found is in the summary of the run and in the artifact `models-watch`, kept 14 days | Read the repository |
-| One issue says it | `watch-models.sh --issue` on that artifact. It builds nothing and runs nothing that was built | Write issues |
+| Where AWS's models are | Installs Blood and runs `watch-models.sh --out`: it fetches the models, runs the generator on them and builds what the generator wrote. What it found is in the summary of the run and in the artifact `models-watch`, kept 14 days, with the update in it | Read the repository. Its checkout keeps no token |
+| One pull request takes them | `watch-models.sh --pr` on that artifact, on the default branch only. It builds nothing and runs nothing the other job made: it makes the edits of the pin from two commits, a date and a number it has held to their shape, and takes the generated files as text, into the directories of the generated clients and nowhere else | Push the branch `deps/aws-models`, write pull requests and issues, start a workflow |
 
-The run is green whatever the models did: an update that breaks, or one the generator refuses, is
-said in the issue. It is red only when it could not look, so a red run is about this repository
-and not about AWS. It pushes nothing. Taking the update is a change a person makes, with the
-commands the issue gives: [Contributing](/project/contributing#models-move) has them too.
+The run is green whatever the models did. An update that breaks is still a pull request, and it is
+CI on that pull request that is red: the step "An update of AWS's models changes or removes
+nothing a program may name" of <SourceLink path=".github/workflows/ci.yml" /> runs
+`watch-models.sh --verdict` on every branch but the default one, and fails until
+`api/models-accepted.txt` has each line. The run of this workflow is red only when it could not
+look or could not write, so a red run is about this repository and not about AWS. Nothing is
+merged by it. [Contributing](/project/contributing#models-move) has what to look at before
+merging, what the person who merges is trusting, and the one setting of the repository the
+workflow needs.
 
 ## Blood, daily {#blood-daily}
 
@@ -1979,8 +2056,9 @@ every day at 05:37 UTC, and by hand from the Actions page.
 | Where the libraries are | Runs `watch-crt.sh --out`: it reads the release tags of each pinned library and, for one that has a patch, holds the patch against the newer sources, which it does not build. What it found is in the summary of the run and in the artifact `crt-watch`, kept 14 days | Read the repository |
 | One pull request moves the pins | `watch-crt.sh --pr` on that artifact, on the default branch only. It builds nothing and fetches nothing from the libraries: it writes four files from tags and commits it has held to their shape, with `git`, `gh` and `docs/scripts/crt-history.mjs` of the checkout | Push the branch `deps/aws-crt`, write pull requests, start a workflow |
 
-The pull request is opened with the token of the workflow, so GitHub starts no CI for it: the
-second job starts CI on the branch, and a comment links the run.
+The branch is pushed with the token of the workflow, which starts no CI, and the `pull_request`
+runs GitHub lists for the pull request wait for an approval they do not need: the second job
+starts CI on the branch, and a comment links the run.
 [Contributing](/project/contributing#crt-moves) has what to look at before merging, and the one
 setting of the repository the workflow needs.
 

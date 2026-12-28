@@ -157,8 +157,12 @@ Each release pins one commit of AWS's models, and the checked-in clients are gen
 an update is. It compares the public declarations of the clients before and after: the members
 and their types and defaults, what a variant holds, the types and values of constants, the
 modifiers, the derived traits, the implementations, and the `needs` and `fails` of operations. Its
-exit status is the answer. It is run by hand when the pin moves, before the release is cut. CI
-runs the same comparison on every push, in the job of
+exit status is the answer. From 1.7.0 CI runs it on every client when the pin moves: on the branch
+that moves it, which is the one of [the daily pull request](/project/contributing#models-move)
+or yours, a step fails, naming each line that changes or removes, until
+<SourceLink path="api/models-accepted.txt" /> has that line. The file is the list the notes of the
+minor release are written from. CI
+also runs the comparison on the checked-in clients on every push, in the job of
 [`scripts/check-generator-compat.sh`](/reference/scripts#check-generator-compat): for each release
 listed in <SourceLink path="api/generator-compat.txt" /> it compares the clients checked in at
 that release with those of the commit under test, and fails on a difference that changes or
@@ -596,7 +600,7 @@ That is what one maintainer can keep.
 |---|---|---|
 | [`scripts/check-surface.sh`](/reference/scripts#check-surface) | In CI, on every push | The covered declarations of `aws`, `aws.crt`, `aws.s3transfer`, `aws.lambda_runtime`, `aws.otel`, `aws.metrics` and `aws.otlp` are those in `api/surface.txt`, with their modifiers, derived traits, implementations, defaults and the values of constants. A change to one fails the build until the file is changed with it, and the script says which kind of release the change needs. It also fails when a covered signature names a type that is not covered |
 | [`scripts/check-generator-compat.sh`](/reference/scripts#check-generator-compat) | In CI, on every push | Clients written by the generator of the commit under test, and by those of the releases in `api/generator-compat.txt`, type-check against the runtime: 26 clients that reach every name generated code uses. And the clients checked in at each listed release differ from today's only as a release of that kind may. The list holds `v1.0.0`, `v1.1.0` and `v1.2.0`; the tag of each later minor is added in the change that follows its release |
-| [`scripts/check-models-update.sh`](/reference/scripts#check-models-update) | By hand, when the pinned models move. In CI through the check above, and its own test on every push | Whether the update only adds, and so whether it may go in a patch |
+| [`scripts/check-models-update.sh`](/reference/scripts#check-models-update) | In CI: through the check above and its own test on every push, and, from 1.7.0, over every client on a branch that moves the pinned models ([`scripts/watch-models.sh --verdict`](/reference/scripts#watch-models)) | Whether the update only adds, and so whether it may go in a patch. A line that changes or removes fails the branch until `api/models-accepted.txt` has it |
 | The test of the names | In `blood test` | The rules that name generated code give the names they gave |
 | [`scripts/check-consumer.sh`](/reference/scripts#check-consumer) | In CI, on Linux and macOS | A program outside the workspace that depends on the packages from Git is built and run |
 | [`scripts/check-lambda.sh`](/reference/scripts#check-lambda), new in 1.3.0 | In CI, on Linux x86-64 and, from 1.5.0, on Linux arm64 | A function written with `aws.lambda_runtime` is packaged and answers under AWS's emulator of the Lambda Runtime API, for both processors; from 1.5.0 an extension beside it, for x86-64. Not on AWS Lambda |
