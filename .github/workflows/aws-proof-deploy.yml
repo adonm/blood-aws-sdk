@@ -1,0 +1,104 @@
+name: AWS proof, the role stack
+
+# Updates the CloudFormation stack `blood-aws-proof` of the account the proof runs in, from
+# aws-proof/role.yaml of this commit: what a person otherwise does by hand in AWS
+# CloudShell (aws-proof/README.md). Started by hand, after the template changed.
+#
+# It assumes the role `blood-aws-proof-deployer`, which the stack itself makes and which
+# may change the roles and the policies named blood-aws-proof... and nothing else in the
+# account. The job runs in the environment `aws-proof`, as the proof does, and the role
+# trusts the tokens of that environment of this repository alone: the rule of the
+# environment (the branch `main` alone) decides from where the stack may be changed. So
+# whoever may push to `main` may change what the proof is allowed in the account. The
+# owner of the account chose that; an account whose owner did not leaves the role out of
+# use by never starting this workflow, and updates by hand.
+#
+# The stack keeps the values its parameters were given: the command passes none.
+
+on:
+  workflow_dispatch:
+    inputs:
+      role-arn:
+        description: "The role to assume: the output DeployerRoleArn of the stack"
+        required: true
+        type: string
+      region:
+        description: "The region the stack is in"
+        required: true
+        default: us-east-1
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+# Not while a proof runs, and a proof not while this does: they share the roles.
+concurrency:
+  group: aws-proof
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  deploy:
+    name: Update the stack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: aws-proof
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The inputs reach the script as values of its environment, never as text of it.
+      - name: Read the inputs
+        id: plan
+        env:
+          ROLE_ARN: ${{ inputs.role-arn }}
+          REGION: ${{ inputs.region }}
+        run: |
+          if ! [[ "$ROLE_ARN" =~ ^arn:aws[a-z-]*:iam::[0-9]{12}:role/blood-aws-proof-deployer$ ]]; then
+            echo "::error::the role is not the ARN of a role named blood-aws-proof-deployer"
+            exit 1
+          fi
+          if ! [[ "$REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]$ ]]; then
+            echo "::error::the region is not the name of a region"
+            exit 1
+          fi
+          echo "role-arn=$ROLE_ARN" >> "$GITHUB_OUTPUT"
+          echo "region=$REGION" >> "$GITHUB_OUTPUT"
+
+      - name: The template, as compact JSON
+        run: |
+          python3 -m pip install --quiet --user cfn-flip==1.3.0 cfn-lint
+          python3 aws-proof/compact.py < aws-proof/role.yaml > "$RUNNER_TEMP/role.json"
+          python3 -m cfnlint "$RUNNER_TEMP/role.json"
+
+      - name: Assume the role, with a token of GitHub
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ steps.plan.outputs.role-arn }}
+          aws-region: ${{ steps.plan.outputs.region }}
+          role-session-name: blood-aws-proof-deploy
+          role-duration-seconds: 1800
+          mask-aws-account-id: true
+
+      - name: Update the stack
+        run: |
+          # shellcheck disable=SC2016
+          aws cloudformation deploy --stack-name blood-aws-proof --template-file "$RUNNER_TEMP/role.json" \
+            --capabilities CAPABILITY_NAMED_IAM --no-fail-on-empty-changeset
+          # shellcheck disable=SC2016
+          aws cloudformation describe-stacks --stack-name blood-aws-proof \
+            --query 'Stacks[0].Outputs[?OutputKey==`Subject`].OutputValue' --output text
+
+      # What CloudFormation says of a change it refused is in the events of the stack.
+      - name: The events of the stack, when the update failed
+        if: failure()
+        run: |
+          # shellcheck disable=SC2016
+          aws cloudformation describe-stack-events --stack-name blood-aws-proof --max-items 30 \
+            --query 'StackEvents[?contains(ResourceStatus, `FAILED`)].[LogicalResourceId,ResourceStatus,ResourceStatusReason]' --output text \
+            | sed -E 's/[0-9]{12}/ACCOUNT/g' || true
