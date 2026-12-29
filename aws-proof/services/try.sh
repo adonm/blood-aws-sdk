@@ -78,13 +78,15 @@ all_are() {
 # PROOF_SEND_TO keeps that call on this machine: it is not sent.
 NOT_HELD='signin'
 
+# An address of AWS ends in amazonaws.com or api.aws, and that of Kiro Admin in kiro.dev:
+# the endpoint rules of its model give management.REGION.kiro.dev.
 say "nothing sent: the address of every call"
 PROOF_SEND=no rows unsent
 all_are unsent unreachable
-no_address=$(awk -F '\t' '$8 !~ /^[A-Z]+ https:\/\/[a-z0-9.-]+\.(amazonaws\.com|api\.aws)(\/|$)/' "$TRY/unsent.tsv" | wc -l | tr -d ' ')
+no_address=$(awk -F '\t' '$8 !~ /^[A-Z]+ https:\/\/[a-z0-9.-]+\.(amazonaws\.com|api\.aws|kiro\.dev)(\/|$)/' "$TRY/unsent.tsv" | wc -l | tr -d ' ')
 if [ "$no_address" -ne 0 ]; then
   warn "$no_address calls have no address of AWS:"
-  awk -F '\t' '$8 !~ /^[A-Z]+ https:\/\/[a-z0-9.-]+\.(amazonaws\.com|api\.aws)(\/|$)/' "$TRY/unsent.tsv" | cut -c 1-300 >&2
+  awk -F '\t' '$8 !~ /^[A-Z]+ https:\/\/[a-z0-9.-]+\.(amazonaws\.com|api\.aws|kiro\.dev)(\/|$)/' "$TRY/unsent.tsv" | cut -c 1-300 >&2
   bad=1
 fi
 for mode in default variants global; do

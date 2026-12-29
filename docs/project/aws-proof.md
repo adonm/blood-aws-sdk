@@ -31,8 +31,11 @@ changes. Five of them ran once more after all of them, in the last row, and pass
 a streamed upload, the name of a host without an address,
 `baws lambda package --dynamic`, and one of the Lambda runtime (an invocation handed with
 `Connection: close`). The parts `transfer`, `services` and `app` ran with them, and so did
-`lambda`, `events` and `examples` in the last row. After `1fc0161`, 1.7.0 changes pages of this site
-and the version number. The last job of each of the three runs found nothing left in the
+`lambda`, `events` and `examples` in the last row. After `1fc0161`, 1.7.0 changes pages of this site,
+the version number, and the pin of AWS's models with what is written from it: the catalog of
+`baws add`, the line of each checked-in client that records the commit, and the table of
+the part `services`, which has [one call more](#services). No part has run
+on AWS since the models moved. The last job of each of the three runs found nothing left in the
 account.
 
 What those passes showed, with figures of the run of 29 December 2026 in which each part
@@ -195,7 +198,7 @@ from documentation alone is under [What the first run may trip over](#assumption
 | `rds` | A `db.t4g.micro` of PostgreSQL, a security group for the address of the run | [The token](/guide/credentials#database-tokens) signs a database user in, with `psql` over TLS that is verified, and one that was changed is refused |
 | `transfer` | Three buckets, one of them in a second region and one that keeps versions; a directory bucket; an access point | [`aws.s3transfer`](/guide/s3) with a file of 300 MiB: up in 38 parts, four at once, with a CRC64NVME of the whole object, back in ranges, and the same file by `cmp` and `sha256sum`; every checksum a multipart upload can state, of the whole object and of its parts, as S3 keeps it; the same 300 MiB written as they come with a checksum behind them and read as they arrive, in a process that never holds a third of them; a body of unknown length; an upload whose source breaks and one that is cut off, which leave no part; a stated checksum, a part and a streamed body that are wrong, each refused; `CopyObject` and `UploadPartCopy`; a key of spaces, `+`, `%`, `?`, `#` and three scripts; tags that are not ASCII; SSE-S3 and SSE-KMS; versions listed in pages and deleted with `DeleteObjects`; presigned PUT and GET of 8 MiB sent by `curl`; a directory bucket with one session for five calls; an access point; a bucket in another region through `aws.Call.S3Redirect`; the dual-stack and FIPS endpoints; a download through a proxy that cuts connections, sent again range by range, and a stream that fails where it is cut |
 | `load` | Two tables, three queues, a stream of two shards | Many calls at once, for minutes: 200 tasks that each put an item and read it back at the same moment, every 400 ms for 150 s (some 75,000 round trips, each held against what was put), with the calls a second, the latency of each operation at p50, p90 and p99, the requests the retry layer sent again, the memory of the process thirty seconds in and at the end (32 MiB more fail the check) and its descriptors before and after; `BatchWriteItem` until nothing comes back unprocessed; a table of 1 WCU that DynamoDB throttles, on which the [retry layers](/guide/retries-logging) are counted try by try: three tries and pauses of 250 to 500 ms and 500 to 1,000 ms for `Simple`, four tries that each say which they are in `amz-sdk-request` for the standard strategy, and a quota of 10 tokens that every call is held against, retry by retry, whatever DynamoDB chose to throttle; 5,000 messages through Amazon SQS in batches from 50 tasks, received and deleted by 40, none lost and the duplicates counted; a long poll; a FIFO queue whose eight groups each arrive in order and whose repeated batch is taken once; `PutRecords` at three times what a shard takes, the records that failed put again, and both shards read back; a scope cut off with 150 calls under way, each of which ends as `Cancelled`, after which the same pools serve 200 calls |
-| `services` | Nothing | [One call to every service](#services) that has a call which asks for nothing: 377 of AWS's 457, each through its generated client, in seven protocols; and where a call goes: 17 regions, the FIPS and dual-stack endpoints, the services with one endpoint for the world |
+| `services` | Nothing | [One call to every service](#services) that has a call which asks for nothing: 377 of the 457 services AWS's models had on the day of the run, each through its generated client, in seven protocols; and where a call goes: 17 regions, the FIPS and dual-stack endpoints, the services with one endpoint for the world |
 | `memorydb` | A cluster of one node, a function inside its VPC | The same for [Amazon MemoryDB](/guide/credentials#memorydb-tokens), whose clusters have no public endpoint: the token is made by the library and tried by a function of Python inside the VPC. The slowest part |
 | `mrap` | A bucket and a Multi-Region Access Point | An object through the access point, which takes Signature Version 4A and nothing else |
 | `refresh` | Nothing | The chain hands out new credentials of a role before the old ones end, in a program that runs for sixteen minutes; credentials that ended are refused as `ExpiredToken` |
@@ -262,13 +265,16 @@ has credentials.
 
 ### `services`: one call to every service {#services}
 
-For 377 of AWS's 457 services, a call of the generated client reaches the service at the
+For 377 of the 457 services AWS's models had on the day of the run (the models of 23
+December 2026), a call of the generated client reaches the service at the
 address its endpoint rules give, with a signature the service accepts, and the answer is
 read in the protocol of the service: restJson1 217, awsJson1_1 88, awsJson1_0 47, awsQuery
-15, rpcv2Cbor 6, restXml 3, ec2Query 1. The table of what is called is
+15, rpcv2Cbor 6, restXml 3, ec2Query 1. Since then the pin has moved to the models of 28
+December 2026, which have 458 services, and the table has a 378th call, `ListProfiles` of
+`kiro-admin`, over awsJson1_0: that call has not been made on AWS. The table of what is called is
 `aws-proof/services/table.tsv`, written by rule from AWS's models
 (`aws-proof/services/pick.py`): for each service the first operation, by a fixed order,
-that begins with List, Describe or Get and asks for nothing. Of the other 80, 78 have no
+that begins with List, Describe or Get and asks for nothing. Of the 80 services without a call, 78 have no
 such operation and 2 are not signed with Signature Version 4, and the table says so. Five
 operations that ask for nothing are passed over by name, because they answer with
 credentials, a token or a password; the next by the rule is taken instead. The part holds
@@ -289,7 +295,7 @@ Each answer is put in a class (`aws-proof/generated/answer.blood`):
 | `unreadable` | An answer the client could not read, or an error whose answer holds a code that is not the one the client gave it | Yes |
 | `client` | The library could not make the call | Yes |
 
-The role of the proof is not given read access for this: of the 377 calls it may make
+The role of the proof is not given read access for this: of the calls of the table it may make
 twelve, one or more of each of the seven protocols, and those twelve have to be `ok`. The
 rest are expected to be `denied`, and that is the point: the refusal comes from the
 service, after the signature.
@@ -321,7 +327,9 @@ their request, by protocol; what STS of a region the account has to ask for (`af
 answers.
 
 `aws-proof/services/try.sh` runs all of it on a machine without an account: once sending
-nothing (every call is made ready and signed, and has to have an address of AWS), and seven
+nothing (every call is made ready and signed, and has to have an address under
+`amazonaws.com` or `api.aws`, or, for Kiro Admin, under `kiro.dev`, where the endpoint rules
+of its model put it), and seven
 times against a server of the machine that answers every request one way, in the protocol
 of the request. One client is not held by `AWS_ENDPOINT_URL`: the endpoint rules of AWS
 Sign-In send its `ListSessions` to `signin.REGION.api.aws` whatever endpoint is set. The

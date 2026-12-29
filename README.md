@@ -24,7 +24,7 @@
 <p>
   <a href="https://guizmaii-opensource.github.io/blood-aws/"><b>Documentation</b></a> ·
   <a href="https://guizmaii-opensource.github.io/blood-aws/guide/getting-started">Getting started</a> ·
-  <a href="https://guizmaii-opensource.github.io/blood-aws/services/">All 457 services</a> ·
+  <a href="https://guizmaii-opensource.github.io/blood-aws/services/">All 458 services</a> ·
   <a href="https://guizmaii-opensource.github.io/blood-aws/guide/your-project">In your project</a> ·
   <a href="https://guizmaii-opensource.github.io/blood-aws/project/limits">Limits</a>
 </p>
@@ -153,8 +153,8 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
 ## What you get
 
 - **Every AWS service.** A generator written in Blood turns
-  [AWS's Smithy models](https://github.com/aws/api-models-aws) into Blood packages: 457 of 457
-  services and 20,849 of 20,849 operations. Clients for S3, EC2, IAM,
+  [AWS's Smithy models](https://github.com/aws/api-models-aws) into Blood packages: 458 of 458
+  services and 20,866 of 20,866 operations. Clients for S3, EC2, IAM,
   STS, SQS, SNS, DynamoDB, Lambda, Bedrock Runtime, EventBridge Scheduler, EventBridgeV2 and
   X-Ray are checked in, and the others are [one command away](#every-service).
 - **All seven protocols, in pure Blood.** awsJson 1.0 and 1.1, restJson1, restXml, awsQuery,
@@ -173,10 +173,10 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   `StartStreamTranscription` among them. Not yet tried against any
   service: see [Limits](#limits).
 - **Pagination and waiters, generated.** A function that gives the next page for each of the
-  4,056 paginated operations of AWS's models, and one for each of their 433 waiters.
+  4,062 paginated operations of AWS's models, and one for each of their 434 waiters.
 - **Typed errors.** Every operation fails with one `aws.Error`, and `error.of(e)` of each
-  generated package tells which error of the model it is, with its members: 6,043 errors in
-  455 services. A union of a model is an `enum`.
+  generated package tells which error of the model it is, with its members: 6,049 errors in
+  456 services. A union of a model is an `enum`.
 - **Retries like the SDKs'.** `aws.Call.Retry` is the standard retry strategy of the AWS SDKs:
   full jitter, `Retry-After`, a retry quota. `aws.Call.Retry.Adaptive` adds a rate limit for a
   service that throttles, and `aws.Call.Retry.Simple` is a retry with nothing shared between
@@ -211,7 +211,7 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   `use_arn_region`, regional endpoints. Endpoint discovery for the operations of DynamoDB that
   allow it, when `endpoint_discovery` asks for it. A twelfth checked-in client,
   `aws.s3control`, with the Outposts ARNs of S3 Control.
-- **Distribution.** The client of any of the 457 services in one command:
+- **Distribution.** The client of any of the 458 services in one command:
   `blood run aws.codegen.main -- add <service>` in a clone, `baws add <service>` in a project
   of your own. The model is fetched at a pinned commit and checked by size and SHA-256 against
   a catalog. The AWS Common Runtime built with each release, for Linux x86-64 and arm64, macOS
@@ -299,9 +299,11 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   and a profile can be named by the program and its region read. Metrics over OTLP can be
   sent as deltas, a function can work after its answer as an internal extension of itself,
   and the Telemetry API can be read over TCP. `scripts/add-client.sh` is gone: `baws add`
-  does what it did. A program moves to Blood 0.0.26 with it, and one that uses `aws.otlp` has
+  does what it did. AWS's models are those of 28 December 2026: 458 services, one more than
+  in 1.6.0 (`kiro-admin`), and nothing a program may name changed or went. A program moves to
+  Blood 0.0.26 with it, and one that uses `aws.otlp` has
   lines to change: [From 1.6.0 to 1.7.0][site-upgrading-1-7-0].
-- **Tested.** 1,740 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,869 endpoint
+- **Tested.** 1,740 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,889 endpoint
   tests of AWS's models, 28 fuzz targets for everything that reads what a service sends, the C
   code under sanitizers, and seventeen example programs against AWS Emulator on every push, one of
   them a run under load. And, since 1.7.0, against AWS itself: each of the seventeen parts of
@@ -487,7 +489,7 @@ blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
 
 `scripts/check-consumer.sh` does this on every push with a program of its own, which it then
 checks, builds and runs. Only the thirteen checked-in clients can be named this way.
-One command generates the client of any other of the 457 services into
+One command generates the client of any other of the 458 services into
 your project, as the namespace `<package>.aws.<name>` of your own package: `baws add kinesis` in
 the project, or from a clone
 `blood run aws.codegen.main -- add kinesis --project DIR`. The clients are
@@ -556,18 +558,18 @@ The nine tags of 1.7.0 are those of every release since 1.7.0, and its CRT, with
 ## Every service
 
 The runtime speaks all the protocols of AWS's models, so every service can be generated. On
-the models of 2026-12-23:
+the models of 2026-12-28:
 
 | Protocol | Services | Operations | Among them |
 |---|---:|---:|---|
 | restJson1 | 274 | 10,755 | Lambda, API Gateway, EKS, Bedrock, IoT, EventBridge Scheduler |
-| awsJson1_1 | 102 | 5,662 | KMS, ECS, Kinesis, Secrets Manager, SSM, CloudWatch Logs |
-| awsJson1_0 | 53 | 1,584 | DynamoDB, SQS, Step Functions |
+| awsJson1_1 | 102 | 5,663 | KMS, ECS, Kinesis, Secrets Manager, SSM, CloudWatch Logs |
+| awsJson1_0 | 54 | 1,600 | DynamoDB, SQS, Step Functions |
 | awsQuery | 15 | 1,197 | IAM, STS, SNS, RDS, CloudFormation, Auto Scaling, ELB, SES, Redshift, ElastiCache |
 | ec2Query | 1 | 869 | EC2 |
 | restXml | 4 | 462 | S3, S3 Control, CloudFront, Route 53 |
 | rpcv2Cbor | 8 | 320 | EventBridgeV2, CloudWatch Omni, AWS Context, AWS Assurance |
-| **Generated** | **457 of 457** | **20,849 of 20,849** | 2.07 million lines of Blood |
+| **Generated** | **458 of 458** | **20,866 of 20,866** | 2.08 million lines of Blood |
 
 No operation is left out. The 23 operations that only receive a stream of events are
 generated, Kinesis `SubscribeToShard` over HTTP/2 among them, and so are the 10 that send
@@ -583,14 +585,14 @@ scripts/fetch-models.sh api-models-aws
 # The checked-in clients, in place
 scripts/generate.sh api-models-aws/models
 
-# All 457, into a workspace of their own
+# All 458, into a workspace of their own
 scripts/generate.sh --all api-models-aws/models /tmp/all-aws
 ```
 
 `scripts/generate.sh` lists the services to check in: add a line for a new one, and depend on
 its package. `blood run aws.codegen.main -- add kms` fetches the
 model of one service at the pinned commit, checks its size and its SHA-256, writes `aws/kms`
-and type-checks it, and `blood run aws.codegen.main -- list` prints the 457 services. The
+and type-checks it, and `blood run aws.codegen.main -- list` prints the 458 services. The
 line in `scripts/generate.sh` is then for a client that is to be checked in.
 The same model always gives the same bytes, so after a model update `git diff`
 shows what changed in the API. Or declare the operations you need by hand, as
@@ -680,8 +682,8 @@ language in pure Blood. The answer is the URL and what to sign for:
 | Kinesis `PutRecord` with a stream ARN | `123456789012.data-kinesis.eu-west-1.amazonaws.com` | `eu-west-1` |
 | Anything, with `endpoint_url` | that URL, an S3 bucket in its path | the client's region |
 
-The regional pattern `https://{service}.{region}.amazonaws.com` is wrong for 102 of the 457
-services in some partition, and for 95 of them in the commercial one, so this is what makes
+The regional pattern `https://{service}.{region}.amazonaws.com` is wrong for 103 of the 458
+services in some partition, and for 96 of them in the commercial one, so this is what makes
 IAM, Route 53, CloudFront, WAF and the newer `api.aws` services reachable without an override.
 `aws.Config.from_env` reads `AWS_USE_FIPS_ENDPOINT` and `AWS_USE_DUALSTACK_ENDPOINT` next to
 the region and `AWS_ENDPOINT_URL`, and `AWS_ACCOUNT_ID_ENDPOINT_MODE`,
@@ -711,8 +713,8 @@ of an access point or a bucket on an outpost to `s3-outposts.{region}.amazonaws.
 | The binding | `blood test aws/crt` | Requests over a real socket to a server inside the test, error mapping, refusal of malformed input, responses read while the server is still sending, and HTTP/2 without TLS against a peer the test plays |
 | The generator | `blood test codegen` | Reading models, naming, rendering, and the twelve generated clients called against a fake `aws.Call`, most of them with the requests and responses of their API references |
 | The C shim | `scripts/check-shim.sh` | `shim.c` driven from C, concurrently, through its timeout and failure paths, through responses read as they arrive and through HTTP/2 without TLS, under ASan + UBSan and under TSan. No reports |
-| Every client | `scripts/generate.sh --all`, `scripts/check-clients.sh` | All 457 generated services type-check together with the runtime |
-| Endpoints | `blood run aws.conformance.main` | The 14,869 endpoint tests AWS's models carry pass on the models, and again on the rule sets the generated packages carry |
+| Every client | `scripts/generate.sh --all`, `scripts/check-clients.sh` | All 458 generated services type-check together with the runtime |
+| Endpoints | `blood run aws.conformance.main` | The 14,889 endpoint tests AWS's models carry pass on the models, and again on the rule sets the generated packages carry |
 | Fuzzing | `blood test aws`, `scripts/fuzz.sh` | 28 targets give the readers of CBOR, JSON, XML, event streams, headers, dates and endpoint rules inputs made by mutation, from a fixed seed in `blood test` and for as long as asked with the script. Three readers are held against decoders written apart from the library |
 | End to end | `scripts/integration.sh` | The seventeen examples, and a client generated on the spot, against [AWS Emulator](https://github.com/aws/aws-emulator), over TLS. One of them is a run under load, `scripts/integration.sh load`: two minutes of verified calls from 64 tasks at once, then refusals and cancellations. Each protocol is spoken there, and generated pages and waiters are called in each. The emulator verifies every signature itself: of eighteen requests signed by hand it has to refuse the thirteen that are signed wrongly, changed or past their time, and answer the five left intact |
 | The public surface | `scripts/check-surface.sh`, `scripts/check-generator-compat.sh` | New in 1.0.0. The declarations the compatibility promise covers are those written down in `api/surface.txt`, and none of them names a type that is not covered. Clients written by the generator of the commit under test, and by those of the releases listed in `api/generator-compat.txt`, type-check against the runtime: the list holds `v1.0.0`, and each later minor's tag is added after its release |
@@ -789,8 +791,8 @@ discovery among it, has met the emulator or scripted peers alone.
   refuses them needs `request_checksums: .WhenRequired` and
   `response_checksums: .WhenRequired` in `aws.Config`. An operation that requires a checksum
   is sent a CRC32 either way.
-- **Pagination and waiters are generated, and mostly only type-checked.** 4,056 page
-  functions and 433 waiters on today's models. Ten waiters and the pages of seven operations
+- **Pagination and waiters are generated, and mostly only type-checked.** 4,062 page
+  functions and 434 waiters on today's models. Ten waiters and the pages of seven operations
   are called by tests, against a fake. Fourteen waiters and the pages of ten operations are
   called by the examples against AWS Emulator, at least one in each protocol. On AWS, in the
   proof, a waiter of DynamoDB and pages and waiters of Amazon S3 ran, and no more than a few.
@@ -839,7 +841,7 @@ what 1.7.0 brought and [what follows it][site-roadmap-after].
 ## Documentation
 
 The [website][site] has a guide, a page for each checked-in client and each file of the
-runtime, a searchable table of all 457 services, and the research write-up. Its numbers are
+runtime, a searchable table of all 458 services, and the research write-up. Its numbers are
 computed from the sources, and its code is quoted from files the Blood compiler checks.
 
 - **[Getting started][site-getting-started]**: from nothing to a first program.
@@ -848,7 +850,7 @@ computed from the sources, and its code is quoted from files the Blood compiler 
 - **Using the library**: [wiring a program][site-wiring], [credentials][site-credentials],
   [calling services][site-calling-services], [errors][site-errors], [Amazon S3][site-s3],
   [streams][site-streams], [testing your code][site-guide-testing].
-- **More services**: [generating one][site-generating] of the 457, or
+- **More services**: [generating one][site-generating] of the 458, or
   [declaring one by hand][site-handwritten].
 - **Moving to 1.0.0**: [upgrading from 0.7][site-upgrading], and
   [compatibility][site-compatibility]: what a release may change, which platforms are supported,

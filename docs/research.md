@@ -9,8 +9,8 @@ Short answers:
 - **Yes.** The library in this repository calls S3, EC2, IAM, STS, SQS, SNS,
   DynamoDB, Lambda, Bedrock Runtime, EventBridge Scheduler and EventBridgeV2 from Blood
   through clients generated from AWS's Smithy models, and KMS through a client declared by
-  hand. The same generator writes a client for every one of AWS's 457 services, with every
-  operation, and all 457 type-check.
+  hand. The same generator writes a client for every one of AWS's 458 services, with every
+  operation, and all 458 type-check.
 - **Wrap C, but not an "AWS SDK for C": there is none.** The right target is the **AWS Common
   Runtime (CRT)**, the C libraries most official AWS SDKs sit on. It supplies the transport,
   TLS, request signing and credential resolution.
@@ -135,12 +135,12 @@ libraries give a runtime, not clients.
 
 AWS publishes the model of every service as Smithy JSON in
 [`aws/api-models-aws`](https://github.com/aws/api-models-aws). The snapshot used here (commit
-`2db7585`, 2026-12-23) holds:
+`8dd9701`, 2026-12-28) holds:
 
-- 457 services, 20,849 operations, 153,425 shapes
-- 4,056 paginated operations, 256 operations with waiters, 1,331 unions, 71 document shapes,
+- 458 services, 20,866 operations, 153,583 shapes
+- 4,062 paginated operations, 257 operations with waiters, 1,333 unions, 71 document shapes,
   41 event stream unions, 26 streaming blobs, 36 operations with HTTP checksums
-- authentication: SigV4 for 455 services, SigV4A for 6, bearer tokens for 5
+- authentication: SigV4 for 456 services, SigV4A for 6, bearer tokens for 5
 
 A client has to speak the wire protocol its service declares. Taking for each service the
 protocol the generator prefers, which leaves rpcv2Cbor to the services that speak nothing
@@ -148,14 +148,14 @@ else:
 
 | Protocol | Services | Operations | Generated here |
 |---|---:|---:|---|
-| restJson1 | 274 (60.0%) | 10,755 (51.6%) | **274 services, 10,755 operations** |
-| awsJson1_1 | 102 (22.3%) | 5,662 (27.2%) | **102 services, 5,662 operations** |
-| awsJson1_0 | 53 (11.6%) | 1,584 (7.6%) | **53 services, 1,584 operations** |
+| restJson1 | 274 (59.8%) | 10,755 (51.5%) | **274 services, 10,755 operations** |
+| awsJson1_1 | 102 (22.3%) | 5,663 (27.1%) | **102 services, 5,663 operations** |
+| awsJson1_0 | 54 (11.8%) | 1,600 (7.7%) | **54 services, 1,600 operations** |
 | restXml | 4 (0.9%) | 462 (2.2%) | **4 services, 462 operations** |
 | awsQuery | 15 (3.3%) | 1,197 (5.7%) | **15 services, 1,197 operations** |
 | ec2Query | 1 (0.2%) | 869 (4.2%) | **1 service, 869 operations** |
-| rpcv2Cbor only | 8 (1.8%) | 320 (1.5%) | **8 services, 320 operations** |
-| **All** | **457** | **20,849** | **457 services, 20,849 operations (all of them)** |
+| rpcv2Cbor only | 8 (1.7%) | 320 (1.5%) | **8 services, 320 operations** |
+| **All** | **458** | **20,866** | **458 services, 20,866 operations (all of them)** |
 
 The two awsJson protocols are one protocol with two content types: every operation is a
 `POST /` with an `X-Amz-Target` header and a JSON body. The two REST protocols share everything
@@ -172,7 +172,7 @@ keys and number lists, and in the document an error comes in.
 
 The newest is rpcv2Cbor, Smithy's own RPC protocol: a `POST` to
 `/service/{Service}/operation/{Operation}` with one CBOR map each way, and nothing in a
-header or the query string. 49 services offer it, 41 of them next to awsJson, and the eight
+header or the query string. 50 services offer it, 42 of them next to awsJson, and the eight
 that speak nothing else are new ones: EventBridgeV2, CloudWatch Omni, AWS Context.
 
 Every operation is generated. The last one was SageMaker Runtime HTTP/2
@@ -333,8 +333,8 @@ Bedrock does with its API keys. A token is only sent over HTTPS.
 ### Endpoints
 
 The first versions built `https://{prefix}.{region}.{partition suffix}` and put an S3 bucket
-in front. The endpoint tests in the models show how far that goes: for 102 of the 457
-services it is the wrong host in some partition, and for 95 of them in the commercial one.
+in front. The endpoint tests in the models show how far that goes: for 103 of the 458
+services it is the wrong host in some partition, and for 96 of them in the commercial one.
 IAM, Route 53, CloudFront and WAF have one endpoint for a partition and are signed for a
 fixed region; newer services live under `api.aws`; some have a region in their name that is
 not the caller's.
@@ -353,7 +353,7 @@ evaluates them:
 - **The rule set travels with the client.** The generator writes it into the package as a
   function returning the JSON document, without its documentation
   (`aws/sqs/endpoint_rules.blood`), and `@aws.api(..., endpoint_rules: aws.sqs.endpoint_rules)`
-  names it. The 457 rule sets come to 2 MB; a program carries those of the services it uses.
+  names it. The 458 rule sets come to 2 MB; a program carries those of the services it uses.
 - **`aws.Call.Live` asks the rules for every call.** `aws.Config` supplies what the SDKs call
   built-ins: the region, `use_fips`, `use_dual_stack` and `endpoint_url`. The answer is the
   URL, the region and the name to sign for when the endpoint names them, and headers. Since
@@ -534,8 +534,8 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
   from its model. The awsQuery, ec2Query and rpcv2Cbor tests of the runtime are Smithy's own
   protocol tests, the CBOR reader also reads the examples of RFC 8949, and the tests of the
   rules language's functions are Smithy's too. No network.
-- The endpoint tests the models carry (`smithy.rules#endpointTests`), 14,869 cases: all pass
-  on the rule sets of the 457 models, and all pass again on the rule sets the 457 generated
+- The endpoint tests the models carry (`smithy.rules#endpointTests`), 14,889 cases: all pass
+  on the rule sets of the 458 models, and all pass again on the rule sets the 458 generated
   packages carry. A copy of two models with six expectations changed by hand fails in exactly
   those six.
 - Every operation of every generated service asked where it goes, the way `aws.Call.Live`
@@ -544,16 +544,19 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
   CloudFront KeyValueStore, S3 Control and S3 Tables do so only with the member of their
   input the rules ask for, with the values the models' tests use. With 0.5.0 it was 458 of
   459: the endpoints of CloudFront KeyValueStore are signed with SigV4A, which 0.5.0 did not
-  sign. That run is the last of its kind that is recorded here, and AWS's models have 457
+  sign. That run is the last of its kind that is recorded here, and AWS's models have 458
   services now.
 - For 1.4.0, with the models of 2026-12-23: 457 of 457 services were generated with their test
   layers and type-checked, on one machine and not in a CI run, and the endpoint tests above
   were run on the 457.
+- For 1.7.0, with the models of 2026-12-28: 458 of 458 services were generated with their
+  test layers and type-checked, on one machine and not in a CI run, and the endpoint tests
+  above were run on the 458.
 - AWS's published SigV4 test vectors and S3 examples, on both signers.
 - The shim driven from C under AddressSanitizer, UndefinedBehaviorSanitizer and
   ThreadSanitizer, linked against CRT builds instrumented the same way. ThreadSanitizer is what
   found the exit-time race described above.
-- All 457 generated clients type-check with the runtime.
+- All 458 generated clients type-check with the runtime.
 - A program outside the workspace (`scripts/check-consumer.sh`): it adds the runtime, the
   binding and the SQS client with `blood pkg add` from a tag of a scratch repository made of
   the checkout, is refused until it grants their capabilities, type-checks, builds against a
@@ -613,10 +616,10 @@ Twelve clients are checked in. `scripts/generate.sh --all` generates every servi
 scratch workspace, and `scripts/check-clients.sh` type-checks them. On the model snapshot
 above:
 
-- **All 457 services generate**: 20,849 operations, 75,695 structures and unions, 12,915
-  enums and 6,043 error codes, in 2.07 million lines of Blood. Going through all 457 models,
+- **All 458 services generate**: 20,866 operations, 75,760 structures and unions, 12,946
+  enums and 6,049 error codes, in 2.08 million lines of Blood. Going through all 458 models,
   186 MB of JSON, takes a few seconds.
-- **All 457 type-check**, together with the runtime, split over four jobs in CI. One package
+- **All 458 type-check**, together with the runtime, split over four jobs in CI. One package
   per service keeps that cost away from a program that uses three of them.
 - **No service is refused.** The generator still refuses a model it cannot serve whole, with
   the reason: a protocol it does not speak, a way of authenticating other than a signature
@@ -671,7 +674,7 @@ titled `odb`. The derivers of this project run with a budget of their own, so a 
 two thousand members derives `aws.Cbor`.
 
 Width is no longer the only reason to write a structure's JSON out. Since 0.5.0
-a JSON structure with a float among its members is written out too, 1,166
+a JSON structure with a float among its members is written out too, 1,170
 structures in 169 services, the unions aside: `std.json` writes a float that is NaN or infinite as `null`
 where Smithy wants the strings `"NaN"`, `"Infinity"` and `"-Infinity"`, and its
 `impl std.Json` for `f32` and `f64` cannot be replaced from a package. The float members go
@@ -680,7 +683,7 @@ through a trait of the runtime, `aws.JsonFloat` (`aws/json_float.blood`).
 Known gaps in what is generated, beyond the protocols:
 
 - Up to 0.4.0 a union was a structure of optional members, and nothing checked that exactly one
-  was set. Since 0.5.0 it is an `enum`: today 1,370 unions in 179 services,
+  was set. Since 0.5.0 it is an `enum`: today 1,372 unions in 180 services,
   of which 33 are the events of a stream that is read and 8 of one that is sent. Blood's
   derivers take no enum whose variants carry values, so the generator writes the `impl` of
   each format out, and the generated lines went from 1,675,193 to 1,728,574. In 0.5.0 the count was 1,369 unions in 179 services, and
@@ -973,10 +976,10 @@ arrive. What remains, in rough order of value:
    The operations still fail with one `aws.Error`. A `fails { }` row for each operation is
    not what Blood 0.0.26 takes: `try` wraps one failure, a function cannot fail with a type
    it is given as a parameter, and `?` converts nothing between error types.
-5. **Pagination and waiters**, generated from the `paginated` and `waitable` traits: 4,056
-   and 256 operations. Done in 0.5.0: each
+5. **Pagination and waiters**, generated from the `paginated` and `waitable` traits: 4,062
+   and 257 operations. Done in 0.5.0: each
    generated package has a function that gives the next page for each paginated operation, and
-   one for each of the 433 waiters those 256 operations have, whose JMESPath is read by an
+   one for each of the 434 waiters those 257 operations have, whose JMESPath is read by an
    evaluator in Blood: 1,882,007 generated lines where there were 1,833,222. None has met AWS.
    Since 1.0.0 the pages of ten operations and fourteen waiters have met the emulator, in the
    examples, at least one of each in every protocol.
@@ -1009,7 +1012,7 @@ arrive. What remains, in rough order of value:
    poller takes sockets only on Windows.
 10. **Distribution.** There is no registry to publish to: a release is a tag, `v0.1.0` was
     the first, and Blood fetches this repository from GitHub at it. What is missing is the
-    rest of the clients. Only twelve of the 457 are checked in: a repository or a branch
+    rest of the clients. Only twelve of the 458 are checked in: a repository or a branch
     holding every generated package of a release would put each service one command away,
     for 1.88 million lines in Git. Done in 0.7.0, another way: the clients are not published
     generated, and that is decided. One command, `add` of the generator, fetches the model of

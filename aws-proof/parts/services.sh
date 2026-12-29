@@ -3,7 +3,7 @@
 # service that has a call which asks for nothing, and the addresses a call goes to.
 #
 # The calls are those of aws-proof/services/table.tsv, which aws-proof/services/pick.py writes
-# from AWS's models by rule: 377 services of the 457, in seven protocols. Each is made with
+# from AWS's models by rule: 378 services of the 458, in seven protocols. Each is made with
 # its generated client, in $AWS_REGION, and its answer is put in a class
 # (aws-proof/generated/answer.blood). The role of the proof may make a dozen of them, and
 # no more on purpose: a refusal is an answer of the service, which took the signature,

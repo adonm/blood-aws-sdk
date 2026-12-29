@@ -371,9 +371,9 @@ client and the built-ins, that must reach the endpoint of the test. The program 
 It finds the parameters the way a client does: what the model fixes for the operation, the members of
 the input it binds, what its paths find in the input, read by the runtime's own function for
 `operationContextParams`, and the built-ins, the account of the credentials among them. The models
-have 656 such inputs in their 14,869 tests. The engineer who wrote this reports that 656 of 656 reach
+have 656 such inputs in their 14,889 tests. The engineer who wrote this reports that 656 of 656 reach
 what their test expects, and that 566 did before the account and the paths were handed over. The
-14,869 tests pass as before. `docs/data/conformance.json`, which the other numbers of this page come
+14,889 tests pass as before. `docs/data/conformance.json`, which the other numbers of this page come
 from, does not hold the count of the inputs.
 
 An operation that reaches no endpoint that way, and hands the rules members of its input, is asked

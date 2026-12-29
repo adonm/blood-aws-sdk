@@ -32,7 +32,7 @@ without a second thought. Nothing to come has a date.
 | 1.4.0 | Telemetry: a hook on every call, trace propagation, OpenTelemetry spans and metrics; more of Lambda: six more typed events and response streaming; the models of AWS of 23 December 2026 | <a :href="$facts.repository + '/issues/12'" target="_blank" rel="noreferrer">#12</a>, but for what moved to 1.5.0. Released. No program on 1.3.0 has anything to change, and an update of the models [changed seven declarations of generated clients](/guide/upgrading#models-1-4-0): [below](#released-1-4-0) |
 | 1.5.0 | What 1.4.0 left: a signer for Amazon CloudFront, tokens for Amazon ElastiCache and Amazon MemoryDB, the Lambda Extensions API and seven more typed events, checks written in Blood, CI on arm64 | Released, but for what moved to 1.6.0. No program on 1.4.0 has anything to change: [below](#released-1-5-0) |
 | 1.6.0 | The Lambda Telemetry and Logs APIs, the events that were left, test layers that script an upload, OpenTelemetry metrics over OTLP, X-Ray's sampling rules | Released, but for what moved to 1.7.0. No program on 1.5.0 has anything to change: [below](#released-1-6-0) |
-| 1.7.0 | Blood 0.0.26; proof on AWS itself, and what its runs found put right; `scripts/add-client.sh` removed. The last feature release that is planned | Released, but for the sampler of X-Ray, which stays experimental. Each part of the proof has passed on AWS, over three runs. A program moves to Blood 0.0.26 with it: [below](#planned-1-7-0) |
+| 1.7.0 | Blood 0.0.26; proof on AWS itself, and what its runs found put right; `scripts/add-client.sh` removed; the models of AWS of 28 December 2026. The last feature release that is planned | Released, but for the sampler of X-Ray, which stays experimental. Each part of the proof has passed on AWS, over three runs. A program moves to Blood 0.0.26 with it: [below](#planned-1-7-0) |
 
 The plan has fewer releases than it had. The issues were written when this work was planned as more
 versions, and what was left moved up twice: 0.5.0 was released as one version where four were
@@ -105,6 +105,10 @@ the first item is what following it costs. Each item says what came of it.
   - **The Telemetry API over TCP.** `TelemetryOptions { protocol: .Tcp }`, with a bound on
     everything a stream can do: [Telemetry over TCP](/reference/lambda-runtime#telemetry-tcp).
     Tested against a server of the tests alone, since no released emulator sends telemetry.
+- **The models of AWS of 28 December 2026.** Not in the plan: the daily job found them the
+  day the release was prepared, and the update only adds. 458 services and 20,866
+  operations, one service more (`kiro-admin`), and no checked-in client changed:
+  [What stays](/guide/upgrading#stays-1-7-0).
 - **What is still not done**, in [Limits](/project/limits#telemetry), and nothing of it is
   promised for 1.7.0: the sampling boost of a rule of X-Ray; for the metrics over OTLP,
   exemplars, exponential histograms and gRPC; and a structure for the event of a rule of AWS

@@ -1021,10 +1021,19 @@ are tried again, `Retry-After` and the pauses.
 
 ### What stays {#stays-1-7-0}
 
-- **AWS's models.** The pin is that of 1.6.0, the commit of 23 December 2026: 457 services and
-  20,849 operations. No client has a declaration more or less.
-- **The checked-in clients.** Each of the thirteen is what it was but for the line that
-  [records the generator](/reference/generated-packages), which says 1.7.0.
+- **The checked-in clients**, though AWS's models moved. The pin is the commit of
+  28 December 2026, `8dd97016602c01c886e2753ed5f295812168ec99`, where 1.4.0 to 1.6.0 had that of
+  23 December: 458 services and 20,866 operations, where there were 457 and 20,849. One
+  service is new, `kiro-admin`, and six models changed, none of them that of a checked-in
+  client. [`check-models-update.sh`](/reference/scripts#check-models-update) says the update
+  only adds: 47 declarations over every client the generator writes, and nothing a program
+  may name changed or went. Each of the thirteen checked-in clients is what it was but for
+  the line that [records the generator and the models](/reference/generated-packages), which
+  says 1.7.0 and that commit.
+- **A client you generate again** for Amazon Connect, AWS Elemental MediaConvert, AWS
+  Elemental MediaLive, Amazon SageMaker or Amazon WorkSpaces gains types, members with a
+  default and enum values, and that of WorkSpaces one operation,
+  `modify_workspace_iam_properties`. Nothing it had is renamed or gone.
 - **Clients you generated into your project.** Those the generators of 1.0.0 to 1.6.0 wrote
   compile against the runtime of 1.7.0 as they are:
   [a check in CI](/project/compatibility#generated-yours) builds them with the seven generators.
