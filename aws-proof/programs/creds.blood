@@ -335,7 +335,9 @@ priv fn decode(config: aws.Config) needs { Ec2, aws.sts.Sts, std.sys.Stdio } fai
     }
     let decoded = aws.sts.Sts.decode_authorization_message(aws.sts.DecodeAuthorizationMessageRequest { encoded_message: encoded.clone() })?
     let text = decoded.decoded_message ?? ""
-    if !says_not_allowed(text, "ec2:CreateVolume") {
+    // The document names the action without its service, `"action":"CreateVolume"`, and
+    // the service in the ARN of the resource: what STS answered on 2026-12-29.
+    if !says_not_allowed(text, "\"action\":\"CreateVolume\"") && !says_not_allowed(text, "ec2:CreateVolume") {
         // What it holds is said, as far as a log may: the next run then tells what STS wrote.
         proof.say("the decoded message begins: ${proof.head_masked(text, 400)}")
         fail proof.unexpected("the decoded message, ${text.len()} bytes, does not say that ec2:CreateVolume was not allowed")
@@ -554,4 +556,5 @@ test "the head of a decoded message hides account ids, and a refusal is read wit
     assert says_not_allowed("{\n \"allowed\" : false, \"action\": \"ec2:CreateVolume\"}", "ec2:CreateVolume")
     assert says_not_allowed("{\"allowed\":\"false\",\"action\":\"ec2:CreateVolume\"}", "ec2:CreateVolume")
     assert !says_not_allowed("{\"allowed\":true,\"action\":\"ec2:CreateVolume\"}", "ec2:CreateVolume")
+    assert says_not_allowed("{\"allowed\":false,\"context\":{\"action\": \"CreateVolume\"}}", "\"action\":\"CreateVolume\"")
 }
