@@ -916,7 +916,7 @@ A program that uses `aws.otlp` has [lines to change](#otlp-1-7-0), which Blood 0
 it moved the OTLP exporters out of its package `otel` into a new one, `otel.http`, and
 renamed and reshaped their types.
 
-<SourceLink path="api/surface.txt" /> has 37 lines more than in 1.6.0. Six lines of 1.6.0
+<SourceLink path="api/surface.txt" /> has 41 lines more than in 1.6.0. Six lines of 1.6.0
 changed, all of `aws.otlp`, and four more of 1.7.0's own with them: they are
 [listed below](#otlp-1-7-0). No other line of 1.6.0 is gone or changed.
 
@@ -1038,9 +1038,25 @@ v1.3.3 where it was v1.3.2. The other seven libraries are those of 1.6.0.
 
 ### What behaves differently {#behaviour-1-7-0}
 
-In the hand-written packages, what [`aws.otlp` reads differently](#otlp-1-7-0) and nothing
-else a program on 1.6.0 can observe. One thing changed beside the library, and it is a
-promise this project made and did not keep:
+In the hand-written packages, what [`aws.otlp` reads differently](#otlp-1-7-0) and one thing
+more:
+
+- **A call that is refused because the clock of the machine is wrong is sent again, by the
+  time of the service.** On 1.6.0 such a call failed as `RequestTimeTooSkewed` (or
+  `RequestExpired`, `RequestInTheFuture`, `InvalidSignatureException`, `SignatureDoesNotMatch`,
+  `AuthFailure`) with `retryable: false`, and so did every call after it. On 1.7.0
+  `aws.Call.Live` reads the `Date` of that answer, and where it is four minutes or more from
+  the time the request was signed by, the error is `retryable: true` once, the retry layer
+  sends the call again, and that try and every later request are signed as of the clock's
+  reading plus the difference. A program that told its user to set the clock when it saw one
+  of these codes sees them less often: after one try without a retry layer, and behind one
+  only when the second try is refused too. A test that answers a signed call with one of
+  the six codes and a `Date` header far from its clock sees a second request behind a retry
+  layer. `x-amz-date` is then no longer the reading of the clock.
+  [A clock that is wrong](/guide/retries-logging#clock-skew) has all of it. A signer of your
+  own keeps signing by its clock until it reads `HttpRequest.signing_time`.
+
+One thing changed beside the library, and it is a promise this project made and did not keep:
 
 - **`scripts/add-client.sh` is gone.** It was [covered](/project/compatibility#deprecation)
   from 1.0.0, and was to stay through 1.x. [`baws add`](/reference/baws#add) does what it did,
@@ -1064,6 +1080,17 @@ promise this project made and did not keep:
   an extension of itself, so that Lambda waits for it.
 - **The Telemetry API over TCP.** `TelemetryOptions.protocol` may be `.Tcp`: one connection
   and a line of JSON for each event. `.Http`, which AWS recommends, stays the default.
+- **The region of a profile.** [`aws.crt.Options.config()`](/guide/configuration#profile-region)
+  is `aws.Config.from_env()` with the third place the AWS SDKs read the region from: the
+  `region` of the profile in the shared config file, after `AWS_REGION` and
+  `AWS_DEFAULT_REGION`. `aws.Config.from_env()` is as it was, and still fails as `NoRegion`
+  with neither variable set. `aws.crt.profile_region` and `aws.Config.from_env_or` are its
+  two halves.
+- **A profile named by the program.** [`aws.crt.Options.profile`](/guide/credentials#profile)
+  names the profile to take credentials from, before the keys of the environment and whatever
+  `AWS_PROFILE` says, as a profile named in code does in the AWS SDKs. Empty, which is the
+  default, the chain is the one of 1.6.0. It is the way to a profile with
+  `credential_source = Environment`.
 
 ## From a release before 0.7.0 {#before-0-7}
 

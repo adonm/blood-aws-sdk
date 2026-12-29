@@ -269,6 +269,9 @@ error document. Quote it when you ask AWS about a failed call.
 - failures of the transport: `Timeout` and `ConnectionError`. A call that was ended from outside, by
   a `with_timeout` around it or by the cancellation of its task, fails as `Cancelled`, which is not
   retryable. Neither is one that was made when its scope was cancelled already, and was not sent.
+- a signature that was refused for its time, where the answer shows that the clock of this machine
+  is wrong: `RequestTimeTooSkewed` and its kin, once for a call.
+  [A clock that is wrong](/guide/retries-logging#clock-skew) has the rule. *New in 1.7.0.*
 
 It is also `true` for an error the model of the service marks as one another try can
 get past (`smithy.api#retryable`), whatever its status: see

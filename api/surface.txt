@@ -452,6 +452,7 @@ field aws.crt.Options.ca_file: str = ""
 field aws.crt.Options.connect_timeout_ms: u32 = 10_000
 field aws.crt.Options.credentials_timeout_ms: u64 = 30_000
 field aws.crt.Options.max_connections: u32 = 16
+field aws.crt.Options.profile: str = ""
 field aws.crt.Options.proxy_from_env: bool = true
 field aws.crt.Options.request_timeout_ms: u64 = 60_000
 field aws.lambda_runtime.Context.client_context: str = ""
@@ -1232,6 +1233,7 @@ fn aws.Body.read(mut b: Body, most: u64) -> Option<Vec<u8>> needs { Call } fails
 fn aws.Body.rest(move b: Body) -> Vec<u8> needs { Call } fails { Error }
 fn aws.Body.rest_within(move b: Body, most: u64) -> Vec<u8> needs { Call } fails { Error }
 fn aws.Config.from_env() -> Config needs { std.sys.Env } fails { Error }
+fn aws.Config.from_env_or(region_name: str) -> Config needs { std.sys.Env } fails { Error }
 fn aws.Credentials.from_env() -> Credentials needs { std.sys.Env } fails { Error }
 fn aws.Duplex.answer<I, O: RestOutput, E>(mut d: Duplex<I, O, E>) -> Events<O, E> needs { Call } fails { Error }
 fn aws.Duplex.close<I, O, E>(move d: Duplex<I, O, E>) needs { Call }
@@ -1283,7 +1285,9 @@ fn aws.cloudfront_signer.cookies(url: str, expires: std.time.Timestamp, hash: Ha
 fn aws.cloudfront_signer.cookies_with_policy(policy: Policy, hash: Hash = .Sha1) -> Vec<aws.Header> needs { KeyPair } fails { aws.Error }
 fn aws.cloudfront_signer.url(url: str, expires: std.time.Timestamp, hash: Hash = .Sha1) -> str needs { KeyPair } fails { aws.Error }
 fn aws.cloudfront_signer.url_with_policy(url: str, policy: Policy, hash: Hash = .Sha1) -> str needs { KeyPair } fails { aws.Error }
+fn aws.crt.Options.config(options: Options) -> aws.Config needs { Native, std.sys.Env } fails { aws.Error }
 fn aws.crt.Options.from_env() -> Options needs { std.sys.Env }
+fn aws.crt.profile_region(profile: str) -> Option<str> needs { Native } fails { aws.Error }
 fn aws.epoch_seconds(t: std.time.Timestamp) -> i64
 fn aws.find_header(headers: Vec<Header>, name: str) -> Option<str>
 fn aws.from_epoch_seconds(seconds: i64) -> std.time.Timestamp

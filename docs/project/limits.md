@@ -197,6 +197,28 @@ The limits of these parts:
 - **The trailer is for an unsigned payload over HTTPS.** Over plain HTTP, with a SHA-256 in the
   options of the upload, and for a service that signs its payload, no checksum follows the body,
   and an upload that has to carry one is refused as `InvalidRequest`.
+- **A profile cannot ask for a longer session.** `duration_seconds` is not read: the CRT's profile
+  provider asks STS for 900 seconds, whatever the profile says, and nothing in a profile sets
+  session tags, in any SDK. `mfa_serial` is not read either. Reading `duration_seconds` would take
+  a patch to aws-c-auth, and nothing short of a call to STS could show that it works. A program
+  that needs more calls `AssumeRole` with `aws.sts` and provides the answer itself:
+  [A role a profile assumes](/guide/credentials#assume-role).
+- **When credentials are renewed is not a setting.** Five minutes before they end, and after a
+  quarter of an hour at the latest: the CRT's numbers. The AWS SDKs have no setting for it either.
+- **Keys in the environment come before `AWS_PROFILE`**, as in the AWS SDKs, so a profile with
+  `credential_source = Environment` is reached only when the program names it
+  (`aws.crt.Options.profile`, new in 1.7.0). The settings of that way that rest on a call to STS
+  have been checked up to the request for a tunnel to it, and not against AWS.
+- **The region of a profile is read by the binding, not by `aws.Config.from_env`**, which reads no
+  file: `aws.crt.Options.config()`, new in 1.7.0. The other settings a profile can hold
+  (`endpoint_url`, `use_fips_endpoint`, `retry_mode`, `max_attempts` and the rest) are not read
+  from it anywhere: they come from the environment or from the program.
+- **A wrong clock is corrected for requests that are sent, not for what is presigned.** *New in
+  1.7.0.* `aws.Call.Live` learns the difference from a refusal and signs the next tries by the
+  service's time. A presigned URL, the policy of a presigned POST and a stream of events are
+  signed by the clock as it is, and the difference is learnt from the answer to a call that is
+  sent whole and from no other. No service has refused a call of this library for its time and
+  taken the second try: [A clock that is wrong](/guide/retries-logging#clock-skew).
 - **An SSO or login profile is the whole chain.** The environment comes first and nothing comes
   after the session. `role_arn` over a `source_profile` that signs in through IAM Identity Center
   is not followed. A session that has ended is not renewed past its refresh token: the message

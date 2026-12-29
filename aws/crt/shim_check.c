@@ -181,6 +181,8 @@ int32_t blood_aws_sso_token_get(uint64_t, uint64_t, uint8_t *, size_t, size_t *,
 int32_t blood_aws_sso_look_in(
     uint64_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t);
 uint64_t blood_aws_sso_asked_again(uint64_t);
+int32_t blood_aws_profile_use(uint64_t, const uint8_t *, size_t);
+int32_t blood_aws_profile_region(const uint8_t *, size_t, const uint8_t *, size_t, uint8_t *, size_t, size_t *);
 size_t blood_aws_error_text(int32_t, uint8_t *, size_t);
 int32_t blood_aws_key_sign(
     const uint8_t *, size_t, uint32_t, uint32_t, const uint8_t *, size_t, uint8_t *, size_t, size_t *, uint8_t *, size_t,
@@ -5261,6 +5263,133 @@ static void s_check_sso(void) {
     s_sso_fake_take(&fake, 0, lines, sizeof(lines), NULL, 0);
     CHECK(s_starts(lines, "CONNECT us-east-1.signin.aws.amazon.com:443 HTTP/1.1\n"), "what a login profile asked for: %s", lines);
     blood_aws_runtime_free(rt);
+
+    /*
+     * The keys of the environment and a profile. Where the environment selects the profile
+     * (AWS_PROFILE), its keys come first: the default chain of the AWS SDKs, and of the AWS CLI.
+     */
+    setenv("AWS_ACCESS_KEY_ID", SUITE_KEY, 1);
+    setenv("AWS_SECRET_ACCESS_KEY", SUITE_SECRET, 1);
+    s_write_file(
+        config, "[default]\nregion = eu-central-1\n"
+                "[profile dev]\naws_access_key_id = AKIDPROFILE\naws_secret_access_key = profile-secret\nregion = eu-west-3\n"
+                "[profile wide]\nregion = a-name-that-is-longer-than-the-room-the-caller-gave-for-it\n");
+    rt = s_runtime_with(1, 2000, 8);
+    chain = s_chain_ask(rt, 20000);
+    CHECK(chain.code == 0 && strcmp(chain.key, SUITE_KEY) == 0, "the keys of the environment before AWS_PROFILE: code %d: %s%s", chain.code, chain.err, chain.key);
+    /* The chain is built: it is too late to name a profile. */
+    CHECK(blood_aws_profile_use(rt, B("dev")) == -1, "a profile was named after the chain was built");
+    blood_aws_runtime_free(rt);
+    CHECK(blood_aws_profile_use(rt, B("dev")) == -9, "a profile was named to a runtime that is closed");
+    /* A profile the program names comes before them ... */
+    rt = s_runtime_with(1, 2000, 8);
+    CHECK(blood_aws_profile_use(rt, NULL, 0) == -1, "a profile without a name was taken");
+    CHECK(blood_aws_profile_use(rt, B("dev")) == 0, "naming a profile");
+    CHECK(blood_aws_profile_use(rt, B("default")) == -1, "a second profile was named");
+    chain = s_chain_ask(rt, 20000);
+    CHECK(chain.code == 0 && strcmp(chain.key, "AKIDPROFILE") == 0, "a named profile before the keys of the environment: code %d: %s%s", chain.code, chain.err, chain.key);
+    blood_aws_runtime_free(rt);
+    /* ... and before the profile AWS_PROFILE names ... */
+    setenv("AWS_PROFILE", "default", 1);
+    rt = s_runtime_with(1, 2000, 8);
+    CHECK(blood_aws_profile_use(rt, B("dev")) == 0, "naming a profile beside AWS_PROFILE");
+    chain = s_chain_ask(rt, 20000);
+    CHECK(chain.code == 0 && strcmp(chain.key, "AKIDPROFILE") == 0, "a named profile before AWS_PROFILE: code %d: %s%s", chain.code, chain.err, chain.key);
+    blood_aws_runtime_free(rt);
+    setenv("AWS_PROFILE", "dev", 1);
+    /* ... and one that gives nothing is not made up for by those keys. */
+    rt = s_runtime_with(1, 2000, 8);
+    CHECK(blood_aws_profile_use(rt, B("absent")) == 0, "naming a profile that is not there");
+    chain = s_chain_ask(rt, 20000);
+    CHECK(chain.code == -4 && chain.key[0] == '\0', "a named profile that is not there: code %d: %s%s", chain.code, chain.err, chain.key);
+    blood_aws_runtime_free(rt);
+    CHECK(s_sso_fake_take(&fake, 0, lines, sizeof(lines), NULL, 0) == 0 && lines[0] == '\0', "static keys of a profile, and somebody was asked: %s", lines);
+
+    /* The region of a profile: of the one the environment selects, of one that is named, and
+     * none where the profile or the file is not there. */
+    {
+        uint8_t region[32];
+        size_t region_len = 7;
+        CHECK(
+            blood_aws_profile_region(NULL, 0, NULL, 0, region, sizeof(region), &region_len) == 0 && region_len == 9 &&
+                memcmp(region, "eu-west-3", 9) == 0,
+            "the region of the profile AWS_PROFILE names: %zu bytes", region_len);
+        CHECK(
+            blood_aws_profile_region(NULL, 0, B("default"), region, sizeof(region), &region_len) == 0 && region_len == 12 &&
+                memcmp(region, "eu-central-1", 12) == 0,
+            "the region of a named profile: %zu bytes", region_len);
+        CHECK(
+            blood_aws_profile_region(NULL, 0, B("absent"), region, sizeof(region), &region_len) == 0 && region_len == 0,
+            "the region of a profile that is not there: %zu bytes", region_len);
+        CHECK(
+            blood_aws_profile_region(B("/nonexistent/config"), B("dev"), region, sizeof(region), &region_len) == 0 && region_len == 0,
+            "the region of a file that is not there: %zu bytes", region_len);
+        CHECK(
+            blood_aws_profile_region(NULL, 0, B("wide"), region, sizeof(region), &region_len) == -7 && region_len == 0,
+            "a region longer than its room: %zu bytes", region_len);
+        unsetenv("AWS_PROFILE");
+        CHECK(
+            blood_aws_profile_region(NULL, 0, NULL, 0, region, sizeof(region), &region_len) == 0 && region_len == 12 &&
+                memcmp(region, "eu-central-1", 12) == 0,
+            "the region of `default` without AWS_PROFILE: %zu bytes", region_len);
+        setenv("AWS_PROFILE", "dev", 1);
+    }
+
+    /*
+     * A role to assume with the keys of the environment (credential_source = Environment). Where
+     * the environment selects the profile, the chain stops at those keys and the role is never
+     * assumed: nobody is asked. Named by the program, the profile is asked first, and sets out
+     * for STS with them. The region is none of AWS's, so that the name of its STS leads nowhere
+     * should the tunnel ever not be asked for.
+     */
+    s_write_file(
+        config, "[profile dev]\nrole_arn = arn:aws:iam::111122223333:role/check\ncredential_source = Environment\n"
+                "region = check-nowhere-1\n");
+    rt = s_runtime_with(1, 2000, 8);
+    chain = s_chain_ask(rt, 20000);
+    CHECK(chain.code == 0 && strcmp(chain.key, SUITE_KEY) == 0, "credential_source = Environment by AWS_PROFILE: code %d: %s%s", chain.code, chain.err, chain.key);
+    CHECK(s_sso_fake_take(&fake, 0, lines, sizeof(lines), NULL, 0) == 0 && lines[0] == '\0', "the keys of the environment, and somebody was asked: %s", lines);
+    blood_aws_runtime_free(rt);
+    rt = s_runtime_with(1, 2000, 8);
+    CHECK(blood_aws_profile_use(rt, B("dev")) == 0, "naming a profile with credential_source");
+    chain = s_chain_ask(rt, 20000);
+    s_sso_fake_take(&fake, 0, lines, sizeof(lines), NULL, 0);
+    CHECK(
+        chain.code == -4 && chain.key[0] == '\0' && s_starts(lines, "CONNECT sts.check-nowhere-1.amazonaws.com:443 HTTP/1.1\n"),
+        "credential_source = Environment in a named profile: code %d: %s%s: %s", chain.code, chain.err, chain.key, lines);
+    blood_aws_runtime_free(rt);
+    /* Without the keys such a profile has nothing to assume its role with, named or not. */
+    unsetenv("AWS_ACCESS_KEY_ID");
+    unsetenv("AWS_SECRET_ACCESS_KEY");
+    rt = s_runtime_with(1, 2000, 8);
+    CHECK(blood_aws_profile_use(rt, B("dev")) == 0, "naming a profile with credential_source, without keys");
+    chain = s_chain_ask(rt, 20000);
+    CHECK(chain.code == -4 && chain.key[0] == '\0', "credential_source = Environment without keys: code %d: %s%s", chain.code, chain.err, chain.key);
+    blood_aws_runtime_free(rt);
+    s_sso_fake_take(&fake, 0, lines, sizeof(lines), NULL, 0);
+
+    /* An IAM Identity Center profile the program names: its role is asked for, and the keys of
+     * the environment do not come before it. */
+    setenv("AWS_ACCESS_KEY_ID", SUITE_KEY, 1);
+    setenv("AWS_SECRET_ACCESS_KEY", SUITE_SECRET, 1);
+    setenv("AWS_PROFILE", "default", 1);
+    s_sso_cache_write(cache, 3600, 0);
+    s_write_file(config, SSO_CONFIG_SESSION);
+    rt = s_runtime_with(1, 2000, 8);
+    CHECK(blood_aws_profile_use(rt, B("dev")) == 0, "naming an SSO profile");
+    chain = s_chain_ask(rt, 20000);
+    s_sso_fake_take(&fake, 0, lines, sizeof(lines), NULL, 0);
+    CHECK(
+        chain.code == -4 && chain.key[0] == '\0' && s_starts(chain.err, "IAM Identity Center gave no credentials for the role of the profile") &&
+            s_starts(lines, "CONNECT portal.sso.us-east-1.amazonaws.com:443 HTTP/1.1\n"),
+        "a named SSO profile before the keys of the environment: code %d: %s%s: %s", chain.code, chain.err, chain.key, lines);
+    /* Its bearer token is the one of that profile's session too. */
+    asked = s_sso_ask(rt, 5000);
+    CHECK(asked.code == 0, "the bearer token of a named SSO profile: code %d: %s", asked.code, asked.err);
+    blood_aws_runtime_free(rt);
+    unlink(cache);
+    unsetenv("AWS_ACCESS_KEY_ID");
+    unsetenv("AWS_SECRET_ACCESS_KEY");
 
     s_clear_proxy_variables();
     unsetenv("AWS_PROFILE");

@@ -95,6 +95,17 @@ test "without a token a bearer service is not called, and a token is never sent 
     }
 }
 
+test "a refusal for its time says nothing of the clock to a request that was not signed" {
+    // The same answer to a signed request is one to send again, by the time of the service.
+    let script: Vec<Result<HttpResponse, Error>> = [refused_at("RequestTimeTooSkewed", "Thu, 01 Jan 2026 00:30:00 GMT")]
+    provide { std.sys.Random.Fixed, Taped(script), std.sys.Clock.Test, Call.Live(eu()), Door.Live } {
+        let unsigned = try Door.register()
+        assert unsigned is .Err(e) && e.code == "RequestTimeTooSkewed" && !e.retryable
+        let signed = try Door.enter()
+        assert signed is .Err(e) && e.code == "RequestTimeTooSkewed" && e.retryable
+    }
+}
+
 test "an operation that takes no authentication is sent as it is" {
     // In a service that signs: no signature, and no need for a signer that could make one.
     provide { std.sys.Random.Fixed, Taped([]), std.sys.Clock.Test, Call.Live(eu()), Door.Live } {

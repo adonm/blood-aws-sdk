@@ -460,6 +460,9 @@ struct ba_runtime {
     struct aws_string *sso_profile;
     struct aws_string *sso_cache_dir;
     struct aws_string *sso_oidc_url;
+    /* The profile the program named (blood_aws_profile_use). NULL: the environment says which,
+     * and its keys come first. Written before the runtime is handed to anyone, under `lock`. */
+    struct aws_string *profile;
 };
 
 /* Guards the three variables below, and keeps a starting runtime apart from the final join. */
@@ -595,6 +598,7 @@ static void s_runtime_destroy(struct ba_runtime *rt) {
     aws_string_destroy(rt->sso_profile);
     aws_string_destroy(rt->sso_cache_dir);
     aws_string_destroy(rt->sso_oidc_url);
+    aws_string_destroy(rt->profile);
     aws_mutex_clean_up(&rt->sso_lock);
     aws_condition_variable_clean_up(&rt->sso_cv);
     if (rt->tls_ctx != NULL) {
@@ -3700,9 +3704,10 @@ static int s_chain_kind(struct ba_runtime *rt, struct aws_string **login_session
     *login_session = NULL;
     struct aws_byte_cursor none;
     AWS_ZERO_STRUCT(none);
+    struct aws_byte_cursor named = s_string_cur(rt->profile);
     struct aws_string *config_path = aws_get_config_file_path(rt->alloc, &none);
     struct aws_string *credentials_path = aws_get_credentials_file_path(rt->alloc, &none);
-    struct aws_string *name = aws_get_profile_name(rt->alloc, &none);
+    struct aws_string *name = aws_get_profile_name(rt->alloc, &named);
     struct aws_string *web_identity_file = aws_get_env_nonempty(rt->alloc, "AWS_WEB_IDENTITY_TOKEN_FILE");
     struct aws_string *web_identity_role = aws_get_env_nonempty(rt->alloc, "AWS_ROLE_ARN");
     struct aws_profile_collection *config =
@@ -4789,7 +4794,7 @@ static int32_t s_sso_session_get(
 
     AWS_ZERO_STRUCT(*out);
     struct aws_byte_cursor config_override = s_string_cur(rt->sso_config_file);
-    struct aws_byte_cursor profile_override = s_string_cur(rt->sso_profile);
+    struct aws_byte_cursor profile_override = s_string_cur(rt->sso_profile != NULL ? rt->sso_profile : rt->profile);
     struct aws_string *config_path = aws_get_config_file_path(rt->alloc, &config_override);
     struct aws_string *name = aws_get_profile_name(rt->alloc, &profile_override);
     int32_t code = BA_ERR_CREDENTIALS;
@@ -5281,6 +5286,91 @@ int32_t blood_aws_sso_token_get(
  * The four are guarded as the token is, and a call waits for a renewal that is on. What the
  * runtime had read of the session is forgotten, and the wait after a failed renewal with it.
  */
+/*
+ * Names the profile this runtime takes its credentials and its IAM Identity Center session from,
+ * in place of the one the environment selects (AWS_PROFILE, else `default`). The chain then starts
+ * at that profile: the keys of the environment do not come before it, as they do not in botocore
+ * for a profile named in code (credentials.py, create_credential_resolver: "An explicitly provided
+ * profile will negate an EnvProvider") or in the AWS SDK for Go (resolveCredentialChain,
+ * sharedProfileSet). What comes after a profile in the default chain still comes after it.
+ *
+ * Called once, before the runtime is asked for anything: BA_ERR_INVALID_ARG for an empty name
+ * and for a runtime whose chain is built already.
+ */
+int32_t blood_aws_profile_use(uint64_t runtime, const uint8_t *profile, size_t profile_len) {
+    struct ba_open *open = s_enter(runtime);
+    if (open == NULL) {
+        return BA_ERR_CLOSED;
+    }
+    struct ba_runtime *rt = open->rt;
+    struct aws_byte_cursor given = s_cur(profile, profile_len);
+    int32_t code = BA_OK;
+    aws_mutex_lock(&rt->lock);
+    if (given.len == 0 || rt->provider != NULL || rt->profile != NULL) {
+        code = BA_ERR_INVALID_ARG;
+    } else {
+        rt->profile = aws_string_new_from_cursor(rt->alloc, &given);
+        if (rt->profile == NULL) {
+            code = BA_ERR_INTERNAL;
+        }
+    }
+    aws_mutex_unlock(&rt->lock);
+    s_leave(open);
+    return code;
+}
+
+/*
+ * The `region` of a profile of the shared config file: of `profile`, or with no name given of
+ * the one the environment selects (AWS_PROFILE, else `default`). The file is the one the chain
+ * reads (AWS_CONFIG_FILE, else ~/.aws/config), read with the CRT's parser, so `[profile x]` and
+ * `[default]` mean here what they mean to the credentials of the same profile. The credentials
+ * file is not asked: `region` is a setting of the config file.
+ *
+ * BA_OK with *out_len 0 where there is no file, no such profile or no region in it: that is no
+ * error, the caller has other places to ask. BA_ERR_TOO_LARGE for a value `out` has no room for.
+ *
+ * `config_file` names another file to read, for the checks, which cannot change the environment
+ * of their process from Blood.
+ */
+int32_t blood_aws_profile_region(
+    const uint8_t *config_file,
+    size_t config_file_len,
+    const uint8_t *profile,
+    size_t profile_len,
+    uint8_t *out,
+    size_t out_cap,
+    size_t *out_len) {
+
+    struct aws_allocator *alloc = aws_default_allocator();
+    aws_mutex_lock(&s_init_lock);
+    s_init_locked(alloc);
+    aws_mutex_unlock(&s_init_lock);
+
+    *out_len = 0;
+    int32_t code = BA_OK;
+    struct aws_byte_cursor named = s_cur(profile, profile_len);
+    struct aws_byte_cursor file = s_cur(config_file, config_file_len);
+    struct aws_string *config_path = aws_get_config_file_path(alloc, &file);
+    struct aws_string *name = aws_get_profile_name(alloc, &named);
+    struct aws_profile_collection *config =
+        config_path == NULL ? NULL : aws_profile_collection_new_from_file(alloc, config_path, AWS_PST_CONFIG);
+    const struct aws_profile *found =
+        config == NULL || name == NULL ? NULL : aws_profile_collection_get_profile(config, name);
+    const struct aws_string *region = s_profile_value(alloc, found, "region");
+    if (region != NULL && region->len > 0) {
+        if (region->len > out_cap) {
+            code = BA_ERR_TOO_LARGE;
+        } else {
+            memcpy(out, aws_string_bytes(region), region->len);
+            *out_len = region->len;
+        }
+    }
+    aws_profile_collection_release(config);
+    aws_string_destroy(name);
+    aws_string_destroy(config_path);
+    return code;
+}
+
 int32_t blood_aws_sso_look_in(
     uint64_t runtime,
     const uint8_t *config_file,
@@ -5381,31 +5471,38 @@ static struct aws_credentials_provider *s_session_chain(
     struct aws_credentials_provider *chain = NULL;
     struct aws_credentials_provider *cached = NULL;
     int error = AWS_ERROR_SUCCESS;
+    /* A profile the program named is asked alone: the keys of the environment do not come first
+     * (blood_aws_profile_use). */
+    size_t session_at = rt->profile == NULL ? 1 : 0;
 
     struct aws_credentials_provider_environment_options environment_options;
     AWS_ZERO_STRUCT(environment_options);
-    members[0] = aws_credentials_provider_new_environment(rt->alloc, &environment_options);
-    if (members[0] != NULL && rt->chain_kind == BA_CHAIN_SSO) {
+    if (session_at == 1) {
+        members[0] = aws_credentials_provider_new_environment(rt->alloc, &environment_options);
+    }
+    if ((session_at == 0 || members[0] != NULL) && rt->chain_kind == BA_CHAIN_SSO) {
         struct aws_credentials_provider_sso_options sso_options;
         AWS_ZERO_STRUCT(sso_options);
         sso_options.bootstrap = rt->bootstrap;
         sso_options.tls_ctx = rt->tls_ctx;
         sso_options.proxy_ev_settings = proxy_env;
-        members[1] = aws_credentials_provider_new_sso(rt->alloc, &sso_options);
-    } else if (members[0] != NULL) {
+        sso_options.profile_name_override = s_string_cur(rt->profile);
+        members[session_at] = aws_credentials_provider_new_sso(rt->alloc, &sso_options);
+    } else if (session_at == 0 || members[0] != NULL) {
         struct aws_credentials_provider_login_options login_options;
         AWS_ZERO_STRUCT(login_options);
         login_options.login_session = s_string_cur(login_session);
         login_options.bootstrap = rt->bootstrap;
         login_options.tls_ctx = rt->tls_ctx;
         login_options.proxy_ev_settings = proxy_env;
-        members[1] = aws_credentials_provider_new_login(rt->alloc, &login_options);
+        login_options.profile_name_override = s_string_cur(rt->profile);
+        members[session_at] = aws_credentials_provider_new_login(rt->alloc, &login_options);
     }
-    if (members[0] != NULL && members[1] != NULL) {
+    if (members[session_at] != NULL) {
         struct aws_credentials_provider_chain_options chain_options;
         AWS_ZERO_STRUCT(chain_options);
         chain_options.providers = members;
-        chain_options.provider_count = 2;
+        chain_options.provider_count = session_at + 1;
         chain = aws_credentials_provider_new_chain(rt->alloc, &chain_options);
     }
     if (chain != NULL) {
@@ -5454,6 +5551,11 @@ static struct aws_credentials_provider *s_provider(struct ba_runtime *rt) {
         options.bootstrap = rt->bootstrap;
         options.tls_ctx = rt->tls_ctx;
         options.proxy_ev_settings = &proxy_env;
+        /* A profile the program named: that profile, and the keys of the environment do not come
+         * before it. They are still what a profile with `credential_source = Environment` assumes
+         * its role with: the profile provider asks the environment for them itself. */
+        options.profile_name_override = s_string_cur(rt->profile);
+        options.skip_environment_credentials_provider = rt->profile != NULL;
         rt->provider = rt->chain_kind == BA_CHAIN_DEFAULT
                            ? aws_credentials_provider_new_chain_default(rt->alloc, &options)
                            : s_session_chain(rt, &proxy_env, login_session);

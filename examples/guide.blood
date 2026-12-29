@@ -113,6 +113,24 @@ priv fn config_from_environment() -> aws.Config needs { std.sys.Env } fails { aw
 }
 // #endregion config-env
 
+// #region config-profile
+/// The same, with the region of the profile where the environment names none: `AWS_REGION`,
+/// else `AWS_DEFAULT_REGION`, else `region` of the profile `AWS_PROFILE` names (or `default`)
+/// in `~/.aws/config`. The CRT reads the file, so the call needs `aws.crt.Native`.
+priv fn config_with_profile() -> aws.Config needs { aws.crt.Native, std.sys.Env } fails { aws.Error } {
+    let config = aws.crt.Options.from_env().config()?
+    aws.Config { app_id: "my-app", ..config }
+}
+// #endregion config-profile
+
+// #region creds-profile
+/// The options of a stack that takes its credentials from the profile `name`, whatever
+/// `AWS_PROFILE` says, and before the keys of the environment.
+priv fn options_of_profile(name: str) -> aws.crt.Options needs { std.sys.Env } {
+    aws.crt.Options { profile: name.clone(), ..aws.crt.Options.from_env() }
+}
+// #endregion creds-profile
+
 // #region creds-env
 /// Static keys read by the program itself: `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and,
 /// for temporary credentials, `AWS_SESSION_TOKEN`.

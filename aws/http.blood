@@ -37,6 +37,19 @@ pub struct HttpRequest {
     /// transport that has no HTTP/2 fails such a request; without this a request goes over
     /// HTTP/1.1.
     pub http2: bool = false
+    /// Support. What the signer adds to the reading of its clock before it signs, in seconds:
+    /// what the clock of this machine is behind the clocks of AWS (negative where it is ahead),
+    /// as `Call.Live` learnt it from a service that refused a signature for its time. 0 for a
+    /// clock nobody found wrong. A signer reads the time it signs as of with `signing_time`;
+    /// one that reads its clock alone signs as it always did. Nothing of it is sent. New in
+    /// 1.7.0.
+    pub clock_offset_s: i64 = 0
+}
+
+/// Support. The time a signer signs `req` as of: `wall`, the reading of its clock, moved by
+/// what `Call.Live` found that clock to be off by (`HttpRequest.clock_offset_s`).
+pub fn HttpRequest.signing_time(req: HttpRequest, wall: std.time.Timestamp) -> std.time.Timestamp {
+    std.time.Timestamp { ns: std.i64.saturating_add(wall.ns, std.i64.saturating_mul(req.clock_offset_s, 1_000_000_000)) }
 }
 
 /// What a signature says of a body it does not cover. Amazon S3 takes such a request, and so

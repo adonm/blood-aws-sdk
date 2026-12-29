@@ -1066,3 +1066,37 @@ test "the CRT layers sign a body that ends with its checksum for an S3 Express s
         assert !verifies_v4a(string_to_sign, authorization(aws.Signer.sign_v4a(plain, "*", "s3")?))
     }
 }
+
+/// A clock whose time of day stands still at 2026-01-01T00:00:00Z.
+priv layer StoodStill: std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp {
+        std.time.Timestamp { ns: 1_767_225_600_000_000_000 }
+    }
+    ..
+}
+
+test "the CRT layers sign as of the clock moved by what the request says it is off by" {
+    provide {
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        StoodStill,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false }),
+    } {
+        let req = aws.HttpRequest { method: "GET", url: "https://demo.eu-west-1.amazonaws.com/", headers: [aws.Header { name: "host", value: "demo.eu-west-1.amazonaws.com" }] }
+        let behind = req.clone()
+        behind.clock_offset_s = 1800
+        let ahead = req.clone()
+        ahead.clock_offset_s = -90
+        assert (aws.Signer.sign(req, "eu-west-1", "demo")?.header("x-amz-date") ?? "") == "20260101T000000Z"
+        assert (aws.Signer.sign(behind, "eu-west-1", "demo")?.header("x-amz-date") ?? "") == "20260101T003000Z"
+        assert (aws.Signer.sign(ahead, "eu-west-1", "demo")?.header("x-amz-date") ?? "") == "20251231T235830Z"
+        assert (aws.Signer.sign_v4a(behind, "*", "demo")?.header("x-amz-date") ?? "") == "20260101T003000Z"
+        let session = aws.Credentials { access_key_id: "AKIDSESSION", secret_access_key: "session-secret", session_token: "session-token" }
+        assert (aws.Signer.sign_s3express(behind, "eu-west-1", "s3express", session)?.header("x-amz-date") ?? "") == "20260101T003000Z"
+        // The signature is the one the Blood signer makes for that time.
+        let moved = std.time.Timestamp { ns: (1_767_225_600 + 1800) * 1_000_000_000 }
+        assert authorization(aws.Signer.sign(behind, "eu-west-1", "demo")?) == authorization(aws.sigv4.sign(req, example_creds(), "eu-west-1", "demo", moved)?)
+    }
+}

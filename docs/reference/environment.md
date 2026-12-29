@@ -10,7 +10,7 @@ description: Every environment variable the library, the AWS Common Runtime, the
 | Variable | Read by | Meaning |
 |---|---|---|
 | `AWS_REGION` | `aws.Config.from_env()` | The region to call |
-| `AWS_DEFAULT_REGION` | `aws.Config.from_env()` | The region, when `AWS_REGION` is not set |
+| `AWS_DEFAULT_REGION` | `aws.Config.from_env()` | The region, when `AWS_REGION` is not set. With neither set, `aws.crt.Options.config()` takes the `region` of the profile in the shared config file: [From the environment](/guide/configuration#from-the-environment) |
 | `AWS_ENDPOINT_URL` | `aws.Config.from_env()` | An address that replaces AWS's for every service: see [Where a call goes](/guide/endpoints#settings) |
 | `AWS_USE_FIPS_ENDPOINT` | `aws.Config.from_env()` | `true`, in upper or lower case, to call the FIPS 140 endpoints |
 | `AWS_USE_DUALSTACK_ENDPOINT` | `aws.Config.from_env()` | `true`, in upper or lower case, to call the endpoints that answer over IPv6 as well as IPv4 |
@@ -63,8 +63,8 @@ SDKs that are built on the CRT. The ones this project's own runs rely on:
 |---|---|
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` | Credentials in the environment |
 | `AWS_SHARED_CREDENTIALS_FILE` | The credentials file, instead of `~/.aws/credentials` |
-| `AWS_CONFIG_FILE` | The configuration file, instead of `~/.aws/config` |
-| `AWS_PROFILE` | The profile to read, instead of `default`. The shim reads it too, to learn whether the profile signs in through [IAM Identity Center or `aws login`](/guide/credentials#sso) |
+| `AWS_CONFIG_FILE` | The configuration file, instead of `~/.aws/config`. `aws.crt.Options.config()` reads the region of the profile from it |
+| `AWS_PROFILE` | The profile to read, instead of `default`. The shim reads it too, to learn whether the profile signs in through [IAM Identity Center or `aws login`](/guide/credentials#sso). The keys of the environment come before it; a profile named in [`aws.crt.Options.profile`](/guide/credentials#profile) comes before both |
 | `AWS_WEB_IDENTITY_TOKEN_FILE`, `AWS_ROLE_ARN` | A web identity token and the role to assume with it. With both set, an SSO or login profile is not asked: the default chain is |
 | `AWS_ENDPOINT_URL_SSO_OIDC` | Read by the shim: another address for SSO OIDC, where the token of an IAM Identity Center session is renewed. It has to be an `https` URL or an address of this machine. |
 

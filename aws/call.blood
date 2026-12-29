@@ -772,13 +772,15 @@ priv fn signed_as(target: Target, req: Request, http: HttpRequest) -> HttpReques
 
 /// The HTTP request of the call `req`: where it goes, with the headers every request carries,
 /// and authenticated as `Api.auth` says.
-priv fn authenticated(config: Config, target: Target, req: Request, streamed: bool) -> HttpRequest needs { Signer } fails { Error } {
+///
+/// `clock_offset_s` is what the signer is to add to its clock (`HttpRequest.clock_offset_s`).
+priv fn authenticated(config: Config, target: Target, req: Request, streamed: bool, clock_offset_s: i64) -> HttpRequest needs { Signer } fails { Error } {
     let headers = req.headers.clone()
     add_fixed_headers(req.api, mut headers)
     add_endpoint_headers(target, mut headers)
     headers.push(Header { name: "host", value: host_of(target.url)? })
     headers.push(Header { name: "user-agent", value: user_agent(config) })
-    let http = HttpRequest { method: req.method.clone(), url: target.url.clone(), headers, body: req.body.clone(), streamed, payload: req.payload.clone(), http2: req.http2 }
+    let http = HttpRequest { method: req.method.clone(), url: target.url.clone(), headers, body: req.body.clone(), streamed, payload: req.payload.clone(), http2: req.http2, clock_offset_s }
     let signed = if req.api.auth == AUTH_NONE {
         http
     } else if req.api.auth == AUTH_BEARER {
@@ -794,6 +796,53 @@ priv fn authenticated(config: Config, target: Target, req: Request, streamed: bo
     signed.streamed = streamed
     signed.http2 = req.http2
     signed
+}
+
+/// The codes a service refuses a request with when the time of its signature is not the time
+/// of the service: those the AWS SDK for Java 2.x corrects its clock after (`AwsErrorCode`,
+/// `DEFINITE_CLOCK_SKEW_ERROR_CODES` and `POSSIBLE_CLOCK_SKEW_ERROR_CODES`). The first three
+/// say it in so many words. The last three are said of any signature that does not hold, so
+/// they count only beside a `Date` header that is far from this machine's clock. Here the
+/// date is asked beside all six (`skew_found`): it is what the clock is corrected by.
+priv const SKEW_CODES: [str; 6] = ["RequestTimeTooSkewed", "RequestExpired", "RequestInTheFuture", "InvalidSignatureException", "SignatureDoesNotMatch", "AuthFailure"]
+
+/// How far the clock of a service must be from the one a request was signed by for the
+/// difference to be taken as the reason of a refusal, in seconds: four minutes, as in the AWS
+/// SDK for Java (`ClockSkew`, `CLOCK_SKEW_ADJUST_THRESHOLD`). AWS takes a signature that is
+/// five minutes off, so a smaller difference refused nothing.
+priv const SKEW_MIN_S: i64 = 240
+
+/// What `Call.Live` knows of the clock of this machine.
+priv struct Skew {
+    /// What the clock is behind the clocks of AWS, in seconds; negative where it is ahead.
+    offset_s: i64 = 0
+}
+
+priv fn new_skew() -> std.sync.Mutex<Skew> {
+    std.sync.Mutex.new(Skew {})
+}
+
+/// What the clock of this machine is off by, when the error `e` says so: the answer to a
+/// request that was signed as of `offset_s` seconds after the clock's reading, at a moment
+/// the clock reads as `wall`. `.Some` with the seconds to add to the clock from now on where
+/// the code of the error is one of `SKEW_CODES` and the `Date` header of the answer, the time
+/// of the service, is `SKEW_MIN_S` or more from the time the request was signed by. `.None`
+/// for any other error, for an answer without a date that can be read, and for a request that
+/// was signed by the right time already: its signature was refused for something else, and
+/// correcting again would change nothing.
+priv fn skew_found(e: Error, wall: std.time.Timestamp, offset_s: i64) -> Option<i64> {
+    if e.kind != .Service { return .None }
+    let named = false
+    for code in SKEW_CODES {
+        if e.code == code { named = true }
+    }
+    if !named { return .None }
+    let .Some(date) = find_header(e.headers, "date") else { return .None }
+    let .Some(served_ns) = (try aws.internal.instant(date)).ok() else { return .None }
+    let found = std.i64.div_floor(served_ns, 1_000_000_000) - std.i64.div_floor(wall.ns, 1_000_000_000)
+    let apart = found - offset_s
+    if apart > -SKEW_MIN_S && apart < SKEW_MIN_S { return .None }
+    .Some(found)
 }
 
 /// Whether `headers` state a checksum of the body: an `x-amz-checksum-...` or a `Content-MD5`.
@@ -1066,18 +1115,36 @@ priv fn last_chunk_of(ended: Option<Trailer>) -> Option<Vec<u8>> {
 /// What `Api.auth` says decides the signing: a `sigv4` request goes through `aws.Signer`, a
 /// `bearer` one is sent with the token `Call.Bearer` gave it, and a `none` one as it is.
 ///
-/// It needs `std.sys.Random` for the idempotency tokens, and `std.sys.Clock`, which it does
-/// not read today. The clock is there for what a client has to do with time at this place and
-/// does not do yet: correcting for a local clock that is wrong, as the AWS SDKs do when a
-/// service refuses a signature for its time, and ending what is remembered of a call after a
-/// while. A layer cannot gain a need in a later version without breaking every test that
-/// provides it, so the need is taken now. A `main` that needs `std.sys.Host` has the clock; a
-/// test provides `std.sys.Clock.Test`.
+/// A clock that is wrong is corrected, as the AWS SDKs correct theirs. A service refuses a
+/// signature whose time is more than five minutes from its own (`RequestTimeTooSkewed`,
+/// `RequestExpired`, `RequestInTheFuture`; and `InvalidSignatureException`,
+/// `SignatureDoesNotMatch` or `AuthFailure` from the services that say no more than that).
+/// Where the answer to a call that is sent whole has one of these codes and a `Date` header
+/// four minutes or more from the time the request was signed by, the difference is kept: every
+/// request this layer signs afterwards, sent whole or begun, is signed as of the clock's
+/// reading plus that difference (`HttpRequest.clock_offset_s`), and the error is marked
+/// `retryable`, so that a retry layer above sends the call again, signed by the right time.
+/// The second try is not corrected again: a signature that is refused although its time is
+/// the service's own has another fault, and its error is left as the service sent it. The
+/// difference belongs to this layer, for all the services called through it, and is found
+/// again when the clock is set right. Without a retry layer the first call fails as before,
+/// and the next is signed by the right time.
+///
+/// What is not corrected: a presigned URL and the policy of a presigned POST, and a call that
+/// sends a stream of events, whose events carry their own time. They are signed by the clock
+/// as it is. A signer of the program's own that does not read `HttpRequest.signing_time` signs
+/// as it did.
+///
+/// It needs `std.sys.Random` for the idempotency tokens, and `std.sys.Clock` to see how far
+/// the clock is from the `Date` of such an answer. A `main` that needs `std.sys.Host` has
+/// both; a test provides `std.sys.Random.Fixed` and `std.sys.Clock.Test`.
 pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Random, std.sys.Clock } {
     // The endpoint rule sets of the services called, parsed once each.
     let rule_sets: std.sync.Mutex<aws.rules.Cache> = new_rule_cache()
     // The checksums of the calls that are begun and end with one, by the number of the call.
     let trailers: std.sync.Mutex<Vec<Trailer>> = new_trailers()
+    // What the clock of this machine is off by, once a service has said so.
+    let skew: std.sync.Mutex<Skew> = new_skew()
 
     fn send(req: Request) -> HttpResponse fails { Error } {
         // A response is asked for as it arrives only of a transport that reads and closes one.
@@ -1086,7 +1153,8 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         let whole = with_copy_url(rule_sets, config, req)?
         whole.payload = ""
         add_checksums(config, mut whole)?
-        let signed = authenticated(config, target_for(rule_sets, config, whole)?, whole, streamed)?
+        let offset_s = skew.with { mut s => s.offset_s }
+        let signed = authenticated(config, target_for(rule_sets, config, whole)?, whole, streamed, offset_s)?
         let resp = Transport.send(signed)?
         if resp.status >= 200 && resp.status < 300 {
             // Bytes that are not the ones the service sent fail this try, for a retry layer to
@@ -1097,7 +1165,17 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         // An error comes whole. A transport that hands one over open all the same is not left
         // holding it: nobody would read the rest.
         if resp.stream != 0 { Transport.close(resp.stream) }
-        fail aws.internal.error_for(req.api, move resp)
+        let e = aws.internal.error_for(req.api, move resp)
+        // A signature that was refused for its time: the clock of this machine is wrong. What
+        // it is off by is kept for the requests that are signed from now on, and the error
+        // says that the same call can succeed, which is what a retry layer sends it again for.
+        if req.api.auth == AUTH_SIGV4 {
+            if skew_found(e, std.sys.Clock.wall(), offset_s) is .Some(found) {
+                skew.with { mut s => s.offset_s = found }
+                e.retryable = true
+            }
+        }
+        fail e
     }
 
     fn token() -> str fails { Error } {
@@ -1137,14 +1215,15 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         let streamed = req.streamed && Transport.streams()
         let target = target_for(rule_sets, config, req)?
         let algorithm = trailer_wanted(config, target, req)?
+        let offset_s = skew.with { mut s => s.offset_s }
         if algorithm.is_empty() {
-            let signed = authenticated(config, target, req, streamed)?
+            let signed = authenticated(config, target, req, streamed, offset_s)?
             signed.body = []
             return Transport.begin(signed)?
         }
         // `checksum_wanted` answers with an algorithm this client computes.
         let .Some(running) = aws.checksum.Running.new(algorithm) else { fail aws.checksum.not_computed("${req.api.sdk_id} ${req.operation}", algorithm) }
-        let signed = authenticated(config, target, with_trailer(req, algorithm), streamed)?
+        let signed = authenticated(config, target, with_trailer(req, algorithm), streamed, offset_s)?
         signed.body = []
         let upload = Transport.begin(signed)?
         let trailer = Trailer { upload, name: aws.checksum.header_name(algorithm), running, over: false, busy: false }
@@ -1203,7 +1282,9 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         if req.api.auth == AUTH_SIGV4 && target.scheme != SCHEME_SIGV4 {
             fail Error { kind: .Config, code: aws.error.UNSUPPORTED_AUTH, message: "${req.api.sdk_id} ${req.operation} sends a stream of events to an endpoint that is signed with ${target.scheme}, and the events of a stream are signed with sigv4 only" }
         }
-        let signed = authenticated(config, target, asked, streamed)?
+        // The request of a stream of events is signed by the clock as it is, like its events,
+        // which carry no correction: one time for both.
+        let signed = authenticated(config, target, asked, streamed, 0)?
         signed.body = []
         let chain = EventChain {}
         if req.api.auth == AUTH_SIGV4 {

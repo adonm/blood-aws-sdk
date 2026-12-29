@@ -138,11 +138,11 @@ pub struct EventSigned {
 pub layer Signer.SigV4: Signer needs { CredentialsProvider, std.sys.Clock } {
     fn sign(req: HttpRequest, signing_region: str, signing_name: str) -> HttpRequest fails { Error } {
         let creds = CredentialsProvider.credentials()?
-        aws.sigv4.sign(req, creds, signing_region, signing_name, std.sys.Clock.wall())?
+        aws.sigv4.sign(req, creds, signing_region, signing_name, req.signing_time(std.sys.Clock.wall()))?
     }
 
     fn sign_s3express(req: HttpRequest, signing_region: str, signing_name: str, session: Credentials) -> HttpRequest fails { Error } {
-        aws.sigv4.sign_s3express(req, session, signing_region, signing_name, std.sys.Clock.wall())?
+        aws.sigv4.sign_s3express(req, session, signing_region, signing_name, req.signing_time(std.sys.Clock.wall()))?
     }
 
     fn account_id() -> str fails { Error } {

@@ -28,6 +28,16 @@ Runtime. It looks at:
 Nothing in the program names a source. The same binary runs on a laptop with a profile and in a
 container with a role.
 
+The list is in the order the chain asks, and the first source that has credentials is the answer.
+So keys in the environment come before a profile, also before the one `AWS_PROFILE` names: with
+`AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` set, `AWS_PROFILE` selects the profile the region
+and an IAM Identity Center session are read from, and its credentials are not asked for. That is
+the order of the AWS CLI and of the AWS SDKs
+([Precedence of settings](https://docs.aws.amazon.com/sdkref/latest/guide/settings-reference.html#precedenceOfSettings):
+"If you configure an environment variable with a setting and value, it would override that setting
+in both the `credentials` and `config` files"). A program that wants a profile whatever the
+environment holds [names it](#profile).
+
 Resolution is bounded by `credentials_timeout_ms` of [`aws.crt.Options`](/guide/configuration#aws-crt-options),
 because it may have to ask a metadata service or STS. When the chain finds nothing, or does not answer
 in time, a call fails with a `Credentials` error, code `NoCredentials`, which
@@ -39,6 +49,59 @@ it with `NO_PROXY=169.254.169.254,169.254.170.2,169.254.170.23`, or the role of 
 container or of a pod is asked for through the proxy. The three are the instance metadata service, the
 container credentials of ECS and EKS Pod Identity; [Proxies](/guide/configuration#proxies) has their
 addresses of IP version 6.
+
+### A profile the program names {#profile}
+
+*New in 1.7.0.* `aws.crt.Options.profile` names the profile of the shared files to take credentials
+from:
+
+<<< @/../examples/guide.blood#creds-profile{blood}
+
+Such a profile is asked first. The keys of the environment do not come before it, and `AWS_PROFILE`
+is not read. This is what the AWS SDKs do with a profile named in code, and the AWS CLI with
+`--profile`: botocore takes the environment out of its chain for it, and the AWS SDK for Go resolves
+the profile before it looks at the keys of the environment. What the default chain asks after a
+profile is still asked after this one, and its [IAM Identity Center session or `aws login`](#sso)
+is used as for a profile the environment selects, with the bearer token of that session.
+[`Options.config()`](/guide/configuration#profile-region) reads the region of the same profile.
+
+It is also the one way to a profile that assumes a role with the keys of the environment:
+
+```ini
+[profile deploy]
+role_arn = arn:aws:iam::111122223333:role/deploy
+credential_source = Environment
+```
+
+Selected by `AWS_PROFILE`, this profile is never reached: the chain stops at the keys of the
+environment, which is the documented order, and without them the profile has nothing to assume its
+role with. Named in the options, the profile is asked first, takes `AWS_ACCESS_KEY_ID` and
+`AWS_SECRET_ACCESS_KEY` as its source, and the credentials are those of the role.
+
+### A role a profile assumes {#assume-role}
+
+A profile with `role_arn` is resolved by the CRT's profile provider, which calls `AssumeRole` of
+STS and keeps the credentials of the role. Of the settings the AWS SDKs share for it
+([Assume role credential provider](https://docs.aws.amazon.com/sdkref/latest/guide/feature-assume-role-credentials.html)):
+
+| Setting | |
+|---|---|
+| `role_arn`, `source_profile`, `role_session_name`, `external_id` | Read |
+| `credential_source` | Read: `Environment`, `Ec2InstanceMetadata`, `EcsContainer`. `Environment` needs a [profile the program names](#profile) |
+| `web_identity_token_file` | Read |
+| `duration_seconds` | Not read. The session of the role lasts 900 seconds, the shortest STS gives, and is asked for again before it ends. The AWS SDKs for C++ and for Java 2.x do not read it either |
+| `mfa_serial` | Not read: nothing here asks for a code |
+
+Session tags have no setting in a profile, in any SDK. A program that needs a longer session, tags
+or a policy for the session calls `AssumeRole` itself with the generated client `aws.sts`, and hands
+the answer to [`aws.CredentialsProvider.Static`](#keys-the-program-holds) or to
+[a provider of its own](#a-provider-of-your-own).
+
+Temporary credentials are kept until five minutes before they end, and for a quarter of an hour at
+most, and then asked for again. Neither time is a setting, here or in the CRT. The AWS SDKs do not
+make them one either
+([Credential refresh behavior](https://docs.aws.amazon.com/sdkref/latest/guide/feature-credential-refresh.html):
+"This behavior does not add settings for configuring the refresh windows").
 
 ### IAM Identity Center (SSO) and `aws login` profiles {#sso}
 
@@ -506,6 +569,10 @@ the emulator's files: see <SourceLink path="scripts/integration.sh" />.
   IAM Identity Center. See [above](#sso-not-supported).
 - **Signing in.** `aws sso login` and `aws login` open the browser, and the program reads what they
   cached.
+- **`duration_seconds` and `mfa_serial` of a profile**, and a setting for when credentials are
+  renewed. See [A role a profile assumes](#assume-role).
+- **`credential_source = Environment` through `AWS_PROFILE`.** The keys of the environment come
+  first, as in the AWS SDKs: [name the profile](#profile).
 - **A bearer token for a profile without `sso_session`**, and a renewal of the token of an API key.
 - **SigV4A with `aws.Signer.SigV4`.** The signature for more than one region is made by the layers
   of `aws.crt` alone: see [Where a call goes](/guide/endpoints#sigv4a).

@@ -298,8 +298,19 @@ priv fn env_region_set() -> str needs { std.sys.Env } fails { Error } {
 /// `AWS_S3_US_EAST_1_REGIONAL_ENDPOINT` and `AWS_STS_REGIONAL_ENDPOINTS`: the variables of
 /// the AWS SDKs. `s3_accelerate` and `s3_addressing_style` have none there, and are set in
 /// the `Config` itself.
+///
+/// The region of a profile of the shared config file is not read here: this package reads no
+/// file. `aws.crt.Options.config` reads it, after the two variables, as the AWS SDKs do.
 pub fn Config.from_env() -> Config needs { std.sys.Env } fails { Error } {
-    let name = std.sys.Env.var_non_empty("AWS_REGION") ?? (std.sys.Env.var_non_empty("AWS_DEFAULT_REGION") ?? "")
+    Config.from_env_or("")?
+}
+
+/// As `from_env`, with the region to take where neither `AWS_REGION` nor `AWS_DEFAULT_REGION`
+/// names one: the region a program found elsewhere, in a file of its own or in the shared
+/// config file (`aws.crt.profile_region`). `NoRegion` when the variables name none and
+/// `region_name` is empty. New in 1.7.0.
+pub fn Config.from_env_or(region_name: str) -> Config needs { std.sys.Env } fails { Error } {
+    let name = std.sys.Env.var_non_empty("AWS_REGION") ?? (std.sys.Env.var_non_empty("AWS_DEFAULT_REGION") ?? region_name.clone())
     if name.is_empty() {
         fail Error { kind: .Config, code: aws.error.NO_REGION, message: "set AWS_REGION or AWS_DEFAULT_REGION" }
     }

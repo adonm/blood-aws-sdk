@@ -553,6 +553,23 @@ test "without endpoint rules a FIPS or a dual-stack endpoint is refused, and not
     }
 }
 
+test "Config.from_env_or takes the region it is given where the environment names none" {
+    provide { std.sys.Env.Test } {
+        let none = try Config.from_env_or("")
+        assert none is .Err(e) && e.kind == .Config && e.code == "NoRegion"
+        assert Config.from_env_or("eu-north-1")?.region_name == "eu-north-1"
+        // The rest is read as `from_env` reads it.
+        std.sys.Env.Test.set("AWS_USE_FIPS_ENDPOINT", "true")
+        let given = Config.from_env_or("eu-north-1")?
+        assert given.region_name == "eu-north-1" && given.use_fips
+        // The two variables come first, in their order.
+        std.sys.Env.Test.set("AWS_DEFAULT_REGION", "ap-southeast-2")
+        assert Config.from_env_or("eu-north-1")?.region_name == "ap-southeast-2"
+        std.sys.Env.Test.set("AWS_REGION", "eu-west-1")
+        assert Config.from_env_or("eu-north-1")?.region_name == "eu-west-1"
+    }
+}
+
 test "Credentials.from_env reads the three standard variables" {
     provide { std.sys.Env.Test } {
         let none = try Credentials.from_env()

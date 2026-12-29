@@ -1,0 +1,60 @@
+namespace aws.crt
+
+priv const PROFILE_CONFIG: str = "[default]\nregion = eu-central-1\n[profile dev]\nregion = ap-southeast-2\noutput = json\n[profile bare]\noutput = json\n[profile odd]\nregion = not a region\n"
+
+test "the region of a profile is read from the shared config file" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, Native } {
+        let dir = std.r#test.TempDir.with_prefix("blood-aws-profile")?
+        defer dir.close_quiet()
+        let config = dir.join("config")?
+        std.sys.Fs.write(config, std.bytes.of_str(PROFILE_CONFIG))?
+
+        assert (profile_region_in(config, "dev")? ?? "") == "ap-southeast-2"
+        assert (profile_region_in(config, "default")? ?? "") == "eu-central-1"
+        // A profile without a region, a profile that is not there, a file that is not there:
+        // no region, and no error.
+        assert profile_region_in(config, "bare")? is .None
+        assert profile_region_in(config, "absent")? is .None
+        assert profile_region_in(dir.join("no-such-file")?, "dev")? is .None
+        // What is written there and names no region is said, not passed on.
+        let odd = try profile_region_in(config, "odd")
+        assert odd is .Err(e) && e.kind == .Config && e.code == "InvalidRegion" && std.text.contains(e.message, "the profile `odd`")
+    }
+}
+
+test "Options.config reads the region from the environment first, and then from the profile" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, Native } {
+        let dir = std.r#test.TempDir.with_prefix("blood-aws-profile")?
+        defer dir.close_quiet()
+        let config = dir.join("config")?
+        std.sys.Fs.write(config, std.bytes.of_str(PROFILE_CONFIG))?
+
+        // Neither variable is set: the profile the options name.
+        let dev = config_in(Options { profile: "dev" }, config)?
+        assert dev.region_name == "ap-southeast-2"
+        // The rest of the settings is the environment's, as `aws.Config.from_env` reads it.
+        std.sys.Env.Test.set("AWS_ENDPOINT_URL", "http://localhost:9297")
+        assert config_in(Options { profile: "dev" }, config)?.endpoint_url == "http://localhost:9297"
+        // No region anywhere: NoRegion, and the message names the third place.
+        let none = try config_in(Options { profile: "bare" }, config)
+        assert none is .Err(e) && e.kind == .Config && e.code == "NoRegion" && std.text.contains(e.message, "shared config file")
+        // The variables come first, AWS_REGION before AWS_DEFAULT_REGION, and then the file is
+        // not asked: a region in it that is none is not reported.
+        std.sys.Env.Test.set("AWS_DEFAULT_REGION", "us-west-2")
+        assert config_in(Options { profile: "dev" }, config)?.region_name == "us-west-2"
+        assert config_in(Options { profile: "odd" }, config)?.region_name == "us-west-2"
+        std.sys.Env.Test.set("AWS_REGION", "eu-west-1")
+        assert config_in(Options { profile: "dev" }, config)?.region_name == "eu-west-1"
+    }
+}
+
+test "a runtime takes the profile its options name, and refuses none" {
+    provide { Native } {
+        let handle: Handle = open_handle(Options { proxy_from_env: false, profile: "dev" })?
+        // Once, before the chain is built: a second name is refused.
+        assert Native.profile_use(handle.id, "other") == ERR_INVALID_ARG
+        close_handle(handle)
+        // After the runtime is closed its number names nothing.
+        assert Native.profile_use(handle.id, "dev") == ERR_CLOSED
+    }
+}

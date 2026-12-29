@@ -1,0 +1,195 @@
+namespace aws
+
+/// 2026-01-01T00:00:00Z, in seconds: what the clock of the tests reads as the time of day.
+priv const SKEW_WALL_S: i64 = 1_767_225_600
+
+priv fn skew_wall(ahead_s: i64) -> std.time.Timestamp {
+    std.time.Timestamp { ns: (SKEW_WALL_S + ahead_s) * 1_000_000_000 }
+}
+
+/// A clock whose time of day stands still at `SKEW_WALL_S` plus `ahead_s`, whatever is slept.
+priv layer SkewClock(ahead_s: i64): std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp {
+        skew_wall(ahead_s)
+    }
+    ..
+}
+
+/// A transport that plays back `script`. The signer is not its own: `Signer.SigV4` signs.
+priv layer SkewWire(script: Vec<Result<HttpResponse, Error>>): Transport, TapeCtl {
+    let tape: std.sync.Mutex<Tape> = new_tape(script)
+
+    fn send(req: HttpRequest) -> HttpResponse fails { Error } {
+        let answer = tape.with { mut t => tape_answer(mut t, req) }
+        match answer {
+            .Ok(resp) => resp,
+            .Err(e) => fail e,
+        }
+    }
+
+    fn sent() -> Vec<HttpRequest> {
+        tape.with { mut t => t.sent.clone() }
+    }
+
+    fn signed() -> u64 {
+        0
+    }
+}
+
+/// An error of the code `code`, answered at `date`: an HTTP date, or nothing for an answer
+/// without a `Date` header.
+priv fn refused_at(code: str, date: str) -> Result<HttpResponse, Error> {
+    let headers: Vec<Header> = [Header { name: "X-Amzn-ErrorType", value: code.clone() }, Header { name: "x-amzn-RequestId", value: "req-skew" }]
+    if !date.is_empty() { headers.push(Header { name: "Date", value: date.clone() }) }
+    .Ok(HttpResponse { status: 403, headers, body: std.bytes.of_str("{\"message\":\"refused\"}") })
+}
+
+priv fn skew_keys() -> Credentials {
+    Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY" }
+}
+
+/// The `x-amz-date` of each request that was sent.
+priv fn signed_at() -> Vec<str> needs { TapeCtl } {
+    let out: Vec<str> = []
+    for req in TapeCtl.sent() {
+        out.push(req.header("x-amz-date") ?? "")
+    }
+    out
+}
+
+/// No pause between the tries, so that the test's clock is not slept on.
+priv fn skew_policy(max_attempts: u32) -> RetryPolicy {
+    RetryPolicy { max_attempts, base_delay_ms: 0 }
+}
+
+test "a signer signs as of its clock, moved by what the request says the clock is off by" {
+    let req = HttpRequest { method: "GET", url: "https://demo.eu-west-1.amazonaws.com/" }
+    assert req.signing_time(skew_wall(0)).ns == SKEW_WALL_S * 1_000_000_000
+    let behind = HttpRequest { method: "GET", url: "https://demo.eu-west-1.amazonaws.com/", clock_offset_s: 1800 }
+    assert behind.signing_time(skew_wall(0)).ns == (SKEW_WALL_S + 1800) * 1_000_000_000
+    let ahead = HttpRequest { method: "GET", url: "https://demo.eu-west-1.amazonaws.com/", clock_offset_s: -90 }
+    assert ahead.signing_time(skew_wall(0)).ns == (SKEW_WALL_S - 90) * 1_000_000_000
+    // An offset no clock has does not wrap around.
+    let far = HttpRequest { method: "GET", url: "https://demo.eu-west-1.amazonaws.com/", clock_offset_s: std.i64.MAX }
+    assert far.signing_time(skew_wall(0)).ns == std.i64.MAX
+
+    provide { std.sys.Clock.Test, SkewClock(0), CredentialsProvider.Static(skew_keys()), Signer.SigV4 } {
+        assert (Signer.sign(req, "eu-west-1", "demo")?.header("x-amz-date") ?? "") == "20260101T000000Z"
+        assert (Signer.sign(behind, "eu-west-1", "demo")?.header("x-amz-date") ?? "") == "20260101T003000Z"
+        assert (Signer.sign(ahead, "eu-west-1", "demo")?.header("x-amz-date") ?? "") == "20251231T235830Z"
+        assert (Signer.sign_s3express(behind, "eu-west-1", "s3express", Credentials { access_key_id: "AKIDSESSION", secret_access_key: "session-secret", session_token: "session-token" })?.header("x-amz-date") ?? "") == "20260101T003000Z"
+    }
+}
+
+test "what a refused signature says of the clock" {
+    let far = Error { kind: .Service, code: "RequestTimeTooSkewed", message: "", status: 403, headers: [Header { name: "date", value: "Thu, 01 Jan 2026 00:30:00 GMT" }] }
+    assert (skew_found(far, skew_wall(0), 0) ?? 0) == 1800
+    // The clock is ahead: a negative difference.
+    assert (skew_found(far, skew_wall(3600), 0) ?? 0) == -1800
+    // Signed by the right time already: nothing to correct.
+    assert skew_found(far, skew_wall(0), 1800) is .None
+    assert skew_found(far, skew_wall(0), 1800 - 239) is .None
+    assert (skew_found(far, skew_wall(0), 1800 - 240) ?? 0) == 1800
+    assert (skew_found(far, skew_wall(0), 1800 + 240) ?? 0) == 1800
+    // Each of the six codes, and no other.
+    for code in SKEW_CODES {
+        let named = Error { kind: .Service, code: code.clone(), message: "", headers: far.headers.clone() }
+        assert (skew_found(named, skew_wall(0), 0) ?? 0) == 1800
+    }
+    let other = Error { kind: .Service, code: "AccessDenied", message: "", headers: far.headers.clone() }
+    assert skew_found(other, skew_wall(0), 0) is .None
+    // An error made on this side is no answer of a service.
+    let ours = Error { kind: .Transport, code: "RequestExpired", message: "", headers: far.headers.clone() }
+    assert skew_found(ours, skew_wall(0), 0) is .None
+    // No date, or none that can be read: nothing is known of the service's clock.
+    let undated = Error { kind: .Service, code: "RequestTimeTooSkewed", message: "" }
+    assert skew_found(undated, skew_wall(0), 0) is .None
+    let odd = Error { kind: .Service, code: "RequestTimeTooSkewed", message: "", headers: [Header { name: "Date", value: "half past midnight" }] }
+    assert skew_found(odd, skew_wall(0), 0) is .None
+    // The other forms a date travels in are read too.
+    let iso = Error { kind: .Service, code: "RequestTimeTooSkewed", message: "", headers: [Header { name: "Date", value: "2026-01-01T00:30:00Z" }] }
+    assert (skew_found(iso, skew_wall(0), 0) ?? 0) == 1800
+}
+
+test "a call refused for the time of its signature is sent again, signed by the time of the service" {
+    let script: Vec<Result<HttpResponse, Error>> = [refused_at("RequestTimeTooSkewed", "Thu, 01 Jan 2026 00:30:00 GMT"), reply(200, "{\"Message\":\"pong\"}")]
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, SkewClock(0), SkewWire(script), CredentialsProvider.Static(skew_keys()), Signer.SigV4, Call.Live(eu()), Call.Retry(skew_policy(3)), Demo.Live } {
+        assert Demo.echo(EchoInput { message: "ping" })?.message == "pong"
+        assert signed_at() == ["20260101T000000Z", "20260101T003000Z"]
+        // The calls that follow are signed by the right time at their first try.
+        assert Demo.echo(EchoInput { message: "ping" })?.message == "pong"
+        assert signed_at() == ["20260101T000000Z", "20260101T003000Z", "20260101T003000Z"]
+    }
+}
+
+test "a clock that is ahead is corrected too, under every retry layer" {
+    let script: Vec<Result<HttpResponse, Error>> = [refused_at("RequestExpired", "Thu, 01 Jan 2026 00:00:00 GMT"), reply(200, "{\"Message\":\"pong\"}")]
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, SkewClock(900), SkewWire(script), CredentialsProvider.Static(skew_keys()), Signer.SigV4, Call.Live(eu()), Call.Retry.Simple(skew_policy(2)), Demo.Live } {
+        assert Demo.echo(EchoInput { message: "ping" })?.message == "pong"
+        assert signed_at() == ["20260101T001500Z", "20260101T000000Z"]
+    }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, SkewClock(900), SkewWire(script), CredentialsProvider.Static(skew_keys()), Signer.SigV4, Call.Live(eu()), Call.Retry.Adaptive(skew_policy(2)), Demo.Live } {
+        assert Demo.echo(EchoInput { message: "ping" })?.message == "pong"
+        assert signed_at() == ["20260101T001500Z", "20260101T000000Z"]
+    }
+}
+
+test "a call is corrected once: refused again by the right time, it fails as the service says" {
+    let script: Vec<Result<HttpResponse, Error>> = [refused_at("RequestTimeTooSkewed", "Thu, 01 Jan 2026 00:30:00 GMT")]
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, SkewClock(0), SkewWire(script), CredentialsProvider.Static(skew_keys()), Signer.SigV4, Call.Live(eu()), Call.Retry(skew_policy(5)), Demo.Live } {
+        let out = try Demo.echo(EchoInput { message: "ping" })
+        assert out is .Err(e) && e.kind == .Service && e.code == "RequestTimeTooSkewed" && e.status == 403 && !e.retryable
+        // Two tries of the five: the first, and the one that was corrected.
+        assert signed_at() == ["20260101T000000Z", "20260101T003000Z"]
+    }
+}
+
+test "without a retry layer the refusal is the caller's, marked as one to send again, and the next call is signed right" {
+    let script: Vec<Result<HttpResponse, Error>> = [refused_at("RequestTimeTooSkewed", "Thu, 01 Jan 2026 00:30:00 GMT"), reply(200, "{\"Message\":\"pong\"}")]
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, SkewClock(0), SkewWire(script), CredentialsProvider.Static(skew_keys()), Signer.SigV4, Call.Live(eu()), Demo.Live } {
+        let out = try Demo.echo(EchoInput { message: "ping" })
+        assert out is .Err(e) && e.code == "RequestTimeTooSkewed" && e.retryable
+        assert Demo.echo(EchoInput { message: "ping" })?.message == "pong"
+        assert signed_at() == ["20260101T000000Z", "20260101T003000Z"]
+    }
+}
+
+test "a signature that is refused beside a clock that is right is not sent again" {
+    // The date of the answer is three minutes from the clock: AWS takes five.
+    let near: Vec<Result<HttpResponse, Error>> = [refused_at("InvalidSignatureException", "Thu, 01 Jan 2026 00:03:00 GMT"), reply(200, "{\"Message\":\"pong\"}")]
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, SkewClock(0), SkewWire(near), CredentialsProvider.Static(skew_keys()), Signer.SigV4, Call.Live(eu()), Call.Retry(skew_policy(3)), Demo.Live } {
+        let out = try Demo.echo(EchoInput { message: "ping" })
+        assert out is .Err(e) && e.code == "InvalidSignatureException" && !e.retryable
+        assert signed_at() == ["20260101T000000Z"]
+        // Nothing was learnt: the next call is signed by the clock as it is.
+        assert Demo.echo(EchoInput { message: "ping" })?.message == "pong"
+        assert signed_at() == ["20260101T000000Z", "20260101T000000Z"]
+    }
+    // The same code beside a date that is half an hour off is the clock's fault.
+    let far: Vec<Result<HttpResponse, Error>> = [refused_at("InvalidSignatureException", "Thu, 01 Jan 2026 00:30:00 GMT"), reply(200, "{\"Message\":\"pong\"}")]
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, SkewClock(0), SkewWire(far), CredentialsProvider.Static(skew_keys()), Signer.SigV4, Call.Live(eu()), Call.Retry(skew_policy(3)), Demo.Live } {
+        assert Demo.echo(EchoInput { message: "ping" })?.message == "pong"
+        assert signed_at() == ["20260101T000000Z", "20260101T003000Z"]
+    }
+    // Another refusal beside such a date says nothing of the clock, and neither does an
+    // answer without a date.
+    let denied: Vec<Result<HttpResponse, Error>> = [refused_at("AccessDeniedException", "Thu, 01 Jan 2026 00:30:00 GMT"), refused_at("RequestTimeTooSkewed", ""), reply(200, "{\"Message\":\"pong\"}")]
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, SkewClock(0), SkewWire(denied), CredentialsProvider.Static(skew_keys()), Signer.SigV4, Call.Live(eu()), Call.Retry(skew_policy(3)), Demo.Live } {
+        let first = try Demo.echo(EchoInput { message: "ping" })
+        assert first is .Err(e) && e.code == "AccessDeniedException" && !e.retryable
+        let second = try Demo.echo(EchoInput { message: "ping" })
+        assert second is .Err(e) && e.code == "RequestTimeTooSkewed" && !e.retryable
+        assert Demo.echo(EchoInput { message: "ping" })?.message == "pong"
+        assert signed_at() == ["20260101T000000Z", "20260101T000000Z", "20260101T000000Z"]
+    }
+}
+
+test "a clock that was set right is found right again" {
+    // Corrected by half an hour, and then the machine's clock is right: the corrected time is
+    // refused, and the answer's date takes the correction away.
+    let script: Vec<Result<HttpResponse, Error>> = [refused_at("RequestTimeTooSkewed", "Thu, 01 Jan 2026 00:30:00 GMT"), refused_at("RequestTimeTooSkewed", "Thu, 01 Jan 2026 00:00:00 GMT"), reply(200, "{\"Message\":\"pong\"}")]
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, SkewClock(0), SkewWire(script), CredentialsProvider.Static(skew_keys()), Signer.SigV4, Call.Live(eu()), Call.Retry(skew_policy(3)), Demo.Live } {
+        assert Demo.echo(EchoInput { message: "ping" })?.message == "pong"
+        assert signed_at() == ["20260101T000000Z", "20260101T003000Z", "20260101T000000Z"]
+    }
+}

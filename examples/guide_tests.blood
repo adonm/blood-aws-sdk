@@ -1176,6 +1176,20 @@ test "the region and the keys come from the environment" {
 }
 // #endregion test-env
 
+test "the region of the environment comes before the profile's, and a stack can name its profile" {
+    provide { std.sys.Env.Test, aws.crt.Native } {
+        // With a region in the environment the shared config file is not opened.
+        std.sys.Env.Test.set("AWS_DEFAULT_REGION", "ap-southeast-2")
+        let config = config_with_profile()?
+        assert config.region_name == "ap-southeast-2" && config.app_id == "my-app"
+
+        std.sys.Env.Test.set("AWS_CA_BUNDLE", "/etc/ssl/ca.pem")
+        let options = options_of_profile("deploy")
+        assert options.profile == "deploy" && options.ca_file == "/etc/ssl/ca.pem"
+        assert aws.crt.Options.from_env().profile == ""
+    }
+}
+
 test "a provider of fixed credentials answers with them" {
     provide { aws.CredentialsProvider.Static(aws.Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "secret" }) } {
         assert who_signs()? == "AKIDEXAMPLE"

@@ -49,6 +49,43 @@ These are the variables of the AWS SDKs. With no region it fails with a `Config`
 
 <<< @/../examples/guide.blood#config-env{blood}
 
+#### The region of a profile {#profile-region}
+
+*New in 1.7.0.* The AWS SDKs look for the region in a third place, after the two variables: the
+`region` of the selected profile in the shared config file
+([AWS Region](https://docs.aws.amazon.com/sdkref/latest/guide/feature-region.html) in the AWS SDKs
+and Tools Reference Guide). `aws.Config.from_env()` cannot: the package `aws` reads no file, and has
+no capability to. The binding does, with the CRT's reader of that file, the one the
+[default credential chain](/guide/credentials) reads profiles with:
+
+<<< @/../examples/guide.blood#config-profile{blood}
+
+`aws.crt.Options.config()` gives what `aws.Config.from_env()` gives, with the region taken from, in
+this order:
+
+1. `AWS_REGION`;
+2. `AWS_DEFAULT_REGION`;
+3. `region` of the profile in `AWS_CONFIG_FILE`, else in `~/.aws/config`. The profile is the one
+   [`Options.profile`](/guide/credentials#profile) names, else the one `AWS_PROFILE` names, else
+   `default`.
+
+With a region in the environment the file is not opened. With none anywhere it fails as `NoRegion`,
+and a `region` in the file that cannot be the name of one fails as `InvalidRegion`. The shared
+credentials file is not asked: `region` is a setting of the config file. A profile does not inherit
+from `default`, here as in the SDKs: a named profile without `region` has none.
+
+The call needs `aws.crt.Native`, like everything the CRT does. A `main` that reads its settings
+before its `provide` block provides it for that one call:
+
+```blood
+let options = aws.crt.Options.from_env()
+let config = provide { aws.crt.Native } { options.config()? }
+```
+
+Two smaller pieces are there for a program that puts the region together itself:
+`aws.crt.profile_region(profile)` is the third step alone, and `aws.Config.from_env_or(region)` is
+`from_env` with a region to take where the two variables name none.
+
 ### Written out
 
 <<< @/../examples/guide.blood#config-explicit{blood}

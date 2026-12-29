@@ -42,7 +42,8 @@ What all three do:
   [the checksum it states](/guide/s3#checksums): `aws.Call.Live` fails that try as
   `ChecksumMismatch`.
 - **Each try is a new request.** The layers underneath sign it afresh, so its signature carries the
-  time of the try.
+  time of the try. Where the first try was refused because the clock of this machine is wrong, the
+  next is signed by the time of the service: [A clock that is wrong](#clock-skew).
 - **The idempotency token stays the same.** A client asks for the token once, before the first try, so
   the service can tell a retry from a second call. See [Idempotency tokens](/guide/idempotency).
 - **A call that is [read as it arrives](/guide/streams) is sent again until its response has
@@ -206,6 +207,52 @@ draw on `std.sys.Random`, and a test provides `std.sys.Random.Fixed`, or a layer
 A test that asserts exact sleeps provides `aws.Call.Retry.Simple`, whose pause depends on the
 clock alone, or gives the standard layer random bytes it chose, as the test of the runtime
 [above](#adaptive) does.
+
+## A clock that is wrong {#clock-skew}
+
+*New in 1.7.0.* A signature says the time it was made at, and a service refuses one whose time is
+more than five minutes from its own (fifteen for Amazon S3). A machine whose clock is off is so
+refused every call. The AWS SDKs read the time of the service from the refusal and sign again by
+it, and so does this library. The correction is made by `aws.Call.Live`, which sees the answer and
+tells the signer the time; a retry layer does what it does with any error that says another try can
+succeed.
+
+- **What is taken as the clock's fault.** An error response of a signed call, sent whole, with one
+  of the codes `RequestTimeTooSkewed`, `RequestExpired`, `RequestInTheFuture`,
+  `InvalidSignatureException`, `SignatureDoesNotMatch` or `AuthFailure`, whose `Date` header is
+  four minutes or more from the time the request was signed by. The last three are said of any
+  signature that does not hold, so the date beside them decides; it is asked beside the first three
+  as well, since nothing else says what to correct by. An answer without a `Date` that can be read
+  corrects nothing.
+- **What happens then.** The difference between the service's time and this machine's is kept in
+  the layer, and the error is handed up with `retryable: true`. The retry layer above sends the
+  call again like any other, with its pause and against its quota, and that try is signed as of the
+  clock's reading plus the difference. Every call after it is signed so at its first try.
+- **Once for a call.** A try that was signed by the service's time and is refused all the same has
+  another fault. Its error is left as the service sent it, which is not retryable, and the call
+  fails with it: a wrong secret key is not tried `max_attempts` times.
+- **Without a retry layer** the first call still fails, with the service's code and
+  `retryable: true`, and the next one is signed by the right time.
+- **The difference is the layer's**: one for all the services called through one
+  `provide` of `aws.Call.Live`, in memory, gone with the block. When the clock is set right while
+  the program runs, the next refusal shows a date that is the clock's own, and the difference is
+  taken away again.
+
+A signer reads the time to sign as of with `HttpRequest.signing_time`, as `aws.crt.Live`,
+`aws.crt.Live.WithProvider` and `aws.Signer.SigV4` do. A signer of your own that reads its clock
+alone signs as before, and is retried once to no effect.
+
+Not corrected, and signed by the clock as it is: a [presigned URL](/guide/s3#presigned) and the
+policy of a presigned POST, a call that [goes both ways](/guide/streams#duplex) with the events it
+sends, and the request a refusal of which arrives outside `send`: an
+[upload](/guide/streams#uploads) is signed by the corrected time once another call has found the
+difference, but its own refusal teaches nothing.
+
+The AWS SDKs and Tools Reference Guide has no page on this. The six codes and the four minutes
+are those of the AWS SDK for Java 2.x, read in its source (`AwsErrorCode`, `ClockSkew`, commit
+`99a6326b`), which takes the first three codes as the clock's fault without looking at the date.
+No call of this library has been refused by AWS for its time and sent again: the tests answer
+from a script, with a clock that stands still.
 
 ## What no retry layer does {#what-it-is-not}
 

@@ -266,6 +266,10 @@ pub shareable extern service Native {
 
     priv fn sso_look_in(runtime: u64, config_file: [u8], profile: [u8], cache_dir: [u8], oidc_url: [u8]) -> i32 = "blood_aws_sso_look_in"
 
+    priv fn profile_use(runtime: u64, profile: [u8]) -> i32 = "blood_aws_profile_use"
+
+    priv fn profile_region(config_file: [u8], profile: [u8], mut out: [u8], mut out_len: std.ffi.CSize) -> i32 = "blood_aws_profile_region"
+
     priv fn result_status(result: std.ffi.MutPtr<u8>) -> u32 = "blood_aws_result_status"
 
     priv fn result_headers_len(result: std.ffi.MutPtr<u8>) -> std.ffi.CSize = "blood_aws_result_headers_len"
@@ -309,6 +313,19 @@ pub struct Options {
     /// Connections kept per endpoint for the calls that are answered whole, and as many again
     /// for those that may be answered as they arrive, which have a pool of their own.
     pub max_connections: u32 = 16
+    /// The profile of the shared config and credentials files that the credentials and the IAM
+    /// Identity Center session are taken from, named by the program. Empty, which is the
+    /// default: the profile `AWS_PROFILE` names, else `default`, asked after the keys of the
+    /// environment, as the default chain of the AWS SDKs asks.
+    ///
+    /// A profile that is named here is asked first: `AWS_ACCESS_KEY_ID` and
+    /// `AWS_SECRET_ACCESS_KEY` do not come before it, as they do not before a profile named
+    /// in code in the AWS SDKs for Python and for Go, or before `--profile` of the AWS CLI.
+    /// They are then what a profile with `credential_source = Environment` assumes its role
+    /// with, which is the one way to such a profile: with the keys set, the default chain
+    /// stops at them, and without them the profile has no source. What the default chain asks
+    /// after a profile is asked after this one too. New in 1.7.0.
+    pub profile: str = ""
 }
 
 /// The defaults, trusting the bundle `AWS_CA_BUNDLE` names when it is set.
@@ -452,6 +469,11 @@ priv fn open_handle(options: Options) -> Handle needs { Native } fails { aws.Err
     )
     if id == 0 {
         fail aws.Error { kind: .Config, code: aws.error.RUNTIME_START_FAILED, message: err_text(err_buf, err_len.to_u64(), "the CRT did not start") }
+    }
+    // Before anybody else has the number: the chain is built at the first question.
+    if !options.profile.is_empty() && Native.profile_use(id, options.profile) != 0 {
+        Native.runtime_free(id)
+        fail aws.Error { kind: .Config, code: aws.error.RUNTIME_START_FAILED, message: "the CRT did not take `${options.profile}` as the profile to read" }
     }
     Handle { id }
 }
@@ -1129,6 +1151,67 @@ priv fn token_failure(code: i32, message: str) -> aws.Error {
     failure(code, message, false)
 }
 
+/// Room for the name of a region, which `aws.region_ok` bounds at 32 bytes.
+priv const REGION_CAP: u64 = 64
+
+/// The `region` of a profile of the shared config file (`AWS_CONFIG_FILE`, else
+/// `~/.aws/config`): of `profile`, or, when that is empty, of the profile `AWS_PROFILE` names,
+/// else of `default`. `.None` where there is no such file, no such profile, or no region in
+/// it. The file is read by the CRT, as the default credential chain reads it, so a profile
+/// means here what it means there. The shared credentials file is not asked: the AWS SDKs
+/// read `region` from the config file.
+///
+/// A value that cannot be the name of a region fails as `InvalidRegion`: it was written to
+/// say where the calls go, and nothing else would be told that it does not. New in 1.7.0.
+pub fn profile_region(profile: str) -> Option<str> needs { Native } fails { aws.Error } {
+    profile_region_in("", profile)?
+}
+
+/// `profile_region`, of the file `config_file` where that is not empty: for the tests, which
+/// cannot change what the C side reads of the environment.
+priv fn profile_region_in(config_file: str, profile: str) -> Option<str> needs { Native } fails { aws.Error } {
+    let out = std.Vec.zeroed_u8(REGION_CAP)
+    let out_len = std.ffi.CSize.from_u64(0)
+    let code = Native.profile_region(config_file, profile, mut out.slice_mut(0, REGION_CAP), mut out_len)
+    let name = if code == 0 { std.text.from_utf8_lossy(out[0..out_len.to_u64()]) } else { "" }
+    if code == 0 && name.is_empty() { return .None }
+    if code != 0 || !aws.region_ok(name) {
+        let which = if profile.is_empty() { "the profile the environment selects" } else { "the profile `${profile}`" }
+        fail aws.Error { kind: .Config, code: aws.error.INVALID_REGION, message: "the `region` of ${which} in the shared config file is not a region name" }
+    }
+    .Some(name)
+}
+
+/// The settings of the environment, as `aws.Config.from_env` reads them, with the region the
+/// AWS SDKs fall back on: `AWS_REGION`, else `AWS_DEFAULT_REGION`, else the `region` of the
+/// profile these options select in the shared config file (`Options.profile`, else
+/// `AWS_PROFILE`, else `default`). `NoRegion` when none of the three names one.
+///
+/// It is here and not in `aws` because the file is read by the CRT: the package `aws` reads
+/// no file. A program that has no `aws.crt.Native` at hand where it reads its settings
+/// provides it for the one call:
+///
+/// ```blood
+/// let options = aws.crt.Options.from_env()
+/// let config = provide { aws.crt.Native } { options.config()? }
+/// ```
+///
+/// New in 1.7.0.
+pub fn Options.config(options: Options) -> aws.Config needs { Native, std.sys.Env } fails { aws.Error } {
+    config_in(options, "")?
+}
+
+priv fn config_in(options: Options, config_file: str) -> aws.Config needs { Native, std.sys.Env } fails { aws.Error } {
+    // A region in the environment wins, and then the file is not opened: a file that does not
+    // parse, or a region in it that is none, is not this call's to report.
+    let stated = std.sys.Env.var_non_empty("AWS_REGION") ?? (std.sys.Env.var_non_empty("AWS_DEFAULT_REGION") ?? "")
+    if !stated.is_empty() { return aws.Config.from_env()? }
+    let .Some(found) = profile_region_in(config_file, options.profile)? else {
+        fail aws.Error { kind: .Config, code: aws.error.NO_REGION, message: "set AWS_REGION or AWS_DEFAULT_REGION, or `region` in the profile of the shared config file" }
+    }
+    aws.Config.from_env_or(found)?
+}
+
 /// Support. The CRT's name and description of one of its error codes, as in `AWS_ERROR_SUCCESS:
 /// Success.`
 pub fn error_text(code: i32) -> str needs { Native } {
@@ -1201,18 +1284,18 @@ pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProv
     }
 
     fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
-        sign_with_chain_on(handle, SIGN_V4, req, signing_region, signing_name, std.sys.Clock.wall(), options.credentials_timeout_ms)?
+        sign_with_chain_on(handle, SIGN_V4, req, signing_region, signing_name, req.signing_time(std.sys.Clock.wall()), options.credentials_timeout_ms)?
     }
 
     // Signature Version 4A, by aws-c-auth, which derives the P-256 key from the credentials of
     // the chain for the one signature: like the secret key, it never leaves C.
     fn sign_v4a(req: aws.HttpRequest, region_set: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
-        sign_with_chain_on(handle, SIGN_V4A, req, region_set, signing_name, std.sys.Clock.wall(), options.credentials_timeout_ms)?
+        sign_with_chain_on(handle, SIGN_V4A, req, region_set, signing_name, req.signing_time(std.sys.Clock.wall()), options.credentials_timeout_ms)?
     }
 
     // The session is the caller's to give: the chain is not asked.
     fn sign_s3express(req: aws.HttpRequest, signing_region: str, signing_name: str, session: aws.Credentials) -> aws.HttpRequest fails { aws.Error } {
-        sign_with(handle, SIGN_S3EXPRESS, req, signing_region, signing_name, std.sys.Clock.wall(), session)?
+        sign_with(handle, SIGN_S3EXPRESS, req, signing_region, signing_name, req.signing_time(std.sys.Clock.wall()), session)?
     }
 
     // The account and the key id are no secrets, and are asked for without the secret key.
@@ -1307,16 +1390,16 @@ pub layer Live.WithProvider(options: Options): aws.Transport, aws.Signer needs {
 
     fn sign(req: aws.HttpRequest, signing_region: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
         let creds = aws.CredentialsProvider.credentials()?
-        sign_with(handle, SIGN_V4, req, signing_region, signing_name, std.sys.Clock.wall(), creds)?
+        sign_with(handle, SIGN_V4, req, signing_region, signing_name, req.signing_time(std.sys.Clock.wall()), creds)?
     }
 
     fn sign_v4a(req: aws.HttpRequest, region_set: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
         let creds = aws.CredentialsProvider.credentials()?
-        sign_with(handle, SIGN_V4A, req, region_set, signing_name, std.sys.Clock.wall(), creds)?
+        sign_with(handle, SIGN_V4A, req, region_set, signing_name, req.signing_time(std.sys.Clock.wall()), creds)?
     }
 
     fn sign_s3express(req: aws.HttpRequest, signing_region: str, signing_name: str, session: aws.Credentials) -> aws.HttpRequest fails { aws.Error } {
-        sign_with(handle, SIGN_S3EXPRESS, req, signing_region, signing_name, std.sys.Clock.wall(), session)?
+        sign_with(handle, SIGN_S3EXPRESS, req, signing_region, signing_name, req.signing_time(std.sys.Clock.wall()), session)?
     }
 
     fn account_id() -> str fails { aws.Error } {
