@@ -712,7 +712,8 @@ void blood_aws_runtime_free(uint64_t runtime) {
  * (Amazon S3 gives addresses to the names of buckets under it, and none to the name itself), and
  * a caller that is told "connect: system call failure" for it looks for the fault in sockets.
  * So where the CRT says that, the name is asked for once more, for the reason alone, and a name
- * without an address is called that: AWS_IO_DNS_NO_ADDRESS_FOR_HOST.
+ * without an address is called that: AWS_IO_DNS_NO_ADDRESS_FOR_HOST. Any other reason is a
+ * lookup that failed all the same, and is called one (AWS_IO_DNS_QUERY_FAILED).
  *
  * This runs on the resolver's thread of the host name, where a lookup may block, and the second
  * lookup comes only behind a first that failed this way. The CRT asks again when the name is
@@ -735,12 +736,22 @@ static int s_dns_resolve(
         if (found != NULL) {
             freeaddrinfo(found);
         }
-        bool no_address = why == EAI_NODATA;
+        /* Found this time: what failed is left as the CRT said it. Not found: it was the lookup
+         * that failed, whatever the reason, and no call for a socket. */
+        int said = AWS_IO_DNS_QUERY_FAILED;
+        if (why == 0) {
+            said = AWS_ERROR_SYS_CALL_FAILURE;
+        } else if (why == EAI_NODATA) {
+            said = AWS_IO_DNS_NO_ADDRESS_FOR_HOST;
+        } else if (why == EAI_NONAME) {
+            said = AWS_IO_DNS_INVALID_NAME;
+        }
 #if defined(EAI_ADDRFAMILY)
-        no_address = no_address || why == EAI_ADDRFAMILY;
+        if (why == EAI_ADDRFAMILY) {
+            said = AWS_IO_DNS_NO_ADDRESS_FOR_HOST;
+        }
 #endif
-        /* getaddrinfo may have set errno and the CRT's error on its way: the error is said last. */
-        return aws_raise_error(no_address ? AWS_IO_DNS_NO_ADDRESS_FOR_HOST : AWS_ERROR_SYS_CALL_FAILURE);
+        return aws_raise_error(said);
     }
 #endif
     return outcome;
