@@ -531,8 +531,9 @@ priv fn answer_or_signal(conn: std.os.Fd, w: std.sys.SignalWatcher) -> bool need
     }
 }
 
-priv fn graceful_next_on(l: Option<std.os.Fd>, watch: Option<std.sys.SignalWatcher>, endpoint: str) -> Option<Invocation> needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error } {
-    let .Some(conn) = l else { fail no_link() }
+/// Asks for the next invocation on `conn` and waits for the answer, or for the SIGTERM
+/// where there is a watcher: nothing when the function is to end.
+priv fn graceful_answer(conn: std.os.Fd, watch: Option<std.sys.SignalWatcher>, endpoint: str) -> Option<Answer> needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error } {
     let doing = "GET /${API_VERSION}/runtime/invocation/next"
     if watch is .Some(w) {
         // Asked to end before it asked for more: nothing is asked for.
@@ -548,11 +549,23 @@ priv fn graceful_next_on(l: Option<std.os.Fd>, watch: Option<std.sys.SignalWatch
             .Err(e) => fail broken(e, doing),
         }
     }
-    .Some(invocation_of(read_answer(conn, doing, 0)?)?)
+    .Some(read_answer(conn, doing, 0)?)
+}
+
+/// `next` on the connection `l`. As after any other answer (`ask_on`), the connection is
+/// opened anew when the Runtime API said that it closes it (`Connection: close`): the
+/// invocation that came with it is answered on the new one. Before 1.7.0 this did not look,
+/// and the answer of such an invocation went to the connection that was closed.
+priv fn graceful_next_on(mut l: Option<std.os.Fd>, watch: Option<std.sys.SignalWatcher>, endpoint: str) -> Option<Invocation> needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error } {
+    let got: Result<Option<Answer>, aws.Error> = if l is .Some(conn) { try graceful_answer(conn, watch, endpoint) } else { .Err(no_link()) }
+    let .Some(answer) = got? else { return .None }
+    // Before the answer is read: what is said next needs a connection whatever this one holds.
+    if says_close(answer) { renew(mut l, endpoint) }
+    .Some(invocation_of(answer)?)
 }
 
 priv fn graceful_next(link: std.sync.Mutex<Option<std.os.Fd>>, watch: Option<std.sys.SignalWatcher>, endpoint: str) -> Option<Invocation> needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error } {
-    let got: Result<Option<Invocation>, aws.Error> = link.with { mut l => try graceful_next_on(l, watch, endpoint) }
+    let got: Result<Option<Invocation>, aws.Error> = link.with { mut l => try graceful_next_on(mut l, watch, endpoint) }
     got?
 }
 

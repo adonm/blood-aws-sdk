@@ -111,6 +111,11 @@ and what was provided around it is closed in order. A SIGTERM during an invocati
 the next one is asked for: the invocation at hand is answered first. With `Live` a SIGTERM ends
 the program on the spot, as it ends any program.
 
+Like `Live`, it keeps one connection to the Runtime API and opens another after an answer
+that says `Connection: close`. Since 1.7.0 that holds for the answer that hands an invocation
+over as well: on 1.6.0 the answer of such an invocation went to the connection that was closed,
+and the function ended.
+
 The function of this page provides `RuntimeApi.Graceful.With`, new in 1.4.0: `Graceful` that
 also gives up a Runtime API that takes or says nothing for 30 seconds, which `Graceful` waits
 for without a bound. [Streaming the answer](#streaming) says what that bounds.

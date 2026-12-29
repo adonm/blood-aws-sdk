@@ -1077,6 +1077,14 @@ more:
   up. The kind, the code and `retryable` are the same. `ListBuckets` under `use_fips` is the
   call that meets it: [a FIPS endpoint of S3](/guide/endpoints#s3) has no address under its
   own name.
+- **`RuntimeApi.Graceful` answers an invocation that came with `Connection: close` on a new
+  connection.** A Runtime API that hands an invocation over and says that it closes the
+  connection was not heard by `RuntimeApi.Graceful` and `RuntimeApi.Graceful.With` on 1.6.0:
+  the answer of that invocation, or the report of its failure, went to the connection that was
+  closed, `run` ended with `the connection was closed before the answer was whole`, and Lambda
+  was told nothing of the invocation. On 1.7.0 the connection is opened anew, as
+  `RuntimeApi.Live` has done since 1.4.0 and as these layers did after every other answer, the
+  invocation is answered there once, and the next one is asked for.
 
 One thing changed beside the library, and it is a promise this project made and did not keep:
 

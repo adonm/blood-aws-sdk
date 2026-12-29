@@ -1227,3 +1227,171 @@ test "a connection that is held with nothing said, and one held after an answer 
         assert asked.is_empty()
     }
 }
+
+/// What the Runtime API of the tests that follow was asked: on the connection it handed
+/// the first invocation over on, and on the one the function opened after that.
+priv struct Twice {
+    priv first: Vec<str> = []
+    priv second: Vec<str> = []
+}
+
+/// `serve_on` that waits for each request no longer than `SERVER_WAIT_NS`: where the
+/// function says nothing more on `conn`, what was asked until then comes back.
+priv fn serve_awaited(conn: std.os.Fd, replies: Vec<Reply>, mut asked: Vec<str>) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    for r in replies {
+        if !comes_soon(conn) { return }
+        let .Some(request) = read_request(conn)? else { return }
+        asked.push(request)
+        send_reply(conn, r)?
+    }
+}
+
+/// A Runtime API that hands the first invocation over with `first`. With `closes` it then
+/// closes the connection, as `first` is to say it does (`Connection: close`), and answers
+/// with `rest` on the connection the function opens next. Without, it answers with `rest`
+/// on the connection it has.
+priv fn serve_closing(listener: std.os.Fd, first: Vec<Reply>, rest: Vec<Reply>, closes: bool) -> Twice needs { std.sys.Net, std.sys.Poll } {
+    let out = Twice {}
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            let _ = try serve_awaited(conn, first, mut out.first)
+            if !closes {
+                let _ = try serve_awaited(conn, rest, mut out.first)
+            }
+            std.sys.Net.close(move conn) ?? ()
+        },
+        .Err(_) => {},
+    }
+    if closes { out.second = serve_next(listener, rest) }
+    out
+}
+
+priv fn closing_reply(id: str, body: str) -> Reply {
+    let r = next_reply(id, body)
+    r.headers.push(aws.Header { name: "Connection", value: "close" })
+    r
+}
+
+/// Adds one to what it is given, and asks the function to end when that was 1: the event
+/// of the last invocation of the tests that follow.
+priv fn count_and_end_at_one(c: Count) -> Count needs { std.sys.Signals.TestControl } {
+    if c.n == 1 { std.sys.Signals.TestControl.inject(.Term) }
+    Count { n: c.n + 1 }
+}
+
+/// Serves invocations under `RuntimeApi.Graceful`, or with `bounded` under
+/// `RuntimeApi.Graceful.With`, until the event that ends it.
+priv fn counts_until_one(endpoint: str, bounded: bool) -> Result<(), aws.Error> needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Signals.TestControl } {
+    if bounded {
+        return try {
+            provide { RuntimeApi.Graceful.With(endpoint, LiveOptions {}) } {
+                run<Count, Count>({ c, _ctx => .Ok(count_and_end_at_one(c)) })?
+            }
+        }
+    }
+    try {
+        provide { RuntimeApi.Graceful(endpoint) } {
+            run<Count, Count>({ c, _ctx => .Ok(count_and_end_at_one(c)) })?
+        }
+    }
+}
+
+/// True when no connection waits to be taken where `listener` listens.
+priv fn none_waits(listener: std.os.Fd) -> bool needs { std.sys.Poll } {
+    !((try ready_within(listener, .Readable, 50_000_000)).ok() ?? true)
+}
+
+priv fn is_next(request: str) -> bool {
+    std.text.starts_with(request, "GET /2018-06-01/runtime/invocation/next ")
+}
+
+// Issue #18.
+test "an invocation Graceful is handed with a connection that is then closed is answered once, on a new connection, and the next one is asked for" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks } {
+        for bounded in [false, true] {
+            let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+            defer { std.sys.Net.close(move listener) ?? () }
+            let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+            let first: Vec<Reply> = [closing_reply("c-1", "{\"n\":41}")]
+            let rest: Vec<Reply> = [accepted_reply(), next_reply("c-2", "{\"n\":1}"), accepted_reply()]
+            let asked = Twice {}
+            let outcome: Result<(), aws.Error> = scope {
+                let server: std.tasks.Task<Twice, std.tasks.NoError> = fork { serve_closing(listener, first, rest, true) }
+                let ran = counts_until_one(endpoint, bounded)
+                if std.tasks.Task.join(move server) is .Ok(got) { asked = got }
+                ran
+            }
+            outcome?
+            // The invocation was asked for once, and nothing more was said where it came.
+            assert asked.first.len() == 1
+            assert is_next(asked.first[0])
+            // Its answer went once, on the connection opened for it, and the loop went on there.
+            assert asked.second.len() == 3
+            assert std.text.starts_with(asked.second[0], "POST /2018-06-01/runtime/invocation/c-1/response ") && std.text.ends_with(asked.second[0], "\r\n\r\n{\"n\":42}")
+            assert is_next(asked.second[1])
+            assert std.text.starts_with(asked.second[2], "POST /2018-06-01/runtime/invocation/c-2/response ") && std.text.ends_with(asked.second[2], "\r\n\r\n{\"n\":2}")
+            assert none_waits(listener)
+        }
+    }
+}
+
+// Issue #18.
+test "an event that is not what the function reads, handed to Graceful with a connection that is then closed, is reported once, on a new connection" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks } {
+        for bounded in [false, true] {
+            let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+            defer { std.sys.Net.close(move listener) ?? () }
+            let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+            let first: Vec<Reply> = [closing_reply("c-3", "{\"n\":")]
+            let rest: Vec<Reply> = [accepted_reply(), next_reply("c-4", "{\"n\":1}"), accepted_reply()]
+            let asked = Twice {}
+            let outcome: Result<(), aws.Error> = scope {
+                let server: std.tasks.Task<Twice, std.tasks.NoError> = fork { serve_closing(listener, first, rest, true) }
+                let ran = counts_until_one(endpoint, bounded)
+                if std.tasks.Task.join(move server) is .Ok(got) { asked = got }
+                ran
+            }
+            outcome?
+            assert asked.first.len() == 1
+            assert is_next(asked.first[0])
+            assert asked.second.len() == 3
+            assert std.text.starts_with(asked.second[0], "POST /2018-06-01/runtime/invocation/c-3/error ")
+            assert std.text.contains(asked.second[0], "\r\nLambda-Runtime-Function-Error-Type: InvalidEvent\r\n")
+            assert std.text.contains(asked.second[0], "the event is not what this function reads")
+            assert is_next(asked.second[1])
+            assert std.text.starts_with(asked.second[2], "POST /2018-06-01/runtime/invocation/c-4/response ") && std.text.ends_with(asked.second[2], "\r\n\r\n{\"n\":2}")
+            assert none_waits(listener)
+        }
+    }
+}
+
+test "a connection the Runtime API keeps after it handed Graceful an invocation is the one the answer goes on" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks } {
+        for bounded in [false, true] {
+            let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+            defer { std.sys.Net.close(move listener) ?? () }
+            let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+            let first: Vec<Reply> = [next_reply("k-1", "{\"n\":41}")]
+            let rest: Vec<Reply> = [accepted_reply(), next_reply("k-2", "{\"n\":"), accepted_reply(), next_reply("k-3", "{\"n\":1}"), accepted_reply()]
+            let asked = Twice {}
+            let outcome: Result<(), aws.Error> = scope {
+                let server: std.tasks.Task<Twice, std.tasks.NoError> = fork { serve_closing(listener, first, rest, false) }
+                let ran = counts_until_one(endpoint, bounded)
+                if std.tasks.Task.join(move server) is .Ok(got) { asked = got }
+                ran
+            }
+            outcome?
+            assert asked.second.is_empty()
+            assert asked.first.len() == 6
+            assert is_next(asked.first[0])
+            assert std.text.starts_with(asked.first[1], "POST /2018-06-01/runtime/invocation/k-1/response ") && std.text.ends_with(asked.first[1], "\r\n\r\n{\"n\":42}")
+            assert is_next(asked.first[2])
+            assert std.text.starts_with(asked.first[3], "POST /2018-06-01/runtime/invocation/k-2/error ")
+            assert is_next(asked.first[4])
+            assert std.text.starts_with(asked.first[5], "POST /2018-06-01/runtime/invocation/k-3/response ") && std.text.ends_with(asked.first[5], "\r\n\r\n{\"n\":2}")
+            // No other connection was opened.
+            assert none_waits(listener)
+        }
+    }
+}
