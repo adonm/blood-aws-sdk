@@ -105,6 +105,17 @@ jobs:
         run: scripts/watch-tools.sh --self-test
       - name: A scheduled proof on AWS that failed is said in one issue, and first when the account may not be clean
         run: scripts/proof-issue.sh --self-test
+
+      # `aws cloudformation deploy` takes a template of 51,200 bytes at most without a
+      # bucket. aws-proof/README.md deploys the template without its comments.
+      - name: The role template of the AWS proof fits a deploy without a bucket
+        run: |
+          size=$(grep -v '^ *#' aws-proof/role.yaml | wc -c)
+          echo "aws-proof/role.yaml without its comments: $size bytes of 51200"
+          if [ "$size" -gt 50000 ]; then
+            echo "::error file=aws-proof/role.yaml::without its comments the template is $size bytes: over 50,000, and CloudFormation takes 51,200 from a command without a bucket"
+            exit 1
+          fi
       - name: Dependabot's patch and minor updates are merged when their checks are green, and nothing else is
         run: scripts/dependabot-merge.sh --self-test
       - name: The check of the website's links finds a dead link and a dead anchor, and keeps one issue

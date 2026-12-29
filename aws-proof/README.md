@@ -27,14 +27,19 @@ of the account, against a stand-in for the AWS CLI that fails on demand.
    prints the ARN of the role:
 
    ```sh
-   curl -fsSL -o role.yaml https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/main/aws-proof/role.yaml && aws cloudformation deploy --region us-east-1 --stack-name blood-aws-proof --template-file role.yaml --capabilities CAPABILITY_NAMED_IAM && aws cloudformation describe-stacks --region us-east-1 --stack-name blood-aws-proof --query 'Stacks[0].Outputs' --output table
+   curl -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/main/aws-proof/role.yaml | grep -v '^ *#' > role.yaml && aws cloudformation deploy --region us-east-1 --stack-name blood-aws-proof --template-file role.yaml --capabilities CAPABILITY_NAMED_IAM && aws cloudformation describe-stacks --region us-east-1 --stack-name blood-aws-proof --query 'Stacks[0].Outputs' --output table
    ```
 
    From a clone of the repository, with credentials of an administrator of the account:
 
    ```sh
-   aws cloudformation deploy --region us-east-1 --stack-name blood-aws-proof --template-file aws-proof/role.yaml --capabilities CAPABILITY_NAMED_IAM && aws cloudformation describe-stacks --region us-east-1 --stack-name blood-aws-proof --query 'Stacks[0].Outputs' --output table
+   grep -v '^ *#' aws-proof/role.yaml > /tmp/role.yaml && aws cloudformation deploy --region us-east-1 --stack-name blood-aws-proof --template-file /tmp/role.yaml --capabilities CAPABILITY_NAMED_IAM && aws cloudformation describe-stacks --region us-east-1 --stack-name blood-aws-proof --query 'Stacks[0].Outputs' --output table
    ```
+
+   The commands leave the comments of the template out (`grep -v '^ *#'`): with them it
+   is larger than the 51,200 bytes CloudFormation takes from a command without a bucket,
+   and the first update of 2026-12-29 was refused for that. CI holds the template without
+   its comments under that size.
 
    In the console instead: CloudFormation, Create stack, "With new resources", upload
    `aws-proof/role.yaml`, name the stack `blood-aws-proof`, leave the parameters as they
@@ -49,7 +54,7 @@ of the account, against a stand-in for the AWS CLI that fails on demand.
    more): the same command, with the repository given again. In AWS CloudShell:
 
    ```sh
-   curl -fsSL -o role.yaml https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/main/aws-proof/role.yaml && aws cloudformation deploy --region us-east-1 --stack-name blood-aws-proof --template-file role.yaml --capabilities CAPABILITY_NAMED_IAM --parameter-overrides GitHubRepository=guizmaii-opensource@143508362/blood-aws@1509719105 && aws cloudformation describe-stacks --region us-east-1 --stack-name blood-aws-proof --query 'Stacks[0].Outputs' --output table
+   curl -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/main/aws-proof/role.yaml | grep -v '^ *#' > role.yaml && aws cloudformation deploy --region us-east-1 --stack-name blood-aws-proof --template-file role.yaml --capabilities CAPABILITY_NAMED_IAM --parameter-overrides GitHubRepository=guizmaii-opensource@143508362/blood-aws@1509719105 && aws cloudformation describe-stacks --region us-east-1 --stack-name blood-aws-proof --query 'Stacks[0].Outputs' --output table
    ```
 
    Pass `--parameter-overrides GitHubRepository=...` on every update. A stack keeps the
