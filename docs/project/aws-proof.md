@@ -1,25 +1,48 @@
 ---
 title: Proof on AWS itself
-description: A workflow, started by hand, that runs blood-aws against a real AWS account - a function and an extension on AWS Lambda, real events of ten sources, signatures and credentials, signed URLs of Amazon CloudFront, tokens for a cache and a database, a trace in AWS X-Ray - what each part shows, what a run costs, and that it is written and has not run.
+description: A workflow, started by hand, that runs blood-aws against a real AWS account - a function and an extension on AWS Lambda, real events of ten sources, signatures and credentials, signed URLs of Amazon CloudFront, tokens for a cache and a database, a trace in AWS X-Ray - what each part shows, which parts have passed on AWS and which have not, what the runs found, and what a run costs.
 ---
 
 # Proof on AWS itself
 
-Everything on this site was held against AWS's published test vectors, AWS's emulators and
-AWS's documentation, and [nothing against AWS](/project/limits#not-verified). This page is
-about what closes that: a workflow of GitHub Actions that makes real things in a real
-account, asks them through the library, and deletes them.
+Through 1.6.0 everything on this site was held against AWS's published test vectors, AWS's
+emulators and AWS's documentation, and nothing against AWS. This page is
+about what changed that in 1.7.0: a workflow of GitHub Actions that makes real things in a real
+account, asks them through the library, and deletes them. [Limits](/project/limits#not-verified)
+says, thing by thing, what that leaves.
 
-::: warning Written, and not run
-The project has no AWS account yet. The template, the workflow, the scripts and the
-programs were written without one, and nothing of them has met AWS. They type-check and
-pass the tools that read them (`blood check`, `cfn-lint`, `actionlint`, `shellcheck`),
-the programs were run as far as a program runs without credentials (AWS refused them, as
-it has to), and the scripts were run against stand-ins for the AWS CLI. The first run on
-AWS will find what those could not: [What the first run may trip over](#assumptions) lists
-what was taken from documentation alone. Until a run has passed, every "is not verified" of
-[Limits](/project/limits) stands.
-:::
+## What has run on AWS {#ran}
+
+The workflow has run in an account of the maintainer, in `us-east-1`, from GitHub Actions,
+with a role assumed through OpenID Connect and no stored key. This is how each part stood on
+29 December 2026:
+
+| Part | On AWS |
+|---|---|
+| `lambda`, `events`, `signing`, `examples`, `telemetry`, `streams`, `cloudfront`, `elasticache`, `rds`, `mrap` | **Passed**, in the last run of every part |
+| `app` | **Not passed.** In its first run no function started, so no check behind the functions passed: [what the run found](#found). What 1.7.0 packages started in AWS's image of the runtime on a machine of the project, and had not yet run on AWS Lambda <!-- PROOF-PENDING: app. When it passes, move `app` to the first row. --> |
+| `credentials` | **Not passed in full**: 27 of 29 checks passed, among them the keys of the environment, the profiles, a role three profiles deep, `credential_process`, the web identity of GitHub, the metadata service of an EC2 instance (IMDSv2), and a clock that is wrong. The two that failed, the container endpoint in a build of AWS CodeBuild and the decoded refusal of Amazon EC2, failed for reasons of the proof's own scripts: [below](#found) <!-- PROOF-PENDING: credentials. When it passes, move `credentials` to the first row. --> |
+| `transfer` | **Not passed in full**: 19 of 23 checks passed, among them 300 MiB in a multipart upload, ranges, checksums, SSE, presigned URLs and connections that are cut. The streamed uploads failed, for a fault of the library: Amazon S3 refuses a chunk of under 8,192 bytes, and the chunks of 1.7.0, which hold 64 KiB or more, had not yet been sent to S3 by this part <!-- PROOF-PENDING: transfer. When it passes, move `transfer` to the first row; the fix of the chunks is then confirmed on AWS. --> |
+| `load` | **Not passed in full**: 8 of 10 checks passed, among them 200 tasks at once on DynamoDB for 150 s, 150 calls cut off under way, 5,000 messages through Amazon SQS with none lost, and the order of a FIFO queue. What that run showed AWS does otherwise than checks of this part expected is [below](#found) <!-- PROOF-PENDING: load. When it passes, move `load` to the first row. --> |
+| `services` | **Not passed**, for one call of 377. In its last run 336 calls were refused by the service to a caller that may not, after its signature was taken (`denied`); 15 were served; 13 had no address in the region or no connection; 6 were refused otherwise; 6 came back bare; and one, of Kinesis Video Streams, was put in the class `unreadable` by a mistake of the proof's program, [below](#found) <!-- PROOF-PENDING: services. When it passes, move `services` to the first row and give the counts of the run that passed. --> |
+| `memorydb` | **Not passed**: the role lacked a permission that making the cluster needs, [below](#found). No cluster has been given a token <!-- PROOF-PENDING: memorydb. When it passes, move `memorydb` to the first row. --> |
+| `refresh` | **Not run** <!-- PROOF-PENDING: refresh. It runs only when it is named. --> |
+
+For each part that had not passed, what failed has been changed since, in the library or in the
+proof, and the run with those changes had not ended when this was written.
+
+A part passes when none of its checks failed. A check that is `skipped` fails nothing, and
+says why: the part `streams` passes too where Amazon Bedrock refuses the account, with its
+five checks of Bedrock skipped. Questions are recorded as `answered` and fail nothing. So
+"passed" says that every check that ran passed; the summary of a run has each line. And it
+says so of one account, one region and one day: what a part shows is in
+[the table below](#parts), and it shows nothing of the operations it did not call.
+
+On a machine without an account, the template, the workflow, the scripts and the programs
+type-check and pass the tools that read them (`blood check`, `cfn-lint`, `actionlint`,
+`shellcheck`). The runs on AWS found what those could not:
+[What the parts found](#found), and [What the first run may trip over](#assumptions), which
+lists what was taken from documentation alone before a part first ran.
 
 ## How it is run {#run}
 
@@ -104,7 +127,8 @@ runs only when it is named: sixteen jobs side by side, up to an hour and a half,
 US dollar by the estimates of `aws-proof/README.md`. Any part runs by its name.
 
 The parts `app`, `credentials`, `streams`, `transfer`, `load`, `services` and `refresh`
-were written after the first runs on AWS, and none of them has run there: what each takes
+were written after the first runs on AWS. All of them but `refresh` have run there since, and
+`streams` has passed: [What has run on AWS](#ran). What each took
 from documentation alone is under [What the first run may trip over](#assumptions).
 
 | Part | What it makes | What it shows |
@@ -292,6 +316,17 @@ worked around in the program of the part:
   on Ubuntu 22.04. Nothing can be done in `scripts/build-crt.sh` about the first cause:
   the headers of glibc 2.38 and later have no way to keep `strtol` for a file compiled
   with `_GNU_SOURCE`.
+- A streamed upload that ends with a checksum was refused by Amazon S3, in the first run of the
+  part `transfer`: each piece that was written went out as a chunk of its own, and S3 refuses
+  a body any chunk of which but the last holds fewer than 8,192 bytes (`InvalidChunkSizeError`).
+  Put right in 1.7.0: the chunks hold 64 KiB or more
+  ([Uploads](/guide/streams#upload-chunks)). The tests hold the chunks against what botocore
+  sends; that S3 takes them from this part was not yet seen when this was written.
+  <!-- PROOF-PENDING: transfer. When it passes, the last sentence becomes: "The part `transfer` has passed with them since." -->
+- A host name that has no address was reported as a connection that failed. The part
+  `services` met it with `ListBuckets` under FIPS: the FIPS endpoints of S3 have an address
+  only under the name of a bucket. Put right in 1.7.0: the error names the lookup and the host
+  ([Endpoints](/guide/endpoints#s3)).
 - A profile cannot ask for a duration or session tags; credentials of a role last 900
   seconds and are renewed. The window of renewal is not settable, so its proof takes a
   quarter of an hour (the part `refresh`).
