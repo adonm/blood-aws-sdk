@@ -118,7 +118,7 @@ BAWS_RELEASE_BASE=$(native "$work/none")
 BAWS_INSTALL_DIR=$(native "$work/bin")
 export BAWS_RELEASE_BASE BAWS_INSTALL_DIR
 unset BAWS_REPOSITORY
-for version in latest 1.6.0 v1.6 '../v1.6.0' 'v1.6.0; calc' 'v1.6.0 x' v1.6.0+build; do
+for version in latest 1.7.0 v1.7 '../v1.7.0' 'v1.7.0; calc' 'v1.7.0 x' v1.7.0+build; do
   run -Version "$version"
   expect 2 "takes the tag of a release" "the version '$version'"
 done

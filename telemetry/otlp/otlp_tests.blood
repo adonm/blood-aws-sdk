@@ -12,7 +12,7 @@ priv fn resource() -> otel.Resource {
 }
 
 priv fn made_by() -> otel.Scope {
-    otel.Scope.new("blood-aws", "1.6.0")
+    otel.Scope.new("blood-aws", "1.7.0")
 }
 
 /// A registry as `aws.metrics.Instruments.register` leaves one after two calls, one of which
@@ -320,9 +320,9 @@ test "a registry becomes one OTLP request in JSON, by the JSON mapping of the pr
     defer open.close()
     open.set(2)
     let families = registry.gather()
-    let json = encode_json(resource(), otel.Scope.new("blood-aws", "1.6.0", "https://opentelemetry.io/schemas/1.46.0"), families.view_of(), START, NOW)
+    let json = encode_json(resource(), otel.Scope.new("blood-aws", "1.7.0", "https://opentelemetry.io/schemas/1.46.0"), families.view_of(), START, NOW)
     let times = ",\"startTimeUnixNano\":\"1700000000000000000\",\"timeUnixNano\":\"1700000060000000000\""
-    let expected = "{\"resourceMetrics\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"orders\"}}]},\"scopeMetrics\":[{\"scope\":{\"name\":\"blood-aws\",\"version\":\"1.6.0\"},\"metrics\":["
+    let expected = "{\"resourceMetrics\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"orders\"}}]},\"scopeMetrics\":[{\"scope\":{\"name\":\"blood-aws\",\"version\":\"1.7.0\"},\"metrics\":["
     expected.push("{\"name\":\"aws_call_attempts_total\",\"description\":\"The tries.\",\"sum\":{\"dataPoints\":[{\"attributes\":[{\"key\":\"service\",\"value\":{\"stringValue\":\"SQS\"}},{\"key\":\"operation\",\"value\":{\"stringValue\":\"ListQueues\"}}]${times},\"asDouble\":4.0}],\"aggregationTemporality\":2,\"isMonotonic\":true}},")
     expected.push("{\"name\":\"aws_call_duration_seconds\",\"unit\":\"s\",\"histogram\":{\"dataPoints\":[{\"attributes\":[{\"key\":\"service\",\"value\":{\"stringValue\":\"SQS\"}}]${times},\"count\":\"2\",\"sum\":1.75,\"bucketCounts\":[\"1\",\"1\"],\"explicitBounds\":[0.5]}],\"aggregationTemporality\":2}},")
     expected.push("{\"name\":\"open_calls\",\"description\":\"Calls in flight.\",\"gauge\":{\"dataPoints\":[{\"attributes\":[]${times},\"asDouble\":2.0}]}}")

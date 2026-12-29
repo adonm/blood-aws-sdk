@@ -14,7 +14,7 @@ checks and trusts, and how a project moves to another release.
 
 - **There is no registry.** Blood has no Maven Central, no crates.io, no npm. A dependency is a Git
   repository at a tag, a branch or a commit, and publishing a library is pushing it and tagging it.
-  `blood pkg add github:owner/repo@v1.6.0` adds one, with `--path` for a package in a folder of a
+  `blood pkg add github:owner/repo@v1.7.0` adds one, with `--path` for a package in a folder of a
   larger repository.
 - **Packages travel as source.** `blood pkg` keeps the files of a package in a cache of your own
   account, `~/.cache/blood/v1/pkgs` unless `BLOOD_PKG_CACHE` names another directory, and the compiler
@@ -85,7 +85,7 @@ the archive of your system, check it and install it, with no clone, no CMake and
 [the compatibility promise](/project/compatibility#baws) from 1.3.0:
 
 ```sh
-baws crt install --version v1.6.0
+baws crt install --version v1.7.0
 ```
 
 In a project that has its `package.lock`, `--version` may be left out: it is then the tag the
@@ -95,10 +95,10 @@ Or the script, which is covered by the promise, and which `baws crt install` is 
 the same options, the same checks in the same order, the same one command through `sudo`, the
 same last line.
 
-<div class="language-sh"><pre><code>curl -fsSLO {{ $facts.repository.replace('github.com', 'raw.githubusercontent.com') }}/v1.6.0/scripts/install-crt.sh
-sh install-crt.sh --prebuilt --version v1.6.0</code></pre></div>
+<div class="language-sh"><pre><code>curl -fsSLO {{ $facts.repository.replace('github.com', 'raw.githubusercontent.com') }}/v1.7.0/scripts/install-crt.sh
+sh install-crt.sh --prebuilt --version v1.7.0</code></pre></div>
 
-In a clone it is `scripts/install-crt.sh --prebuilt --version v1.6.0`. Write no `sudo` in front
+In a clone it is `scripts/install-crt.sh --prebuilt --version v1.7.0`. Write no `sudo` in front
 of either. Both prepare everything as you, in a temporary directory only you can read, and ask for
 `sudo` once, for one fixed command that copies the checked files into place and makes them root's. Where
 the two directories are yours to write (Homebrew on an Intel Mac, a member of the group `staff` on
@@ -147,9 +147,9 @@ goes ahead on the SHA-256 alone. The last line the script prints then starts wit
 `BUILD PROVENANCE: NOT CHECKED`. Three options change that:
 
 ```sh
-scripts/install-crt.sh --prebuilt --version v1.6.0 --attestation require
-scripts/install-crt.sh --prebuilt --version v1.6.0 --source-digest <the 40 digits of the tag's commit>
-scripts/install-crt.sh --prebuilt --version v1.6.0 --sha256 <a sum you recorded>
+scripts/install-crt.sh --prebuilt --version v1.7.0 --attestation require
+scripts/install-crt.sh --prebuilt --version v1.7.0 --source-digest <the 40 digits of the tag's commit>
+scripts/install-crt.sh --prebuilt --version v1.7.0 --sha256 <a sum you recorded>
 ```
 
 - `--attestation require` stops when the provenance cannot be checked.
@@ -160,10 +160,10 @@ scripts/install-crt.sh --prebuilt --version v1.6.0 --sha256 <a sum you recorded>
 
 The same question can be asked of GitHub by hand, about a downloaded archive:
 
-<div class="language-sh"><pre><code>gh attestation verify blood-aws-crt-v1.6.0-linux-x86_64.tar.gz \
+<div class="language-sh"><pre><code>gh attestation verify blood-aws-crt-v1.7.0-linux-x86_64.tar.gz \
   --repo {{ $facts.package_source.replace('github:', '') }} \
   --signer-workflow {{ $facts.package_source.replace('github:', '') }}/.github/workflows/release-crt.yml \
-  --source-ref refs/tags/v1.6.0</code></pre></div>
+  --source-ref refs/tags/v1.7.0</code></pre></div>
 
 The script adds `--deny-self-hosted-runners`, and `--source-digest` when you gave one.
 
@@ -218,7 +218,7 @@ On Windows the archive has one use, and it is inside
 a clone of this repository. In Git Bash:
 
 ```sh
-scripts/install-crt.sh --prebuilt --version v1.6.0 --vendor
+scripts/install-crt.sh --prebuilt --version v1.7.0 --vendor
 ```
 
 That unpacks the checked archive into `aws/crt/vendor` of the clone, where `scripts/build-crt.sh`
@@ -322,7 +322,7 @@ as a build; `--build-generator` asks for that whatever the project has.
 ::: info `scripts/add-client.sh` was removed in 1.7.0
 Up to 1.6.0 a script did the same without `baws`: it built the generator of the project's commit
 on each run. `baws add` does what it did, and `baws add --build-generator` builds the generator the
-way it did. The script is still in the tag `v1.6.0` and in the tags before it; from 1.7.0 on no
+way it did. The script is still in the tag `v1.7.0` and in the tags before it; from 1.7.0 on no
 check runs it.
 :::
 
@@ -474,7 +474,7 @@ writes nothing. `baws` starts the line with `baws:` instead:
 
 ```text
 aws.codegen: `aws.sqs` is a package of this library already, and nothing was written. Depend on it:
-    blood pkg add github:guizmaii-opensource/blood-aws@v1.6.0 --path aws/sqs --name aws.sqs --caps Clock,Env,Random
+    blood pkg add github:guizmaii-opensource/blood-aws@v1.7.0 --path aws/sqs --name aws.sqs --caps Clock,Env,Random
 ```
 
 ### On Windows {#any-service-windows}
@@ -548,13 +548,13 @@ blood check
 ```
 
 What decides it is telemetry. Blood 0.0.26 moved the OTLP exporters out of its package
-`otel` into a new one, `otel.http`, with other types, so `aws.otlp` of `v1.6.0` does not
+`otel` into a new one, `otel.http`, with other types, so `aws.otlp` of `v1.7.0` does not
 compile on 0.0.26 and that of `v1.7.0` does not compile on 0.0.25. A project that depends on
 Blood's `otel` has [its manifest to change](/guide/upgrading#telemetry-manifest-1-7-0), and
 one that calls `aws.otlp` has [a few lines of source](/guide/upgrading#otlp-1-7-0).
 
 The rest did not need the move. The runtime, the binding, the generator, the clients, the
-Lambda runtime and `baws` of `v1.6.0` type-check on Blood 0.0.26 as they are, and those of
+Lambda runtime and `baws` of `v1.7.0` type-check on Blood 0.0.26 as they are, and those of
 `v1.7.0` on Blood 0.0.25: both were tried, with `blood check` in a clone. They are tested with
 0.0.26 only, and [the promise](/project/compatibility#blood) is for the Blood a release names.
 
@@ -635,7 +635,7 @@ project is not read any more and can be deleted.
 - **Only the checked-in clients can be named.** The clients of the other services are not
   published. [One command](#any-service) generates any of them into your project, and
   no fork is needed.
-- **A release is written against one Blood.** `v1.6.0` is written against Blood 0.0.25, and
+- **A release is written against one Blood.** `v1.7.0` is written against Blood 0.0.25, and
   pins it, as `v1.5.0`, `v1.4.0`, `v1.3.0` and `v1.2.0` do. `v1.1.0` was written against Blood 0.0.23, as `v1.0.0`, `v0.7.0`, `v0.6.0`, `v0.5.0` and `v0.4.0` were. `v0.3.0` and `v0.2.0` were written against Blood
   0.0.22. Blood 0.0.23 takes both as they are in a project of your own: with `v0.3.0` a program was
   checked, built and run there, and with `v0.2.0` it was checked. A clone of either tag pins 0.0.22,

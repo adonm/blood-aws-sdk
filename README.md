@@ -217,7 +217,7 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   `blood run aws.codegen.main -- add <service>` in a clone, `baws add <service>` in a project
   of your own. The model is fetched at a pinned commit and checked by size and SHA-256 against
   a catalog. The AWS Common Runtime built with each release, for Linux x86-64 and arm64, macOS
-  arm64 and Windows x86-64: `scripts/install-crt.sh --prebuilt --version v1.6.0` checks an
+  arm64 and Windows x86-64: `scripts/install-crt.sh --prebuilt --version v1.7.0` checks an
   archive and installs it. One rule for versions.
 - **New in 1.0.0: a promise, and what stands behind it.** [Compatibility][site-compatibility] says
   what a patch, a minor and a major version may change, and three checks hold the library to
@@ -320,16 +320,16 @@ sh install.sh --version 0.0.26
 export PATH="$HOME/.blood/bin:$PATH"
 
 # 2. baws: the bootstrap of the release, into ~/.local/bin
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.6.0/scripts/install-baws.sh | sh -s -- --version v1.6.0
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.7.0/scripts/install-baws.sh | sh -s -- --version v1.7.0
 #    or: brew install guizmaii-opensource/tap/baws
 
 # 3. The AWS Common Runtime, from the archive of the release, checked, into
 #    /usr/local/{include,lib}/blood-aws-crt. No sudo in front: it asks for it once, for the copy.
-baws crt install --version v1.6.0
+baws crt install --version v1.7.0
 
 # 4. A project: the runtime, the binding to the CRT, and one line for each service
 blood new app && cd app && blood toolchain use 0.0.26
-REPO=github:guizmaii-opensource/blood-aws@v1.6.0
+REPO=github:guizmaii-opensource/blood-aws@v1.7.0
 blood pkg add $REPO --path aws     --caps Clock,Env,Random
 blood pkg add $REPO --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
 blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
@@ -446,13 +446,13 @@ install it, with no CMake and no C build, and take the same options:
 
 ```sh
 # Linux, macOS. No sudo in front: baws asks for it once, for the copy, and so does the script.
-baws crt install --version v1.6.0
-scripts/install-crt.sh --prebuilt --version v1.6.0
-scripts/install-crt.sh --prebuilt --version v1.6.0 --attestation require   # stop if the provenance cannot be checked
+baws crt install --version v1.7.0
+scripts/install-crt.sh --prebuilt --version v1.7.0
+scripts/install-crt.sh --prebuilt --version v1.7.0 --attestation require   # stop if the provenance cannot be checked
 sudo scripts/install-crt.sh --remove
 
 # Linux, macOS, Windows (Git Bash): into aws/crt/vendor of a clone, in place of scripts/build-crt.sh
-scripts/install-crt.sh --prebuilt --version v1.6.0 --vendor
+scripts/install-crt.sh --prebuilt --version v1.7.0 --vendor
 ```
 
 The archive's SHA-256 has to be the one in the release's `SHA256SUMS`, and every file inside has
@@ -466,7 +466,7 @@ processor, macOS on x86-64) the script installs nothing and exits with status 3.
 source stays the default of the script and trusts only the pinned sources:
 
 ```sh
-git clone --depth 1 --branch v1.6.0 https://github.com/guizmaii-opensource/blood-aws.git
+git clone --depth 1 --branch v1.7.0 https://github.com/guizmaii-opensource/blood-aws.git
 (cd blood-aws && scripts/build-crt.sh && sudo scripts/install-crt.sh)
 ```
 
@@ -479,7 +479,7 @@ has the details.
 Then the packages, in your project:
 
 ```sh
-REPO=github:guizmaii-opensource/blood-aws@v1.6.0
+REPO=github:guizmaii-opensource/blood-aws@v1.7.0
 blood pkg add $REPO --path aws     --caps Clock,Env,Random
 blood pkg add $REPO --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
 blood pkg add $REPO --path aws/sqs --name aws.sqs --caps Clock,Env,Random
@@ -500,7 +500,7 @@ There are three ways to get it:
 
 ```sh
 # The bootstrap of the release: no Blood, no clone (Linux x86-64 and arm64, macOS arm64)
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.6.0/scripts/install-baws.sh | sh -s -- --version v1.6.0
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.7.0/scripts/install-baws.sh | sh -s -- --version v1.7.0
 
 # Homebrew (macOS arm64, Linux x86-64 and arm64)
 brew install guizmaii-opensource/tap/baws
@@ -522,17 +522,17 @@ commit, builds them with one patch to aws-c-http, and is tested with that build 
 <!-- crt-releases:start (written by docs/scripts/crt-history.mjs --write, from docs/data/crt-history.json) -->
 | blood-aws | Blood | AWS Common Runtime |
 |---|---|---|
-| The next release (`main`) |  | [aws-lc v5.19.0](https://github.com/aws/aws-lc/releases/tag/v5.19.0), [s2n-tls v1.7.17](https://github.com/aws/s2n-tls/releases/tag/v1.7.17), [aws-c-common v1.0.8](https://github.com/awslabs/aws-c-common/releases/tag/v1.0.8), [aws-c-cal v1.0.0](https://github.com/awslabs/aws-c-cal/releases/tag/v1.0.0), [aws-c-io v1.1.5](https://github.com/awslabs/aws-c-io/releases/tag/v1.1.5), [aws-c-compression v1.0.0](https://github.com/awslabs/aws-c-compression/releases/tag/v1.0.0), [aws-c-http v1.3.3](https://github.com/awslabs/aws-c-http/releases/tag/v1.3.3) + [one patch](aws/crt/patches/aws-c-http/shutdown-without-a-stream.patch), [aws-c-sdkutils v1.0.1](https://github.com/awslabs/aws-c-sdkutils/releases/tag/v1.0.1), [aws-c-auth v1.2.1](https://github.com/awslabs/aws-c-auth/releases/tag/v1.2.1). |
+| 1.7.0 | 0.0.26 | [aws-lc v5.19.0](https://github.com/aws/aws-lc/releases/tag/v5.19.0), [s2n-tls v1.7.17](https://github.com/aws/s2n-tls/releases/tag/v1.7.17), [aws-c-common v1.0.8](https://github.com/awslabs/aws-c-common/releases/tag/v1.0.8), [aws-c-cal v1.0.0](https://github.com/awslabs/aws-c-cal/releases/tag/v1.0.0), [aws-c-io v1.1.5](https://github.com/awslabs/aws-c-io/releases/tag/v1.1.5), [aws-c-compression v1.0.0](https://github.com/awslabs/aws-c-compression/releases/tag/v1.0.0), [aws-c-http v1.3.3](https://github.com/awslabs/aws-c-http/releases/tag/v1.3.3) + [one patch](aws/crt/patches/aws-c-http/shutdown-without-a-stream.patch), [aws-c-sdkutils v1.0.1](https://github.com/awslabs/aws-c-sdkutils/releases/tag/v1.0.1), [aws-c-auth v1.2.1](https://github.com/awslabs/aws-c-auth/releases/tag/v1.2.1). |
 | 1.6.0, 1.5.0, 1.4.0, 1.3.0, 1.2.0 | 0.0.25 | [aws-lc v5.19.0](https://github.com/aws/aws-lc/releases/tag/v5.19.0), [s2n-tls v1.7.16](https://github.com/aws/s2n-tls/releases/tag/v1.7.16), [aws-c-common v1.0.8](https://github.com/awslabs/aws-c-common/releases/tag/v1.0.8), [aws-c-cal v1.0.0](https://github.com/awslabs/aws-c-cal/releases/tag/v1.0.0), [aws-c-io v1.1.5](https://github.com/awslabs/aws-c-io/releases/tag/v1.1.5), [aws-c-compression v1.0.0](https://github.com/awslabs/aws-c-compression/releases/tag/v1.0.0), [aws-c-http v1.3.2](https://github.com/awslabs/aws-c-http/releases/tag/v1.3.2) + [one patch](aws/crt/patches/aws-c-http/shutdown-without-a-stream.patch), [aws-c-sdkutils v1.0.1](https://github.com/awslabs/aws-c-sdkutils/releases/tag/v1.0.1), [aws-c-auth v1.2.1](https://github.com/awslabs/aws-c-auth/releases/tag/v1.2.1). |
 | 1.1.0, 1.0.0, 0.7.0 | 0.0.23 | The same CRT. |
 | 0.6.0, 0.5.0, 0.4.0 | 0.0.23 | The same nine tags. Built from source only, by an earlier `build-crt.sh`: 0.7.0 is the first release with archives. |
 | 0.3.0, 0.2.0 | 0.0.22 | The same CRT. |
 | 0.1.0 | 0.0.19 | The same nine tags. Built from source only. Each library was pinned by its tag alone, with no commit, and aws-c-http was built without the patch. |
 
-The nine tags of 1.6.0 are those of every release since 0.1.0, and its CRT, with the commits, the patch and the script that builds it, is that of every release since 0.7.0.
+The nine tags of 1.7.0 are those of every release since 1.7.0, and its CRT, with the commits, the patch and the script that builds it, is that of every release since 1.7.0.
 <!-- crt-releases:end -->
 
-- **The archive of a release is that CRT.** What `baws crt install --version v1.6.0` and
+- **The archive of a release is that CRT.** What `baws crt install --version v1.7.0` and
   `scripts/install-crt.sh --prebuilt` install was built by the release workflow from exactly
   these tags, at the pinned commits, with the patch. On Windows the archive holds seven of the
   nine: the CRT uses Windows's own TLS and cryptography there, so s2n-tls and AWS-LC are left out.
