@@ -60,7 +60,7 @@ priv fn list_queues(mut tracer: otel.Tracer, spans: otel.SharedBatchProcessor) -
     let listed = provide { aws.Call.Traced(parent), aws.sqs.Sqs.Live } {
         try aws.sqs.Sqs.list_queues(aws.sqs.ListQueuesRequest { max_results: .Some(100) })
     }
-    if listed is .Err(e) { span.set_status(.Error, e.code) }
+    if listed is .Err(e) { span.set_status(.Error(e.code.clone())) }
     if span.finish_now() is .Some(done) {
         let _ = spans.on_end(move done)
     }
@@ -75,8 +75,8 @@ priv fn list_queues(mut tracer: otel.Tracer, spans: otel.SharedBatchProcessor) -
 /// Sends every span that ended to the collector `OTEL_EXPORTER_OTLP_ENDPOINT` names, or to
 /// the one on this machine without it, and returns how many it took. A program that runs
 /// for long does this from a task of its own, every few seconds.
-priv fn export(spans: otel.SharedBatchProcessor) -> u64 needs { http.Client, std.sys.Clock, std.sys.Env } fails { otel.Error } {
-    let exporter = otel.OtlpHttpExporter.new(otel.OtlpHttpConfig.from_env()?)
+priv fn export(spans: otel.SharedBatchProcessor) -> u64 needs { http.Client, std.sys.Clock, std.sys.Env } fails { otel.Error, otel.http.Error } {
+    let exporter = otel.http.Exporter.new(otel.http.Config.from_env()?)
     exporter.flush_shared_all(spans)?.exported
 }
 // #endregion telemetry-export
@@ -89,7 +89,7 @@ priv fn export(spans: otel.SharedBatchProcessor) -> u64 needs { http.Client, std
 /// `lowmemory`, what was counted since the export before: `state` is what the exporter
 /// keeps between two of them. A program that runs for long does this from a task of its
 /// own too, every minute or so, with the same `state` every time.
-priv fn export_metrics(registry: metrics.Registry, resource: otel.Resource, start_ns: u64, mut state: aws.otlp.DeltaState) -> u64 needs { http.Client, std.sys.Clock, std.sys.Env } fails { otel.Error } {
+priv fn export_metrics(registry: metrics.Registry, resource: otel.Resource, start_ns: u64, mut state: aws.otlp.DeltaState) -> u64 needs { http.Client, std.sys.Clock, std.sys.Env } fails { otel.Error, otel.http.Error } {
     let settings = aws.otlp.Settings.from_env()?
     let exporter = aws.otlp.Exporter {
         config: settings.config,
@@ -121,14 +121,40 @@ priv fn items_of(table: str) -> u64 needs { aws.dynamodb.DynamoDb } fails { aws.
     if described.table is .Some(found) { (found.item_count ?? 0).to_u64() } else { 0 }
 }
 
-/// What an export failed with, in a few words.
+// #region telemetry-export-failed
+/// What an export failed with that is no answer of a collector, in a few words.
 priv fn why(e: otel.Error) -> str {
     match e {
-        .Http { detail, status, .. } => if status == 0 { detail.clone() } else { "HTTP ${status}: ${detail}" },
         .InvalidConfig { detail } => "the settings of the exporter: ${detail}",
         .Encode { detail } => detail.clone(),
         .Shutdown => "the exporter was shut down",
         _ => "the spans could not be written",
+    }
+}
+
+/// `export`, as what the collector took or, in a few words, why it took nothing. An export
+/// fails in two ways, and a `catch` names both: `otel.http.Error` is what the collector or
+/// the network did (`Transport`) or a setting `otel.http` refuses, and `otel.Error` what
+/// could not be read or written.
+priv fn spans_taken(spans: otel.SharedBatchProcessor) -> Result<u64, str> needs { http.Client, std.sys.Clock, std.sys.Env } {
+    try {
+        .Ok(export(spans)?)
+    } catch {
+        otel.http.Error.Transport { message, .. } => .Err(message.clone()),
+        otel.http.Error.InvalidEndpoint { .. } | otel.http.Error.UserinfoNotAllowed | otel.http.Error.InvalidHeader { .. } | otel.http.Error.InvalidDuration { .. } | otel.http.Error.UnsupportedProtocol | otel.http.Error.InvalidQueueCapacity | otel.http.Error.InvalidBatchSize => .Err("the settings of the exporter are not ones `otel.http` takes"),
+        e => .Err(why(e)),
+    }
+}
+// #endregion telemetry-export-failed
+
+/// `export_metrics`, likewise.
+priv fn metrics_taken(registry: metrics.Registry, resource: otel.Resource, start_ns: u64, mut state: aws.otlp.DeltaState) -> Result<u64, str> needs { http.Client, std.sys.Clock, std.sys.Env } {
+    try {
+        .Ok(export_metrics(registry, resource, start_ns, mut state)?)
+    } catch {
+        otel.http.Error.Transport { message, .. } => .Err(message.clone()),
+        otel.http.Error.InvalidEndpoint { .. } | otel.http.Error.UserinfoNotAllowed | otel.http.Error.InvalidHeader { .. } | otel.http.Error.InvalidDuration { .. } | otel.http.Error.UnsupportedProtocol | otel.http.Error.InvalidQueueCapacity | otel.http.Error.InvalidBatchSize => .Err("the settings of the exporter are not ones `otel.http` takes"),
+        e => .Err(why(e)),
     }
 }
 
@@ -202,16 +228,16 @@ pub fn main() -> u8 needs { std.sys.Host } {
         // What an exporter of deltas keeps between two exports; this program makes one.
         let between = aws.otlp.DeltaState.new()
         let (sent, counted) = provide { http.DnsLookup, http.ClientFetch(to_collector) } {
-            (try export(spans), try export_metrics(registry, resource, started_ns, mut between))
+            (spans_taken(spans), metrics_taken(registry, resource, started_ns, mut between))
         }
         // #endregion telemetry-collector
         match sent {
             .Ok(count) => say("the collector took ${count} spans"),
-            .Err(e) => say("the collector took no spans (${why(e)}): is one listening where OTEL_EXPORTER_OTLP_ENDPOINT says?"),
+            .Err(why) => say("the collector took no spans (${why}): is one listening where OTEL_EXPORTER_OTLP_ENDPOINT says?"),
         }
         match counted {
             .Ok(count) => say("the collector took ${count} metrics"),
-            .Err(e) => say("the collector took no metrics (${why(e)})"),
+            .Err(why) => say("the collector took no metrics (${why})"),
         }
         // #region telemetry-metrics
         // What a scrape of the program would read: the calls, their tries and their failures.

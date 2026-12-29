@@ -24,9 +24,9 @@ Short answers:
 
 Everything below was checked against Blood 0.0.19, which the first release was written against,
 and the sources named in [Sources](#sources). The project moved to Blood 0.0.22 after that, and
-then to 0.0.23 and to 0.0.25: what [the first move](#what-blood-0-0-22-changed),
-[the second](#what-blood-0-0-23-changed) and [the third](#what-blood-0-0-25-changed) changed
-is one short section each.
+then to 0.0.23, to 0.0.25 and to 0.0.26: what [the first move](#what-blood-0-0-22-changed),
+[the second](#what-blood-0-0-23-changed), [the third](#what-blood-0-0-25-changed) and
+[the fourth](#what-blood-0-0-26-changed) changed is one short section each.
 
 ## Blood, as far as this project needs it
 
@@ -868,6 +868,58 @@ seconds, a function that forks in a loop and calls a closure it was given is ref
 the list of directories a package may name outside itself has no place for Windows. The
 release has no toolchain for macOS on x86-64.
 
+### What Blood 0.0.26 changed {#what-blood-0-0-26-changed}
+
+The move from 0.0.25 to 0.0.26 changed the pin in `workspace.blood`, the constant of `baws`
+that names the same version, and the comments that name a version. No other line of the
+workspace at the root changed: `blood check` passes on the code as it was, and `blood lint`
+finds nothing. What changed is in Blood, and some of it is for the better here.
+
+- **Blood's own migration found nothing to change.** `blood rewrite --to 0.0.26 --from 0.0.25`
+  runs the 583 rules of 0.0.26, 146 renames and 437 notes: in this workspace it would change
+  no file, and it prints ten notes. Nine are at functions of the derivers that take a
+  `std.meta.Field`, which gained a field, `may_borrow`, and one is where the deriver of
+  `aws.Client` reads a `std.meta.DefInfo`, whose `type_args` are now filled for a generic
+  type. No pattern here names every field of a `Field`, and the one over a `DefInfo` ends in
+  `..`, so none of the ten asks for a change.
+- **A pattern `{ CONST }` binds a new name**, where it could match a constant before. The
+  release notes call the change silent. No struct or variant pattern in the 413 Blood files
+  outside `telemetry/` binds a name in capitals that way.
+- **An attribute of a deriver no longer costs the constants of its type.** 400 constants of a
+  type that says `@std.Json(transparent: true)` are checked in 0.3 seconds, where 0.0.25 took
+  64 seconds of processor time, and 3,579 of them in one second. That cost is why the
+  generator writes the traits of an enum out. It still writes them out, and the generated
+  clients are as they were.
+- **The fetcher reads a SHA-256 repository.** `blood pkg add` takes a tag of one, and a commit
+  by its 64 hexadecimal digits, where 0.0.25 found no revision. The scripts still make their
+  scratch repositories with SHA-1 object ids.
+- **A type check takes less time and less memory.** The first check of this workspace took 75
+  seconds of processor time on 0.0.26 and 107 on 0.0.25, in 1.8 GiB where 0.0.25 took 4.3,
+  two runs of each on the same four processors. The test layer of Amazon EC2 is checked in 33
+  seconds, where 0.0.25 took 71.
+- **`blood --version` says the hash of the build again**: `blood 0.0.26 (#9278c48e, store
+  vintage #33f2e756)`. `baws doctor` reads the second word and is not touched by it.
+- **`blood test --list` plans and compiles nothing.** On 0.0.25 it compiled the tests it
+  listed, and `scripts/fuzz.sh` ran it before a target so that compiling stayed outside the
+  memory bound of the run. On 0.0.26 the compiling happens inside the run, so the script
+  no longer makes that first pass. The target that was tried, `json.decode`, passes inside
+  the bound.
+- **What the release notes name and this workspace does not use.** `blood daemon` is gone,
+  `blood guide` reads its pages from `share/guide` of the toolchain, `std.bytes.Writer` is
+  dropped and `wyhash` gives other digests. No file of the workspace names one of them.
+
+Looked at again and as they were: a checkout that pins an older Blood is refused the same
+way, `try` wraps one failure and `?` converts nothing, `std.Json` has no form for a
+`std.time.Timestamp` and `Box<T>` has neither `std.Json` nor `std.Default`, the JSON
+deriver takes 253 required members or 498 optional ones, a task pool lets 254 threads hold
+a task and starts one for a task that waits behind C calls about every 0.4 seconds, a
+function that forks in a loop and calls a closure it was given is refused, one lock over
+every script of the test layer of EC2 is refused as `second_class_closure`, and a package
+outside the directory of `workspace.blood` is taken neither as a `.Path` dependency nor as
+a member. A function that names a type parameter in its `fails` row is still refused, in
+other words: `E is a type parameter, not an error type`. Nothing about Windows or macOS
+was tried again.
+
 ## What is left
 
 Done since the first version of this document: restJson1, restXml with S3, awsQuery and
@@ -910,7 +962,7 @@ arrive. What remains, in rough order of value:
    of its error, and `error.of(e)` reads the members from the response `aws.Error` keeps:
    6,051 errors in 456 services, and 1,833,222 generated lines where there were 1,728,574.
    The operations still fail with one `aws.Error`. A `fails { }` row for each operation is
-   not what Blood 0.0.25 takes: `try` wraps one failure, a function cannot fail with a type
+   not what Blood 0.0.26 takes: `try` wraps one failure, a function cannot fail with a type
    it is given as a parameter, and `?` converts nothing between error types.
 5. **Pagination and waiters**, generated from the `paginated` and `waitable` traits: 4,056
    and 256 operations. Done in 0.5.0: each
@@ -967,7 +1019,7 @@ them.
 
 ## Sources
 
-- Blood: <https://github.com/anomalyco/blood> at tags `v0.0.19`, `v0.0.22`, `v0.0.23`, `v0.0.24` and `v0.0.25` (README, `docs/`, `std/`,
+- Blood: <https://github.com/anomalyco/blood> at tags `v0.0.19`, `v0.0.22`, `v0.0.23`, `v0.0.24`, `v0.0.25` and `v0.0.26` (README, `docs/`, `std/`,
   `pkg/`, and the toolchain's bundled language reference; `docs/guide/packages.md` and the
   fetcher in `compiler/drive/pkg_git/` for how packages are published and fetched)
 - zio-aws: <https://github.com/zio/zio-aws> (README, `docs/wrappers.md`, `docs/aspects.md`,

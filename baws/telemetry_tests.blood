@@ -1,32 +1,69 @@
 namespace baws
 
-/// What Blood 0.0.25 says, on standard error and with status 3, when `otel` is asked for in
+/// What Blood 0.0.26 says, on standard error and with status 3, when `http` is asked for in
 /// a project that grants nothing: taken from a run.
 priv const APPROVAL: str = "pkg: authority approval required (no files modified)
-  transitive dependency 'http' (via otel -> http) requires caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
-    grants:   Grant { via: [\"otel\", \"http\"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-  transitive dependency 'schedule' (via otel -> http -> schedule) requires caps: [.Clock]
-    grants:   Grant { via: [\"otel\", \"http\", \"schedule\"], caps: [.Clock] }
-  transitive dependency 'tls' (via otel -> http -> tls) requires caps: [.Fs]
-    grants:   Grant { via: [\"otel\", \"http\", \"tls\"], caps: [.Fs] }
-  transitive dependency 'tls.io' (via otel -> http -> tls.io) requires caps: [.Fs, .Net]
-    grants:   Grant { via: [\"otel\", \"http\", \"tls.io\"], caps: [.Fs, .Net] }
+  transitive dependency 'schedule' (via http -> schedule) requires caps: [.Clock]
+    grants:   Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }
+  transitive dependency 'tls' (via http -> tls) requires caps: [.Fs]
+    grants:   Grant { via: [\"http\", \"tls\"], caps: [.Fs] }
+  transitive dependency 'tls.io' (via http -> tls.io) requires caps: [.Fs, .Net]
+    grants:   Grant { via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] }
+"
+
+/// What it says when `otel.http` is asked for in a project that has `http` and `otel`: taken
+/// from a run.
+priv const APPROVAL_LOG: str = "pkg: authority approval required (no files modified)
+  transitive dependency 'log' (via otel.http -> log) requires caps: [.Clock, .Env, .Fs, .Stdio]
+    grants:   Grant { via: [\"otel.http\", \"log\"], caps: [.Clock, .Env, .Fs, .Stdio] }
+"
+
+/// What it says when `otel.http` is asked for in a project that has neither, which is what a
+/// `--dry-run` of `baws` asks: taken from a run. The grants on the ways through `http` and to
+/// `schedule` are those `http`, once the project depends on it, makes needless.
+priv const APPROVAL_BARE: str = "pkg: authority approval required (no files modified)
+  transitive dependency 'http' (via otel.http -> http) requires caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    grants:   Grant { via: [\"otel.http\", \"http\"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+  transitive dependency 'log' (via otel.http -> log) requires caps: [.Clock, .Env, .Fs, .Stdio]
+    grants:   Grant { via: [\"otel.http\", \"log\"], caps: [.Clock, .Env, .Fs, .Stdio] }
+  direct dependency 'otel.http' requires caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    manifest: Dep { name: \"otel.http\", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+    flags:    --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio
+  transitive dependency 'schedule' (via otel.http -> schedule) requires caps: [.Clock]
+    grants:   Grant { via: [\"otel.http\", \"schedule\"], caps: [.Clock] }
+  transitive dependency 'tls' (via otel.http -> http -> tls) requires caps: [.Fs]
+    grants:   Grant { via: [\"otel.http\", \"http\", \"tls\"], caps: [.Fs] }
+  transitive dependency 'tls.io' (via otel.http -> http -> tls.io) requires caps: [.Fs, .Net]
+    grants:   Grant { via: [\"otel.http\", \"http\", \"tls.io\"], caps: [.Fs, .Net] }
 "
 
 /// The four grants as `baws` writes them into a manifest whose fields are four spaces in.
 priv const FOUR_GRANTS: str = "    grants: [
-        Grant { via: [\"otel\", \"http\"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Grant { via: [\"otel\", \"http\", \"schedule\"], caps: [.Clock] }
-        Grant { via: [\"otel\", \"http\", \"tls\"], caps: [.Fs] }
-        Grant { via: [\"otel\", \"http\", \"tls.io\"], caps: [.Fs, .Net] }
+        Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }
+        Grant { via: [\"http\", \"tls\"], caps: [.Fs] }
+        Grant { via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] }
+        Grant { via: [\"otel.http\", \"log\"], caps: [.Clock, .Env, .Fs, .Stdio] }
     ]
 "
 
-priv const OTEL_ADD: str = "blood pkg add otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler"
+priv const HTTP_ADD: str = "blood pkg add http --caps Clock,Fs,Net,Process,Random,Scheduler"
+priv const OTEL_ADD: str = "blood pkg add otel --caps Clock,Env,Random"
+priv const OTEL_HTTP_ADD: str = "blood pkg add otel.http --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio"
 
-/// A `blood` that asks for the grants `asks` when `otel` is tried, and does everything else.
+/// A `blood` that asks for the grants `asks` when `http` is tried and for `then` when
+/// `otel.http` is, and does everything else.
+priv fn asking_both(asks: str, then: str) -> Vec<ToolRule> {
+    [
+        ToolRule { program: "blood", has: "add http --caps Clock,Fs,Net,Process,Random,Scheduler --dry-run", ran: ToolRan { code: 3, err: asks.clone() } },
+        ToolRule { program: "blood", has: "add otel.http --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio --dry-run", ran: ToolRan { code: 3, err: then.clone() } },
+        answers("blood", "", "pkg: added\n"),
+    ]
+}
+
+/// A `blood` that asks for the grants `asks` when `http` is tried, for the grant of `log`
+/// when `otel.http` is, and does everything else.
 priv fn asking(asks: str) -> Vec<ToolRule> {
-    [ToolRule { program: "blood", has: "--dry-run", ran: ToolRan { code: 3, err: asks.clone() } }, answers("blood", "", "pkg: added\n")]
+    asking_both(asks, APPROVAL_LOG)
 }
 
 /// The manifest of a project that has the runtime among its `deps`, as Blood writes them.
@@ -91,31 +128,37 @@ test "add otel and add metrics read their options, and refuse those of a client"
 }
 
 test "the grants Blood prints are read one a line, and only the four of the guide are known" {
-    let asked = asked_grants(APPROVAL)
+    let asked = asked_grants("${APPROVAL}${APPROVAL_LOG}")
     assert asked.len() == 4
     for at in 0..4 {
         assert asked[at] == KNOWN_GRANTS[at]
         assert known_grant(asked[at]) == .Some(KNOWN_GRANTS[at])
     }
     // The same grant, laid out another way, is the same grant.
-    assert known_grant("Grant{via:[\"otel\",\"http\",\"tls\"],caps:[.Fs]}") == .Some(KNOWN_GRANTS[2])
+    assert known_grant("Grant{via:[\"http\",\"tls\"],caps:[.Fs]}") == .Some(KNOWN_GRANTS[1])
     // More capabilities, another way, or another package: not known, and not written.
-    assert known_grant("Grant { via: [\"otel\", \"http\", \"tls\"], caps: [.Fs, .Net] }").is_none()
-    assert known_grant("Grant { via: [\"otel\", \"http\", \"exec\"], caps: [.Process] }").is_none()
-    assert known_grant("Grant { via: [\"other\", \"http\"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }").is_none()
-    assert via_of(KNOWN_GRANTS[3]) == "via:[\"otel\",\"http\",\"tls.io\"]"
+    assert known_grant("Grant { via: [\"http\", \"tls\"], caps: [.Fs, .Net] }").is_none()
+    assert known_grant("Grant { via: [\"http\", \"exec\"], caps: [.Process] }").is_none()
+    assert known_grant("Grant { via: [\"other\", \"log\"], caps: [.Clock, .Env, .Fs, .Stdio] }").is_none()
+    // What Blood 0.0.25 asked for, for an `otel` that had the exporters, is known no more.
+    assert known_grant("Grant { via: [\"otel\", \"http\", \"schedule\"], caps: [.Clock] }").is_none()
+    // Of what Blood asks for `otel.http` in a project without `http`, one is known.
+    let bare = asked_grants(APPROVAL_BARE)
+    assert bare.len() == 5
+    assert known_grant(bare[0]).is_none() && known_grant(bare[1]) == .Some(KNOWN_GRANTS[3]) && known_grant(bare[2]).is_none() && known_grant(bare[3]).is_none() && known_grant(bare[4]).is_none()
+    assert via_of(KNOWN_GRANTS[2]) == "via:[\"http\",\"tls.io\"]"
     assert asked_grants("pkg: added otel\n").is_empty()
 }
 
 test "grants are written into a manifest that has none, in the indentation and the line ends of the file" {
-    let one: Vec<str> = ["Grant { via: [\"otel\", \"http\", \"tls\"], caps: [.Fs] }"]
-    assert grants_text(APP_MANIFEST, "Package", one) == "Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.25\"\n    grants: [\n        Grant { via: [\"otel\", \"http\", \"tls\"], caps: [.Fs] }\n    ]\n}\n"
+    let one: Vec<str> = ["Grant { via: [\"http\", \"tls\"], caps: [.Fs] }"]
+    assert grants_text(APP_MANIFEST, "Package", one) == "Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.25\"\n    grants: [\n        Grant { via: [\"http\", \"tls\"], caps: [.Fs] }\n    ]\n}\n"
     // Tabs, two spaces, and the line ends of Windows stay what they are; so does a comment
     // that holds a brace, and a file that does not end with a line end.
-    assert grants_text("Package {\n\tname: \"app\"\n}\n", "Package", one) == "Package {\n\tname: \"app\"\n\tgrants: [\n\t\tGrant { via: [\"otel\", \"http\", \"tls\"], caps: [.Fs] }\n\t]\n}\n"
-    assert grants_text("// } not the end\r\nPackage {\r\n  name: \"a}b\" // }\r\n}", "Package", one) == "// } not the end\r\nPackage {\r\n  name: \"a}b\" // }\r\n  grants: [\r\n    Grant { via: [\"otel\", \"http\", \"tls\"], caps: [.Fs] }\r\n  ]\r\n}"
+    assert grants_text("Package {\n\tname: \"app\"\n}\n", "Package", one) == "Package {\n\tname: \"app\"\n\tgrants: [\n\t\tGrant { via: [\"http\", \"tls\"], caps: [.Fs] }\n\t]\n}\n"
+    assert grants_text("// } not the end\r\nPackage {\r\n  name: \"a}b\" // }\r\n}", "Package", one) == "// } not the end\r\nPackage {\r\n  name: \"a}b\" // }\r\n  grants: [\r\n    Grant { via: [\"http\", \"tls\"], caps: [.Fs] }\r\n  ]\r\n}"
     // A workspace is written the same way, and a `grants` in a comment or a string is none.
-    assert grants_text("Workspace {\n    members: [\"app\"] // grants: [\n    toolchain: \"grants: [\"\n}\n", "Workspace", one) == "Workspace {\n    members: [\"app\"] // grants: [\n    toolchain: \"grants: [\"\n    grants: [\n        Grant { via: [\"otel\", \"http\", \"tls\"], caps: [.Fs] }\n    ]\n}\n"
+    assert grants_text("Workspace {\n    members: [\"app\"] // grants: [\n    toolchain: \"grants: [\"\n}\n", "Workspace", one) == "Workspace {\n    members: [\"app\"] // grants: [\n    toolchain: \"grants: [\"\n    grants: [\n        Grant { via: [\"http\", \"tls\"], caps: [.Fs] }\n    ]\n}\n"
     // Where lines cannot be put in, nothing is made up.
     assert grants_text("Package { name: \"app\" }\n", "Package", one) == "1: the `}` that closes its `Package` is not on a line of its own"
     assert grants_text("Workspace {\n}\n", "Package", one) == "1: it has no `Package { ... }` that opens and closes"
@@ -124,7 +167,7 @@ test "grants are written into a manifest that has none, in the indentation and t
 }
 
 test "grants are added to the list a manifest has, and what the list holds stays" {
-    let two: Vec<str> = ["Grant { via: [\"otel\", \"http\", \"tls\"], caps: [.Fs] }", "Grant { via: [\"otel\", \"http\", \"tls.io\"], caps: [.Fs, .Net] }"]
+    let two: Vec<str> = ["Grant { via: [\"http\", \"tls\"], caps: [.Fs] }", "Grant { via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] }"]
     let mine = "Grant { via: [\"db\", \"net\"], caps: [.Net] }"
     assert grants_text("Package {\n  name: \"app\"\n  grants: [\n      ${mine} // mine\n  ]\n  deps: []\n}\n", "Package", two) == "Package {\n  name: \"app\"\n  grants: [\n      ${mine} // mine\n      ${two[0]}\n      ${two[1]}\n  ]\n  deps: []\n}\n"
     assert grants_text("Package {\n    grants: [\n    ]\n}\n", "Package", two) == "Package {\n    grants: [\n        ${two[0]}\n        ${two[1]}\n    ]\n}\n"
@@ -133,10 +176,10 @@ test "grants are added to the list a manifest has, and what the list holds stays
     assert grants_text("Package {\n    grants: [ ${mine}, ]\n}\n", "Package", two) == "Package {\n    grants: [ ${mine}, ${two[0]}, ${two[1]} ]\n}\n"
     assert grants_text("Package {\n    grants: []\n}\n", "Package", two) == "Package {\n    grants: [${two[0]}, ${two[1]}]\n}\n"
     // A line for the same way that hands over less is the person's to change.
-    assert grants_text("Package {\n    grants: [\n        Grant { via: [\"otel\", \"http\", \"tls.io\"], caps: [.Fs] }\n    ]\n}\n", "Package", two) == "1: its `grants` already has a line for via:[\"otel\",\"http\",\"tls.io\"], which does not hand over what Blood asks for"
+    assert grants_text("Package {\n    grants: [\n        Grant { via: [\"http\", \"tls.io\"], caps: [.Fs] }\n    ]\n}\n", "Package", two) == "1: its `grants` already has a line for via:[\"http\",\"tls.io\"], which does not hand over what Blood asks for"
 }
 
-test "add otel metrics takes a new project from nothing: the grants, then the five blood pkg add in order, then blood check" {
+test "add otel metrics takes a new project from nothing: the grants, each before the blood pkg add it is for, the seven blood pkg add in order, then blood check" {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(asking(APPROVAL)) } {
         lay_out("")?
         let got = run_captured(["add", "otel", "metrics", "--project", "/p"])
@@ -145,17 +188,22 @@ test "add otel metrics takes a new project from nothing: the grants, then the fi
         assert std.sys.Fs.read_text("/p/package.blood")? == "Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.25\"\n${FOUR_GRANTS}}\n"
         let from = "github:guizmaii-opensource/blood-aws --tag v${aws.VERSION}"
         let calls = ToolLog.calls()
-        assert calls.len() == 7
-        // Blood is asked first what it wants, by a run that changes nothing.
-        assert calls[0] == "${OTEL_ADD} --dry-run (in /p)"
-        assert calls[1] == "${OTEL_ADD} (in /p)"
-        assert calls[2] == "blood pkg add metrics (in /p)"
-        assert calls[3] == "blood pkg add ${from} --path aws --caps Clock,Env,Random (in /p)"
-        assert calls[4] == "blood pkg add ${from} --path telemetry/otel --name aws.otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler (in /p)"
-        assert calls[5] == "blood pkg add ${from} --path telemetry/metrics --name aws.metrics --caps Clock,Env,Random (in /p)"
-        assert calls[6] == "blood check (in /p) (shown)"
-        assert got.out.starts_with("/p/package.blood: 4 grants written, which Blood asks for before it adds `otel`\n    Grant { via: [\"otel\", \"http\"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }\n")
-        assert std.text.contains(got.out, "\nadded: otel, Blood's package\nadded: metrics, Blood's package\nadded: aws, the runtime, from github:guizmaii-opensource/blood-aws at the tag v${aws.VERSION}\nadded: aws.otel, from ")
+        assert calls.len() == 10
+        // Blood is asked what it wants before each of the two steps that need a grant, by a
+        // run that changes nothing: for `http` first, and for `otel.http` once `http` and
+        // `otel` are there.
+        assert calls[0] == "${HTTP_ADD} --dry-run (in /p)"
+        assert calls[1] == "${HTTP_ADD} (in /p)"
+        assert calls[2] == "${OTEL_ADD} (in /p)"
+        assert calls[3] == "${OTEL_HTTP_ADD} --dry-run (in /p)"
+        assert calls[4] == "${OTEL_HTTP_ADD} (in /p)"
+        assert calls[5] == "blood pkg add metrics (in /p)"
+        assert calls[6] == "blood pkg add ${from} --path aws --caps Clock,Env,Random (in /p)"
+        assert calls[7] == "blood pkg add ${from} --path telemetry/otel --name aws.otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler (in /p)"
+        assert calls[8] == "blood pkg add ${from} --path telemetry/metrics --name aws.metrics --caps Clock,Env,Random (in /p)"
+        assert calls[9] == "blood check (in /p) (shown)"
+        assert got.out.starts_with("/p/package.blood: 3 grants written, which Blood asks for before it adds `http`\n    Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }\n")
+        assert std.text.contains(got.out, "\nadded: http, Blood's package\nadded: otel, Blood's package\n/p/package.blood: 1 grant written, which Blood asks for before it adds `otel.http`\n    Grant { via: [\"otel.http\", \"log\"], caps: [.Clock, .Env, .Fs, .Stdio] }\nadded: otel.http, Blood's package\nadded: metrics, Blood's package\nadded: aws, the runtime, from github:guizmaii-opensource/blood-aws at the tag v${aws.VERSION}\nadded: aws.otel, from ")
         assert got.out.ends_with("`aws.otel.Tracing(tracer, spans, aws.otel.Options {})` is the layer that makes a span of each call: ${TELEMETRY_GUIDE}#otel\n`aws.metrics.Recorded(instruments)` is the layer that counts the calls: ${TELEMETRY_GUIDE}#metrics\n")
         ()
     }
@@ -177,16 +225,19 @@ test "add metrics alone writes no grant and asks Blood for none, and --repositor
 }
 
 test "add --dry-run says what it would write and run, and changes nothing" {
-    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(asking(APPROVAL)) } {
+    // As Blood answers in a project that has neither `http` nor `otel`: for `otel.http` it
+    // names grants on ways that `http` among the project's own makes needless, and of those
+    // the one of the guide is said.
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(asking_both(APPROVAL, APPROVAL_BARE)) } {
         lay_out("")?
         let got = run_captured(["add", "otel", "--project", "/p", "--dry-run"])
         assert got.code == 0 && got.err == ""
         assert std.sys.Fs.read_text("/p/package.blood")? == APP_MANIFEST
-        // The one program that ran is the Blood that was asked, with `--dry-run`.
+        // The programs that ran are the Blood that was asked, twice, with `--dry-run`.
         let calls = ToolLog.calls()
-        assert calls.len() == 1 && calls[0] == "${OTEL_ADD} --dry-run (in /p)"
+        assert calls.len() == 2 && calls[0] == "${HTTP_ADD} --dry-run (in /p)" && calls[1] == "${OTEL_HTTP_ADD} --dry-run (in /p)"
         let from = "github:guizmaii-opensource/blood-aws --tag v${aws.VERSION}"
-        assert got.out == "would write into the `grants` of `/p/package.blood`, which Blood asks for before it adds `otel`:\n    ${std.text.join([KNOWN_GRANTS[0], KNOWN_GRANTS[1], KNOWN_GRANTS[2], KNOWN_GRANTS[3]], "\n    ")}\nwould run, in `/p`:\n    ${OTEL_ADD}\n    blood pkg add ${from} --path aws --caps Clock,Env,Random\n    blood pkg add ${from} --path telemetry/otel --name aws.otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler\n    blood check\nnothing was changed\n"
+        assert got.out == "would write into the `grants` of `/p/package.blood`, which Blood asks for before it adds `http`:\n    ${std.text.join([KNOWN_GRANTS[0], KNOWN_GRANTS[1], KNOWN_GRANTS[2]], "\n    ")}\nwould write into the `grants` of `/p/package.blood`, which Blood asks for before it adds `otel.http`:\n    ${KNOWN_GRANTS[3]}\nwould run, in `/p`:\n    ${HTTP_ADD}\n    ${OTEL_ADD}\n    ${OTEL_HTTP_ADD}\n    blood pkg add ${from} --path aws --caps Clock,Env,Random\n    blood pkg add ${from} --path telemetry/otel --name aws.otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler\n    blood check\nnothing was changed\n"
         ()
     }
 }
@@ -201,14 +252,17 @@ test "a project that has the runtime gets the two packages from the address and 
         assert std.sys.Fs.read_text("/p/package.blood")? == RUNTIME_MANIFEST
         let from = "https://github.com/guizmaii-opensource/blood-aws.git --tag v1.4.0"
         let calls = ToolLog.calls()
-        assert calls.len() == 5
-        assert calls[0] == "${OTEL_ADD} --dry-run (in /p)"
-        assert calls[1] == "${OTEL_ADD} (in /p)"
-        assert calls[2] == "blood pkg add metrics (in /p)"
+        assert calls.len() == 8
+        assert calls[0] == "${HTTP_ADD} --dry-run (in /p)"
+        assert calls[1] == "${HTTP_ADD} (in /p)"
+        assert calls[2] == "${OTEL_ADD} (in /p)"
+        assert calls[3] == "${OTEL_HTTP_ADD} --dry-run (in /p)"
+        assert calls[4] == "${OTEL_HTTP_ADD} (in /p)"
+        assert calls[5] == "blood pkg add metrics (in /p)"
         // The runtime is there: it is not added again, at this baws's release or any other.
-        assert calls[3] == "blood pkg add ${from} --path telemetry/otel --name aws.otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler (in /p)"
-        assert calls[4] == "blood pkg add ${from} --path telemetry/metrics --name aws.metrics --caps Clock,Env,Random (in /p)"
-        assert got.out.starts_with("already there: otel, Blood's package\nalready there: metrics, Blood's package\nalready there: aws.otel, from https://github.com/guizmaii-opensource/blood-aws.git at the tag v1.4.0\n")
+        assert calls[6] == "blood pkg add ${from} --path telemetry/otel --name aws.otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler (in /p)"
+        assert calls[7] == "blood pkg add ${from} --path telemetry/metrics --name aws.metrics --caps Clock,Env,Random (in /p)"
+        assert got.out.starts_with("already there: http, Blood's package\nalready there: otel, Blood's package\nalready there: otel.http, Blood's package\nalready there: metrics, Blood's package\nalready there: aws.otel, from https://github.com/guizmaii-opensource/blood-aws.git at the tag v1.4.0\n")
         // Where it has the runtime from is not for an option to say.
         let asked = run_captured(["add", "otel", "--project", "/p", "--tag", "v1.4.0"])
         assert asked.code == 2 && asked.err.starts_with("baws: `--repository`, `--tag` and `--rev` are for a project that has no runtime yet. This one has `aws` from https://github.com/guizmaii-opensource/blood-aws.git at ${COMMIT}")
@@ -244,29 +298,83 @@ test "a runtime from a branch gives the commit of the lock file, and one before 
 }
 
 test "Blood asking for a grant that is none of the four is not obeyed: nothing is written and the grant is shown" {
-    let more = "${APPROVAL}    grants:   Grant { via: [\"otel\", \"http\", \"exec\"], caps: [.Process] }\n"
+    let more = "${APPROVAL}    grants:   Grant { via: [\"http\", \"exec\"], caps: [.Process] }\n"
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(asking(more)) } {
         lay_out("")?
         let got = run_captured(["add", "otel", "--project", "/p"])
         assert got.code == 1 && got.out == ""
         assert got.err.starts_with("baws: Blood asks for a grant that is none of the four this baws writes for `otel`")
-        assert std.text.contains(got.err, "\n    Grant { via: [\"otel\", \"http\", \"exec\"], caps: [.Process] }\nA grant hands a package capabilities, and this one is yours to approve")
+        assert std.text.contains(got.err, "\n    Grant { via: [\"http\", \"exec\"], caps: [.Process] }\nA grant hands a package capabilities, and this one is yours to approve")
+        assert got.err.ends_with("run this again.\nNothing of the project was changed.\n")
         assert std.sys.Fs.read_text("/p/package.blood")? == APP_MANIFEST
         assert ToolLog.calls().len() == 1
+        // A `--dry-run` holds the first step to the same: nothing ahead of it changes what Blood asks.
+        let dry = run_captured(["add", "otel", "--project", "/p", "--dry-run"])
+        assert dry.code == 1 && dry.out == "" && dry.err.starts_with("baws: Blood asks for a grant that is none of the four")
+        ()
+    }
+    // Asked for before `otel.http`, when `http` and `otel` are added: what was written and
+    // added is undone.
+    let later = "${APPROVAL_LOG}    grants:   Grant { via: [\"otel.http\", \"exec\"], caps: [.Process] }\n"
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, WritingTools(asking_both(APPROVAL, later), "/p/package.lock", "") } {
+        lay_out("")?
+        let got = run_captured(["add", "otel", "--project", "/p"])
+        assert got.code == 1
+        assert got.out.ends_with("added: http, Blood's package\nadded: otel, Blood's package\n")
+        assert std.text.contains(got.err, "\n    Grant { via: [\"otel.http\", \"exec\"], caps: [.Process] }\nA grant hands a package capabilities")
+        assert got.err.ends_with("\nThe project is as it was before this run: `/p/package.blood` and `/p/package.lock` were put back, and what is said above was undone.\n")
+        assert std.sys.Fs.read_text("/p/package.blood")? == APP_MANIFEST
+        assert !std.sys.Fs.exists("/p/package.lock")?
         ()
     }
 }
 
-test "Blood asks for three grants of a project that depends on http itself, and three are written" {
-    let three = "pkg: authority approval required (no files modified)\n    grants:   ${KNOWN_GRANTS[1]}\n    grants:   ${KNOWN_GRANTS[2]}\n    grants:   ${KNOWN_GRANTS[3]}\n"
-    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(asking(three)) } {
+test "a project that depends on http itself is asked for the one grant of otel.http, and one is written" {
+    let with_http = "Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.25\"\n    grants: [\n        ${KNOWN_GRANTS[0]}\n        ${KNOWN_GRANTS[1]}\n        ${KNOWN_GRANTS[2]}\n    ]\n    deps: [Dep { name: \"http\", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]\n}\n"
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(asking(APPROVAL)) } {
         lay_out("")?
+        std.sys.Fs.write_atomic("/p/package.blood", with_http)?
         let got = run_captured(["add", "otel", "--project", "/p", "--no-check"])
-        assert got.code == 0
-        assert got.out.starts_with("/p/package.blood: 3 grants written")
-        assert std.sys.Fs.read_text("/p/package.blood")? == "Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.25\"\n    grants: [\n        ${KNOWN_GRANTS[1]}\n        ${KNOWN_GRANTS[2]}\n        ${KNOWN_GRANTS[3]}\n    ]\n}\n"
+        assert got.code == 0 && got.err == ""
+        // Blood is not asked about `http`, which the project has, and is about `otel.http`.
+        let calls = ToolLog.calls()
+        assert calls[0] == "${HTTP_ADD} (in /p)" && calls[1] == "${OTEL_ADD} (in /p)" && calls[2] == "${OTEL_HTTP_ADD} --dry-run (in /p)"
+        assert std.text.contains(got.out, "/p/package.blood: 1 grant written, which Blood asks for before it adds `otel.http`") && !std.text.contains(got.out, "3 grants written")
+        assert std.sys.Fs.read_text("/p/package.blood")? == "Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.25\"\n    grants: [\n        ${KNOWN_GRANTS[0]}\n        ${KNOWN_GRANTS[1]}\n        ${KNOWN_GRANTS[2]}\n        ${KNOWN_GRANTS[3]}\n    ]\n    deps: [Dep { name: \"http\", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]\n}\n"
         ()
     }
+}
+
+/// The manifest of a project as `baws add otel metrics otlp` of 1.6.0 left it, on Blood 0.0.25.
+priv const MANIFEST_OF_1_6: str = "Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    toolchain: \"0.0.25\"\n    grants: [\n        Grant { via: [\"otel\", \"http\"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }\n        Grant { via: [\"otel\", \"http\", \"schedule\"], caps: [.Clock] }\n        Grant { via: [\"otel\", \"http\", \"tls\"], caps: [.Fs] }\n        Grant { via: [\"otel\", \"http\", \"tls.io\"], caps: [.Fs, .Net] }\n    ]\n    deps: [Dep { name: \"otel\", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }, Dep { name: \"metrics\", source: .Blood }, Dep { name: \"aws\", source: .Git { url: \"https://github.com/guizmaii-opensource/blood-aws.git\", tag: \"v1.6.0\", path: \"aws\" }, caps: [.Clock, .Env, .Random] }, Dep { name: \"aws.otlp\", source: .Git { url: \"https://github.com/guizmaii-opensource/blood-aws.git\", tag: \"v1.6.0\", path: \"telemetry/otlp\" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }]\n}\n"
+
+test "a project set up for Blood 0.0.25 is not added to: add otel and add otlp stop before Blood is asked, say each line to change, and change nothing" {
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(asking(APPROVAL)) } {
+        lay_out(lock_at_tag("1.6.0"))?
+        std.sys.Fs.write_atomic("/p/package.blood", MANIFEST_OF_1_6)?
+        let tries: Vec<Vec<str>> = [["add", "otel", "--project", "/p"], ["add", "otlp", "--project", "/p", "--no-check"], ["add", "otel", "metrics", "--project", "/p", "--dry-run"]]
+        for args in tries {
+            let got = run_captured(args)
+            assert got.code == 2 && got.out == ""
+            assert got.err.starts_with("baws: the project was set up for Blood 0.0.25, where `otel` had the exporters that are the package `otel.http` from Blood 0.0.26, and Blood 0.0.26 refuses what that left. `add` adds, and rewrites no grant and no dependency that is there. Nothing was changed. To be changed by hand first, as https://guizmaii-opensource.github.io/blood-aws/guide/upgrading#telemetry-manifest-1-7-0 says:\n    the grant `Grant { via: [\"otel\", \"http\"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }`, to be removed\n    the grant `Grant { via: [\"otel\", \"http\", \"schedule\"], caps: [.Clock] }`, to be removed\n")
+            assert got.err.ends_with("\n    the grant `Grant { via: [\"otel\", \"http\", \"tls.io\"], caps: [.Fs, .Net] }`, to be removed\n    the capabilities of the dependency `otel`, which are `caps: [.Clock, .Env, .Random]` now\n    the dependency `aws.otlp` with no `otel.http` beside it: it needs `http`, `otel.http` and the capability `.Stdio` now\n")
+        }
+        // Blood was not run, and the project is byte for byte what it was.
+        assert ToolLog.calls().len() == 0
+        assert std.sys.Fs.read_text("/p/package.blood")? == MANIFEST_OF_1_6
+        // `metrics` and `xray_sampler` have nothing to do with `otel`: they are added as ever.
+        assert run_captured(["add", "metrics", "--project", "/p", "--no-check"]).code == 0
+        ()
+    }
+    // Each of the three by itself, and none in a project of this release.
+    let grant = "Grant { via: [\"otel\", \"http\", \"tls\"], caps: [.Fs] }"
+    assert left_of_0_0_25("Workspace {\n    grants: [\n        ${grant} // old\n    ]\n}\n", APP_MANIFEST) == ["the grant `${grant}`, to be removed"]
+    assert left_of_0_0_25("Package {\n    // ${grant}\n}\n", APP_MANIFEST).is_empty()
+    let wide = "Package {\n    deps: [Dep { name: \"metrics\", source: .Blood }, Dep {\n        name: \"otel\"\n        source: .Blood\n        caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]\n    }]\n}\n"
+    assert left_of_0_0_25(wide, wide).len() == 1 && left_of_0_0_25(wide, wide)[0].starts_with("the capabilities of the dependency `otel`")
+    let now = "Package {\n${FOUR_GRANTS}    deps: [Dep { name: \"http\", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }, Dep { name: \"otel\", source: .Blood, caps: [.Clock, .Env, .Random] }, Dep { name: \"otel.http\", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }, Dep { name: \"aws.otlp\", source: .Git { url: \"u\", tag: \"v1.7.0\", path: \"telemetry/otlp\" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }]\n}\n"
+    assert left_of_0_0_25(now, now).is_empty()
+    assert left_of_0_0_25(APP_MANIFEST, APP_MANIFEST).is_empty() && left_of_0_0_25(RUNTIME_MANIFEST, RUNTIME_MANIFEST).is_empty()
 }
 
 test "in a workspace the grants go into workspace.blood, where Blood reads them, and the package stays as it is" {
@@ -276,10 +384,10 @@ test "in a workspace the grants go into workspace.blood, where Blood reads them,
         std.sys.Fs.write_atomic("/ws/app/package.blood", APP_MANIFEST)?
         let got = run_captured(["add", "otel", "--project", "/ws/app", "--no-check"])
         assert got.code == 0 && got.err == ""
-        assert got.out.starts_with("/ws/workspace.blood: 4 grants written")
+        assert got.out.starts_with("/ws/workspace.blood: 3 grants written") && std.text.contains(got.out, "\n/ws/workspace.blood: 1 grant written")
         assert std.sys.Fs.read_text("/ws/workspace.blood")? == "Workspace {\n    members: [\"app\"]\n    toolchain: \"0.0.25\"\n${FOUR_GRANTS}}\n"
         assert std.sys.Fs.read_text("/ws/app/package.blood")? == APP_MANIFEST
-        assert ToolLog.calls()[1] == "${OTEL_ADD} (in /ws/app)"
+        assert ToolLog.calls()[1] == "${HTTP_ADD} (in /ws/app)"
         ()
     }
 }
@@ -291,7 +399,8 @@ test "a manifest the grants cannot be put into is left alone, and the lines to w
         std.sys.Fs.write_atomic("/p/package.blood", flat)?
         let got = run_captured(["add", "otel", "--project", "/p"])
         assert got.code == 1 && got.out == ""
-        assert got.err.starts_with("baws: the grants Blood asks for cannot be put into `/p/package.blood`: the `}` that closes its `Package` is not on a line of its own. Nothing was changed. Write these lines into its `grants` yourself, and run this again:\n    Grant { via: [\"otel\", \"http\"], caps: ")
+        assert got.err.starts_with("baws: the grants Blood asks for cannot be put into `/p/package.blood`: the `}` that closes its `Package` is not on a line of its own. Write these lines into its `grants` yourself, and run this again:\n    Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }\n")
+        assert got.err.ends_with("\nNothing of the project was changed.\n")
         assert std.sys.Fs.read_text("/p/package.blood")? == flat
         assert ToolLog.calls().len() == 1
         ()
@@ -375,7 +484,8 @@ priv layer WritingTools(rules: Vec<ToolRule>, lock: str, meddled: str): Tools, T
 
 test "a blood pkg add that fails after the grants were written leaves the project as it was: the manifest, and a lock file that was not there" {
     let refusing: Vec<ToolRule> = [
-        ToolRule { program: "blood", has: "--dry-run", ran: ToolRan { code: 3, err: APPROVAL } },
+        ToolRule { program: "blood", has: "add http --caps Clock,Fs,Net,Process,Random,Scheduler --dry-run", ran: ToolRan { code: 3, err: APPROVAL } },
+        ToolRule { program: "blood", has: "add otel.http --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio --dry-run", ran: ToolRan { code: 3, err: APPROVAL_LOG } },
         fails_with("blood", "telemetry/otel", 1, "pkg: Git revision v9.9.9 not found\n"),
         answers("blood", "", "pkg: added\n"),
     ]
@@ -383,10 +493,10 @@ test "a blood pkg add that fails after the grants were written leaves the projec
         lay_out("")?
         let got = run_captured(["add", "otel", "--project", "/p", "--tag", "v9.9.9"])
         assert got.code == 1
-        // The grants were written, and Blood added its `otel` and the runtime, before the step that failed.
-        assert got.out.starts_with("/p/package.blood: 4 grants written")
-        assert got.out.ends_with("added: otel, Blood's package\nadded: aws, the runtime, from github:guizmaii-opensource/blood-aws at the tag v9.9.9\n")
-        assert ToolLog.calls().len() == 4
+        // The grants were written, and Blood added its three packages and the runtime, before the step that failed.
+        assert got.out.starts_with("/p/package.blood: 3 grants written") && std.text.contains(got.out, "\n/p/package.blood: 1 grant written")
+        assert got.out.ends_with("added: otel.http, Blood's package\nadded: aws, the runtime, from github:guizmaii-opensource/blood-aws at the tag v9.9.9\n")
+        assert ToolLog.calls().len() == 7
         assert got.err == "baws: `blood pkg add github:guizmaii-opensource/blood-aws --tag v9.9.9 --path telemetry/otel --name aws.otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler` did not pass. The project is as it was before this run: `/p/package.blood` and `/p/package.lock` were put back, and what is said above was undone. Blood's own words:\npkg: Git revision v9.9.9 not found\n"
         // Byte for byte, and no lock file where there was none.
         assert std.sys.Fs.read_text("/p/package.blood")? == APP_MANIFEST
@@ -397,7 +507,8 @@ test "a blood pkg add that fails after the grants were written leaves the projec
 
 test "in a workspace a failed add puts back workspace.blood, the package and the lock file the project had" {
     let refusing: Vec<ToolRule> = [
-        ToolRule { program: "blood", has: "--dry-run", ran: ToolRan { code: 3, err: APPROVAL } },
+        ToolRule { program: "blood", has: "add http --caps Clock,Fs,Net,Process,Random,Scheduler --dry-run", ran: ToolRan { code: 3, err: APPROVAL } },
+        ToolRule { program: "blood", has: "add otel.http --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio --dry-run", ran: ToolRan { code: 3, err: APPROVAL_LOG } },
         fails_with("blood", "telemetry/metrics", 1, "pkg: no network\n"),
         answers("blood", "", "pkg: added\n"),
     ]
@@ -410,7 +521,7 @@ test "in a workspace a failed add puts back workspace.blood, the package and the
         std.sys.Fs.write_atomic("/ws/package.lock", lock)?
         let got = run_captured(["add", "otel", "metrics", "--project", "/ws/app", "--no-check"])
         assert got.code == 1
-        assert got.out.starts_with("/ws/workspace.blood: 4 grants written")
+        assert got.out.starts_with("/ws/workspace.blood: 3 grants written")
         assert std.text.contains(got.err, " did not pass. The project is as it was before this run: `/ws/app/package.blood`, `/ws/workspace.blood` and `/ws/package.lock` were put back, and what is said above was undone. Blood's own words:\npkg: no network\n")
         assert std.sys.Fs.read_text("/ws/workspace.blood")? == workspace
         assert std.sys.Fs.read_text("/ws/app/package.blood")? == APP_MANIFEST
@@ -419,11 +530,12 @@ test "in a workspace a failed add puts back workspace.blood, the package and the
     }
 }
 
-// Blood 0.0.25 writes the lock file beside `workspace.blood`, or beside `package.blood` where
-// there is no workspace, and leaves one in a directory further up alone (tried on 2026-12-28).
+// Blood 0.0.26 writes the lock file beside `workspace.blood`, or beside `package.blood` where
+// there is no workspace, and leaves one in a directory further up alone (tried on 2026-12-29).
 test "a failed add removes the lock file Blood made beside the manifest, and leaves the one of a directory above alone" {
     let refusing: Vec<ToolRule> = [
-        ToolRule { program: "blood", has: "--dry-run", ran: ToolRan { code: 3, err: APPROVAL } },
+        ToolRule { program: "blood", has: "add http --caps Clock,Fs,Net,Process,Random,Scheduler --dry-run", ran: ToolRan { code: 3, err: APPROVAL } },
+        ToolRule { program: "blood", has: "add otel.http --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio --dry-run", ran: ToolRan { code: 3, err: APPROVAL_LOG } },
         fails_with("blood", "telemetry/otel", 1, "pkg: Git revision v9.9.9 not found\n"),
         answers("blood", "", "pkg: added\n"),
     ]
@@ -444,7 +556,8 @@ test "a failed add removes the lock file Blood made beside the manifest, and lea
 
 test "a file that something else wrote while add ran is not written over: the message names it and does not say the project is as it was" {
     let refusing: Vec<ToolRule> = [
-        ToolRule { program: "blood", has: "--dry-run", ran: ToolRan { code: 3, err: APPROVAL } },
+        ToolRule { program: "blood", has: "add http --caps Clock,Fs,Net,Process,Random,Scheduler --dry-run", ran: ToolRan { code: 3, err: APPROVAL } },
+        ToolRule { program: "blood", has: "add otel.http --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio --dry-run", ran: ToolRan { code: 3, err: APPROVAL_LOG } },
         fails_with("blood", "telemetry/otel", 1, "pkg: no network\n"),
         answers("blood", "", "pkg: added\n"),
     ]
@@ -457,7 +570,7 @@ test "a file that something else wrote while add ran is not written over: the me
         assert !std.text.contains(got.err, "The project is as it was")
         // What the editor wrote is there, with what this run had written before it.
         let manifest = std.sys.Fs.read_text("/p/package.blood")?
-        assert manifest.ends_with("// written by an editor\n") && manifest.contains("Grant { via: [\"otel\", \"http\"]")
+        assert manifest.ends_with("// written by an editor\n") && manifest.contains("Grant { via: [\"http\", \"schedule\"]") && manifest.contains("Grant { via: [\"otel.http\", \"log\"]")
         // The lock file this run made is gone: nothing else wrote it.
         assert !std.sys.Fs.exists("/p/package.lock")?
         ()
@@ -475,9 +588,9 @@ test "a file that something else wrote while add ran is not written over: the me
     }
 }
 
-// Blood 0.0.25 on a project whose `package.blood`, `workspace.blood` or `package.lock` is a
+// Blood 0.0.26 on a project whose `package.blood`, `workspace.blood` or `package.lock` is a
 // symbolic link: "is a symbolic link, and a manifest is a regular file inside the checkout",
-// and it writes nothing (tried on 2026-12-28). `add` says the same before it writes a grant.
+// and it writes nothing (tried on 2026-12-29). `add` says the same before it writes a grant.
 test "add otel and add metrics refuse a project whose manifest or lock file is a symbolic link, and change nothing" {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, WritingTools(asking(APPROVAL), "/p/package.lock", "") } {
         // The manifest of the package.
@@ -521,7 +634,7 @@ test "an add that passes keeps what it and Blood wrote" {
         lay_out("")?
         let got = run_captured(["add", "otel", "--project", "/p", "--no-check"])
         assert got.code == 0 && got.err == ""
-        assert std.sys.Fs.read_text("/p/package.blood")?.contains("Grant { via: [\"otel\", \"http\"]") && std.sys.Fs.read_text("/p/package.blood")?.contains("// pkg add otel")
+        assert std.sys.Fs.read_text("/p/package.blood")?.contains("Grant { via: [\"otel.http\", \"log\"]") && std.sys.Fs.read_text("/p/package.blood")?.contains("// pkg add otel.http")
         assert std.sys.Fs.read_text("/p/package.lock")?.contains("--path telemetry/otel --name aws.otel")
         ()
     }
@@ -546,7 +659,7 @@ test "no service of the catalog is called otlp or xray_sampler, so add can take 
     assert telemetry_plan_text(["otlp", "xray"]).starts_with("2: `otel`, `metrics`, `otlp` and `xray_sampler` are packages of this library, and `xray` is none of them")
 }
 
-test "add otlp takes a new project from nothing: the grants of otel, Blood's otel and metrics, then aws.otlp, and no runtime" {
+test "add otlp takes a new project from nothing: the grants, Blood's http, otel, otel.http and metrics, then aws.otlp, and no runtime" {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, FakeTools(asking(APPROVAL)) } {
         lay_out("")?
         let got = run_captured(["add", "otlp", "--project", "/p"])
@@ -556,12 +669,16 @@ test "add otlp takes a new project from nothing: the grants of otel, Blood's ote
         let from = "github:guizmaii-opensource/blood-aws --tag v${aws.VERSION}"
         let calls = ToolLog.calls()
         // `aws.otlp` depends on Blood's packages and not on `aws`: no step adds the runtime.
-        assert calls.len() == 5
-        assert calls[0] == "${OTEL_ADD} --dry-run (in /p)"
-        assert calls[1] == "${OTEL_ADD} (in /p)"
-        assert calls[2] == "blood pkg add metrics (in /p)"
-        assert calls[3] == "blood pkg add ${from} --path telemetry/otlp --name aws.otlp --caps Clock,Env,Fs,Net,Process,Random,Scheduler (in /p)"
-        assert calls[4] == "blood check (in /p) (shown)"
+        assert calls.len() == 8
+        assert calls[0] == "${HTTP_ADD} --dry-run (in /p)"
+        assert calls[1] == "${HTTP_ADD} (in /p)"
+        assert calls[2] == "${OTEL_ADD} (in /p)"
+        assert calls[3] == "${OTEL_HTTP_ADD} --dry-run (in /p)"
+        assert calls[4] == "${OTEL_HTTP_ADD} (in /p)"
+        assert calls[5] == "blood pkg add metrics (in /p)"
+        // The capabilities of `otel.http`, which `aws.otlp` hands on: `Stdio` is among them from Blood 0.0.26.
+        assert calls[6] == "blood pkg add ${from} --path telemetry/otlp --name aws.otlp --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio (in /p)"
+        assert calls[7] == "blood check (in /p) (shown)"
         for call in calls { assert !std.text.contains(call, "--path aws ") }
         assert std.text.contains(got.out, "\nadded: aws.otlp, from github:guizmaii-opensource/blood-aws at the tag v${aws.VERSION}\n")
         assert got.out.ends_with("sends the metrics to a collector: ${TELEMETRY_GUIDE}#otlp-metrics\n")
@@ -594,7 +711,7 @@ test "add --dry-run of all four names says every step once, and a project that h
         assert got.code == 0 && got.err == ""
         assert std.sys.Fs.read_text("/p/package.blood")? == APP_MANIFEST
         let from = "github:guizmaii-opensource/blood-aws --tag v${aws.VERSION}"
-        let steps = "    ${OTEL_ADD}\n    blood pkg add metrics\n    blood pkg add ${from} --path aws --caps Clock,Env,Random\n    blood pkg add ${from} --path telemetry/otel --name aws.otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler\n    blood pkg add ${from} --path telemetry/metrics --name aws.metrics --caps Clock,Env,Random\n    blood pkg add ${from} --path telemetry/otlp --name aws.otlp --caps Clock,Env,Fs,Net,Process,Random,Scheduler\n    blood pkg add ${from} --path aws/xray --name aws.xray --caps Clock,Env,Random\n    blood pkg add ${from} --path aws/xray_sampler --name aws.xray_sampler --caps Clock,Env,Random\nnothing was changed\n"
+        let steps = "    ${HTTP_ADD}\n    ${OTEL_ADD}\n    ${OTEL_HTTP_ADD}\n    blood pkg add metrics\n    blood pkg add ${from} --path aws --caps Clock,Env,Random\n    blood pkg add ${from} --path telemetry/otel --name aws.otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler\n    blood pkg add ${from} --path telemetry/metrics --name aws.metrics --caps Clock,Env,Random\n    blood pkg add ${from} --path telemetry/otlp --name aws.otlp --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio\n    blood pkg add ${from} --path aws/xray --name aws.xray --caps Clock,Env,Random\n    blood pkg add ${from} --path aws/xray_sampler --name aws.xray_sampler --caps Clock,Env,Random\nnothing was changed\n"
         assert got.out.ends_with("would run, in `/p`:\n${steps}")
         ()
     }

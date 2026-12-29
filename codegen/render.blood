@@ -1128,12 +1128,14 @@ priv fn render_enum_impl(name: str, trait_name: str) -> str {
 ///
 /// Those traits are written out below the members, not derived: they are what
 /// `@aws.Query(text: true)`, `@aws.Xml(text: true)`, `@aws.Cbor(transparent: true)` and
-/// `@std.Json(transparent: true)` derive, and an attribute of a deriver on a type costs every
-/// constant of that type. Blood 0.0.25 lays a constant written as a literal out directly
-/// when its type reaches nothing but plain structures and enums, and runs its VM for one
-/// whose type carries such an attribute: on 0.0.23 the 3,579 members of EC2's enums took 263
-/// seconds of processor time that way, and half a second this way. On 0.0.22 it was 236
-/// seconds. On 0.0.24 400 constants of one such type took 75 seconds, and 0.4 this way.
+/// `@std.Json(transparent: true)` derive, and up to Blood 0.0.25 an attribute of a deriver on
+/// a type cost every constant of that type. Blood laid a constant written as a literal out
+/// directly when its type reaches nothing but plain structures and enums, and ran its VM for
+/// one whose type carries such an attribute: on 0.0.23 the 3,579 members of EC2's enums took
+/// 263 seconds of processor time that way, and half a second this way. On 0.0.22 it was 236
+/// seconds. On 0.0.24 400 constants of one such type took 75 seconds, and 0.4 this way. On
+/// 0.0.26 the 400 are checked in 0.3 seconds with the attribute, where 0.0.25 took 64 seconds
+/// of processor time: the cost is gone there, and the traits are still written out.
 priv fn render_enum(d: EnumDef, protocol: str) -> str {
     let out = doc_comment(d.doc, "")
     let traits: Vec<str> = []
@@ -1513,7 +1515,7 @@ priv fn render_presign(p: Plan) -> str {
 priv const TEST_FILE: str = "test.blood"
 
 /// How many operations one part of a test layer's state holds. The state of the layer is the
-/// scripts of the operations behind locks, some scripts to a lock, because Blood 0.0.25 takes
+/// scripts of the operations behind locks, some scripts to a lock, because Blood 0.0.26 takes
 /// neither of the plain ways for a large service. A closure over one structure that holds
 /// every script is refused, as `second_class_closure`, past a size that depends on the types
 /// the scripts name: from 127 operations on for Amazon EC2, which has 869. A lock for each

@@ -124,7 +124,7 @@ test "a call that succeeds at its second try is one CLIENT span, named and descr
         ]
         // The call did not fail: its status is left unset, and the try that failed is an
         // event and no more.
-        assert span.status.code is .Unset
+        assert span.status is .Unset
         assert span.events.len() == 2
         assert span.events[0].name == "aws.attempt"
         assert written(span.events[0].attributes) == [
@@ -176,8 +176,7 @@ test "a call that fails is a span with the status ERROR and error.type, without 
             "aws.extended_request_id=ext-1",
             "error.type=ConditionalCheckFailedException",
         ]
-        assert done[0].status.code is .Error
-        assert done[0].status.message == ""
+        assert done[0].status == .Error("")
         // The tries are not recorded when the options say so.
         assert done[0].events.is_empty()
     }
@@ -291,7 +290,7 @@ test "what is exported has the shape of OTLP: the JSON and the protobuf of the s
     let back = otel.decode_export_trace_request(otel.encode_spans_proto(resource(), done))?
     assert back.resource_spans.len() == 1 && back.resource_spans[0].scope_spans.len() == 1
     let read = back.resource_spans[0].scope_spans[0].spans[0].clone()
-    assert read.name == "DynamoDB.GetItem" && read.kind is .Client && read.status.code is .Error
+    assert read.name == "DynamoDB.GetItem" && read.kind is .Client && read.status == .Error("")
     assert read.context.span.trace_id.to_hex() == trace_id && read.context.span.span_id.to_hex() == span_id
     assert written(read.attributes) == written(done[0].attributes)
     assert read.events.len() == 1 && read.events[0].name == "aws.attempt"

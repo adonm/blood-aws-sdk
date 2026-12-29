@@ -171,13 +171,13 @@ priv fn Recording.end(mut r: Recording, call: aws.TelemetryCall, result: aws.Tel
     }
     // A call that succeeds leaves the status unset. One that fails is an error; the message
     // of the failure is not recorded, since a service can put what it was sent into it.
-    if result.failed { span.set_status(.Error) }
+    if result.failed { span.set_status(.Error("")) }
     span.finish(started_ns + result.duration_ns)
 }
 
 /// Records every call that `aws.Call.Observed` tells of as a span of `tracer`, and hands
 /// each span that ended to `spans`, from where the program exports them
-/// (`otel.OtlpHttpExporter.flush_shared_batch`). Provide it once, beside the layers that are
+/// (`otel.http.Exporter.flush_shared_batch`). Provide it once, beside the layers that are
 /// provided once:
 ///
 /// ```blood

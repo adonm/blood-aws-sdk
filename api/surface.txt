@@ -1194,7 +1194,7 @@ field aws.otlp.Exported.data_points: u64 = 0
 field aws.otlp.Exported.message: str = ""
 field aws.otlp.Exported.metrics: u64 = 0
 field aws.otlp.Exported.rejected: u64 = 0
-field aws.otlp.Exporter.config: otel.OtlpHttpConfig
+field aws.otlp.Exporter.config: otel.http.Config
 field aws.otlp.Exporter.resource: otel.Resource
 field aws.otlp.Exporter.scope: otel.Scope
 field aws.otlp.Exporter.start_ns: u64
@@ -1202,7 +1202,7 @@ field aws.otlp.Points.gauge_start_ns: u64 = 0
 field aws.otlp.Points.now_ns: u64 = 0
 field aws.otlp.Points.start_ns: u64 = 0
 field aws.otlp.Points.temporality: i32 = TEMPORALITY_CUMULATIVE
-field aws.otlp.Settings.config: otel.OtlpHttpConfig
+field aws.otlp.Settings.config: otel.http.Config
 field aws.otlp.Settings.temporality: Temporality = .Cumulative
 field aws.s3transfer.DownloadOptions.concurrency: u64 = DEFAULT_CONCURRENCY
 field aws.s3transfer.DownloadOptions.range_size: u64 = DEFAULT_PART_SIZE
@@ -1352,19 +1352,19 @@ fn aws.otel.span_name(call: aws.TelemetryCall) -> str
 fn aws.otel.start_decided(mut tracer: otel.Tracer, name: str, kind: otel.SpanKind, parent: Option<otel.TraceContext>, sampled: bool, start_time_unix_nano: u64) -> otel.Span
 fn aws.otlp.DeltaState.new() -> DeltaState
 fn aws.otlp.DeltaState.since_ns(s: DeltaState) -> u64
-fn aws.otlp.Exporter.export(e: Exporter, registry: metrics.Registry) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error }
-fn aws.otlp.Exporter.export_as(e: Exporter, temporality: Temporality, registry: metrics.Registry, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error }
-fn aws.otlp.Exporter.export_delta(e: Exporter, registry: metrics.Registry, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error }
-fn aws.otlp.Exporter.export_delta_families(e: Exporter, families: [metrics.MetricFamily], now_ns: u64, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error }
-fn aws.otlp.Exporter.export_families(e: Exporter, families: [metrics.MetricFamily], now_ns: u64) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error }
-fn aws.otlp.Exporter.new(config: otel.OtlpHttpConfig, resource: otel.Resource, scope: otel.Scope) -> Exporter needs { std.sys.Clock }
+fn aws.otlp.Exporter.export(e: Exporter, registry: metrics.Registry) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error, otel.http.Error }
+fn aws.otlp.Exporter.export_as(e: Exporter, temporality: Temporality, registry: metrics.Registry, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error, otel.http.Error }
+fn aws.otlp.Exporter.export_delta(e: Exporter, registry: metrics.Registry, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error, otel.http.Error }
+fn aws.otlp.Exporter.export_delta_families(e: Exporter, families: [metrics.MetricFamily], now_ns: u64, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error, otel.http.Error }
+fn aws.otlp.Exporter.export_families(e: Exporter, families: [metrics.MetricFamily], now_ns: u64) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error, otel.http.Error }
+fn aws.otlp.Exporter.new(config: otel.http.Config, resource: otel.Resource, scope: otel.Scope) -> Exporter needs { std.sys.Clock }
 fn aws.otlp.Settings.from_env() -> Settings needs { std.sys.Env } fails { otel.Error }
 fn aws.otlp.Temporality.from_env() -> Temporality needs { std.sys.Env } fails { otel.Error }
 fn aws.otlp.Temporality.is_delta(t: Temporality) -> bool
 fn aws.otlp.bucket_counts(snapshot: metrics.HistogramSnapshot) -> Vec<u64>
-fn aws.otlp.config_from_env() -> otel.OtlpHttpConfig needs { std.sys.Env } fails { otel.Error }
+fn aws.otlp.config_from_env() -> otel.http.Config needs { std.sys.Env } fails { otel.Error }
 fn aws.otlp.data_points(families: [metrics.MetricFamily]) -> u64
-fn aws.otlp.decode_response(body: [u8], protocol: otel.OtlpProtocol) -> Exported fails { otel.Error }
+fn aws.otlp.decode_response(body: [u8], protocol: otel.http.Protocol) -> Exported fails { otel.Error }
 fn aws.otlp.deltas(previous: [metrics.MetricFamily], families: [metrics.MetricFamily]) -> Vec<metrics.MetricFamily>
 fn aws.otlp.encode_json(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], start_ns: u64, now_ns: u64) -> str
 fn aws.otlp.encode_json_points(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], points: Points) -> str

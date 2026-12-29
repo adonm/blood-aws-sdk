@@ -230,14 +230,16 @@ both are (`baws add otel metrics`). No service of the catalog is called `otel` o
 which a test of `baws` holds the catalog to; in 1.4.0 either name ended with status 2. What it
 does, in this order:
 
-1. **Asks Blood which grants it wants**, for `otel` alone: `blood pkg add otel --dry-run`, which
-   changes nothing, stops and prints them for a project that has not granted what `otel` sends
-   spans with.
+1. **Asks Blood which grants it wants**, for `otel` and `otlp` alone, before each of the two
+   steps that need one: `blood pkg add http --dry-run`, and, once `http` and `otel` are added,
+   `blood pkg add otel.http --dry-run`. Either changes nothing, and stops and prints the grants
+   for a project that has not granted what `otel.http` sends spans with.
 2. **Writes those grants** into the `grants` of the manifest Blood reads them from: the
    `workspace.blood` of the workspace the project is in, else the project's `package.blood`. The
    list is made where there is none, and lines are added to one that is there; everything else
    in the file stays byte for byte, in the indentation and with the line ends the file has.
-3. **Runs `blood pkg add`** for Blood's `otel` and `metrics`, then for the runtime, `aws`, where
+3. **Runs `blood pkg add`** for Blood's `http`, `otel` and `otel.http`, in that order, and
+   `metrics`, then for the runtime, `aws`, where
    the project's `package.blood` does not name it and a package that is asked for depends on
    it (all but `otlp`), then for `aws.otel` (`--path telemetry/otel`)
    and `aws.metrics` (`--path telemetry/metrics`).
@@ -246,7 +248,7 @@ does, in this order:
 | Option | Meaning |
 |---|---|
 | `--project DIR` | The project, as for a client |
-| `--dry-run` | Say which grants would be written into which file and which commands would be run, and change nothing. Blood is still asked, as in step 1 |
+| `--dry-run` | Say which grants would be written into which file and which commands would be run, and change nothing. Blood is still asked, as in step 1, about the project as it is: of what it then asks for `otel.http`, with `http` and `otel` not added yet, the grant of the guide is said, and the grants on ways that the two commands before make needless are not |
 | `--no-check` | Do not run `blood check` at the end |
 | `--repository ADDRESS`, `--tag TAG`, `--rev COMMIT` | For a project that has no runtime yet: where this library is taken from, as `blood pkg add` takes an address, a tag and a full commit id. Without them: this repository, at the tag of the release this `baws` is of. For a fork, and for [the check that runs the command against a checkout](/reference/scripts#check-consumer-telemetry) |
 
@@ -259,8 +261,14 @@ does, in this order:
 - **Only the four grants of the guide are written.** A grant hands a package capabilities. `baws`
   writes a grant Blood asks for when it is [one of the four the guide
   gives](/guide/telemetry#otel), and for any other it stops, shows the line, and changes
-  nothing: that one is yours to approve. A project that depends on `http` itself is asked for
-  three, and gets three.
+  nothing: that one is yours to approve. A project that depends on `http` itself is not asked
+  about `http`, and gets the one grant of `otel.http`.
+- **A project set up for Blood 0.0.25 is not added to.** There `otel` had the exporters that are
+  `otel.http` from Blood 0.0.26, and what that left is refused by Blood 0.0.26: the four grants
+  on the way from `otel` to `http`, an `otel` with the capabilities of the exporters, an
+  `aws.otlp` with no `otel.http` beside it. `baws add otel` and `baws add otlp` stop with status
+  2 before Blood is asked, name each such line, and change nothing: `add` rewrites no grant and
+  no dependency that is there. [Upgrading](/guide/upgrading#telemetry-manifest-1-7-0) says what to change by hand.
 - **Running it again changes nothing.** Blood asks for no grant that is there and answers a
   `blood pkg add` that is done with "unchanged".
 - **A run that fails puts the project back.** The command reads the project's `package.blood`,

@@ -2,17 +2,20 @@
 /// packages of this library, `aws.otel` and `aws.metrics`, with one command. What a person
 /// otherwise does by hand, in this order (docs/guide/telemetry.md):
 ///
-///     the grants Blood's `otel` needs, in the `grants` of the project's root manifest
-///     blood pkg add otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler
+///     the grants Blood's `http` needs, in the `grants` of the project's root manifest
+///     blood pkg add http --caps Clock,Fs,Net,Process,Random,Scheduler
+///     blood pkg add otel --caps Clock,Env,Random
+///     the grant Blood's `otel.http` needs, in the same `grants`
+///     blood pkg add otel.http --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio
 ///     blood pkg add metrics
 ///     blood pkg add <repository> --tag <tag> --path aws --caps Clock,Env,Random
 ///     blood pkg add <repository> --tag <tag> --path telemetry/otel --name aws.otel --caps ...
 ///     blood pkg add <repository> --tag <tag> --path telemetry/metrics --name aws.metrics --caps ...
 ///
 /// From 1.6.0 it takes two more names the same way. `baws add otlp` is `aws.otlp`, the
-/// metrics over OTLP, which depends on Blood's `otel` and `metrics` both and so gets both,
-/// with the grants of `otel`. It does not depend on the runtime, so `baws add otlp` alone
-/// adds no `aws` to a project that has none:
+/// metrics over OTLP, which depends on Blood's `otel`, `otel.http`, `http` and `metrics` and
+/// so gets the four, with the grants. It does not depend on the runtime, so `baws add otlp`
+/// alone adds no `aws` to a project that has none:
 ///
 ///     blood pkg add <repository> --tag <tag> --path telemetry/otlp --name aws.otlp --caps ...
 ///
@@ -24,10 +27,21 @@
 ///     blood pkg add <repository> --tag <tag> --path aws/xray --name aws.xray --caps Clock,Env,Random
 ///     blood pkg add <repository> --tag <tag> --path aws/xray_sampler --name aws.xray_sampler --caps Clock,Env,Random
 ///
-/// Blood itself says which grants it wants: `blood pkg add otel --dry-run` stops and prints
-/// them, and changes nothing. `baws` writes the ones it is asked for and knows (`KNOWN_GRANTS`,
-/// the four of the guide), and no other: a grant hands a package capabilities, and one this
-/// release does not document is the person's to approve.
+/// Three of Blood's packages, from Blood 0.0.26, where 0.0.25 had one. `otel` is the tracer
+/// and the codecs. Its exporters over HTTP are a package of their own, `otel.http`. And a
+/// program that provides `http.ClientFetch` for an exporter, as the guide's does, names
+/// `http`, which Blood 0.0.26 lets it do only when its own manifest lists `http`.
+///
+/// Blood itself says which grants it wants: `blood pkg add http --dry-run` stops and prints
+/// them, and changes nothing, and so does the one of `otel.http`. `baws` writes the ones it
+/// is asked for and knows (`KNOWN_GRANTS`, the four of the guide), and no other: a grant
+/// hands a package capabilities, and one this release does not document is the person's to
+/// approve. Blood is asked twice, each time right before the step the grants are for, and
+/// not once at the start: it takes a grant only on a way that starts at a package the
+/// project depends on already or is being given by that very command, so the grant of
+/// `otel.http` cannot be in the manifest while `http` is added (Blood 0.0.26: "the grant's
+/// via must start at a root Dep"), and what `otel.http` needs granted depends on `http` and
+/// `otel` being there.
 ///
 /// The command changes the project whole or not at all. The files it and Blood write, the
 /// manifests and the lock file, are read before the first of them is touched (`kept_files`),
@@ -35,23 +49,39 @@
 /// not left with grants for a package it did not get.
 namespace baws
 
-/// What Blood's `otel` asks for, and so what `aws.otel`, which hands it on, asks for.
+/// What `aws.otel` asks for: what Blood's `otel` asked for up to Blood 0.0.25, and the
+/// package still does.
 priv const OTEL_CAPS: str = "Clock,Env,Fs,Net,Process,Random,Scheduler"
+
+/// What Blood's `otel` asks for from Blood 0.0.26, where its exporters are `otel.http`.
+priv const BLOOD_OTEL_CAPS: str = "Clock,Env,Random"
+
+/// What Blood's `http` asks for.
+priv const HTTP_CAPS: str = "Clock,Fs,Net,Process,Random,Scheduler"
+
+/// What Blood's `otel.http` asks for, and so what `aws.otlp`, which hands it on, asks for.
+priv const OTEL_HTTP_CAPS: str = "Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio"
 
 /// The first release that has the two packages.
 priv const TELEMETRY_SINCE: str = "1.4.0"
 
 /// Where the guide says what the two packages are and how a program provides them.
+/// Where the guide says how a project moves from one release to the next.
+priv const UPGRADE_GUIDE: str = "https://guizmaii-opensource.github.io/blood-aws/guide/upgrading#telemetry-manifest-1-7-0"
+
 priv const TELEMETRY_GUIDE: str = "https://guizmaii-opensource.github.io/blood-aws/guide/telemetry"
 
-/// The grants of the guide: what Blood's `http`, which `otel` sends spans with, and what
-/// `http` depends on need. `baws` writes one of these when Blood asks for it, and nothing
-/// else. scripts/check-consumer-telemetry.sh holds them against what Blood asks for.
+/// The grants of the guide: what the packages need that Blood's `http` depends on, three
+/// lines, which Blood asks for before it adds `http`, and what Blood's `log` needs, which
+/// `otel.http` depends on, one line, which Blood asks for before it adds `otel.http` to a
+/// project that has `http` and `otel`. `baws` writes one of these when Blood asks for it,
+/// and nothing else. scripts/check-consumer-telemetry.sh holds them against what Blood asks
+/// for.
 priv const KNOWN_GRANTS: [str; 4] = [
-    "Grant { via: [\"otel\", \"http\"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }",
-    "Grant { via: [\"otel\", \"http\", \"schedule\"], caps: [.Clock] }",
-    "Grant { via: [\"otel\", \"http\", \"tls\"], caps: [.Fs] }",
-    "Grant { via: [\"otel\", \"http\", \"tls.io\"], caps: [.Fs, .Net] }",
+    "Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }",
+    "Grant { via: [\"http\", \"tls\"], caps: [.Fs] }",
+    "Grant { via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] }",
+    "Grant { via: [\"otel.http\", \"log\"], caps: [.Clock, .Env, .Fs, .Stdio] }",
 ]
 
 /// What `add` was asked when it names `otel`, `metrics`, `otlp` or `xray_sampler`.
@@ -260,7 +290,7 @@ priv fn known_grant(asked: str) -> Option<str> {
     .None
 }
 
-/// The way a grant names, as `compact` leaves it: `via:["otel","http"]`.
+/// The way a grant names, as `compact` leaves it: `via:["http","tls"]`.
 priv fn via_of(grant: str) -> str {
     let text = compact(grant)
     let .Some(at) = (try std.text.find(text, "via:[")).ok() else { return text }
@@ -483,11 +513,16 @@ priv fn runtime_source(plan: TelemetryPlan, project: Project) -> TelemetrySource
 priv struct TelemetryStep {
     priv args: Vec<str>
     priv done: str
+    /// The package of Blood's the step adds, where what Blood asks to have granted turns on
+    /// it: `http`, `otel` or `otel.http`. Empty for every other step.
+    priv adds: str = ""
+    /// Whether Blood is asked, before the step, which grants it wants for it.
+    priv asks: bool = false
 }
 
-/// The arguments of the `blood pkg add` that adds Blood's `otel`.
-priv fn otel_args() -> Vec<str> {
-    ["pkg", "add", "otel", "--caps", OTEL_CAPS]
+/// The arguments of the `blood pkg add` that adds the package `name` of Blood's.
+priv fn blood_args(name: str, caps: str) -> Vec<str> {
+    ["pkg", "add", name.clone(), "--caps", caps.clone()]
 }
 
 /// The arguments of the `blood pkg add` that takes the package at `path` of this library
@@ -503,20 +538,26 @@ priv fn library_args(source: TelemetrySource, path: str, name: str, caps: str) -
     args
 }
 
-/// The steps after the grants, in the order Blood takes them: its own packages, then the
-/// runtime where the project has none and a package that is asked for depends on it, then
-/// the packages of this library. `aws.otlp` depends on Blood's packages alone: asked for by
-/// itself, it brings no runtime. Blood answers a step that is done already with "unchanged".
+/// The steps, in the order Blood takes them: its own packages, then the runtime where the
+/// project has none and a package that is asked for depends on it, then the packages of
+/// this library. Of Blood's, `http` goes first, so that `otel.http` finds it among the
+/// project's own and asks for no grant on the way to it, and `otel` before `otel.http` for
+/// the same reason. `aws.otlp` depends on Blood's packages alone: asked for by itself, it
+/// brings no runtime. Blood answers a step that is done already with "unchanged".
 priv fn telemetry_steps(plan: TelemetryPlan, source: TelemetrySource) -> Vec<TelemetryStep> {
     let steps: Vec<TelemetryStep> = []
     let from = "${source.address} at ${if source.by == "--tag" { "the tag" } else { "the commit" }} ${source.revision}"
-    if plan.otel || plan.otlp { steps.push(TelemetryStep { args: otel_args(), done: "otel, Blood's package" }) }
+    if plan.otel || plan.otlp {
+        steps.push(TelemetryStep { args: blood_args("http", HTTP_CAPS), done: "http, Blood's package", adds: "http", asks: true })
+        steps.push(TelemetryStep { args: blood_args("otel", BLOOD_OTEL_CAPS), done: "otel, Blood's package", adds: "otel" })
+        steps.push(TelemetryStep { args: blood_args("otel.http", OTEL_HTTP_CAPS), done: "otel.http, Blood's package", adds: "otel.http", asks: true })
+    }
     if plan.metrics || plan.otlp { steps.push(TelemetryStep { args: ["pkg", "add", "metrics"], done: "metrics, Blood's package" }) }
     let on_runtime = plan.otel || plan.metrics || plan.xray_sampler
     if !source.has_runtime && on_runtime { steps.push(TelemetryStep { args: library_args(source, "aws", "", CAPS), done: "aws, the runtime, from ${from}" }) }
     if plan.otel { steps.push(TelemetryStep { args: library_args(source, "telemetry/otel", "aws.otel", OTEL_CAPS), done: "aws.otel, from ${from}" }) }
     if plan.metrics { steps.push(TelemetryStep { args: library_args(source, "telemetry/metrics", "aws.metrics", CAPS), done: "aws.metrics, from ${from}" }) }
-    if plan.otlp { steps.push(TelemetryStep { args: library_args(source, "telemetry/otlp", "aws.otlp", OTEL_CAPS), done: "aws.otlp, from ${from}" }) }
+    if plan.otlp { steps.push(TelemetryStep { args: library_args(source, "telemetry/otlp", "aws.otlp", OTEL_HTTP_CAPS), done: "aws.otlp, from ${from}" }) }
     if plan.xray_sampler {
         // The client first: the sampler depends on it, and Blood takes a package whose
         // dependency the project has without asking for a grant on the way to it.
@@ -549,25 +590,55 @@ priv fn said_by(ran: ToolRan) -> str {
     std.text.trim("${ran.out}${ran.err}")
 }
 
-/// The grants to write so that Blood adds `otel` to the project: Blood is asked, by a
-/// `blood pkg add otel --dry-run`, which changes nothing, and answers with the grants it
-/// wants or with none. Fails where it asks for one that is not of `KNOWN_GRANTS`.
-priv fn wanted_grants(dir: str) -> Vec<str> needs { Tools } fails { Halt } {
-    let args = otel_args()
+/// The grants to write so that Blood takes the step `step` in the project: Blood is asked,
+/// by the `blood pkg add` of the step with `--dry-run`, which changes nothing, and answers
+/// with the grants it wants or with none. Where it asks for one that is not of
+/// `KNOWN_GRANTS`, this fails when `strict`, and leaves that one out otherwise: a `--dry-run`
+/// of `baws` asks about a step before the steps ahead of it ran, and Blood then names
+/// grants on ways those steps make needless. What became of the project is the caller's to
+/// say.
+priv fn wanted_grants(dir: str, m: Machine, step: TelemetryStep, strict: bool) -> Vec<str> needs { Tools } fails { Halt } {
+    let args = step.args.clone()
     args.push("--dry-run")
     let asked = blood_in(dir, args)?
     if passed(asked) { return [] }
     let said = said_by(asked)
-    if !std.text.contains(said, "authority approval required") { fail halt(EXIT_FAILED, "`blood pkg add otel --dry-run` did not pass, and nothing was changed. Blood's own words:\n${said}") }
+    if !std.text.contains(said, "authority approval required") { fail halt(EXIT_FAILED, "`${blood_line(m, args)}` did not pass. Blood's own words:\n${said}") }
     let wanted: Vec<str> = []
     for grant in asked_grants(said) {
         let .Some(known) = known_grant(grant) else {
-            fail halt(EXIT_FAILED, "Blood asks for a grant that is none of the four this baws writes for `otel` (${TELEMETRY_GUIDE}#otel), and nothing was changed:\n    ${shown_line(grant)}\nA grant hands a package capabilities, and this one is yours to approve: if you do, write it into the `grants` of the project and run this again")
+            if !strict { continue }
+            fail halt(EXIT_FAILED, "Blood asks for a grant that is none of the four this baws writes for `otel` (${TELEMETRY_GUIDE}#otel):\n    ${shown_line(grant)}\nA grant hands a package capabilities, and this one is yours to approve: if you do, write it into the `grants` of the project and run this again.")
         }
         wanted.push(known)
     }
-    if wanted.is_empty() { fail halt(EXIT_FAILED, "Blood asks for an approval and names no grant this baws can read, and nothing was changed. Blood's own words:\n${said}") }
+    if wanted.is_empty() && strict { fail halt(EXIT_FAILED, "Blood asks for an approval and names no grant this baws can read. Blood's own words:\n${said}") }
     wanted
+}
+
+/// What a project still has of Blood 0.0.25, where `otel` had the exporters that are
+/// `otel.http` from 0.0.26, and Blood 0.0.26 refuses: the grants on the way from `otel` to
+/// `http`, an `otel` with the capabilities the exporters needed, and an `aws.otlp` beside no
+/// `otel.http`. One line for each, to be said; none for a project that has none of the three.
+/// `grants` is the text of the manifest the grants are in, `manifest` the project's.
+priv fn left_of_0_0_25(grants: str, manifest: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in std.text.lines(grants) {
+        if std.text.trim(line).starts_with("//") { continue }
+        for grant in asked_grants(line) {
+            if compact(grant).starts_with("Grant{via:[\"otel\",\"http\"") { out.push("the grant `${grant}`, to be removed") }
+        }
+    }
+    let deps = compact(manifest)
+    if (try std.text.find(deps, "Dep{name:\"otel\"")).ok() is .Some(at) {
+        let rest = deps[at + 4..deps.len()].clone()
+        let dep = if (try std.text.find(rest, "Dep{")).ok() is .Some(end) { rest[0..end].clone() } else { rest }
+        if std.text.contains(dep, ".Net") { out.push("the capabilities of the dependency `otel`, which are `caps: [.Clock, .Env, .Random]` now") }
+    }
+    if depends_on(manifest, "aws.otlp") && !depends_on(manifest, "otel.http") {
+        out.push("the dependency `aws.otlp` with no `otel.http` beside it: it needs `http`, `otel.http` and the capability `.Stdio` now")
+    }
+    out
 }
 
 /// The manifest Blood reads `grants` from for `project`: the `workspace.blood` of the
@@ -584,7 +655,7 @@ priv fn granted(home: str, opener: str, wanted: Vec<str>) -> str needs { std.sys
     let lines = "    ${std.text.join(wanted, "\n    ")}"
     if text.is_empty() { fail halt(EXIT_FAILED, "`${home}` cannot be read or is empty. The grants Blood asks for go into its `grants`:\n${lines}") }
     try { with_grants(text, opener, wanted)? } catch {
-        Halt { message, .. } => fail halt(EXIT_FAILED, "the grants Blood asks for cannot be put into `${home}`: ${message}. Nothing was changed. Write these lines into its `grants` yourself, and run this again:\n${lines}"),
+        Halt { message, .. } => fail halt(EXIT_FAILED, "the grants Blood asks for cannot be put into `${home}`: ${message}. Write these lines into its `grants` yourself, and run this again:\n${lines}"),
     }
 }
 
@@ -611,7 +682,7 @@ priv fn bytes_or_none(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails {
 /// `package.blood`, the `workspace.blood` of its workspace, and the `package.lock` Blood
 /// writes, which is the one beside `workspace.blood`, or beside `package.blood` where the
 /// project is in no workspace. A lock file in a directory further up is not Blood's to write
-/// for this project (Blood 0.0.25 leaves it alone and makes one beside the manifest), so it
+/// for this project (Blood 0.0.26 leaves it alone and makes one beside the manifest), so it
 /// is not among them.
 priv fn written_paths(project: Project) -> Vec<str> {
     let dir = if project.dir == "." { "" } else { project.dir.clone() }
@@ -621,7 +692,7 @@ priv fn written_paths(project: Project) -> Vec<str> {
     paths
 }
 
-/// Fails when one of `paths` is a symbolic link. Blood does not write such a file (0.0.25:
+/// Fails when one of `paths` is a symbolic link. Blood does not write such a file (0.0.26:
 /// "is a symbolic link, and a manifest is a regular file inside the checkout", for
 /// `package.blood`, `workspace.blood` and `package.lock` alike), so `blood pkg add` would
 /// refuse the project anyway; and writing the grants here would put a file where the link
@@ -745,12 +816,36 @@ priv fn add_telemetry(plan: TelemetryPlan) -> u8 needs { std.sys.Stdio, std.sys.
     let home = grants_home(project)
     let written = written_paths(project)
     refuse_links(written)?
-    let wanted: Vec<str> = if (plan.otel || plan.otlp) && !depends_on(project.manifest, "otel") { wanted_grants(plan.project)? } else { [] }
-    let rewritten = if wanted.is_empty() { "" } else { granted(home.0, home.1, wanted)? }
-
+    if plan.otel || plan.otlp {
+        let old = left_of_0_0_25((try std.sys.Fs.read_text(home.0)).ok() ?? "", project.manifest)
+        if !old.is_empty() {
+            fail halt(EXIT_USAGE, "the project was set up for Blood 0.0.25, where `otel` had the exporters that are the package `otel.http` from Blood 0.0.26, and Blood 0.0.26 refuses what that left. `add` adds, and rewrites no grant and no dependency that is there. Nothing was changed. To be changed by hand first, as ${UPGRADE_GUIDE} says:\n    ${std.text.join(old, "\n    ")}")
+        }
+    }
     if plan.dry_run {
+        // Nothing is changed, so Blood is asked about each step as the project is now. That
+        // is what it will ask for as long as no step ahead adds one of its packages.
         let out = ""
-        if !wanted.is_empty() { out.push("would write into the `grants` of `${home.0}`, which Blood asks for before it adds `otel`:\n    ${std.text.join(wanted, "\n    ")}\n") }
+        let settled = true
+        let would: Vec<str> = []
+        for step in steps {
+            let lacks = !step.adds.is_empty() && !depends_on(project.manifest, step.adds)
+            if step.asks && lacks {
+                let wanted = try { wanted_grants(plan.project, m, step, settled)? } catch {
+                    Halt { code, message } => fail halt(code, "${message}\nNothing of the project was changed."),
+                }
+                if !wanted.is_empty() {
+                    for grant in wanted { would.push(grant.clone()) }
+                    out.push("would write into the `grants` of `${home.0}`, which Blood asks for before it adds `${step.adds}`:\n    ${std.text.join(wanted, "\n    ")}\n")
+                }
+            }
+            if lacks { settled = false }
+        }
+        if !would.is_empty() {
+            let _ = try { granted(home.0, home.1, would)? } catch {
+                Halt { code, message } => fail halt(code, "${message}\nNothing of the project was changed."),
+            }
+        }
         out.push("would run, in `${plan.project}`:\n")
         for step in steps {
             out.push("    ${blood_line(m, step.args)}\n")
@@ -765,17 +860,25 @@ priv fn add_telemetry(plan: TelemetryPlan) -> u8 needs { std.sys.Stdio, std.sys.
     // What it leaves is looked at after each step that passed (`seen_again`), so that a file
     // something else wrote in between is told from one this run wrote, and is not written over.
     let kept = kept_files(written)?
-    if !wanted.is_empty() {
-        try { std.sys.Fs.write_atomic(home.0, rewritten)? } catch {
-            std.sys.IoError { kind, path } => fail halt(EXIT_FAILED, "cannot write `${path}`: ${kind.message()}. ${put_back(kept)}"),
-        }
-        kept = seen_again(kept)
-        let count = if wanted.len() == 1 { "1 grant" } else { "${wanted.len()} grants" }
-        try { say_out("${home.0}: ${count} written, which Blood asks for before it adds `otel`\n    ${std.text.join(wanted, "\n    ")}\n")? } catch {
-            Halt { code, message } => fail halt(code, "${message}. ${put_back(kept)}"),
-        }
-    }
     for step in steps {
+        if step.asks && !depends_on(project.manifest, step.adds) {
+            let wanted = try { wanted_grants(plan.project, m, step, true)? } catch {
+                Halt { code, message } => fail halt(code, "${message}\n${put_back(kept)}"),
+            }
+            if !wanted.is_empty() {
+                let rewritten = try { granted(home.0, home.1, wanted)? } catch {
+                    Halt { code, message } => fail halt(code, "${message}\n${put_back(kept)}"),
+                }
+                try { std.sys.Fs.write_atomic(home.0, rewritten)? } catch {
+                    std.sys.IoError { kind, path } => fail halt(EXIT_FAILED, "cannot write `${path}`: ${kind.message()}. ${put_back(kept)}"),
+                }
+                kept = seen_again(kept)
+                let count = if wanted.len() == 1 { "1 grant" } else { "${wanted.len()} grants" }
+                try { say_out("${home.0}: ${count} written, which Blood asks for before it adds `${step.adds}`\n    ${std.text.join(wanted, "\n    ")}\n")? } catch {
+                    Halt { code, message } => fail halt(code, "${message}. ${put_back(kept)}"),
+                }
+            }
+        }
         let ran = try { blood_in(plan.project, step.args)? } catch {
             Halt { code, message } => fail halt(code, "${message}. ${put_back(kept)}"),
         }

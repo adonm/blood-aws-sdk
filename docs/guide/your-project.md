@@ -536,6 +536,33 @@ install the CRT of the new release: `baws crt install --version` or
 `scripts/install-crt.sh` again from a clone of the release: the first builds only what is no longer
 up to date.
 
+## Moving your project to Blood 0.0.26 {#blood-0-0-26}
+
+`v1.7.0` is written for Blood 0.0.26, and a project moves to both at once:
+[From 1.6.0 to 1.7.0](/guide/upgrading#to-1-7-0) has the steps.
+
+```sh
+blood toolchain use 0.0.26
+blood pkg update
+blood check
+```
+
+What decides it is telemetry. Blood 0.0.26 moved the OTLP exporters out of its package
+`otel` into a new one, `otel.http`, with other types, so `aws.otlp` of `v1.6.0` does not
+compile on 0.0.26 and that of `v1.7.0` does not compile on 0.0.25. A project that depends on
+Blood's `otel` has [its manifest to change](/guide/upgrading#telemetry-manifest-1-7-0), and
+one that calls `aws.otlp` has [a few lines of source](/guide/upgrading#otlp-1-7-0).
+
+The rest did not need the move. The runtime, the binding, the generator, the clients, the
+Lambda runtime and `baws` of `v1.6.0` type-check on Blood 0.0.26 as they are, and those of
+`v1.7.0` on Blood 0.0.25: both were tried, with `blood check` in a clone. They are tested with
+0.0.26 only, and [the promise](/project/compatibility#blood) is for the Blood a release names.
+
+`blood rewrite --to 0.0.26 --from 0.0.25` shows what Blood's own migration rules would change
+in a project, and writes nothing without `--apply`. In this repository it changed no file. It
+does not run on a project that does not load, so a project with telemetry changes its
+manifest first.
+
 ## Moving your project to Blood 0.0.25 {#blood-0-0-25}
 
 Blood 0.0.25 does not compile `v1.1.0`. Since 0.0.24 Blood no longer lets an owning part be taken out of a borrowed

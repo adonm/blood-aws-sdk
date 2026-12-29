@@ -1061,16 +1061,16 @@ that cannot be read gives the variant of the code with no member set.
 
 The model lists the errors of each operation, and a `fails` row of Blood can name several types. A
 row for each operation, `fails { aws.Error, aws.dynamodb.ConditionalCheckFailedException }`, was
-not written, because of three things Blood 0.0.25 does:
+not written, because of three things Blood 0.0.26 does:
 
 - **`try` wraps one failure.** `let r = try call(...)` gives a `Result<T, E>` for a call that names
   one failure, and is refused for a call whose row names two. Such a call is caught with
   `try { } catch { }`, or its failures are dropped into an `Option`. Calling code that says
   `try Service.operation(...)`, as the examples of this site do, would no longer compile.
 - **A function cannot fail with a type it is given as a parameter.** `fn call<E>(...) fails { aws.Error, E }`
-  is refused, `E is not bound`, unless `E` is the failure of a function passed to `call`. The
-  calls of the runtime are generic in the input and the output of an operation, and could not be
-  generic in its errors.
+  is refused, `E is a type parameter, not an error type`, unless `E` is the failure of a function
+  passed to `call`. The calls of the runtime are generic in the input and the output of an
+  operation, and could not be generic in its errors.
 - **`?` converts nothing.** A function that `fails { aws.Error }` cannot pass on a failure of
   another type with `?`: every row between the call and the `catch` has to name every type.
 
@@ -1105,7 +1105,7 @@ with `std.tasks.for_n_bounded`, as <SourceLink path="examples/sqs.blood" /> does
 The wait for a response keeps no worker of Blood's task pool, and a `with_timeout` around a call ends
 it. Three things are still done inside a C call, which keeps its worker until it returns: signing,
 resolving credentials, and on Windows the wait for a response itself, which a `with_timeout` ends
-there too. A task that waits for a response is a parked thread, of which Blood 0.0.25 allows 254 on a
+there too. A task that waits for a response is a parked thread, of which Blood 0.0.26 allows 254 on a
 machine of up to 16 processors, and it holds three descriptors of the process besides its socket. See
 [what blocks, and for how long](/guide/pagination-concurrency#what-blocks-and-for-how-long).
 
@@ -1324,7 +1324,7 @@ GitHub attestation of where each was built. `scripts/install-crt.sh --prebuilt`
   major version, it builds the generator of that one, which needs Blood:
   [Which generator writes the client](/reference/baws#version-rule).
 - **`baws add otel` reads what Blood prints.** It learns which grants a project needs from the
-  lines of `blood pkg add otel --dry-run`, which are text for people. A Blood that words them
+  lines of `blood pkg add http --dry-run` and `blood pkg add otel.http --dry-run`, which are text for people. A Blood that words them
   another way is not misread: `baws` then finds no grant it knows, stops, shows Blood's words,
   and changes nothing, and the grants are written by hand as in 1.4.0. It was run with Blood
   0.0.25, on Linux; on macOS and Windows its tests ran, and the command against a real Blood

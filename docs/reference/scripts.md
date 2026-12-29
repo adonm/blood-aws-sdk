@@ -645,7 +645,7 @@ with a `baws` the script builds from the checkout and tells the repository (`--r
 1. `baws add otel metrics --dry-run` has to name [the four grants of the
    guide](/guide/telemetry#otel), which is what Blood asks for, and to change no file.
 2. `baws add otel metrics`, that one command, has to leave a `package.blood` with the four
-   grants and with Blood's `otel` and `metrics`, the runtime, `aws.otel` and `aws.metrics` among
+   grants, and no other, and with Blood's `http`, `otel`, `otel.http` and `metrics`, the runtime, `aws.otel` and `aws.metrics` among
    its `deps`. So it shows that the two packages are found in a directory that is no member of
    the root workspace, and that the runtime they depend on is the one of the same commit.
 3. A program that provides `aws.otel.Tracing` and `aws.metrics.Recorded` is checked, built and
@@ -663,7 +663,7 @@ provides `aws.xray_sampler.Sampler.Live` over `aws.Call.Offline` is then checked
 run: it has to name the address of the collector with `/v1/metrics` added, and, with no rules
 to be had, to record its first request by the default; it also calls `export`, which sends
 nothing for a registry without a series. And after step 5: `baws add otlp`, alone, in a second
-new project has to write the four grants and add Blood's `otel` and `metrics` and `aws.otlp`,
+new project has to write the four grants and add Blood's `http`, `otel`, `otel.http` and `metrics` and `aws.otlp`,
 and no runtime, on which `aws.otlp` does not depend; a program that counts something and calls
 `export` there is checked, built and run against a local port nothing listens on, and has to
 say that its one metric did not arrive. A file git does not track is not in

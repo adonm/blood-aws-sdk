@@ -31,9 +31,10 @@ listed under [behaviour](#behaviour).
 A program that is on 1.0.0 already has nothing to change for 1.1.0:
 [From 1.0.0 to 1.1.0](#to-1-1-0), near the end of this page. From there
 [to 1.2.0](#to-1-2-0) it moves to Blood 0.0.25, and [to 1.3.0](#to-1-3-0),
-[to 1.4.0](#to-1-4-0), [to 1.5.0](#to-1-5-0), [to 1.6.0](#to-1-6-0) and
-[to 1.7.0](#to-1-7-0) it changes the tag and nothing else, unless something of yours runs
-`scripts/add-client.sh`.
+[to 1.4.0](#to-1-4-0), [to 1.5.0](#to-1-5-0) and [to 1.6.0](#to-1-6-0) it changes the tag
+and nothing else. [To 1.7.0](#to-1-7-0) it moves to Blood 0.0.26, and a program that sends
+metrics with `aws.otlp` has lines to change, because Blood rewrote the package they are
+written on.
 
 ## Move to the new version {#move}
 
@@ -908,23 +909,118 @@ To move `baws` itself, install the one of `v1.6.0`: [Getting it](/reference/baws
 
 ## From 1.6.0 to 1.7.0 {#to-1-7-0}
 
-Nothing breaks in the hand-written packages. A program on 1.6.0 compiles against 1.7.0 as it
-is, and 1.7.0 is written for Blood 0.0.25, as 1.6.0 is. <SourceLink path="api/surface.txt" />
-has 37 lines more than in 1.6.0, and no line of 1.6.0 is gone or changed.
+1.7.0 follows Blood to 0.0.26, and a program moves to both at once. For a program that uses
+the runtime, the binding, the clients, `aws.lambda_runtime`, `aws.otel`, `aws.metrics` or
+`aws.xray_sampler`, that is the pin of Blood and the tag: no line of its source changes.
+A program that uses `aws.otlp` has [lines to change](#otlp-1-7-0), which Blood 0.0.26 forces:
+it moved the OTLP exporters out of its package `otel` into a new one, `otel.http`, and
+renamed and reshaped their types.
 
-1. Write `v1.7.0` where `package.blood` says `v1.6.0`, in the line of every package of blood-aws.
-2. Fetch, and check.
-3. If a script or a CI job of yours runs `scripts/add-client.sh`, make it run
+<SourceLink path="api/surface.txt" /> has 37 lines more than in 1.6.0. Six lines of 1.6.0
+changed, all of `aws.otlp`, and four more of 1.7.0's own with them: they are
+[listed below](#otlp-1-7-0). No other line of 1.6.0 is gone or changed.
+
+1. Install Blood 0.0.26: [Getting started](/guide/getting-started) has the lines.
+2. Write `v1.7.0` where `package.blood` says `v1.6.0`, in the line of every package of blood-aws.
+3. If the project depends on Blood's `otel`, change its manifest as
+   [the next section](#telemetry-manifest-1-7-0) says, before anything else is run.
+4. Fetch, and check.
+5. Install the CRT of 1.7.0: two of its libraries moved. `baws crt install` does it, and
+   [Getting started](/guide/getting-started) has the other ways.
+6. If a script or a CI job of yours runs `scripts/add-client.sh`, make it run
    [`baws add`](#behaviour-1-7-0).
 
 ```sh
-blood pkg lock
+blood toolchain use 0.0.26
+blood pkg update
 blood check
 ```
 
-What stays as it was:
+`blood pkg update` and not `blood pkg lock`: Blood's own packages, where a project has some,
+move to the tag of the new compiler. `blood rewrite --to 0.0.26 --from 0.0.25` shows what
+Blood's migration rules would change in your own code, and writes nothing without `--apply`.
+[What Blood 0.0.26 changed](/research#what-blood-0-0-26-changed) says what it meant for this
+repository.
 
-- **Blood.** 0.0.25, and the pin of your project.
+### A project with telemetry: the manifest {#telemetry-manifest-1-7-0}
+
+What `baws add otel` of 1.6.0 wrote into a project, Blood 0.0.26 refuses: the grants named a
+chain, `otel` to `http`, that no longer exists, and `otel` may no longer be given the
+capabilities of an exporter. `baws add` of 1.7.0 adds and does not rewrite, so it stops on
+such a project, changes nothing, and names the lines below. Change them in one pass, in
+`package.blood`, or in `workspace.blood` for the grants of a workspace: once the manifest is
+half changed, every `blood pkg` command stops on it.
+
+- **Remove the four grants** whose `via` begins `["otel", "http"`.
+- **The dependency `otel`** gets `caps: [.Clock, .Env, .Random]`.
+
+That is all for a project with `aws.otel` and no exporter of its own. One that depends on
+`aws.otlp`, or that sends spans with Blood's exporter, goes on:
+
+- **Add the two packages the exporters are in now**, and the four grants they need:
+
+```blood
+Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+Dep { name: "otel.http", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+```
+
+```blood
+Grant { via: ["http", "schedule"], caps: [.Clock] }
+Grant { via: ["http", "tls"], caps: [.Fs] }
+Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+Grant { via: ["otel.http", "log"], caps: [.Clock, .Env, .Fs, .Stdio] }
+```
+
+- **The dependency `aws.otlp`** gets `.Stdio` among its capabilities. Those of `aws.otel` and
+  `aws.metrics` stay.
+
+Then `blood pkg update`. Two of Blood's messages on the way say something else than what is
+missing: `a grant for 'schedule' already exists in another dependency scope` means the
+dependency `http` is not there, and the same about `log` means `otel.http` is not.
+[The guide's page](/guide/telemetry) has the whole of what a new project writes.
+
+### A program with `aws.otlp`: the source {#otlp-1-7-0}
+
+Blood 0.0.26 has no `otel.OtlpHttpConfig`, no `otel.OtlpProtocol` and no `otel.Error.Http`.
+What `aws.otlp` declared with them is declared with what replaced them:
+
+| | 1.6.0 | 1.7.0 |
+|---|---|---|
+| `Exporter.config`, `Settings.config`, the parameter of `Exporter.new`, the result of `config_from_env()` | `otel.OtlpHttpConfig` | `otel.http.Config` |
+| The parameter `protocol` of `decode_response` | `otel.OtlpProtocol` | `otel.http.Protocol` |
+| What `Exporter.export`, `export_as`, `export_families`, `export_delta` and `export_delta_families` fail with | `otel.Error` | `otel.Error` and `otel.http.Error` |
+| An export the collector refused or that did not reach it | `otel.Error.Http { status, retryable, message }` | `otel.http.Error.Transport { status, retryable, message }`, where `status` is an `Option<u16>`: `.None` where it was `0` |
+
+`otel.http.Config` is Blood's: its `endpoint` is `.Base(url)`, to which the path of the
+signal is added, or `.Exact(url)`; its headers are `otel.Header`s, whose values no longer
+print; its timeout and its two backoffs are `std.time.Duration`s. `config.url(.Metrics)` is
+the address an export goes to, which `config.endpoint` was. `config_from_env()` still reads
+the same variables and still gives `http://localhost:4318/v1/metrics` where none is set.
+
+`try` takes a call with one failure, so `try exporter.export(registry)` no longer compiles.
+A block takes two:
+
+```blood
+let said: Option<str> = try { .Some("${exporter.export(registry)?.metrics} metrics were taken") } catch {
+    otel.http.Error.Transport { retryable, .. } => .Some("not sent; to be tried again: ${retryable}"),
+    _ => .None,
+}
+```
+
+Three things behave differently, and the compiler finds none of them:
+
+- **A header pair without `=` or without a name** in `OTEL_EXPORTER_OTLP_HEADERS` or
+  `OTEL_EXPORTER_OTLP_METRICS_HEADERS` is refused, with `otel.Error.InvalidConfig`. 1.6.0
+  skipped it. That is Blood's reading of the variable now.
+- **A timeout above 9,223,372,036,854 ms** in the environment is refused the same way: a
+  `Duration` does not hold it.
+- **A timeout or a backoff with a part of a millisecond** counts as the next whole one.
+
+What an export sends did not change: the paths, the headers, the bodies, the statuses that
+are tried again, `Retry-After` and the pauses.
+
+### What stays {#stays-1-7-0}
+
 - **AWS's models.** The pin is that of 1.6.0, the commit of 23 December 2026: 457 services and
   20,849 operations. No client has a declaration more or less.
 - **The checked-in clients.** Each of the thirteen is what it was but for the line that
@@ -932,17 +1028,19 @@ What stays as it was:
 - **Clients you generated into your project.** Those the generators of 1.0.0 to 1.6.0 wrote
   compile against the runtime of 1.7.0 as they are:
   [a check in CI](/project/compatibility#generated-yours) builds them with the seven generators.
-- **The CRT, and the C file.** The nine libraries, their pins, the patch and the script that
-  builds them are those of 1.6.0, and `aws/crt/shim.c` is the file of 1.6.0, byte for byte. An
-  installed CRT of 1.6.0 serves a program on 1.7.0.
+- **The C file.** `aws/crt/shim.c` is the file of 1.6.0, byte for byte, and so is the patch.
 - **`baws`** has every command and option of 1.6.0, with the same meaning.
-- **What goes over the wire.** No request of a client is made differently, and an extension or
-  an exporter of metrics that changes nothing asks and sends what it did.
+- **What goes over the wire.** No request of a client is made differently.
+
+What does not stay is the CRT: s2n-tls is v1.7.17 where it was v1.7.16, and aws-c-http is
+v1.3.3 where it was v1.3.2. The other seven libraries are those of 1.6.0.
+[The table](/project/compatibility#crt-releases) has the pins of every release.
 
 ### What behaves differently {#behaviour-1-7-0}
 
-In the hand-written packages, nothing a program on 1.6.0 can observe. One thing changed beside
-the library, and it is a promise this project made and did not keep:
+In the hand-written packages, what [`aws.otlp` reads differently](#otlp-1-7-0) and nothing
+else a program on 1.6.0 can observe. One thing changed beside the library, and it is a
+promise this project made and did not keep:
 
 - **`scripts/add-client.sh` is gone.** It was [covered](/project/compatibility#deprecation)
   from 1.0.0, and was to stay through 1.x. [`baws add`](/reference/baws#add) does what it did,

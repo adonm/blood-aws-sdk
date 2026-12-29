@@ -61,7 +61,8 @@ priv fn same(a: str, b: str) -> bool {
 }
 
 /// The settings of the exporter from the environment, by the variables the specification of
-/// the OTLP exporters names, the ones `otel.OtlpHttpConfig.from_env` reads for the spans:
+/// the OTLP exporters names, the ones `otel.http.Config.from_env` reads for the spans. The
+/// endpoint of what this returns is `.Exact`: the whole address, with its path.
 ///
 /// - `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, taken as it is, or `OTEL_EXPORTER_OTLP_ENDPOINT`,
 ///   to which `/v1/metrics` is added, whatever its path ends with (`metrics_endpoint`);
@@ -71,8 +72,10 @@ priv fn same(a: str, b: str) -> bool {
 /// - `OTEL_EXPORTER_OTLP_METRICS_COMPRESSION` or `OTEL_EXPORTER_OTLP_COMPRESSION`: `gzip` or
 ///   `none`;
 /// - `OTEL_EXPORTER_OTLP_METRICS_HEADERS` or `OTEL_EXPORTER_OTLP_HEADERS`: `key=value` pairs
-///   between commas;
-/// - `OTEL_EXPORTER_OTLP_METRICS_TIMEOUT` or `OTEL_EXPORTER_OTLP_TIMEOUT`, in milliseconds;
+///   between commas, read by `otel.parse_headers_env`, which since Blood 0.0.26 refuses a
+///   pair without `=` or without a key;
+/// - `OTEL_EXPORTER_OTLP_METRICS_TIMEOUT` or `OTEL_EXPORTER_OTLP_TIMEOUT`, in milliseconds:
+///   `0` is no timeout, and more than a `std.time.Duration` holds is refused;
 /// - `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`: `cumulative`, which is the default
 ///   and all `Exporter.export` writes. `delta` and `lowmemory` are refused here, so that a
 ///   collector that was to get deltas is not sent totals under their name: `Settings.from_env`,
@@ -81,7 +84,7 @@ priv fn same(a: str, b: str) -> bool {
 /// A variable of the metrics signal goes before the one of every signal, and a variable of
 /// the spans (`OTEL_EXPORTER_OTLP_TRACES_...`) is not read. A value this does not know
 /// fails as `otel.Error.InvalidConfig`.
-pub fn config_from_env() -> otel.OtlpHttpConfig needs { std.sys.Env } fails { otel.Error } {
+pub fn config_from_env() -> otel.http.Config needs { std.sys.Env } fails { otel.Error } {
     let config = transport_from_env()?
     if env_trimmed(TEMPORALITY_VARIABLE) is .Some(preference) {
         if !same(preference, "cumulative") {
@@ -92,16 +95,18 @@ pub fn config_from_env() -> otel.OtlpHttpConfig needs { std.sys.Env } fails { ot
 }
 
 priv const TEMPORALITY_VARIABLE: str = "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE"
+/// The longest timeout a `std.time.Duration` holds, in milliseconds.
+priv const MAX_TIMEOUT_MS: u64 = 9_223_372_036_854
 priv const HISTOGRAM_VARIABLE: str = "OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION"
 
 /// Where the metrics go and how, from the environment: everything `config_from_env` reads
 /// but the temporality.
-priv fn transport_from_env() -> otel.OtlpHttpConfig needs { std.sys.Env } fails { otel.Error } {
-    let config = otel.OtlpHttpConfig { endpoint: DEFAULT_METRICS_ENDPOINT }
+priv fn transport_from_env() -> otel.http.Config needs { std.sys.Env } fails { otel.Error } {
+    let config = otel.http.Config { endpoint: .Exact(DEFAULT_METRICS_ENDPOINT) }
     if env_trimmed("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT") is .Some(own) {
-        config.endpoint = own
+        config.endpoint = .Exact(own)
     } else if env_trimmed("OTEL_EXPORTER_OTLP_ENDPOINT") is .Some(base) {
-        config.endpoint = metrics_endpoint(base)
+        config.endpoint = .Exact(metrics_endpoint(base))
     }
     if env_of("PROTOCOL") is .Some(protocol) {
         if same(protocol, "http/protobuf") {
@@ -116,18 +121,21 @@ priv fn transport_from_env() -> otel.OtlpHttpConfig needs { std.sys.Env } fails 
         if same(compression, "gzip") {
             config.compression = .Gzip
         } else if same(compression, "none") {
-            config.compression = .None
+            config.compression = .Identity
         } else {
             fail otel.Error.InvalidConfig { detail: "unsupported OTLP compression: ${compression}" }
         }
     }
     if env_of("HEADERS") is .Some(headers) {
-        config.headers = otel.parse_otlp_headers_env(headers)
+        config.headers = otel.parse_headers_env(headers)?
     }
     if env_of("TIMEOUT") is .Some(timeout) {
         let parsed: Option<u64> = try std.num.parse_u64(timeout)
         let .Some(ms) = parsed else { fail otel.Error.InvalidConfig { detail: "invalid OTLP timeout: ${timeout}" } }
-        config.timeout_ms = ms
+        // A `std.time.Duration` counts nanoseconds in an `i64`: more milliseconds than it
+        // holds are no timeout it could name.
+        if ms > MAX_TIMEOUT_MS { fail otel.Error.InvalidConfig { detail: "invalid OTLP timeout: ${timeout}" } }
+        config.timeout = std.time.millis(ms.to_i64())
     }
     config
 }
@@ -196,7 +204,7 @@ pub fn histogram_aggregation_from_env() needs { std.sys.Env } fails { otel.Error
 /// for: what `Settings.from_env` reads and `Exporter.export_as` takes.
 pub struct Settings {
     /// Where the metrics go and how, as `config_from_env` reads it.
-    pub config: otel.OtlpHttpConfig
+    pub config: otel.http.Config
     /// What `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` chose.
     pub temporality: Temporality = .Cumulative
 }
@@ -712,7 +720,7 @@ pub struct Exported {
 /// Reads the answer of a collector to an export of metrics, an
 /// `ExportMetricsServiceResponse`, into `rejected` and `message` of an `Exported`. An empty
 /// body is an answer that rejects nothing.
-pub fn decode_response(body: [u8], protocol: otel.OtlpProtocol) -> Exported fails { otel.Error } {
+pub fn decode_response(body: [u8], protocol: otel.http.Protocol) -> Exported fails { otel.Error } {
     if body.len() == 0 { return Exported {} }
     if protocol is .Protobuf {
         // `ExportMetricsPartialSuccess` is, field for field, the message `otel` reads for
@@ -750,9 +758,12 @@ pub fn decode_response(body: [u8], protocol: otel.OtlpProtocol) -> Exported fail
 
 /// Sends the metrics of a registry to a collector over OTLP/HTTP.
 pub struct Exporter {
-    /// Where the metrics go and how: `config_from_env()`, or settings of your own. The
-    /// `endpoint` is the whole address, with `/v1/metrics`.
-    pub config: otel.OtlpHttpConfig
+    /// Where the metrics go and how: `config_from_env()`, or settings of your own. An
+    /// `endpoint` that is `.Exact` is the whole address, with `/v1/metrics`; one that is
+    /// `.Base` is the address of the collector, and gets the path as `otel.http.Config.url`
+    /// adds it. This exporter does not call `otel.http.Config.validate`: what `http` takes,
+    /// it sends.
+    pub config: otel.http.Config
     /// What the metrics are of: the same resource the spans of the program have
     /// (`otel.Resource.with_service_name`, `otel.resource_from_env`).
     pub resource: otel.Resource
@@ -771,8 +782,16 @@ priv fn wall_ns() -> u64 needs { std.sys.Clock } {
 }
 
 /// An exporter whose sums and histograms start now.
-pub fn Exporter.new(config: otel.OtlpHttpConfig, resource: otel.Resource, scope: otel.Scope) -> Exporter needs { std.sys.Clock } {
+pub fn Exporter.new(config: otel.http.Config, resource: otel.Resource, scope: otel.Scope) -> Exporter needs { std.sys.Clock } {
     Exporter { config: config.clone(), resource: resource.clone(), scope: scope.clone(), start_ns: wall_ns() }
+}
+
+/// A duration of the settings in whole milliseconds, which is what the timeouts of `http`
+/// and the pauses of this exporter count in: a part of a millisecond counts as one, so that
+/// a timeout that is set does not become 0, which `http` reads as none. A duration that is
+/// zero or negative is 0.
+priv fn millis_of(d: std.time.Duration) -> u64 {
+    if d.ns <= 0 { 0 } else { d.ns.to_u64().saturating_add(999_999) / 1_000_000 }
 }
 
 priv fn reserved_header(name: str) -> bool {
@@ -781,13 +800,15 @@ priv fn reserved_header(name: str) -> bool {
 
 /// The request of one try: the body, the headers of the settings, and the two that say what
 /// the body is, which a header of the settings does not replace.
-priv fn request_of(config: otel.OtlpHttpConfig, body: Vec<u8>) -> http.ClientRequest fails { otel.Error } {
-    let timeout = http.ClientTimeout { connect_ms: config.timeout_ms, headers_ms: config.timeout_ms, total_ms: config.timeout_ms, idle_ms: config.timeout_ms }
-    let request = http.ClientRequest.post(config.endpoint).with_timeout(timeout).with_max_response_bytes(config.max_response_bytes)
+priv fn request_of(config: otel.http.Config, body: Vec<u8>) -> http.ClientRequest fails { otel.Error } {
+    let timeout_ms = millis_of(config.timeout)
+    let timeout = http.ClientTimeout { connect_ms: timeout_ms, headers_ms: timeout_ms, total_ms: timeout_ms, idle_ms: timeout_ms }
+    let request = http.ClientRequest.post(config.url(.Metrics)).with_timeout(timeout).with_max_response_bytes(config.max_response_bytes)
     let built = try {
         let r = move request
         for i in 0..config.headers.len() {
-            let (name, value): (str, str) = config.headers[i]
+            let name = config.headers[i].name.clone()
+            let value: str = std.Redacted.expose<str>(config.headers[i].value).to_owned()
             if !reserved_header(name) { r = r.with_added_header(name, value)? }
         }
         r = r.with_header("Content-Type", config.protocol.content_type())?
@@ -807,7 +828,7 @@ priv fn transient(e: http.ClientError) -> bool {
             _ => false,
         },
         http.ClientError.Response { status, kind, .. } => match kind {
-            http.ResponseError.Status => otel.is_otlp_retryable_status(status),
+            http.ResponseError.Status => otel.http.is_retryable_status(status),
             _ => false,
         },
     }
@@ -837,11 +858,13 @@ priv fn jitter_draw() -> u64 needs { std.sys.Clock } {
 /// Sends `body` and reads the answer. A status the OTLP specification calls retryable (429,
 /// 502, 503, 504) and a failure of the connection are tried again, `config.max_retries`
 /// times at most, after the pause `Retry-After` names or one that doubles from
-/// `initial_backoff_ms` up to `max_backoff_ms`, with jitter: between half of it and all of
-/// it. Any other status fails at once.
-priv fn post(config: otel.OtlpHttpConfig, body: Vec<u8>) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error } {
+/// `initial_backoff` up to `max_backoff`, with jitter: between half of it and all of
+/// it. Any other status fails at once. What the collector or the network did fails as
+/// `otel.http.Error.Transport`, as an export of spans by `otel.http` does.
+priv fn post(config: otel.http.Config, body: Vec<u8>) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error, otel.http.Error } {
     let tries: u32 = 0
-    let backoff = std.num.min<u64>(config.initial_backoff_ms, config.max_backoff_ms)
+    let max_backoff_ms = millis_of(config.max_backoff)
+    let backoff = std.num.min<u64>(millis_of(config.initial_backoff), max_backoff_ms)
     loop {
         let request = request_of(config, body)?
         let answer = try http.Client.execute(request)
@@ -850,31 +873,31 @@ priv fn post(config: otel.OtlpHttpConfig, body: Vec<u8>) -> Exported needs { htt
                 if response.status >= 200 && response.status < 300 {
                     return decode_response(response.body.view_of(), config.protocol)?
                 }
-                let retryable = otel.is_otlp_retryable_status(response.status)
+                let retryable = otel.http.is_retryable_status(response.status)
                 if !retryable || tries >= config.max_retries {
-                    fail otel.Error.Http { detail: "the collector answered an export of metrics with the status ${response.status}", status: response.status, retryable }
+                    fail otel.http.Error.Transport { status: .Some(response.status), retryable, message: "the collector answered an export of metrics with the status ${response.status}" }
                 }
                 let asked: Option<u64> = if response.headers.get("Retry-After") is .Some(after) { http.parse_retry_after_secs(after) } else { .None }
                 // What the collector asked for is waited whole; a pause of this exporter's own has jitter.
-                let wait = if asked is .Some(seconds) { std.num.min<u64>(seconds.saturating_mul(1000), config.max_backoff_ms) } else { jittered(backoff, jitter_draw()) }
+                let wait = if asked is .Some(seconds) { std.num.min<u64>(seconds.saturating_mul(1000), max_backoff_ms) } else { jittered(backoff, jitter_draw()) }
                 pause(wait)
             },
             .Err(e) => {
                 let retryable = transient(e)
                 if !retryable || tries >= config.max_retries {
-                    fail otel.Error.Http { detail: "the export of metrics did not reach the collector", status: e.status() ?? 0, retryable }
+                    fail otel.http.Error.Transport { status: e.status(), retryable, message: "the export of metrics did not reach the collector" }
                 }
                 pause(jittered(backoff, jitter_draw()))
             },
         }
-        backoff = std.num.min<u64>(backoff.saturating_mul(2), config.max_backoff_ms)
+        backoff = std.num.min<u64>(backoff.saturating_mul(2), max_backoff_ms)
         tries += 1
     }
 }
 
 /// Sends `families` as they are at `now_ns`, and returns what the collector took. Nothing
 /// is sent when no family has a series.
-pub fn Exporter.export_families(e: Exporter, families: [metrics.MetricFamily], now_ns: u64) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error } {
+pub fn Exporter.export_families(e: Exporter, families: [metrics.MetricFamily], now_ns: u64) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error, otel.http.Error } {
     send_points(e, families, Points { start_ns: e.start_ns, gauge_start_ns: e.start_ns, now_ns })?
 }
 
@@ -885,7 +908,7 @@ pub fn Exporter.export_families(e: Exporter, families: [metrics.MetricFamily], n
 /// Such a start is sent as `now_ns`: a point that covers no time, and not one that ends
 /// before it starts, which says nothing a collector could place. What was counted is sent
 /// whole either way.
-priv fn send_points(e: Exporter, families: [metrics.MetricFamily], asked: Points) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error } {
+priv fn send_points(e: Exporter, families: [metrics.MetricFamily], asked: Points) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error, otel.http.Error } {
     let points = data_points(families)
     if points == 0 { return Exported {} }
     let window = Points {
@@ -918,7 +941,7 @@ priv fn send_points(e: Exporter, families: [metrics.MetricFamily], asked: Points
 ///     exporter.export(registry)?
 /// }
 /// ```
-pub fn Exporter.export(e: Exporter, registry: metrics.Registry) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error } {
+pub fn Exporter.export(e: Exporter, registry: metrics.Registry) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error, otel.http.Error } {
     let families = registry.gather()
     e.export_families(families.view_of(), wall_ns())?
 }
@@ -1076,7 +1099,7 @@ pub fn DeltaState.since_ns(s: DeltaState) -> u64 {
 ///
 /// A wall clock that was set back since the export before gives a `now_ns` before that
 /// export's: the points then start at `now_ns`, and not after their own time.
-pub fn Exporter.export_delta_families(e: Exporter, families: [metrics.MetricFamily], now_ns: u64, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error } {
+pub fn Exporter.export_delta_families(e: Exporter, families: [metrics.MetricFamily], now_ns: u64, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error, otel.http.Error } {
     let counted = deltas(state.previous.view_of(), families)
     let start_ns = if state.taken { state.since_ns } else { e.start_ns }
     let sent = send_points(e, counted.view_of(), Points { temporality: TEMPORALITY_DELTA, start_ns, gauge_start_ns: e.start_ns, now_ns })?
@@ -1098,7 +1121,7 @@ pub fn Exporter.export_delta_families(e: Exporter, families: [metrics.MetricFami
 /// // ... every minute or so, and once more before the program ends:
 /// exporter.export_delta(registry, mut state)?
 /// ```
-pub fn Exporter.export_delta(e: Exporter, registry: metrics.Registry, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error } {
+pub fn Exporter.export_delta(e: Exporter, registry: metrics.Registry, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error, otel.http.Error } {
     let families = registry.gather()
     e.export_delta_families(families.view_of(), wall_ns(), mut state)?
 }
@@ -1113,7 +1136,7 @@ pub fn Exporter.export_delta(e: Exporter, registry: metrics.Registry, mut state:
 /// let state = aws.otlp.DeltaState.new()
 /// exporter.export_as(settings.temporality, registry, mut state)?
 /// ```
-pub fn Exporter.export_as(e: Exporter, temporality: Temporality, registry: metrics.Registry, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error } {
+pub fn Exporter.export_as(e: Exporter, temporality: Temporality, registry: metrics.Registry, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error, otel.http.Error } {
     if temporality.is_delta() { return e.export_delta(registry, mut state)? }
     e.export(registry)?
 }

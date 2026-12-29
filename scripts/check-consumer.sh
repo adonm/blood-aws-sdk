@@ -11,8 +11,9 @@
 # tracked files, committed and tagged in a scratch directory and named by a file:// URL.
 # From there on everything goes the way it goes for a repository on a server: the fetch,
 # the lock file, the capabilities each package asks for, the C code of aws.crt. The copy is
-# made with SHA-1 object ids whatever Git's default is here: Blood reads commit ids of 40
-# hexadecimal digits and finds no revision in a SHA-256 repository (0.0.25 still does not).
+# made with SHA-1 object ids whatever Git's default is here: up to 0.0.25 Blood found no
+# revision in a SHA-256 repository. 0.0.26 fetches from one, by a tag and by the 64
+# hexadecimal digits of a commit, and the copy is still made the way it was.
 #
 # With a repository and the full id of one of its commits, the packages are fetched from
 # there instead, which is what a user's `blood pkg add` does. CI runs it both ways. Anything

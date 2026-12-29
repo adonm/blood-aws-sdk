@@ -186,11 +186,11 @@ test "the pause before another try has jitter: between half of the backoff and a
 test "without a variable the metrics go to the collector of this machine as protobuf" {
     provide { std.sys.Env.Empty } {
         let config = config_from_env()?
-        assert config.endpoint == "http://localhost:4318/v1/metrics"
+        assert config.endpoint == .Exact("http://localhost:4318/v1/metrics")
         assert config.protocol == .Protobuf
-        assert config.compression == .None
+        assert config.compression == .Identity
         assert config.headers.is_empty()
-        assert config.timeout_ms == 10_000
+        assert config.timeout == std.time.millis(10_000)
     }
 }
 
@@ -205,13 +205,13 @@ test "the variables of every signal are read, and the endpoint gets the path of 
         ])?)
     } {
         let config = config_from_env()?
-        assert config.endpoint == "http://collector:4318/v1/metrics"
+        assert config.endpoint == .Exact("http://collector:4318/v1/metrics")
         assert config.protocol == .Json
         assert config.compression == .Gzip
         assert config.headers.len() == 2
-        assert config.headers[0] == ("x-tenant", "acme")
-        assert config.headers[1] == ("x-key", "a b")
-        assert config.timeout_ms == 2500
+        assert is_header(config.headers[0], "x-tenant", "acme")
+        assert is_header(config.headers[1], "x-key", "a b")
+        assert config.timeout == std.time.millis(2500)
     }
 }
 
@@ -232,12 +232,12 @@ test "a variable of the metrics signal goes first, and one of the spans is not r
     } {
         let config = config_from_env()?
         // The endpoint of the signal is taken as it is: no path is added to it.
-        assert config.endpoint == "http://metrics:9000/custom"
+        assert config.endpoint == .Exact("http://metrics:9000/custom")
         assert config.protocol == .Protobuf
-        assert config.compression == .None
+        assert config.compression == .Identity
         assert config.headers.len() == 1
-        assert config.headers[0] == ("x-signal", "metrics")
-        assert config.timeout_ms == 700
+        assert is_header(config.headers[0], "x-signal", "metrics")
+        assert config.timeout == std.time.millis(700)
     }
 }
 
@@ -258,6 +258,14 @@ test "a value the exporter does not know is refused, and so are deltas" {
     assert refused("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc") == "unsupported OTLP protocol for metrics: grpc"
     assert refused("OTEL_EXPORTER_OTLP_METRICS_COMPRESSION", "zstd") == "unsupported OTLP compression: zstd"
     assert refused("OTEL_EXPORTER_OTLP_TIMEOUT", "soon") == "invalid OTLP timeout: soon"
+    // Blood 0.0.26: the timeout is a `std.time.Duration`, which holds no more than this.
+    assert refused("OTEL_EXPORTER_OTLP_TIMEOUT", "9223372036855") == "invalid OTLP timeout: 9223372036855"
+    assert refused("OTEL_EXPORTER_OTLP_TIMEOUT", "9223372036854") == "accepted"
+    assert refused("OTEL_EXPORTER_OTLP_TIMEOUT", "0") == "accepted"
+    // Blood 0.0.26: `otel.parse_headers_env` refuses a pair it passed over before.
+    assert refused("OTEL_EXPORTER_OTLP_HEADERS", "x-tenant=acme,x-key") == "invalid OTLP header pair"
+    assert refused("OTEL_EXPORTER_OTLP_HEADERS", "=acme") == "invalid OTLP header pair"
+    assert refused("OTEL_EXPORTER_OTLP_HEADERS", "x-tenant=acme,,") == "accepted"
     assert refused("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "delta") == "unsupported temporality preference: delta (this exporter writes cumulative points only)"
     assert refused("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "lowmemory").starts_with("unsupported temporality preference: lowmemory")
 }
@@ -352,6 +360,27 @@ test "the attributes of a resource are written whatever their type" {
     assert lines[6] == "metric jobs_total"
 }
 
+priv fn header(name: str, value: str) -> otel.Header {
+    otel.Header { name: name.clone(), value: std.Redacted.new<str>(value.clone()) }
+}
+
+priv fn is_header(h: otel.Header, name: str, value: str) -> bool {
+    h.name == name && h.value.eq_str(value)
+}
+
+/// What an export of `families` failed with, when it is what the collector or the network
+/// did (`otel.http.Error.Transport`): the status, where there was an answer, and whether
+/// another try was worth it. `.None` for an export that was taken.
+priv fn refusal(e: Exporter, families: [metrics.MetricFamily], now_ns: u64) -> Option<(Option<u16>, bool)> needs { http.Client, std.sys.Clock } fails { otel.Error, otel.http.Error } {
+    try {
+        let _ = e.export_families(families, now_ns)?
+        .None
+    } catch {
+        otel.http.Error.Transport { status, retryable, .. } => .Some((status, retryable)),
+        _ => ?,
+    }
+}
+
 priv fn body_of(request: http.ClientRequest) -> Vec<u8> {
     match request.body {
         .Bytes { data } => data.clone(),
@@ -365,7 +394,7 @@ test "an export posts the request to the collector, with the headers of the sett
         let registry = metrics.Registry.new()
         defer registry.close()
         counted(registry)?
-        let config = otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/v1/metrics", headers: [("X-Api-Key", "secret"), ("Content-Type", "text/plain")] }
+        let config = otel.http.Config { endpoint: .Exact("http://collector.local:4318/v1/metrics"), headers: [header("X-Api-Key", "secret"), header("Content-Type", "text/plain")] }
         let exporter = Exporter { config, resource: resource(), scope: made_by(), start_ns: START }
         let sent = exporter.export_families(registry.gather().view_of(), NOW)?
         assert sent == Exported { metrics: 3, data_points: 3 }
@@ -385,7 +414,7 @@ test "an export in JSON with gzip sends the JSON, compressed, and says so" {
         let registry = metrics.Registry.new()
         defer registry.close()
         counted(registry)?
-        let config = otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/v1/metrics", protocol: .Json, compression: .Gzip }
+        let config = otel.http.Config { endpoint: .Exact("http://collector.local:4318/v1/metrics"), protocol: .Json, compression: .Gzip }
         let exporter = Exporter { config, resource: resource(), scope: made_by(), start_ns: START }
         let sent = exporter.export_families(registry.gather().view_of(), NOW)?
         assert sent == Exported { metrics: 3, data_points: 3, rejected: 2, message: "too many series" }
@@ -397,11 +426,37 @@ test "an export in JSON with gzip sends the JSON, compressed, and says so" {
     }
 }
 
+// Blood 0.0.26: the settings are `otel.http.Config`, whose endpoint says what it is.
+test "an endpoint that is a base gets the path of the metrics, and one that is exact is sent to as it is" {
+    let stub = http.ClientStubConfig.empty().with_route(http.StubRoute.text(.Post, .Url { url: "http://collector.local:4318/v1/metrics" }, 200, "")).with_route(http.StubRoute.text(.Post, .Url { url: "http://collector.local:4318/custom" }, 200, ""))
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub) } {
+        let registry = metrics.Registry.new()
+        defer registry.close()
+        counted(registry)?
+        let base = Exporter { config: otel.http.Config { endpoint: .Base("http://collector.local:4318") }, resource: resource(), scope: made_by(), start_ns: START }
+        let _ = base.export_families(registry.gather().view_of(), NOW)?
+        let exact = Exporter { config: otel.http.Config { endpoint: .Exact("http://collector.local:4318/custom") }, resource: resource(), scope: made_by(), start_ns: START }
+        let _ = exact.export_families(registry.gather().view_of(), NOW)?
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 2
+        assert requests[0].url == "http://collector.local:4318/v1/metrics"
+        assert requests[1].url == "http://collector.local:4318/custom"
+    }
+}
+
+test "a duration of the settings is counted in whole milliseconds, and a part of one is one" {
+    assert millis_of(std.time.millis(10_000)) == 10_000
+    assert millis_of(std.time.nanos(1)) == 1
+    assert millis_of(std.time.nanos(1_500_000)) == 2
+    assert millis_of(std.time.millis(0)) == 0
+    assert millis_of(std.time.millis(-5)) == 0
+}
+
 test "a registry without a series sends nothing" {
     provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let registry = metrics.Registry.new()
         defer registry.close()
-        let exporter = Exporter.new(otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/v1/metrics" }, resource(), made_by())
+        let exporter = Exporter.new(otel.http.Config { endpoint: .Exact("http://collector.local:4318/v1/metrics") }, resource(), made_by())
         assert exporter.export(registry)? == Exported {}
         assert http.ClientStubCtrl.request_count() == 0
     }
@@ -417,21 +472,19 @@ test "a status that says try again is tried again, and any other fails at once" 
         defer registry.close()
         counted(registry)?
         let families = registry.gather()
-        let busy = Exporter { config: otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/busy", max_retries: 2, initial_backoff_ms: 1, max_backoff_ms: 2 }, resource: resource(), scope: made_by(), start_ns: START }
-        let first = try busy.export_families(families.view_of(), NOW)
-        assert first is .Err(otel.Error.Http { status: 503, retryable: true, .. })
+        let busy = Exporter { config: otel.http.Config { endpoint: .Exact("http://collector.local:4318/busy"), max_retries: 2, initial_backoff: std.time.millis(1), max_backoff: std.time.millis(2) }, resource: resource(), scope: made_by(), start_ns: START }
+        assert refusal(busy, families.view_of(), NOW)? == .Some((.Some(503), true))
         assert http.ClientStubCtrl.request_count() == 3
 
         http.ClientStubCtrl.clear_requests()
-        let bad = Exporter { config: otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/bad", max_retries: 2 }, resource: resource(), scope: made_by(), start_ns: START }
-        let second = try bad.export_families(families.view_of(), NOW)
-        assert second is .Err(otel.Error.Http { status: 400, retryable: false, .. })
+        let bad = Exporter { config: otel.http.Config { endpoint: .Exact("http://collector.local:4318/bad"), max_retries: 2 }, resource: resource(), scope: made_by(), start_ns: START }
+        assert refusal(bad, families.view_of(), NOW)? == .Some((.Some(400), false))
         assert http.ClientStubCtrl.request_count() == 1
 
         http.ClientStubCtrl.clear_requests()
-        let gone = Exporter { config: otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/gone", max_retries: 1, initial_backoff_ms: 1, max_backoff_ms: 2 }, resource: resource(), scope: made_by(), start_ns: START }
-        let third = try gone.export_families(families.view_of(), NOW)
-        assert third is .Err(otel.Error.Http { status: 0, retryable: true, .. })
+        let gone = Exporter { config: otel.http.Config { endpoint: .Exact("http://collector.local:4318/gone"), max_retries: 1, initial_backoff: std.time.millis(1), max_backoff: std.time.millis(2) }, resource: resource(), scope: made_by(), start_ns: START }
+        // A request that got no answer has no status.
+        assert refusal(gone, families.view_of(), NOW)? == .Some((.None, true))
         assert http.ClientStubCtrl.request_count() == 2
     }
 }
@@ -523,7 +576,7 @@ test "the temporality preference is read as the specification names it, in any c
     let plain = settings_with("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector.local:4318")
     let .Ok(settings) = plain else { assert false }
     assert settings.temporality == Temporality.Cumulative && !settings.temporality.is_delta()
-    assert settings.config.endpoint == "http://collector.local:4318/v1/metrics"
+    assert settings.config.endpoint == .Exact("http://collector.local:4318/v1/metrics")
     assert Temporality.Delta.is_delta() && Temporality.LowMemory.is_delta()
 }
 
@@ -600,7 +653,7 @@ test "an export of deltas says so, and counts from the export before it" {
         attempts.add(["Get"], 4)?
         took.observe(["Get"], 0.25)?
         open.set(2)
-        let exporter = Exporter { config: otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/v1/metrics" }, resource: resource(), scope: made_by(), start_ns: START }
+        let exporter = Exporter { config: otel.http.Config { endpoint: .Exact("http://collector.local:4318/v1/metrics") }, resource: resource(), scope: made_by(), start_ns: START }
         let state = DeltaState.new()
         assert state.since_ns() == 0
         let first = exporter.export_delta_families(registry.gather().view_of(), NOW, mut state)?
@@ -667,14 +720,20 @@ test "an export of deltas that fails leaves the state, and the next one sends wh
         defer registry.close()
         let attempts = registry.counter_vec("aws_call_attempts_total", "", ["operation"])?
         defer attempts.close()
-        let good = Exporter { config: otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/v1/metrics", protocol: .Json }, resource: resource(), scope: made_by(), start_ns: START }
-        let bad = Exporter { config: otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/bad", protocol: .Json }, resource: resource(), scope: made_by(), start_ns: START }
+        let good = Exporter { config: otel.http.Config { endpoint: .Exact("http://collector.local:4318/v1/metrics"), protocol: .Json }, resource: resource(), scope: made_by(), start_ns: START }
+        let bad = Exporter { config: otel.http.Config { endpoint: .Exact("http://collector.local:4318/bad"), protocol: .Json }, resource: resource(), scope: made_by(), start_ns: START }
         let state = DeltaState.new()
         attempts.add(["Get"], 4)?
         let _ = good.export_delta_families(registry.gather().view_of(), NOW, mut state)?
         attempts.add(["Get"], 2)?
-        let failed = try bad.export_delta_families(registry.gather().view_of(), LATER, mut state)
-        assert failed is .Err(otel.Error.Http { status: 400, .. })
+        let failed: Option<u16> = try {
+            let _ = bad.export_delta_families(registry.gather().view_of(), LATER, mut state)?
+            .None
+        } catch {
+            otel.http.Error.Transport { status, .. } => status,
+            _ => ?,
+        }
+        assert failed == .Some(400)
         assert state.since_ns() == NOW
         attempts.add(["Get"], 1)?
         let sent = good.export_delta_families(registry.gather().view_of(), LAST, mut state)?
@@ -704,7 +763,7 @@ test "a clock that was set back gives no point that starts after its time" {
         let open = registry.gauge("open_calls", "")?
         defer open.close()
         // The exporter was made at LATER, by a clock that was two minutes ahead.
-        let exporter = Exporter { config: otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/v1/metrics", protocol: .Json }, resource: resource(), scope: made_by(), start_ns: LATER }
+        let exporter = Exporter { config: otel.http.Config { endpoint: .Exact("http://collector.local:4318/v1/metrics"), protocol: .Json }, resource: resource(), scope: made_by(), start_ns: LATER }
         let state = DeltaState.new()
         attempts.add(["Get"], 4)?
         open.set(1)
@@ -740,7 +799,7 @@ test "export_as sends totals for cumulative, and deltas for delta and for lowmem
         let attempts = registry.counter_vec("aws_call_attempts_total", "", ["operation"])?
         defer attempts.close()
         attempts.add(["Get"], 4)?
-        let exporter = Exporter { config: otel.OtlpHttpConfig { endpoint: "http://collector.local:4318/v1/metrics", protocol: .Json }, resource: resource(), scope: made_by(), start_ns: START }
+        let exporter = Exporter { config: otel.http.Config { endpoint: .Exact("http://collector.local:4318/v1/metrics"), protocol: .Json }, resource: resource(), scope: made_by(), start_ns: START }
         let state = DeltaState.new()
         let _ = exporter.export_as(.Cumulative, registry, mut state)?
         assert state.since_ns() == 0

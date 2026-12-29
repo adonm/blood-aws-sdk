@@ -33,7 +33,7 @@
 
 > [!WARNING]
 > **On a pre-alpha language, and never yet against AWS itself.** Blood makes no compatibility
-> promise, and this is written against 0.0.25. No request has been accepted by AWS itself: the
+> promise, and this is written against 0.0.26. No request has been accepted by AWS itself: the
 > project has no AWS credentials, so AWS Emulator, AWS's own local emulator, stands in for AWS,
 > and the signatures rest on AWS's published test vectors and on the emulator checking every
 > request. Linux and macOS, and Windows inside a clone only. [Limits](#limits) has the rest, and

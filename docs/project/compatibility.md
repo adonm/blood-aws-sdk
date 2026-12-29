@@ -312,6 +312,10 @@ promised for the Blood it names and for no other.
 of the runtime, and 0.0.25 refuses them too, so neither takes a release before 1.2.0 back to
 0.4.0, and 1.2.0 changed nothing that is declared: [From 1.1.0 to 1.2.0](/guide/upgrading#to-1-2-0).
 
+1.7.0 is the second. Blood 0.0.26 moved its OTLP exporters into a package of their own and
+renamed their types, which forced ten declarations of `aws.otlp` to change:
+[From 1.6.0 to 1.7.0](/guide/upgrading#otlp-1-7-0) lists them with what to write instead.
+
 Blood is pre-alpha. A new version of it can refuse code the last one took.
 
 - **A release of blood-aws follows a version of Blood that it needs a change for.** It is a

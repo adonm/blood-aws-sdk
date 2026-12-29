@@ -112,10 +112,11 @@ memory=${FUZZ_MEMORY_KB:-4194304}
 OUT=$(mktemp "${TMPDIR:-/tmp}/blood-aws-fuzz.XXXXXX")
 trap 'rm -f "$OUT"' EXIT
 
-# run_test: one run of the test of the target, its output in $OUT. Compiling is not under the
-# memory bound: `blood test` compiles in a first pass that runs nothing.
+# run_test: one run of the test of the target, its output in $OUT. Compiling is under the
+# memory bound too since Blood 0.0.26, whose `blood test --list` plans and compiles nothing:
+# up to 0.0.25 a first pass with --list compiled outside the bound. The bound takes it: a
+# first check of the workspace peaks under 2 GiB on 0.0.26.
 run_test() {
-  BLOOD_NO_VERDICT_CACHE=1 blood ${FUZZ_DB:+--db "$FUZZ_DB"} test "$package" -k "fuzz $target:" --list >/dev/null 2>&1 || true
   (
     [ "$memory" = 0 ] || ulimit -v "$memory" 2>/dev/null || true
     BLOOD_NO_VERDICT_CACHE=1 blood ${FUZZ_DB:+--db "$FUZZ_DB"} test "$package" -k "fuzz $target:" --show-output --timeout "$limit" >"$OUT" 2>&1

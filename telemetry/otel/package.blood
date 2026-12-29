@@ -3,12 +3,15 @@
 /// conventions for AWS SDK spans describe one, and its requests carry the context of that
 /// span. Written by hand. New in 1.4.0.
 ///
-/// The capabilities beyond those of `aws` are what `otel` asks for, whose exporters send
-/// spans over HTTP with Blood's `http` package: this package opens no socket and no file
-/// itself, and starts no program. The runtime, `aws`, does not depend on `otel`.
+/// The capabilities beyond those of `aws` are what `otel` asked for up to Blood 0.0.25,
+/// whose exporters sent spans over HTTP with Blood's `http` package: this package opens no
+/// socket and no file itself, and starts no program. Since Blood 0.0.26 the exporters are
+/// in a package of their own, `otel.http`, and `otel` asks for no more than `aws` does; the
+/// capabilities here are as they were, so that a `Dep` written for an earlier release of
+/// this package still names what it asks for. The runtime, `aws`, does not depend on `otel`.
 Package {
     name: "aws.otel"
     version: "1.6.0"
     caps: [.Clock, .Env, .Random, .Fs, .Net, .Process, .Scheduler]
-    deps: [Dep { name: "aws", caps: [.Clock, .Env, .Random] }, Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }]
+    deps: [Dep { name: "aws", caps: [.Clock, .Env, .Random] }, Dep { name: "otel", source: .Blood, caps: [.Clock, .Env, .Random] }]
 }

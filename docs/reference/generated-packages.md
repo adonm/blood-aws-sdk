@@ -363,12 +363,15 @@ says that the enum travels as its `value`, which is what the trait's deriver wri
 your own that says `@std.Json(transparent: true)`, `@aws.Xml(text: true)`, `@aws.Query(text: true)` or
 `@aws.Cbor(transparent: true)`.
 
-The generator does not use those attributes, for the time a type check takes. Blood 0.0.25 lays a
-constant that is written as a literal out directly when its type reaches nothing but plain structures
-and enums, and runs its compile-time VM for one whose type carries an attribute of a deriver. An enum
-is mostly constants. With the attributes, the 3,579 enum values of EC2 took 263 seconds of processor
-time in a first type check on Blood 0.0.23, and the first check of the runtime and `aws.ec2` took 82
-seconds on four processors. Written out, they take half a second, and that check 13 seconds.
+The generator does not use those attributes, for the time a type check took. Up to Blood 0.0.25 a
+constant that is written as a literal was laid out directly when its type reaches nothing but plain
+structures and enums, and the compile-time VM ran for one whose type carries an attribute of a
+deriver. An enum is mostly constants. With the attributes, the 3,579 enum values of EC2 took 263
+seconds of processor time in a first type check on Blood 0.0.23, and the first check of the runtime
+and `aws.ec2` took 82 seconds on four processors. Written out, they take half a second, and that
+check 13 seconds. On Blood 0.0.26 the attribute no longer costs that: 400 constants of a type that
+says `@std.Json(transparent: true)` are checked in 0.3 seconds, where 0.0.25 took 64 seconds of
+processor time. The generator still writes the traits out.
 
 ## `errors.blood` {#errors-blood}
 
@@ -530,15 +533,16 @@ In a package of its own the layer costs a program nothing unless its tests name 
 your package it is compiled with the package.
 
 The private half of the file is the layer's state: the scripts behind locks, 16 operations to
-a lock (`SqsScriptPart0`, `test_part_0`, `test_seen_0`, `test_script`). Blood 0.0.25 refuses a
+a lock (`SqsScriptPart0`, `test_part_0`, `test_seen_0`, `test_script`). Blood 0.0.26 refuses a
 closure over one structure that holds the scripts of a large service, and a lock for each operation
 makes the layer of a large service slower to check, in more memory. These names are not part of
 what a release promises.
 
 A model that gains an operation adds a field with a default to the script and a function to the
 layer, which is what a patch release may do. The layer of Amazon EC2, 869 operations, takes
-about a minute and a half to type-check on its own with Blood 0.0.25, where the client takes
-twenty seconds, and a test that provides it took another 5 GiB of memory to check here.
+about half a minute to type-check on its own with Blood 0.0.26, where the client takes a
+quarter of a minute. With Blood 0.0.25 it took about a minute and a half, where the client
+took twenty seconds, and a test that provides it took another 5 GiB of memory to check here.
 
 ## Clients that are written out {#written-out}
 
@@ -565,7 +569,7 @@ written out.
 ### Structures too wide to derive {#wide-json}
 
 `@derive(std.Json)` has a bound of its own. What it writes nests deeper with every member, and the
-compiler takes an expression of 512 levels and no more: on Blood 0.0.25 a
+compiler takes an expression of 512 levels and no more: on Blood 0.0.26 a
 structure of 250 members is derived, one of 260 is refused when its members are required, and one of
 500 when they are optional. The generator stops asking at 200. For a
 wider structure it writes `impl std.Json` out, one line for a member each way, with the functions of

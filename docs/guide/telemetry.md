@@ -250,35 +250,43 @@ gets it too, at the release of that `baws`; one that does gets `aws.otel` from t
 would be written and run, and changes nothing. What follows is what it does, for a project that
 does it by hand, as every project did in 1.4.0:
 
-<div class="language-sh"><pre><code>blood pkg add otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler
+<div class="language-sh"><pre><code>blood pkg add http --caps Clock,Fs,Net,Process,Random,Scheduler
+blood pkg add otel --caps Clock,Env,Random
+blood pkg add otel.http --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio
 blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path telemetry/otel --name aws.otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler</code></pre></div>
 
 `otel` is one of Blood's own packages, and a program that uses `aws.otel` depends on it directly:
 the tracer and the place the spans wait in are `otel`'s, and the program makes them. Its exporters
-send over HTTP with Blood's `http` package, which is where the capabilities come from: `aws.otel`
-itself opens no socket and no file. The first command stops and prints the `Grant` lines that
-`http` and what it depends on need. They go into `grants` of the project's `package.blood`, or,
-for a package of a workspace, of its `workspace.blood`: Blood reads grants from the root alone.
-Then the command is run again:
+are, from Blood 0.0.26, a package of their own, `otel.http`, and they send over HTTP with Blood's
+`http` package, which is where the capabilities come from: `aws.otel` itself opens no socket and
+no file. The program depends on `http` directly too: it provides `http.ClientFetch` for the
+exporter, and Blood lets a package name only what its own manifest lists.
+
+The first command stops and prints the `Grant` lines that the packages `http` depends on need,
+the first three below. They go into `grants` of the project's `package.blood`, or, for a package
+of a workspace, of its `workspace.blood`: Blood reads grants from the root alone. Then the
+command is run again. The third command stops the same way, for the fourth line, which is for
+Blood's `log`. That line is written then and not before: Blood takes a grant only on a way that
+starts at a package the project depends on, or is being given by that command.
 
 ```blood
 grants: [
-    Grant { via: ["otel", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-    Grant { via: ["otel", "http", "schedule"], caps: [.Clock] }
-    Grant { via: ["otel", "http", "tls"], caps: [.Fs] }
-    Grant { via: ["otel", "http", "tls.io"], caps: [.Fs, .Net] }
+    Grant { via: ["http", "schedule"], caps: [.Clock] }
+    Grant { via: ["http", "tls"], caps: [.Fs] }
+    Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    Grant { via: ["otel.http", "log"], caps: [.Clock, .Env, .Fs, .Stdio] }
 ]
 ```
 
-A project that depends on `http` itself leaves the first line out: Blood refuses a grant for a
-direct dependency. The grants name `otel` first because the project depends on it directly; the
-way through `aws.otel` needs none of its own.
+The order of the commands is what keeps the grants at four: `otel.http` asked for before `http`
+and `otel` are there has Blood ask for grants on the ways through `otel.http` to each of them.
+The way through `aws.otel` needs none of its own.
 
 `aws.otel` is in the directory `telemetry/otel` of the repository, not under `aws/` with the
 other packages, hence the `--path`. The runtime, `aws`, depends on none of this, and neither does
 anything else at the root of the repository: the packages that need one of Blood's own, which
 have to be fetched, are in [a workspace of their own](/project/contributing#telemetry-workspace).
-The second command has to come after the project depends on the runtime, `aws`: Blood otherwise
+The last command has to come after the project depends on the runtime, `aws`: Blood otherwise
 asks for a grant for the runtime too.
 [`scripts/check-consumer-telemetry.sh`](/reference/scripts#check-consumer-telemetry) runs
 `baws add otel metrics` in a new project on every push, and then builds and runs a program that
@@ -370,10 +378,16 @@ A span of the program around its calls, which become its children:
 
 <<< @/../telemetry/example/example.blood#telemetry-work{blood}
 
-The export is `otel`'s own, over OTLP/HTTP, as JSON or as protobuf, and reads the
-`OTEL_EXPORTER_OTLP_*` variables:
+The export is Blood's own, of its `otel.http` package, over OTLP/HTTP, as JSON or as protobuf,
+and reads the `OTEL_EXPORTER_OTLP_*` variables:
 
 <<< @/../telemetry/example/example.blood#telemetry-export{blood}
+
+An export fails in two ways, with `otel.Error` and with `otel.http.Error`, and `try` takes a
+call that fails in one: the program catches the two by name, here and, in `metrics_taken`,
+around the export of [the metrics](#otlp-metrics):
+
+<<< @/../telemetry/example/example.blood#telemetry-export-failed{blood}
 
 <<< @/../telemetry/example/example.blood#telemetry-collector{blood}
 
@@ -440,16 +454,18 @@ baws add otlp
 *New in 1.6.0.* `aws.otlp` sends what a registry of Blood's `metrics` holds to a collector as
 OpenTelemetry metrics, over OTLP/HTTP, in protobuf or in JSON: the three metrics of
 [`aws.metrics`](#metrics), and every other counter, gauge and histogram the program made in the
-same registry. Blood's `otel` sends spans and no metrics, and its `metrics` writes text for a
-scraper: this package is what is between the two, and it writes the request itself, with
-Blood's `proto`, and sends it with Blood's `http`.
+same registry. Blood's `otel.http` exports metrics too, as protobuf, from an
+`otel.ExportMetricsRequest` the program has built, and its `metrics` writes text for a scraper:
+this package is what is between the two. It takes a `metrics.Registry`, writes the request
+itself, with Blood's `proto`, as protobuf or as JSON, cumulative or as deltas, and sends it with
+Blood's `http`.
 
-[`baws add otlp`](/reference/baws#add-telemetry) adds Blood's `otel` and `metrics`, with
-[the grants of `otel`](#otel), and then the package. By hand, after those:
+[`baws add otlp`](/reference/baws#add-telemetry) adds Blood's `http`, `otel`, `otel.http` and
+`metrics`, with [the grants above](#otel), and then the package. By hand, after those:
 
-<div class="language-sh"><pre><code>blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path telemetry/otlp --name aws.otlp --caps Clock,Env,Fs,Net,Process,Random,Scheduler</code></pre></div>
+<div class="language-sh"><pre><code>blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path telemetry/otlp --name aws.otlp --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio</code></pre></div>
 
-It asks for no grant beyond those four. The capabilities are what `otel` and `http` ask for:
+It asks for no grant beyond those four. The capabilities are what `otel.http` and `http` ask for:
 the package opens no socket itself, and does not depend on the runtime.
 
 <<< @/../telemetry/example/example.blood#telemetry-otlp-metrics{blood}
@@ -478,7 +494,7 @@ the package opens no socket itself, and does not depend on the runtime.
   have, so that a backend puts the two together.
 
 `aws.otlp.Settings.from_env()`, new in 1.7.0, reads the variables the specification of the OTLP
-exporters names, the ones `otel.OtlpHttpConfig.from_env` reads for the spans, and the two of
+exporters names, the ones `otel.http.Config.from_env` reads for the spans, and the two of
 the metrics alone. A variable of the metrics signal goes before the one of every signal:
 
 | Variable | What it sets |
@@ -498,7 +514,7 @@ sends: it gives the `Config` alone, refuses `delta` and `lowmemory` with the
 last variable.
 
 An export that the collector answers with 429, 502, 503 or 504, or that does not reach it, is
-tried again, as often as `otel.OtlpHttpConfig.max_retries` says, after the pause the answer
+tried again, as often as `otel.http.Config.max_retries` says, after the pause the answer
 names in `Retry-After` or the one of the settings, which doubles from one try to the next and
 has jitter: each pause is between half of it and all of it. A collector that took the request and
 rejected some of its points says so in its answer, which is `Exported.rejected` and

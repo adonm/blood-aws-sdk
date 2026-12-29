@@ -26,10 +26,10 @@
 # What it shows, beyond what scripts/check-consumer.sh shows for the runtime:
 #
 #   - `baws add otel metrics --dry-run` says the four grants of the guide and changes
-#     nothing: Blood asks for exactly those, and for no other;
+#     nothing: the three Blood asks for before it adds `http`, and the one of `otel.http`;
 #   - `baws add otel metrics`, alone, takes a project that `blood new` just made, with no
-#     dependency and no grant, to one that has the grants, Blood's `otel` and `metrics`, the
-#     runtime, and the two packages, found in a directory that is no member of the workspace
+#     dependency and no grant, to one that has the grants, those four and no other, Blood's
+#     `http`, `otel`, `otel.http` and `metrics`, the runtime, and the two packages, found in a directory that is no member of the workspace
 #     at the root of the repository (`telemetry/otel`), with the runtime of the same commit;
 #   - a program that provides `aws.otel.Tracing` and `aws.metrics.Recorded` then
 #     type-checks, builds and runs, with nothing else added and no CRT linked;
@@ -45,7 +45,7 @@
 #     nothing listens on, it makes one span of its call, counts the call as failed, and ends
 #     with a ConnectionError;
 #   - `baws add otlp`, alone, takes a second new project to one that has the grants, Blood's
-#     `otel` and `metrics`, and `aws.otlp`, and no runtime, on which `aws.otlp` does not
+#     `http`, `otel`, `otel.http` and `metrics`, and `aws.otlp`, and no runtime, on which `aws.otlp` does not
 #     depend; a program that counts and calls `export` checks, builds and runs there: its
 #     one request goes to a local port nothing listens on, and it says that it failed.
 #
@@ -133,10 +133,10 @@ say "baws, built from this checkout"
 
 # The four lines of docs/guide/telemetry.md, which is what Blood asks for and baws writes.
 cat >"$work/grants" <<'GRANTS'
-        Grant { via: ["otel", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Grant { via: ["otel", "http", "schedule"], caps: [.Clock] }
-        Grant { via: ["otel", "http", "tls"], caps: [.Fs] }
-        Grant { via: ["otel", "http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["otel.http", "log"], caps: [.Clock, .Env, .Fs, .Stdio] }
 GRANTS
 
 say "baws add otel metrics --dry-run: what it would write and run, and nothing changes"
@@ -146,22 +146,24 @@ if ! cmp -s package.blood "$work/package.blood.new" || [ -e package.lock ]; then
   echo "check-consumer-telemetry.sh: baws add --dry-run changed the project" >&2
   exit 1
 fi
-# Each grant of the guide is asked for, and the lines that follow the first line are those
-# four and nothing more: `would run` comes straight after them.
-if [ "$(sed -n '2,5p' "$work/dry.out" | sed 's/^ *//')" != "$(sed 's/^ *//' "$work/grants")" ] ||
-  ! sed -n 6p "$work/dry.out" | grep -q '^would run, in'; then
+# Each grant of the guide is asked for: the three of `http` follow the first line, the one
+# of `otel.http` a line that names it, and nothing more: `would run` comes straight after.
+if [ "$(sed -n '2,4p;6p' "$work/dry.out" | sed 's/^ *//')" != "$(sed 's/^ *//' "$work/grants")" ] ||
+  ! sed -n 1p "$work/dry.out" | grep -q "before it adds .http.:\$" ||
+  ! sed -n 5p "$work/dry.out" | grep -q "before it adds .otel\\.http.:\$" ||
+  ! sed -n 7p "$work/dry.out" | grep -q '^would run, in'; then
   echo "check-consumer-telemetry.sh: Blood did not ask for the four grants of the guide, as baws add --dry-run tells it" >&2
   exit 1
 fi
 
 say "baws add otel metrics: from a new project to one that depends on aws.otel and aws.metrics"
 "$work/baws" add otel metrics --repository "$source" "$@"
-if [ "$(grep -cF -f "$work/grants" package.blood)" -ne 4 ]; then
-  echo "check-consumer-telemetry.sh: package.blood does not hold the four grants of the guide:" >&2
+if [ "$(grep -cF -f "$work/grants" package.blood)" -ne 4 ] || [ "$(grep -c 'Grant {' package.blood)" -ne 4 ]; then
+  echo "check-consumer-telemetry.sh: package.blood does not hold the four grants of the guide and no other:" >&2
   cat package.blood >&2
   exit 1
 fi
-for name in otel metrics aws aws.otel aws.metrics; do
+for name in http otel otel.http metrics aws aws.otel aws.metrics; do
   if ! grep -q "Dep { name: \"$name\"," package.blood; then
     echo "check-consumer-telemetry.sh: baws add did not make the project depend on $name" >&2
     exit 1
@@ -247,15 +249,18 @@ pub fn main() -> u8 needs { std.sys.Host } {
     let .Ok(config) = (try aws.otlp.config_from_env()) else { return 1 }
     let exporter = aws.otlp.Exporter.new(config, otel.Resource.with_service_name("consumer"), otel.Scope.new("consumer", "1.0.0"))
     // A registry without a series: `export` sends nothing, and says so.
-    let sent = provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true }) } {
-        try exporter.export(registry)
+    // `export` has two failures, those of `otel` and those of `otel.http`: a `catch` takes both.
+    let sent: Option<aws.otlp.Exported> = provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true }) } {
+        try { .Some(exporter.export(registry)?) } catch {
+            _ => .None,
+        }
     }
-    let .Ok(exported) = sent else { return 1 }
+    let .Some(exported) = sent else { return 1 }
     // No client of X-Ray answers offline: the sampler has no rules, and decides by the default.
     provide { aws.Call.Offline, aws.xray.XRay.Live, aws.xray_sampler.Sampler.Live(aws.xray_sampler.Options {}) } {
         let refreshed = aws.xray_sampler.Sampler.refresh()
         let said = aws.xray_sampler.Sampler.decide(aws.xray_sampler.Request { service_name: "consumer" })
-        std.sys.Stdio.write_out("metrics go to ${exporter.config.endpoint}, ${exported.metrics} now; ${refreshed.rules} rules, the first request recorded: ${said.sampled}\n") ?? ()
+        std.sys.Stdio.write_out("metrics go to ${exporter.config.url(.Metrics)}, ${exported.metrics} now; ${refreshed.rules} rules, the first request recorded: ${said.sampled}\n") ?? ()
     }
     0
 }
@@ -361,17 +366,17 @@ if ! printf '%s\n' "$out" | grep -q '^aws_call_errors_total{service="SQS",operat
   echo "check-consumer-telemetry.sh: aws.metrics.Recorded did not count the call that failed" >&2
   exit 1
 fi
-say "baws add otlp, alone, in a second new project: Blood's otel and metrics, aws.otlp, and no runtime"
+say "baws add otlp, alone, in a second new project: Blood's http, otel, otel.http and metrics, aws.otlp, and no runtime"
 (cd "$work" && blood new gauges >/dev/null)
 cd "$work/gauges"
 blood toolchain use "$version" >/dev/null
 "$work/baws" add otlp --repository "$source" "$@"
-if [ "$(grep -cF -f "$work/grants" package.blood)" -ne 4 ]; then
-  echo "check-consumer-telemetry.sh: baws add otlp did not write the four grants of the guide:" >&2
+if [ "$(grep -cF -f "$work/grants" package.blood)" -ne 4 ] || [ "$(grep -c 'Grant {' package.blood)" -ne 4 ]; then
+  echo "check-consumer-telemetry.sh: baws add otlp did not write the four grants of the guide and no other:" >&2
   cat package.blood >&2
   exit 1
 fi
-for name in otel metrics aws.otlp; do
+for name in http otel otel.http metrics aws.otlp; do
   if ! grep -q "Dep { name: \"$name\"," package.blood; then
     echo "check-consumer-telemetry.sh: baws add otlp did not make the project depend on $name" >&2
     exit 1
@@ -400,14 +405,17 @@ pub fn main() -> u8 needs { std.sys.Host } {
     // One try: nothing listens where the metrics are sent.
     config.max_retries = 0
     let exporter = aws.otlp.Exporter.new(config, otel.Resource.with_service_name("gauges"), otel.Scope.new("gauges", "1.0.0"))
-    let sent = provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
-        try exporter.export(registry)
+    let to = exporter.config.url(.Metrics)
+    // What the collector did not take is a failure of `otel.http`, and `export` has those of
+    // `otel` too: a `catch` takes both, and names the one that says whether to try again.
+    let said: Option<str> = provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        try { .Some("${exporter.export(registry)?.metrics} metrics were taken at ${to}") } catch {
+            otel.http.Error.Transport { retryable, .. } => .Some("1 metric did not reach ${to}; to be tried again: ${retryable}"),
+            _ => .None,
+        }
     }
-    match sent {
-        .Ok(exported) => std.sys.Stdio.write_out("${exported.metrics} metrics were taken at ${exporter.config.endpoint}\n") ?? (),
-        .Err(otel.Error.Http { retryable, .. }) => std.sys.Stdio.write_out("1 metric did not reach ${exporter.config.endpoint}; to be tried again: ${retryable}\n") ?? (),
-        .Err(_) => return 1,
-    }
+    let .Some(line) = said else { return 1 }
+    std.sys.Stdio.write_out("${line}\n") ?? ()
     0
 }
 BLOOD

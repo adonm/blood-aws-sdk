@@ -31,7 +31,7 @@ without a second thought. Nothing to come has a date.
 | 1.4.0 | Telemetry: a hook on every call, trace propagation, OpenTelemetry spans and metrics; more of Lambda: six more typed events and response streaming; the models of AWS of 23 December 2026 | <a :href="$facts.repository + '/issues/12'" target="_blank" rel="noreferrer">#12</a>, but for what moved to 1.5.0. Released. No program on 1.3.0 has anything to change, and an update of the models [changed seven declarations of generated clients](/guide/upgrading#models-1-4-0): [below](#released-1-4-0) |
 | 1.5.0 | What 1.4.0 left: a signer for Amazon CloudFront, tokens for Amazon ElastiCache and Amazon MemoryDB, the Lambda Extensions API and seven more typed events, checks written in Blood, CI on arm64 | Released, but for what moved to 1.6.0. No program on 1.4.0 has anything to change: [below](#released-1-5-0) |
 | 1.6.0 | The Lambda Telemetry and Logs APIs, the events that were left, test layers that script an upload, OpenTelemetry metrics over OTLP, X-Ray's sampling rules | Released, but for what moved to 1.7.0. No program on 1.5.0 has anything to change: [below](#released-1-6-0) |
-| 1.7.0 | Proof on AWS itself; the sampler of X-Ray under the promise, once it has met X-Ray; `scripts/add-client.sh` removed. The last feature release that is planned | Planned: [below](#planned-1-7-0) |
+| 1.7.0 | Blood 0.0.26; proof on AWS itself; the sampler of X-Ray under the promise, once it has met X-Ray; `scripts/add-client.sh` removed. The last feature release that is planned | Planned: [below](#planned-1-7-0) |
 
 The plan has fewer releases than it had. The issues were written when this work was planned as more
 versions, and what was left moved up twice: 0.5.0 was released as one version where four were
@@ -41,8 +41,16 @@ may still carry an older number in its title. This page is the plan.
 ## Planned: 1.7.0 {#planned-1-7-0}
 
 1.7.0 is the last feature release that is planned: [After 1.7.0](#after-1-7-0) says what
-follows it. Nothing in it may change a program on 1.6.0, and nothing has a date. Each item says
-whether it is written.
+follows it. Nothing in it was to change a program on 1.6.0, and then Blood 0.0.26 arrived:
+the first item is what following it costs. Nothing has a date. Each item says whether it is
+written.
+
+- **Blood 0.0.26, and a newer CRT.** Written. A program moves to Blood 0.0.26 with 1.7.0.
+  Blood moved its OTLP exporters into a package of their own, so ten declarations of
+  `aws.otlp` changed type, a project with telemetry changes its grants, and nothing else of
+  the library changed: [From 1.6.0 to 1.7.0](/guide/upgrading#to-1-7-0). s2n-tls is v1.7.17
+  and aws-c-http is v1.3.3: [the workflow that watches AWS's releases](/project/contributing)
+  proposed both.
 
 - **Proof on AWS itself.** No request of this library has been accepted by AWS with real
   credentials, no function or extension written with it has run on AWS Lambda, no telemetry of
