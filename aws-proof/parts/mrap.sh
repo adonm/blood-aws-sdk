@@ -11,7 +11,9 @@
 # https://docs.aws.amazon.com/AmazonS3/latest/userguide/CreatingMultiRegionAccessPoints.html
 # shellcheck shell=sh disable=SC2154  # the variables of aws-proof/lib.sh
 
-BUCKET=$NAME-mrap
+# Not a name that ends in -mrap: Amazon S3 keeps that ending to itself, and refused the
+# bucket of the run of 2026-12-29 for it ("ends with a reserved suffix").
+BUCKET=$NAME-bucket
 MRAP=$NAME
 build_programs signing
 

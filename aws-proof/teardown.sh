@@ -493,6 +493,11 @@ delete_everything() {
   for name in $(cache_users); do
     try aws elasticache delete-user --user-id "$name"
   done
+  # A user is listed while it is being deleted: the run of 2026-12-29 found it there
+  # right after the call.
+  if [ -n "$(cache_users)" ]; then
+    gone 300 cache_users || :
+  fi
 
   if [ -n "$(clusters)" ]; then
     say "wait until the clusters are deleted"
@@ -507,6 +512,9 @@ delete_everything() {
   for name in $(cluster_users); do
     try aws memorydb delete-user --user-name "$name"
   done
+  if [ -n "$(cluster_users)" ]; then
+    gone 300 cluster_users || :
+  fi
   for name in $(cluster_subnets); do
     try aws memorydb delete-subnet-group --subnet-group-name "$name"
   done
