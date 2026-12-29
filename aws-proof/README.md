@@ -27,13 +27,13 @@ of the account, against a stand-in for the AWS CLI that fails on demand.
    prints the ARN of the role:
 
    ```sh
-   pip3 install --quiet --user cfn-flip && curl -fsSL -O https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/main/aws-proof/role.yaml -O https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/main/aws-proof/compact.py && python3 compact.py < role.yaml > role.json && aws cloudformation deploy --region us-east-1 --stack-name blood-aws-proof --template-file role.json --capabilities CAPABILITY_NAMED_IAM && aws cloudformation describe-stacks --region us-east-1 --stack-name blood-aws-proof --query 'Stacks[0].Outputs' --output table
+   pip3 install --quiet cfn-flip && curl -fsSL -O https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/main/aws-proof/role.yaml -O https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/main/aws-proof/compact.py && python3 compact.py < role.yaml > role.json && aws cloudformation deploy --region us-east-1 --stack-name blood-aws-proof --template-file role.json --capabilities CAPABILITY_NAMED_IAM && aws cloudformation describe-stacks --region us-east-1 --stack-name blood-aws-proof --query 'Stacks[0].Outputs' --output table
    ```
 
    From a clone of the repository, with credentials of an administrator of the account:
 
    ```sh
-   pip3 install --quiet --user cfn-flip && python3 aws-proof/compact.py < aws-proof/role.yaml > /tmp/role.json && aws cloudformation deploy --region us-east-1 --stack-name blood-aws-proof --template-file /tmp/role.json --capabilities CAPABILITY_NAMED_IAM && aws cloudformation describe-stacks --region us-east-1 --stack-name blood-aws-proof --query 'Stacks[0].Outputs' --output table
+   pip3 install --quiet cfn-flip && python3 aws-proof/compact.py < aws-proof/role.yaml > /tmp/role.json && aws cloudformation deploy --region us-east-1 --stack-name blood-aws-proof --template-file /tmp/role.json --capabilities CAPABILITY_NAMED_IAM && aws cloudformation describe-stacks --region us-east-1 --stack-name blood-aws-proof --query 'Stacks[0].Outputs' --output table
    ```
 
    The commands deploy the template as compact JSON (`aws-proof/compact.py`, which needs
@@ -62,7 +62,7 @@ of the account, against a stand-in for the AWS CLI that fails on demand.
    more): the same command, with the repository given again. In AWS CloudShell:
 
    ```sh
-   pip3 install --quiet --user cfn-flip && curl -fsSL -O https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/main/aws-proof/role.yaml -O https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/main/aws-proof/compact.py && python3 compact.py < role.yaml > role.json && aws cloudformation deploy --region us-east-1 --stack-name blood-aws-proof --template-file role.json --capabilities CAPABILITY_NAMED_IAM --parameter-overrides GitHubRepository=guizmaii-opensource@143508362/blood-aws@1509719105 && aws cloudformation describe-stacks --region us-east-1 --stack-name blood-aws-proof --query 'Stacks[0].Outputs' --output table
+   pip3 install --quiet cfn-flip && curl -fsSL -O https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/main/aws-proof/role.yaml -O https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/main/aws-proof/compact.py && python3 compact.py < role.yaml > role.json && aws cloudformation deploy --region us-east-1 --stack-name blood-aws-proof --template-file role.json --capabilities CAPABILITY_NAMED_IAM --parameter-overrides GitHubRepository=guizmaii-opensource@143508362/blood-aws@1509719105 && aws cloudformation describe-stacks --region us-east-1 --stack-name blood-aws-proof --query 'Stacks[0].Outputs' --output table
    ```
 
    Pass `--parameter-overrides GitHubRepository=...` on every update. A stack keeps the
