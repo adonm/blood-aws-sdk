@@ -291,6 +291,24 @@ priv fn encoded_in(message: str) -> str {
     parts[0].trim()
 }
 
+/// `text` without its blanks and line ends: a document of JSON says the same with them and
+/// without, and what is looked for in it is then one text.
+priv fn without_blanks(text: str) -> str {
+    let out = std.text.replace(text, " ", "")
+    out = std.text.replace(out, "\n", "")
+    out = std.text.replace(out, "\r", "")
+    std.text.replace(out, "\t", "")
+}
+
+/// Whether the document STS decoded says that `action` was not allowed. AWS's reference of
+/// the operation shows `"allowed": "false"`, a text, on lines of its own; a document of JSON
+/// would as well hold `"allowed":false`. Both say it, with blanks or without.
+priv fn says_not_allowed(document: str, action: str) -> bool {
+    let text = without_blanks(document)
+    let refused = std.text.contains(text, "\"allowed\":false") || std.text.contains(text, "\"allowed\":\"false\"")
+    refused && std.text.contains(text, action)
+}
+
 /// A refusal of Amazon EC2 carries the reason in a form only STS reads. Fails unless STS
 /// refuses a message that is none, and decodes the one of EC2 to a document that says the
 /// call was not allowed.
@@ -317,10 +335,12 @@ priv fn decode(config: aws.Config) needs { Ec2, aws.sts.Sts, std.sys.Stdio } fai
     }
     let decoded = aws.sts.Sts.decode_authorization_message(aws.sts.DecodeAuthorizationMessageRequest { encoded_message: encoded.clone() })?
     let text = decoded.decoded_message ?? ""
-    if !std.text.contains(text, "\"allowed\":false") || !std.text.contains(text, "ec2:CreateVolume") {
+    if !says_not_allowed(text, "ec2:CreateVolume") {
+        // What it holds is said, as far as a log may: the next run then tells what STS wrote.
+        proof.say("the decoded message begins: ${proof.head_masked(text, 400)}")
         fail proof.unexpected("the decoded message, ${text.len()} bytes, does not say that ec2:CreateVolume was not allowed")
     }
-    proof.say("DecodeAuthorizationMessage: ${encoded.len()} bytes decoded to a document of ${text.len()} bytes that says `\"allowed\":false` of ec2:CreateVolume")
+    proof.say("DecodeAuthorizationMessage: ${encoded.len()} bytes decoded to a document of ${text.len()} bytes that says that ec2:CreateVolume was not allowed")
 }
 
 priv fn shifted(t: std.time.Timestamp, by_s: i64) -> std.time.Timestamp {
@@ -526,4 +546,12 @@ pub fn main() -> u8 needs { std.sys.Host } {
             1
         },
     }
+}
+
+test "the head of a decoded message hides account ids, and a refusal is read with blanks or without" {
+    assert proof.head_masked("a 123456789012 b 12345 c 1234567890123 é", 400) == "a <account> b 12345 c 1234567890123 é"
+    assert proof.head_masked("abcdef", 3) == "abc"
+    assert says_not_allowed("{\n \"allowed\" : false, \"action\": \"ec2:CreateVolume\"}", "ec2:CreateVolume")
+    assert says_not_allowed("{\"allowed\":\"false\",\"action\":\"ec2:CreateVolume\"}", "ec2:CreateVolume")
+    assert !says_not_allowed("{\"allowed\":true,\"action\":\"ec2:CreateVolume\"}", "ec2:CreateVolume")
 }

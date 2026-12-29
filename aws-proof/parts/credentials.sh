@@ -67,7 +67,11 @@ INSTANCE=$NAME-instance
 # What the trust policy of blood-aws-proof-chain asks for. It is no secret: it is in the
 # template, and it stands for the id a third party would be told.
 EXTERNAL_ID=$PREFIX-external
-BUILD_IMAGE=${PROOF_BUILD_IMAGE:-aws/codebuild/standard:7.0}
+# The program is linked on the runner, Ubuntu 24.04, and asks for the glibc of it (2.38 at
+# least, in the fourth run): the image of a build has to be Ubuntu 24.04 as well, which AWS
+# lists as standard:8.0. standard:7.0 is Ubuntu 22.04, glibc 2.35, and the program did not
+# start there. https://docs.aws.amazon.com/codebuild/latest/userguide/ec2-compute-images.html
+BUILD_IMAGE=${PROOF_BUILD_IMAGE:-aws/codebuild/standard:8.0}
 INSTANCE_TYPE=t3.nano
 AMI_PARAMETER=/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
 mkdir -p "$WORK"
@@ -299,6 +303,7 @@ phases:
   build:
     commands:
       - chmod +x proof-creds
+      - echo "PROOF-BUILD the image has \$(ldd --version | head -n 1)"
       - if [ -n "\$AWS_CONTAINER_CREDENTIALS_RELATIVE_URI" ]; then echo "PROOF-BUILD the container endpoint is named"; else echo "PROOF-BUILD no AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"; exit 1; fi
       - if [ -n "\$AWS_ACCESS_KEY_ID" ]; then echo "PROOF-BUILD there are keys in the environment"; exit 1; fi
       - PROOF_EXPECT_IN_ARN=assumed-role/$PREFIX-build/ PROOF_EXPECT_KEY=ASIA ./proof-creds identity
