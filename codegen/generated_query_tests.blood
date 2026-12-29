@@ -100,6 +100,27 @@ test "STS assume_role numbers its tags and its policies under `member`" {
     ]
 }
 
+test "STS decode_authorization_message reads a document whose quotes came as entities" {
+    // The decoded message is JSON inside an element of XML: its quotes come as `&quot;`, and
+    // the text read from it has to hold quotes again.
+    let w = xml_answer("""
+        <DecodeAuthorizationMessageResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+          <DecodeAuthorizationMessageResult>
+            <DecodedMessage>{&quot;allowed&quot;:false,&quot;explicitDeny&quot;:false,&quot;matchedStatements&quot;:{&quot;items&quot;:[]},&quot;failures&quot;:{&quot;items&quot;:[]},&quot;context&quot;:{&quot;principal&quot;:{&quot;id&quot;:&quot;AROAEXAMPLE:s&quot;,&quot;arn&quot;:&quot;arn:aws:sts::123456789012:assumed-role/r/s&quot;},&quot;action&quot;:&quot;ec2:CreateVolume&quot;,&quot;resource&quot;:&quot;arn:aws:ec2:us-east-1:123456789012:volume/*&quot;,&quot;conditions&quot;:{&quot;items&quot;:[{&quot;key&quot;:&quot;a&amp;b&quot;,&quot;values&quot;:{&quot;items&quot;:[{&quot;value&quot;:&quot;&lt;1&gt;&quot;}]}}]}}}</DecodedMessage>
+          </DecodeAuthorizationMessageResult>
+          <ResponseMetadata>
+            <RequestId>01234567-89ab-cdef-0123-456789abcdef</RequestId>
+          </ResponseMetadata>
+        </DecodeAuthorizationMessageResponse>
+        """)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.sts.Sts.Live } {
+        let out = aws.sts.Sts.decode_authorization_message(aws.sts.DecodeAuthorizationMessageRequest { encoded_message: "abc-_" })?
+        assert out.decoded_message == .Some("{\"allowed\":false,\"explicitDeny\":false,\"matchedStatements\":{\"items\":[]},\"failures\":{\"items\":[]},\"context\":{\"principal\":{\"id\":\"AROAEXAMPLE:s\",\"arn\":\"arn:aws:sts::123456789012:assumed-role/r/s\"},\"action\":\"ec2:CreateVolume\",\"resource\":\"arn:aws:ec2:us-east-1:123456789012:volume/*\",\"conditions\":{\"items\":[{\"key\":\"a&b\",\"values\":{\"items\":[{\"value\":\"<1>\"}]}}]}}}")
+    }
+    assert rest_sent(w) == ["${FORM}Action=DecodeAuthorizationMessage&Version=2011-06-15&EncodedMessage=abc-_"]
+}
+
 test "STS get_caller_identity has an input without members, and a failure has a code" {
     let w = xml_answer("""
         <GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
