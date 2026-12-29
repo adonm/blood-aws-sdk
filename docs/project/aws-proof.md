@@ -260,14 +260,17 @@ those alone: about ten minutes to generate and build, before the job has credent
 Written down while the parts were, each shown by a check that would fail if it changed, or
 worked around in the program of the part:
 
-- Keys in the environment come before `AWS_PROFILE`, so a profile with
-  `credential_source = Environment` is never reached by the default chain.
-- The region of a profile is not read: `aws.Config.from_env` wants `AWS_REGION` or
-  `AWS_DEFAULT_REGION` and fails with `NoRegion` otherwise.
+- Three of them were put right in 1.7.0, and the part `credentials` now checks what they
+  became: a program can name its profile (`aws.crt.Options.profile`), which is asked
+  before the keys of the environment, so that a profile with
+  `credential_source = Environment` is reached ([Credentials](/guide/credentials#profile));
+  the region of a profile is read (`aws.crt.Options.config`,
+  [Configuration](/guide/configuration#profile-region)); and a clock that is off is
+  corrected from the `Date` of the refusal
+  ([Retries and logging](/guide/retries-logging#clock-skew)).
 - A profile cannot ask for a duration or session tags; credentials of a role last 900
   seconds and are renewed. The window of renewal is not settable, so its proof takes a
   quarter of an hour (the part `refresh`).
-- The clock is not corrected: a clock that is off is refused, and the error says so.
 - The generated client of Amazon S3 has pages for `ListObjectsV2`, `ListParts`,
   `ListBuckets` and `ListDirectoryBuckets` only: the part `transfer` pages
   `ListObjectVersions` and `ListMultipartUploads` by hand, with their markers.

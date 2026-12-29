@@ -29,7 +29,7 @@
 # duration asked for; the refusals (a wrong external id, a duration the role does not
 # allow, GetSessionToken asked by a session); the endpoint of the region and the one of
 # old; a refusal of Amazon EC2 decoded by DecodeAuthorizationMessage; a clock that is
-# wrong.
+# wrong, which the library corrects by the answer of the service.
 #
 # What it does not do. Nobody signs in during a run, so a profile of IAM Identity Center
 # or of `aws login` is not here (docs/guide/credentials.md says what was held against
@@ -204,11 +204,28 @@ wrong_external_id() {
 
 environment_first() {
   # The keys of the environment, and a profile that would give another role: the chain
-  # stops at the environment. So a profile with `credential_source = Environment` cannot
-  # be reached through the default chain while the keys it names are there, and without
-  # them it has nothing to assume the role with.
+  # stops at the environment, as the chains of the AWS SDKs do. So a profile with
+  # `credential_source = Environment` cannot be reached by AWS_PROFILE while the keys it
+  # names are there, and without them it has nothing to assume the role with.
   env AWS_EC2_METADATA_DISABLED=true AWS_CONFIG_FILE="$WORK/config" AWS_SHARED_CREDENTIALS_FILE="$WORK/credentials" \
     AWS_PROFILE=from-environment PROOF_EXPECT_IN_ARN="$ME" "$BIN/proof-creds" identity
+}
+
+named_from_environment() {
+  # The same profile, named by the program (aws.crt.Options.profile, which the program
+  # takes from PROOF_PROFILE): it is asked before the keys of the environment, and
+  # assumes its role with them. AWS_PROFILE names another profile, which is not read.
+  env AWS_EC2_METADATA_DISABLED=true AWS_CONFIG_FILE="$WORK/config" AWS_SHARED_CREDENTIALS_FILE="$WORK/credentials" \
+    AWS_PROFILE=base PROOF_PROFILE=from-environment \
+    PROOF_EXPECT_IN_ARN="assumed-role/$PREFIX-chain/$PREFIX-from-environment" PROOF_EXPECT_KEY=ASIA "$BIN/proof-creds" identity
+}
+
+named_before_environment() {
+  # A profile the program names comes before the keys of the environment, whatever it
+  # holds: here a role over a source profile, with the keys of the caller in the
+  # environment too.
+  env AWS_EC2_METADATA_DISABLED=true AWS_CONFIG_FILE="$WORK/config" AWS_SHARED_CREDENTIALS_FILE="$WORK/credentials" \
+    PROOF_PROFILE=chain PROOF_EXPECT_IN_ARN="assumed-role/$PREFIX-chain/$PREFIX-profile" PROOF_EXPECT_KEY=ASIA "$BIN/proof-creds" identity
 }
 
 profile_before_web_identity() {
@@ -224,9 +241,17 @@ nothing_to_find() {
 }
 
 region_of_a_profile() {
-  # aws.Config.from_env reads the region from AWS_REGION and AWS_DEFAULT_REGION, and from
-  # no file: a program whose region is in its profile alone is told to set the variable.
-  fails_as "NoRegion" env -u AWS_REGION -u AWS_DEFAULT_REGION AWS_CONFIG_FILE="$WORK/config-region" "$BIN/proof-creds" identity
+  # aws.crt.Options.config reads the region from AWS_REGION, from AWS_DEFAULT_REGION, and
+  # then from the profile of the shared config file: a program whose region is in its
+  # profile alone calls STS in that region, with the keys of the environment.
+  env -u AWS_REGION -u AWS_DEFAULT_REGION -u AWS_PROFILE AWS_EC2_METADATA_DISABLED=true AWS_CONFIG_FILE="$WORK/config-region" \
+    PROOF_EXPECT_IN_ARN="$ME" "$BIN/proof-creds" identity
+}
+
+region_nowhere() {
+  # No region in the environment and none in the profile: NoRegion, before anything is
+  # sent.
+  fails_as "NoRegion" env -u AWS_REGION -u AWS_DEFAULT_REGION -u AWS_PROFILE AWS_CONFIG_FILE="$WORK/none" "$BIN/proof-creds" identity
 }
 
 # --- the container endpoint: a build of AWS CodeBuild ------------------------------------
@@ -443,18 +468,21 @@ check "a profile with role_arn and source_profile: an external id and a session 
 check "a role assumed from a role assumed from a profile: three profiles deep" by_profile third "assumed-role/$PREFIX-chain2/$PREFIX-third"
 check "a profile with the wrong external id gives no credentials" wrong_external_id
 check "a profile with credential_process, whose process asks STS AssumeRole" by_profile process "assumed-role/$PREFIX-chain/$PREFIX-process"
-check "the environment comes before a profile, one with credential_source Environment too" environment_first
+check "the environment comes before a profile AWS_PROFILE names, one with credential_source Environment too" environment_first
+check "a profile the program names, with credential_source Environment: its role, assumed with the keys of the environment" named_from_environment
+check "a profile the program names comes before the keys of the environment" named_before_environment
 check "a profile comes before a web identity" profile_before_web_identity
 check "nothing to find: NoCredentials" nothing_to_find
-check "the region of a profile is not read: NoRegion" region_of_a_profile
+check "the region of a profile, where the environment names none" region_of_a_profile
+check "no region in the environment or in the profile: NoRegion" region_nowhere
 
 check "AssumeRole with the wrong external id, and with none, is refused" "$BIN/proof-creds" refused "$CHAIN" "$EXTERNAL_ID"
 check "session tags open a role that asks for them; a duration; a duration that is refused" "$BIN/proof-creds" tags "$CHAIN" "$EXTERNAL_ID" "$TAGGED"
 check "GetSessionToken, as the kind of the caller has it" "$BIN/proof-creds" session-token
 check "STS at the endpoint of the region, and at sts.amazonaws.com" "$BIN/proof-creds" endpoints
 check "a refusal of Amazon EC2, decoded by STS DecodeAuthorizationMessage" "$BIN/proof-creds" decode
-check "a clock half an hour ahead: RequestTimeTooSkewed" "$BIN/proof-creds" skew 1800
-check "a clock half an hour behind: RequestTimeTooSkewed" "$BIN/proof-creds" skew -1800
+check "a clock half an hour ahead: RequestTimeTooSkewed once, then signed by the time of the service" "$BIN/proof-creds" skew 1800
+check "a clock half an hour behind: RequestTimeTooSkewed once, then signed by the time of the service" "$BIN/proof-creds" skew -1800
 
 check "a bucket with the program, for the build and the instance" bucket
 check "AWS CodeBuild: the container endpoint, and a profile with credential_source EcsContainer" build

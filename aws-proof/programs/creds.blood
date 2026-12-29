@@ -17,6 +17,11 @@
 /// and `PROOF_EXPECT_IN_ARN` is what the ARN STS answers with then has to hold. It is the
 /// mode an EC2 instance and a build of AWS CodeBuild run too.
 ///
+/// `PROOF_PROFILE` names the profile the program asks for itself, in
+/// `aws.crt.Options.profile`: it is then asked before the keys of the environment, and
+/// whatever `AWS_PROFILE` says. The region is the one of `aws.crt.Options.config`: the
+/// environment's, else the one of the profile in the shared config file.
+///
 /// `process` writes the credentials of a session to standard output and nothing else
 /// there: it is what a profile names as its `credential_process`.
 namespace proof.creds
@@ -330,24 +335,38 @@ pub layer Skewed(by_s: i64): std.sys.Clock needs { std.sys.Clock } {
     ..
 }
 
-/// The two calls of `skew`, under the clock that is wrong.
+/// The two calls of `skew` that no retry layer stands over, under the clock that is wrong.
+/// The first is refused, and its error says that another try can get past: `aws.Call.Live`
+/// read the time of Amazon S3 in the refusal. The second, to another service, is signed by
+/// that time at its first try, and is taken.
 priv fn skewed_calls(by_s: i64) needs { aws.s3.S3, aws.sts.Sts, std.sys.Stdio } fails { aws.Error } {
     let listed = try aws.s3.S3.list_buckets(aws.s3.ListBucketsRequest {})
-    is_refused("Amazon S3 ListBuckets, signed ${by_s} seconds from now", listed, "RequestTimeTooSkewed", 403)?
-    let asked = try who()
-    match asked {
-        .Ok(_) => fail proof.unexpected("STS took a request signed ${by_s} seconds from now"),
+    match listed {
+        .Ok(_) => fail proof.unexpected("Amazon S3 took a request signed ${by_s} seconds from now"),
         .Err(e) => {
-            if e.kind != .Service || e.status != 403 { fail e.clone() }
-            proof.say("STS GetCallerIdentity, signed ${by_s} seconds from now: ${e.code} (HTTP ${e.status})")
+            if !e.is("RequestTimeTooSkewed") || e.status != 403 { fail proof.unexpected("ListBuckets had to be refused as RequestTimeTooSkewed (HTTP 403), and was: ${e.describe()}") }
+            if !e.retryable { fail proof.unexpected("the refusal of a request signed ${by_s} seconds from now does not say that another try can get past") }
+            proof.say("Amazon S3 ListBuckets, signed ${by_s} seconds from now: ${e.code} (HTTP ${e.status}), retryable, as it has to be")
         },
     }
+    let arn = who()?.arn ?? ""
+    if arn.is_empty() { fail proof.unexpected("GetCallerIdentity answered without an ARN") }
+    proof.say("STS GetCallerIdentity after it, under the same clock: taken, signed by the time Amazon S3 answered with")
 }
 
-/// This library signs with the clock it is given and does not correct it by what a service
-/// answers: a clock that is wrong by more than AWS allows is refused, and the caller is
-/// told so by the code of the service. The credentials are those of the default chain,
-/// which are good: only the time is wrong.
+/// The call of `skew` under a retry layer and a correction of its own: refused once, sent
+/// again by the time of the service, and taken. The caller sees no error.
+priv fn skewed_retried(by_s: i64) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
+    let listed = aws.s3.S3.list_buckets(aws.s3.ListBucketsRequest {})?
+    proof.say("Amazon S3 ListBuckets under aws.Call.Retry, with a clock ${by_s} seconds off: taken, ${(listed.buckets ?? []).len()} buckets")
+}
+
+/// This library signs with the clock it is given, and corrects it by what a service
+/// answers (since 1.7.0): a request whose time AWS refuses is sent again as of the `Date`
+/// of the refusal, and the calls after it are signed so at their first try. The
+/// credentials are those of the default chain, which are good: only the time is wrong.
+/// Each of the two blocks has an `aws.Call.Live` of its own, so the second learns the
+/// difference anew, from the refusal the retry layer sees and the caller does not.
 priv fn skew(config: aws.Config, by_s: i64) needs { aws.CredentialsProvider, aws.Transport, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { aws.Error } {
     let held = aws.CredentialsProvider.credentials()?
     provide {
@@ -360,6 +379,17 @@ priv fn skew(config: aws.Config, by_s: i64) needs { aws.CredentialsProvider, aws
         aws.s3.S3.Live,
     } {
         skewed_calls(by_s)?
+    }
+    provide {
+        Skewed(by_s),
+        aws.CredentialsProvider.Static(held),
+        aws.Signer.SigV4,
+        aws.Call.Live(config),
+        proof.Traced,
+        aws.Call.Retry(aws.RetryPolicy { max_attempts: 2 }),
+        aws.s3.S3.Live,
+    } {
+        skewed_retried(by_s)?
     }
 }
 
@@ -445,12 +475,15 @@ priv const USAGE: str = "proof.creds.main -- identity | process ROLE SESSION EXT
 // A layer that binds C, as those of `aws.crt` do, is provided in the body of `main`.
 pub fn main() -> u8 needs { std.sys.Host } {
     try {
-        let config = aws.Config.from_env()?
+        // The profile the program names, when the run names one: asked before the keys of
+        // the environment. And the region of the profile, where the environment has none.
+        let options = aws.crt.Options { profile: std.sys.Env.var("PROOF_PROFILE") ?? "", ..aws.crt.Options.from_env() }
+        let config = provide { aws.crt.Native } { options.config()? }
         let args = std.os.args()
         let mode: str = if args.is_empty() { "" } else { args[0].clone() }
         provide {
             aws.crt.Native,
-            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.crt.Live(options),
             proof.Sent.Kept,
             proof.Watched,
             aws.Call.Live(config),
