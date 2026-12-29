@@ -384,13 +384,14 @@ test "doctor says of a directory it does not print that it passed it over" {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(all_tools()) } {
         lay_good()?
         // On Windows no directory has such a name, and since Blood 0.0.26 the simulated file
-        // system says so too, as the real one does: there doctor never meets one.
+        // system says so too, as the real one does, when the directory or a file in it is
+        // made: there doctor never meets one.
         let made = try std.sys.Fs.make_dir_all("/p/src/a\u{1b}[2Jb\nfinding: x")
-        if made is .Err(_) {
+        let wrote = try std.sys.Fs.write_atomic("/p/src/a\u{1b}[2Jb\nfinding: x/service.blood", kinesis_client("app.x", recorded("0.9.0", pinned)))
+        if made is .Err(_) || wrote is .Err(_) {
             assert std.os.target() is .Windows
             return
         }
-        std.sys.Fs.write_atomic("/p/src/a\u{1b}[2Jb\nfinding: x/service.blood", kinesis_client("app.x", recorded("0.9.0", pinned)))?
         let r = examined()?
         assert r.findings == 0
         assert lines_of(r, "note") == ["1 directory of the project has a control character in the name: not printed, and not looked into"]
