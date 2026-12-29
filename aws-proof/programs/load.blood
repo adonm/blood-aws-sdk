@@ -3,7 +3,8 @@
 ///     proof.load.main -- tables TABLE SLOW             an on-demand table, and one of 1 WCU and 1 RCU
 ///     proof.load.main -- dynamodb TABLE SECONDS TASKS  TASKS tasks put and read for SECONDS seconds
 ///     proof.load.main -- batch TABLE                   BatchWriteItem, 500 items, eight batches at once
-///     proof.load.main -- throttle SLOW                 real throttling, and what each retry layer does with it
+///     proof.load.main -- throttle SLOW                 real throttling, and what a retry layer does with it
+///     proof.load.main -- quota SLOW                    the retry quota, call by call, on the same table
 ///     proof.load.main -- adaptive SLOW                 asks: the adaptive strategy on a table that throttles
 ///     proof.load.main -- sqs QUEUE                     5,000 messages sent in batches, received and deleted
 ///     proof.load.main -- fifo QUEUE.fifo               a FIFO queue: the order of each group, and no duplicate
@@ -230,10 +231,14 @@ pub layer Tried: aws.Call needs { aws.Call, Meter } {
     ..
 }
 
-/// One try of a call: when it went out, and what its `amz-sdk-request` header said.
+/// One try of a call: when it went out, what its `amz-sdk-request` header said, and how it
+/// ended: the code it failed with, or nothing when it was answered.
 priv struct Try {
     at: u64
     header: str
+    code: str = ""
+    /// Whether it failed without an answer, which costs the retry quota twice as much.
+    transport: bool = false
 }
 
 priv fn no_tries() -> std.sync.Mutex<Vec<Try>> {
@@ -243,6 +248,8 @@ priv fn no_tries() -> std.sync.Mutex<Vec<Try>> {
 /// The tries of the call one task makes, one after the other.
 pub shareable service Tries {
     fn note(at: u64, header: str)
+    /// How the try noted last ended, when it failed.
+    fn failed(code: str, transport: bool)
     /// The tries since the last time.
     fn take() -> Vec<Try>
 }
@@ -253,6 +260,17 @@ pub layer Tries.Kept: Tries {
     fn note(at: u64, header: str) {
         let line = header.clone()
         kept.with { mut k => k.push(Try { at, header: line.clone() }) }
+    }
+
+    fn failed(code: str, transport: bool) {
+        let said = code.clone()
+        kept.with { mut k =>
+            let n = k.len()
+            if n > 0 {
+                k[n - 1].code = said.clone()
+                k[n - 1].transport = transport
+            }
+        }
     }
 
     fn take() -> Vec<Try> {
@@ -366,11 +384,19 @@ pub layer Seen.Kept: Seen {
     }
 }
 
-/// Tells `Tries` every request that goes out. It stands beneath a retry layer.
+/// Tells `Tries` every request that goes out, and how it ended. It stands beneath a retry
+/// layer, and the calls above it are made one after the other.
 pub layer EachTry: aws.Call needs { aws.Call, Tries, std.sys.Clock } {
     fn send(req: aws.Request) -> aws.HttpResponse fails { aws.Error } {
         Tries.note(std.sys.Clock.now(), aws.find_header(req.headers, "amz-sdk-request") ?? "")
-        aws.Call.send(req)?
+        let result = try aws.Call.send(req)
+        match result {
+            .Ok(resp) => resp,
+            .Err(e) => {
+                Tries.failed(e.code, e.kind == .Transport)
+                fail e
+            },
+        }
     }
     ..
 }
@@ -991,26 +1017,43 @@ priv struct Outcome {
     took_ms: u64 = 0
 }
 
-/// `count` heavy puts, one after the other, each with the tries the layer beneath the retry
-/// layer saw of it.
-priv fn measured(table: str, count: u64) -> Vec<Outcome> needs { aws.dynamodb.DynamoDb, Tries, std.sys.Clock, std.sys.Stdio } {
+/// At least as many calls are made under a retry layer, and at most so many: DynamoDB lets
+/// a table spend what it saved up (300 seconds of its capacity at the most, which is seven
+/// of these items on 1 WCU) whenever it likes, and in the fourth run it took eight calls in a
+/// row from a table it had throttled for half a minute. So the calls go on until what is to
+/// be shown was seen, and `MOST_CALLS` is several times what such a moment takes.
+priv const LEAST_CALLS: u64 = 6
+priv const MOST_CALLS: u64 = 30
+
+/// One heavy put, the `n`th, with the tries the layer beneath the retry layer saw of it.
+priv fn measured(table: str, n: u64) -> Outcome needs { aws.dynamodb.DynamoDb, Tries, std.sys.Clock, std.sys.Stdio } {
+    let _ = Tries.take()
+    let at = std.sys.Clock.now()
+    let put = try heavy_put(table, 500 + n)
+    let took_ms = (std.sys.Clock.now() - at) / 1_000_000
+    let code = match put {
+        .Ok(_) => "",
+        .Err(e) => e.code.clone(),
+    }
+    let tries = Tries.take()
+    let gaps = ""
+    for i in 1..tries.len() {
+        gaps.push(" +${(tries[i].at - tries[i - 1].at) / 1_000_000} ms")
+    }
+    proof.say("   call ${n + 1}: ${tries.len()} tries${if gaps.is_empty() { "" } else { " (the next after${gaps})" }}, ${took_ms} ms, ${if code.is_empty() { "answered" } else { code.clone() }}")
+    Outcome { tries, code, took_ms }
+}
+
+/// Heavy puts, one after the other, until one of them was tried again and there are
+/// `LEAST_CALLS` of them, and `MOST_CALLS` at the most.
+priv fn measured_until_retried(table: str) -> Vec<Outcome> needs { aws.dynamodb.DynamoDb, Tries, std.sys.Clock, std.sys.Stdio } {
     let all: Vec<Outcome> = []
-    for n in 0..count {
-        let _ = Tries.take()
-        let at = std.sys.Clock.now()
-        let put = try heavy_put(table, 500 + n)
-        let took_ms = (std.sys.Clock.now() - at) / 1_000_000
-        let code = match put {
-            .Ok(_) => "",
-            .Err(e) => e.code.clone(),
-        }
-        let tries = Tries.take()
-        let gaps = ""
-        for i in 1..tries.len() {
-            gaps.push(" +${(tries[i].at - tries[i - 1].at) / 1_000_000} ms")
-        }
-        proof.say("   call ${n + 1}: ${tries.len()} tries${if gaps.is_empty() { "" } else { " (the next after${gaps})" }}, ${took_ms} ms, ${if code.is_empty() { "answered" } else { code.clone() }}")
-        all.push(Outcome { tries, code, took_ms })
+    let again = false
+    for n in 0..MOST_CALLS {
+        let o = measured(table, n)
+        if o.tries.len() > 1 { again = true }
+        all.push(o)
+        if again && n + 1 >= LEAST_CALLS { break }
     }
     all
 }
@@ -1026,6 +1069,9 @@ priv fn judged(how: str, all: Vec<Outcome>, max_attempts: u64, has_quota: bool) 
         let n = o.tries.len()
         tries += n
         must(n >= 1 && n <= max_attempts, "${how}: a call was tried ${n} times, and the policy allows ${max_attempts}")?
+        for i in 0..n - 1 {
+            must(!o.tries[i].code.is_empty(), "${how}: the try ${i + 1} of a call was answered, and the call was sent again")?
+        }
         if n > 1 { again += 1 }
         if !o.code.is_empty() {
             failed += 1
@@ -1041,9 +1087,9 @@ priv fn judged(how: str, all: Vec<Outcome>, max_attempts: u64, has_quota: bool) 
 /// bound that doubles from 500 ms.
 priv fn simple(table: str) needs { aws.dynamodb.DynamoDb, Tries, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
     proof.say("== aws.Call.Retry.Simple, three tries, on a table that throttles")
-    let all = measured(table, 6)
+    let all = measured_until_retried(table)
     let (again, failed, tries) = judged("Simple", all, 3, false)?
-    must(again >= 1, "Simple: none of six calls was tried again, so the table did not throttle and nothing was shown")?
+    must(again >= 1, "Simple: none of ${all.len()} calls was tried again, so the table did not throttle and nothing was shown")?
     for o in all {
         for i in 1..o.tries.len() {
             let gap = (o.tries[i].at - o.tries[i - 1].at) / 1_000_000
@@ -1054,15 +1100,15 @@ priv fn simple(table: str) needs { aws.dynamodb.DynamoDb, Tries, std.sys.Clock, 
             must(o.tries[i].header.is_empty(), "Simple: a try carries the header amz-sdk-request, `${o.tries[i].header}`, which this layer does not send")?
         }
     }
-    proof.say("   ${again} of 6 calls were tried again, ${failed} failed as throttled after three tries, ${tries} requests in all; every pause was in its half of the bound")
+    proof.say("   ${again} of ${all.len()} calls were tried again, ${failed} failed as throttled after three tries, ${tries} requests in all; every pause was in its half of the bound")
 }
 
 /// `aws.Call.Retry`, four tries: full jitter, and the two headers of the SDKs on every try.
 priv fn standard(table: str) needs { aws.dynamodb.DynamoDb, Tries, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
     proof.say("== aws.Call.Retry, four tries and the quota of 500, on a table that throttles")
-    let all = measured(table, 6)
+    let all = measured_until_retried(table)
     let (again, failed, tries) = judged("standard", all, 4, false)?
-    must(again >= 1, "standard: none of six calls was tried again, so the table did not throttle and nothing was shown")?
+    must(again >= 1, "standard: none of ${all.len()} calls was tried again, so the table did not throttle and nothing was shown")?
     for o in all {
         for i in 0..o.tries.len() {
             must(o.tries[i].header == "attempt=${i + 1}; max=4", "standard: the try ${i + 1} of a call carries amz-sdk-request `${o.tries[i].header}`")?
@@ -1073,34 +1119,85 @@ priv fn standard(table: str) needs { aws.dynamodb.DynamoDb, Tries, std.sys.Clock
             must(gap <= bound + 5000, "standard: the try ${i + 1} of a call went out ${gap} ms after the one before, and the pause before it is ${bound} ms at most")?
         }
     }
-    proof.say("   ${again} of 6 calls were tried again, ${failed} failed as throttled after four tries, ${tries} requests in all; every try says which it is in amz-sdk-request")
+    proof.say("   ${again} of ${all.len()} calls were tried again, ${failed} failed as throttled after four tries, ${tries} requests in all; every try says which it is in amz-sdk-request")
 }
 
-/// `aws.Call.Retry` with a quota of 10 tokens: two retries, and then a token for each call
-/// that is answered at its first try.
-priv fn quota(table: str) needs { aws.dynamodb.DynamoDb, Tries, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
-    proof.say("== aws.Call.Retry, three tries and a quota of 10 tokens, on a table that throttles")
-    let all = measured(table, 8)
-    let (_, failed, tries) = judged("quota", all, 3, true)?
-    let retries = tries - all.len()
-    let answered = all.len() - failed
-    // Ten tokens are two retries of five. A call that is answered gives back at most what
-    // its last retry took, or one token, and a retry is made with whatever is left: so every
-    // call that was answered allows one retry more, and nothing else does.
-    must(retries <= 2 + answered, "quota: ${retries} retries were made with a quota of 10 tokens, which is two retries, and ${answered} calls that were answered")?
-    must(failed * 2 > retries, "quota: ${failed} calls failed as throttled and ${retries} retries were made, as many as without a quota, so nothing was shown")?
-    let alone: u64 = 0
-    for o in all {
-        if !o.code.is_empty() && o.tries.len() == 1 { alone += 1 }
+/// The quota of the retry layer `quota` is tried with, and the tries it allows a call.
+priv const QUOTA: u64 = 10
+priv const QUOTA_TRIES: u64 = 3
+/// The calls made under it: until the quota was seen to run out, and these at the least.
+priv const QUOTA_LEAST_CALLS: u64 = 8
+priv const QUOTA_MOST_CALLS: u64 = 40
+
+/// What the retry quota holds after the call `o`, when it held `tokens` before it; fails when
+/// the call was not what a quota of `tokens` makes of its tries. The rules are the ones of
+/// `aws.Call.Retry`: a retry takes 5 tokens, 10 after a try that got no answer, or what is
+/// left when that is less, and is not made when nothing is left; a call that is answered
+/// gives back what its last retry took, or 1 token when it had none; the quota never holds
+/// more than it began with. The calls come one after the other, so this is exact, whatever
+/// DynamoDB chose to throttle.
+priv fn quota_after(tokens: u64, o: Outcome, call: u64) -> u64 fails { aws.Error } {
+    let n = o.tries.len()
+    must(n >= 1 && n <= QUOTA_TRIES, "quota: call ${call} was tried ${n} times, and the policy allows ${QUOTA_TRIES}")?
+    let left = tokens
+    let owed: u64 = aws.RETRY_PAYBACK
+    for i in 0..n {
+        must(o.tries[i].header == "attempt=${i + 1}; max=${QUOTA_TRIES}", "quota: the try ${i + 1} of call ${call} carries amz-sdk-request `${o.tries[i].header}`")?
+        if i + 1 == n { break }
+        must(!o.tries[i].code.is_empty(), "quota: the try ${i + 1} of call ${call} was answered, and the call was sent again")?
+        must(left > 0, "quota: call ${call} was sent again with nothing left in the quota")?
+        let cost: u64 = if o.tries[i].transport { aws.RETRY_COST_TRANSPORT } else { aws.RETRY_COST }
+        owed = if cost < left { cost } else { left }
+        left -= owed
     }
-    must(alone >= 1, "quota: no call that was throttled was left at one try")?
-    proof.say("   ${failed} of 8 calls failed as throttled; ${retries} retries were made in all, and ${alone} calls were not sent again once the quota was empty")
+    if o.code.is_empty() {
+        must(o.tries[n - 1].code.is_empty(), "quota: call ${call} was answered, and its last try had failed as ${o.tries[n - 1].code}")?
+        return if left + owed > QUOTA { QUOTA } else { left + owed }
+    }
+    must(o.code == aws.dynamodb.error.PROVISIONED_THROUGHPUT_EXCEEDED_EXCEPTION, "quota: call ${call} failed as ${o.code}, and the table only throttles")?
+    // A call that was throttled and not tried as often as the policy allows was stopped by
+    // the quota, and by nothing else: the quota has to be empty.
+    if n < QUOTA_TRIES { must(left == 0, "quota: call ${call} was throttled and left at ${n} tries with ${left} tokens in the quota")? }
+    left
+}
+
+/// `aws.Call.Retry` with a quota of 10 tokens, call by call: every call is held against
+/// what the quota had when it was made. Whether DynamoDB throttled often enough for the quota
+/// to run out is its business: the last line says whether it did, and is the answer to a
+/// question of the part.
+priv fn quota(table: str) needs { aws.dynamodb.DynamoDb, Tries, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    proof.say("== aws.Call.Retry, three tries and a quota of ${QUOTA} tokens, on a table that throttles")
+    let tokens = QUOTA
+    let calls: u64 = 0
+    let throttled: u64 = 0
+    let failed: u64 = 0
+    let retries: u64 = 0
+    let alone: u64 = 0
+    for n in 0..QUOTA_MOST_CALLS {
+        let o = measured(table, n)
+        let before = tokens
+        tokens = quota_after(before, o, n + 1)?
+        proof.say("      the quota held ${before} tokens before it and ${tokens} after")
+        calls += 1
+        retries += o.tries.len() - 1
+        if !o.tries[0].code.is_empty() { throttled += 1 }
+        if !o.code.is_empty() { failed += 1 }
+        if !o.code.is_empty() && o.tries.len() == 1 { alone += 1 }
+        if alone >= 1 && calls >= QUOTA_LEAST_CALLS { break }
+    }
+    let seen = "${calls} calls one after the other, ${throttled} of them throttled at their first try, ${retries} retries, ${failed} calls failed as throttled; each call was what the quota allowed when it was made"
+    if alone >= 1 {
+        proof.say("the quota of ${QUOTA} tokens ran out: ${alone} calls that were throttled were not sent again, since nothing was left; ${seen}")
+    } else {
+        proof.say("the quota of ${QUOTA} tokens did not run out: DynamoDB did not throttle often enough for it; ${seen}")
+    }
 }
 
 /// What `aws.Call.Retry.Adaptive` makes of the same table. The last line is the answer.
 priv fn adaptive(table: str) needs { aws.dynamodb.DynamoDb, Tries, std.sys.Clock, std.sys.Stdio } {
     let at = std.sys.Clock.now()
-    let all = measured(table, 4)
+    let all: Vec<Outcome> = []
+    for n in 0..4 { all.push(measured(table, n)) }
     let took_ms = (std.sys.Clock.now() - at) / 1_000_000
     let tries: u64 = 0
     let failed: u64 = 0
@@ -1445,18 +1542,87 @@ priv fn record(n: u64, key: str, size: u64) -> PutRecordsEntry {
     PutRecordsEntry { data: aws.Blob.from_text("${text_of(n, size)}-${n}"), partition_key: key.clone() }
 }
 
+/// Says on standard error which call failed, and how: an error of Kinesis names the stream
+/// and not the operation. It stands above the retry layer, so it is the failure of a call.
+pub layer FailureNamed: aws.Call needs { aws.Call, std.sys.Stdio } {
+    fn send(req: aws.Request) -> aws.HttpResponse fails { aws.Error } {
+        let what = "${req.api.sdk_id} ${req.operation}"
+        let result = try aws.Call.send(req)
+        match result {
+            .Ok(resp) => resp,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("  ${what} -> ${e.describe()}")
+                fail e
+            },
+        }
+    }
+    ..
+}
+
+/// For how many seconds a stream that CreateStream answered for may be unknown to the
+/// calls that read it.
+priv const UNKNOWN_FOR_S: u32 = 60
+
+/// The status of the stream, or nothing while Kinesis says there is no such stream.
+priv fn stream_status(stream: str) -> Option<str> needs { Kinesis } fails { aws.Error } {
+    let asked = try Kinesis.describe_stream_summary(StreamNamed { stream_name: stream.clone() })
+    match asked {
+        .Ok(out) => .Some((out.summary ?? StreamSummary {}).stream_status ?? "?"),
+        .Err(e) => {
+            if e.is("ResourceNotFoundException") { return .None }
+            fail e
+        },
+    }
+}
+
+/// The ids of the shards of the stream, or nothing while Kinesis says there is no such
+/// stream.
+priv fn shards_of(stream: str) -> Option<Vec<str>> needs { Kinesis } fails { aws.Error } {
+    let asked = try Kinesis.list_shards(StreamNamed { stream_name: stream.clone() })
+    match asked {
+        .Ok(out) => {
+            let shards: Vec<str> = []
+            for s in out.shards ?? [] {
+                shards.push((s.shard_id ?? "").clone())
+            }
+            .Some(shards)
+        },
+        .Err(e) => {
+            if e.is("ResourceNotFoundException") { return .None }
+            fail e
+        },
+    }
+}
+
 priv fn kinesis(stream: str) needs { Kinesis, Meter, Seen, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
     let _ = Kinesis.create_stream(CreateStreamInput { stream_name: stream.clone(), shard_count: .Some(2) })?
+    // CreateStream answers before the stream is there for every call that reads it: in the
+    // fourth run a call of these first seconds was answered ResourceNotFoundException, for a
+    // stream that was there to be deleted a second later. So for a minute "no such stream"
+    // is "not yet", from DescribeStreamSummary and from ListShards, and how often each said
+    // it is told.
+    let unknown: u32 = 0
     loop (tries: u32 = 0) {
-        let summary = Kinesis.describe_stream_summary(StreamNamed { stream_name: stream.clone() })?.summary ?? StreamSummary {}
-        if (summary.stream_status ?? "") == "ACTIVE" { break }
-        if tries >= 180 { fail proof.unexpected("the stream ${stream} is still ${summary.stream_status ?? "?"} after three minutes") }
+        let status = stream_status(stream)?
+        if status is .Some(now) && now == "ACTIVE" { break }
+        if status is .None {
+            unknown += 1
+            if unknown > UNKNOWN_FOR_S { fail proof.unexpected("CreateStream answered for the stream ${stream}, and DescribeStreamSummary still says ResourceNotFoundException ${UNKNOWN_FOR_S} seconds later") }
+        }
+        if tries >= 180 { fail proof.unexpected("the stream ${stream} is still ${status ?? "unknown"} after three minutes") }
         std.sys.Clock.sleep(std.time.millis(1000))
         continue(tries + 1)
     }
-    let shards: Vec<str> = []
-    for s in Kinesis.list_shards(StreamNamed { stream_name: stream.clone() })?.shards ?? [] {
-        shards.push((s.shard_id ?? "").clone())
+    let unlisted: u32 = 0
+    let shards: Vec<str> = loop {
+        let listed = shards_of(stream)?
+        if listed is .Some(ids) { break ids.clone() }
+        unlisted += 1
+        if unlisted > UNKNOWN_FOR_S { fail proof.unexpected("the stream ${stream} is ACTIVE, and ListShards still says ResourceNotFoundException ${UNKNOWN_FOR_S} seconds later") }
+        std.sys.Clock.sleep(std.time.millis(1000))
+    }
+    if unknown > 0 || unlisted > 0 {
+        proof.say("the stream was not there at once: DescribeStreamSummary said ResourceNotFoundException ${unknown} times and ListShards ${unlisted} times, a second apart")
     }
     proof.say("created the stream ${stream}: ACTIVE, with the shards ${std.text.join(shards, ", ")}")
     must(shards.len() == 2, "the stream was asked for with two shards and lists ${shards.len()}")?
@@ -1720,7 +1886,22 @@ pub fn main() -> u8 needs { std.sys.Host } {
                             provide { EachTry, aws.Call.Retry(aws.RetryPolicy { max_attempts: 4 }), aws.dynamodb.DynamoDb.Live } {
                                 standard(table)?
                             }
-                            provide { EachTry, aws.Call.Retry(aws.RetryPolicy { max_attempts: 3, quota: 10 }), aws.dynamodb.DynamoDb.Live } {
+                        }
+                        stop.store(true, .Release)
+                        std.tasks.Task.join_ok(move hammering)
+                        under
+                    }
+                    if outcome is .Err(e) { fail e }
+                }
+            } else if mode == "quota" && n == 2 {
+                let table = args[1].clone()
+                provide { aws.Call.Live(config), aws.dynamodb.DynamoDb.Live } {
+                    let _ = (try drain(table)).ok()
+                    let stop: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+                    let outcome: Result<(), aws.Error> = scope {
+                        let hammering = fork { hammer(table, stop) }
+                        let under: Result<(), aws.Error> = try {
+                            provide { EachTry, aws.Call.Retry(aws.RetryPolicy { max_attempts: QUOTA_TRIES.to_u32(), quota: QUOTA }), aws.dynamodb.DynamoDb.Live } {
                                 quota(table)?
                             }
                         }
@@ -1749,13 +1930,15 @@ pub fn main() -> u8 needs { std.sys.Host } {
             } else if mode == "fifo" && n == 2 {
                 fifo(args[1])?
             } else if mode == "kinesis" && n == 2 {
-                kinesis(args[1])?
+                provide { FailureNamed, Kinesis.Live } {
+                    kinesis(args[1])?
+                }
             } else if mode == "cancel" && n == 3 {
                 cancel(args[1], args[2], connections)?
             } else if mode == "clean" && n == 5 {
                 clean([args[1].clone(), args[2].clone()], args[3], args[4])?
             } else {
-                fail proof.usage("proof.load.main -- tables TABLE SLOW | dynamodb TABLE SECONDS TASKS | batch TABLE | throttle SLOW | adaptive SLOW | sqs QUEUE | fifo QUEUE.fifo | kinesis STREAM | cancel TABLE QUEUE | clean TABLE SLOW QUEUE STREAM")
+                fail proof.usage("proof.load.main -- tables TABLE SLOW | dynamodb TABLE SECONDS TASKS | batch TABLE | throttle SLOW | quota SLOW | adaptive SLOW | sqs QUEUE | fifo QUEUE.fifo | kinesis STREAM | cancel TABLE QUEUE | clean TABLE SLOW QUEUE STREAM")
             }
         }
         0
@@ -1765,4 +1948,59 @@ pub fn main() -> u8 needs { std.sys.Host } {
             1
         },
     }
+}
+
+// ---- The model of the quota, held against sequences that are known -----------------------------
+
+priv const THROTTLED: str = "ProvisionedThroughputExceededException"
+
+/// A call of `tries` tries, each of which failed as throttled but the last when `answered`.
+priv fn call_of(tries: u64, answered: bool) -> Outcome {
+    let all: Vec<Try> = []
+    for i in 0..tries {
+        let last = i + 1 == tries
+        all.push(Try { at: i, header: "attempt=${i + 1}; max=3", code: if last && answered { "" } else { THROTTLED } })
+    }
+    Outcome { tries: all, code: if answered { "" } else { THROTTLED } }
+}
+
+test "the model of the retry quota follows the calls of the fourth run on AWS" {
+    // One call throttled once and then answered, and seven answered at once: the quota is
+    // full again, and nothing was wrong with any of them.
+    let tokens = quota_after(QUOTA, call_of(2, true), 1)?
+    assert tokens == 10
+    for n in 0..7 { tokens = quota_after(tokens, call_of(1, true), n + 2)? }
+    assert tokens == 10
+}
+
+test "the model of the retry quota: two retries empty it, a call is left alone, an answer gives one back" {
+    let tokens = quota_after(QUOTA, call_of(3, false), 1)?
+    assert tokens == 0
+    assert quota_after(tokens, call_of(1, false), 2)? == 0
+    tokens = quota_after(tokens, call_of(1, true), 3)?
+    assert tokens == 1
+    // One token is a retry that takes one, and gives one back when it is answered.
+    assert quota_after(tokens, call_of(2, true), 4)? == 1
+    assert quota_after(tokens, call_of(2, false), 4)? == 0
+    // After a try that got no answer a retry costs ten.
+    let cut = call_of(2, true)
+    cut.tries[0].transport = true
+    assert quota_after(7, cut, 5)? == 7
+    // A retry takes what is left when that is less than its cost.
+    assert quota_after(7, call_of(3, false), 5)? == 0
+}
+
+test "the model of the retry quota refuses what the quota does not allow" {
+    // A retry with nothing left, a call left alone with tokens left, a fourth try, a retry
+    // after an answer, a header that names another try.
+    assert (try quota_after(0, call_of(2, false), 1)) is .Err(_)
+    assert (try quota_after(5, call_of(1, false), 1)) is .Err(_)
+    assert (try quota_after(5, call_of(2, false), 1)) is .Ok(_)
+    assert (try quota_after(QUOTA, call_of(4, false), 1)) is .Err(_)
+    let odd = call_of(2, true)
+    odd.tries[0].code = ""
+    assert (try quota_after(QUOTA, odd, 1)) is .Err(_)
+    let named = call_of(1, true)
+    named.tries[0].header = "attempt=2; max=3"
+    assert (try quota_after(QUOTA, named, 1)) is .Err(_)
 }
