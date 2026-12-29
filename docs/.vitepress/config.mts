@@ -17,7 +17,7 @@ const repository = (process.env.DOCS_REPOSITORY_URL || 'https://github.com/guizm
 const origin = (process.env.DOCS_ORIGIN || 'https://guizmaii-opensource.github.io').replace(/\/+$/, '')
 const socialTitle = 'blood-aws: AWS, native in Blood'
 const socialDescription =
-  "An unofficial AWS SDK for the Blood language: a client for every AWS service, generated from AWS's Smithy models, on top of the AWS Common Runtime."
+  "An unofficial AWS SDK and AWS Lambda runtime for the Blood language: a client for every AWS service, generated from AWS's Smithy models, and Blood programs as Lambda functions."
 // X and the other sites that show a link keep the picture they fetched for an address, for
 // weeks. So the address says which picture it is: when the picture is drawn again, its
 // address changes, and a new post shows the new one.
@@ -86,7 +86,7 @@ const githubIcon = {
 }
 
 const description =
-  'A native AWS SDK for the Blood language: one client per AWS service, generated from the Smithy models, provided as a layer, on top of the AWS Common Runtime.'
+  'A native AWS SDK and AWS Lambda runtime for the Blood language: one client per AWS service, generated from the Smithy models, on top of the AWS Common Runtime, and the runtime with which a Blood program is a Lambda function.'
 
 // The pages that docs/scripts/pages.mjs writes: one for each checked-in client, one for
 // each source file of the runtime.

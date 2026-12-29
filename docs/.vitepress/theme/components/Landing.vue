@@ -150,13 +150,15 @@ const mapping = [
             v{{ facts.library_version }} · Blood {{ facts.blood_version }} · Apache 2.0
           </p>
           <h1><span class="grad">AWS, native</span> in <span class="blood">Blood</span>.</h1>
+          <p class="both">An AWS SDK <span aria-hidden="true">+</span><span class="sr">and</span> a Lambda runtime</p>
           <p class="tagline">
-            One client for each AWS service, generated from AWS's Smithy models and provided as a layer, on top of the AWS Common
-            Runtime.
+            Call AWS from Blood, and run Blood on AWS Lambda. One client for each AWS service, generated from AWS's Smithy
+            models on top of the AWS Common Runtime, and the runtime with which a Blood program is a Lambda function.
           </p>
           <div class="actions">
             <a class="btn primary" :href="withBase('/guide/getting-started')">Get started</a>
             <a class="btn" :href="withBase('/services/')">Browse {{ n(totals.services) }} services</a>
+            <a class="btn" :href="withBase('/guide/lambda')">Write a Lambda function</a>
             <span class="row-break" aria-hidden="true"></span>
             <a class="btn ghost" :href="facts.repository" target="_blank" rel="noreferrer">GitHub</a>
             <a class="btn ghost" :href="`${facts.repository}/releases`" target="_blank" rel="noreferrer">Changelog</a>
@@ -188,6 +190,35 @@ const mapping = [
           <span class="stat-value">{{ stat.value }}<small>{{ stat.of }}</small></span>
           <span class="stat-label">{{ stat.label }}</span>
         </a>
+      </div>
+    </section>
+
+    <section class="band both-band">
+      <div class="wrap">
+        <p class="kicker">Two things in one library</p>
+        <h2>An AWS SDK, and a Lambda runtime.</h2>
+        <div class="duo">
+          <a class="duo-card" :href="withBase('/services/')">
+            <span class="duo-tag">AWS SDK</span>
+            <h3>Call AWS from Blood.</h3>
+            <p>
+              A client for each of the {{ n(totals.services) }} AWS services, {{ n(totals.generated_operations) }} operations,
+              generated from AWS's Smithy models. Credentials, SigV4 signing, retries, pages, waiters, streaming and presigned
+              URLs, as the AWS SDKs have them.
+            </p>
+            <span class="duo-more">Browse the services</span>
+          </a>
+          <a class="duo-card" :href="withBase('/guide/lambda')">
+            <span class="duo-tag lambda">Lambda runtime</span>
+            <h3>Run Blood on AWS Lambda.</h3>
+            <p>
+              <code>aws.lambda_runtime</code> makes a Blood program a Lambda function: a handler, typed events of SQS, SNS, S3,
+              DynamoDB, Kinesis, EventBridge and API Gateway, response streaming and extensions. <code>baws lambda package</code>
+              builds the archive Lambda takes, for x86-64 and arm64.
+            </p>
+            <span class="duo-more">Write a Lambda function</span>
+          </a>
+        </div>
       </div>
     </section>
 
@@ -528,6 +559,103 @@ h1 {
 
 h1 .blood {
   color: var(--ba-blood);
+}
+
+.both {
+  margin: 14px 0 0;
+  font-size: clamp(1.15rem, 2.2vw, 1.5rem);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--vp-c-text-1);
+}
+
+.both span[aria-hidden] {
+  color: var(--vp-c-brand-1);
+  padding: 0 0.15em;
+}
+
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.duo {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  margin-top: 28px;
+}
+
+.duo-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 26px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 16px;
+  background: var(--vp-c-bg-soft);
+  color: inherit;
+  text-decoration: none;
+  transition: border-color 0.2s, transform 0.2s;
+}
+
+.duo-card:hover {
+  border-color: var(--vp-c-brand-1);
+  transform: translateY(-2px);
+}
+
+.duo-card h3 {
+  margin: 0;
+  font-size: 1.35rem;
+  line-height: 1.25;
+}
+
+.duo-card p {
+  margin: 0;
+  color: var(--vp-c-text-2);
+  line-height: 1.6;
+}
+
+.duo-card code {
+  font-size: 0.88em;
+}
+
+.duo-tag {
+  align-self: flex-start;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--vp-c-brand-1);
+  background: var(--vp-c-brand-soft);
+}
+
+.duo-tag.lambda {
+  color: #b45309;
+  background: rgba(255, 153, 0, 0.16);
+}
+
+.dark .duo-tag.lambda {
+  color: #fdba74;
+}
+
+.duo-more {
+  margin-top: auto;
+  padding-top: 6px;
+  font-weight: 600;
+  color: var(--vp-c-brand-1);
+}
+
+@media (max-width: 760px) {
+  .duo {
+    grid-template-columns: 1fr;
+  }
 }
 
 .tagline {
