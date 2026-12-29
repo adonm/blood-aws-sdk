@@ -362,10 +362,11 @@ test "a body that ends with its checksum goes through the CRT in chunks, with th
             assert std.text.contains(head, "\r\nx-amz-content-sha256: streaming-unsigned-payload-trailer\r\n")
             // The CRT signed what the request says of the trailer.
             assert std.text.contains(head, "signedheaders=content-encoding;host;x-amz-content-sha256;x-amz-date;x-amz-decoded-content-length;x-amz-sdk-checksum-algorithm;x-amz-trailer,")
-            // On the wire: each chunk of the body inside a chunk of HTTP (A is 10, 24 is 36),
-            // the trailer in the last one, and then the end of HTTP's chunks. The CRC-32 of
-            // `helloworld` is f9eb20ad.
-            assert seen[head_end + 4..] == "A\r\n5\r\nhello\r\n\r\nA\r\n5\r\nworld\r\n\r\n24\r\n0\r\nx-amz-checksum-crc32:+esgrQ==\r\n\r\n\r\n0\r\n\r\n"
+            // On the wire: the two pieces are too small to be chunks of their own (Amazon S3
+            // takes no chunk of fewer than 8,192 bytes but the last), so they are one chunk of
+            // the body, the last, which goes with the trailer inside one chunk of HTTP (33 is
+            // 51), and then the end of HTTP's chunks. The CRC-32 of `helloworld` is f9eb20ad.
+            assert seen[head_end + 4..] == "33\r\na\r\nhelloworld\r\n0\r\nx-amz-checksum-crc32:+esgrQ==\r\n\r\n\r\n0\r\n\r\n"
         }
     }
 }

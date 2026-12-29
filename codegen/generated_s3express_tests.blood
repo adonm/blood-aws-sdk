@@ -904,7 +904,7 @@ test "an upload to a directory bucket is begun with a session, and its body ends
         // `hmac` and `hashlib` of Python over a canonical request written out by hand.
         assert (begun.header("authorization") ?? "") == "AWS4-HMAC-SHA256 Credential=SESSIONKEY1/19700101/us-east-1/s3express/aws4_request, SignedHeaders=content-encoding;host;x-amz-content-sha256;x-amz-date;x-amz-decoded-content-length;x-amz-s3session-token;x-amz-sdk-checksum-algorithm;x-amz-trailer, Signature=e63cbf17b386f158a54c9e9d35f8fbd861b593b988a9b83546ebf177a16ecc4e"
         // The CRC-32 of `helloworld` is f9eb20ad.
-        assert std.text.from_utf8_lossy(ExpressCtl.written()) == "5\r\nhello\r\n5\r\nworld\r\n0\r\nx-amz-checksum-crc32:+esgrQ==\r\n\r\n"
+        assert std.text.from_utf8_lossy(ExpressCtl.written()) == "a\r\nhelloworld\r\n0\r\nx-amz-checksum-crc32:+esgrQ==\r\n\r\n"
     }
 }
 
@@ -942,7 +942,7 @@ test "an upload to an endpoint that is signed with Signature Version 4A ends wit
         assert sent[0].header("x-amz-decoded-content-length") == .Some("10") && sent[0].header("content-length") is .None
         assert sent[0].header("x-amz-sdk-checksum-algorithm") == .Some("CRC32")
         assert sent[0].header("x-amz-s3session-token") is .None
-        assert std.text.from_utf8_lossy(ExpressCtl.written()) == "5\r\nhello\r\n5\r\nworld\r\n0\r\nx-amz-checksum-crc32:+esgrQ==\r\n\r\n"
+        assert std.text.from_utf8_lossy(ExpressCtl.written()) == "a\r\nhelloworld\r\n0\r\nx-amz-checksum-crc32:+esgrQ==\r\n\r\n"
     }
     // The pure-Blood signer does not sign so: the upload fails before anything is begun.
     provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(express_config()), aws.Call.S3Express(express_config()), aws.s3.S3.Live } {

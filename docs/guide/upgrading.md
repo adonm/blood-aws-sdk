@@ -1055,6 +1055,20 @@ more:
   layer. `x-amz-date` is then no longer the reading of the clock.
   [A clock that is wrong](/guide/retries-logging#clock-skew) has all of it. A signer of your
   own keeps signing by its clock until it reads `HttpRequest.signing_time`.
+- **The chunks of an upload that ends with a checksum are no longer the pieces that are
+  written.** On 1.6.0 each `write` to such an upload, a `put_object_upload` to Amazon S3 over
+  HTTPS for one, went out as one chunk of `aws-chunked`, and a piece larger than 262,128 bytes
+  as that many and a rest. S3 refuses a body any chunk of which but the last holds fewer than
+  8,192 bytes (`InvalidChunkSizeError`, a 403), so an upload written in small pieces, or in
+  pieces of a mebibyte, which left a chunk of 64 bytes, was refused by S3. On 1.7.0
+  `aws.Call.Live` keeps what is written until it has 64 KiB and sends chunks of that or more,
+  and the last chunk at `finish`. The body, its length and its checksum are the same. What a
+  program can see: a `write` of a small piece returns before the transport was handed it,
+  fewer than 64 KiB wait in the client, and a service that refuses the upload early is noticed
+  by the `write` that sends a chunk, or by `finish`. A fake of `aws.Transport` in a test that
+  counts the calls of `write`, or compares the chunks byte for byte, sees other calls and
+  other chunks. [Uploads](/guide/streams#upload-chunks) has the rule. A body with no checksum
+  behind it, and a stream of events, go out as they are written, as before.
 
 One thing changed beside the library, and it is a promise this project made and did not keep:
 

@@ -182,12 +182,13 @@ compare:
 
 | | |
 |---|---|
-| `upload.write(piece)` | Hands over the next bytes of the body. It returns when the transport has taken them |
+| `upload.write(piece)` | Hands over the next bytes of the body. It returns when the transport has taken them, or, for [a body that ends with a checksum](#upload-chunks), when they are kept for the next chunk |
 | `upload.finish()` | Ends the body, waits for the answer and returns the output of the operation, here a `PutObjectOutput`. An operation without an output gives an `aws.NoOutput`. An upload answers once |
 | `upload.written()` | How many bytes were written so far |
 | `upload.close()` | Closes the upload. Before `finish` that gives the request up, and its connection with it: the service gets no end of the body. After `finish` nothing is lost |
 
-What is in memory is the piece in hand, whatever the size of the body.
+What is in memory is the piece in hand, whatever the size of the body, and for a body that ends
+with a checksum up to {{ $size(65536) }} more.
 
 **It has to be closed**, as an answer that is read as it arrives has to be, and for the same reason:
 a request under way holds a connection. `aws.Upload` is linear, and `defer upload.close()` right
@@ -199,6 +200,21 @@ does, and an upload stays with the task that has it.
 when that one is on the wire, so `write` waits while the connection takes no more, and memory stays
 bounded however slowly the service reads. The task waits on a descriptor, as it does
 [for a response](/reference/shim#waiting), and keeps no worker of Blood's pool meanwhile.
+
+### Small pieces are put together {#upload-chunks}
+
+This is for a body that ends with a checksum. Such a body
+travels in the chunks of [`aws-chunked`](/guide/s3#trailer-checksums), and Amazon S3 refuses one
+whose chunks are small: every chunk but the last has to hold 8,192 bytes or more, or the upload
+fails as `InvalidChunkSizeError`, a 403. So the chunks are not the pieces a program writes. The
+client keeps what is written until it has {{ $size(65536) }}, sends that as one chunk together
+with the piece that completed it, and sends what is left at `finish` as the last chunk, with the
+checksum behind it. A program may write a byte at a time. What follows from it: a `write` of a
+small piece returns at once, without waiting for the service, and the service slows the writer
+down at the `write` that completes a chunk; fewer than {{ $size(65536) }} wait in the client; and
+[a service that answers early](#refused-upload) is noticed by the `write` that sends a chunk, or by
+`finish`. A body without a checksum behind it goes to the transport as it is written, piece for
+piece, as do the events of [a stream of events](#duplex), which are never kept back.
 
 ### What the upload is told first {#upload-options}
 
@@ -243,7 +259,9 @@ has what is sent.
 
 A service can answer before the body is through, as one that refuses the upload with a 403 does.
 The upload then ends with that answer: the `write` that finds out fails with the `aws.Error` of the
-service, its code, its status and its request id, and the rest of the body is not sent. A success
+service, its code, its status and its request id, and the rest of the body is not sent. Where
+[small pieces are put together](#upload-chunks), that is the `write` that sends the next chunk, or
+`finish`. A success
 that comes before the body was whole is no success: it fails as `UploadCut`, a `Transport` error.
 
 After a `write` or a `finish` that failed, the upload is over, and `close` is what is left.

@@ -900,6 +900,9 @@ priv struct Trailer {
     name: str
     /// The checksum of the bytes written so far.
     running: aws.checksum.Running
+    /// The bytes that were written and are in no chunk yet: fewer than `CHUNK_LEAST`. They go
+    /// out in front of what is written next, or as the last chunk of the body.
+    pending: Vec<u8>
     /// The exchange is over before its body: nothing more is written to it.
     over: bool
     /// A task is writing a piece: `running` is with that task until its piece is out. The
@@ -917,8 +920,9 @@ priv enum TrailerTurn {
     /// There is nothing to write, a piece of no bytes or an exchange that is over: the answer
     /// of `write`.
     Idle(bool)
-    /// The checksum so far, to sum the piece into and to hand back (`trailer_back`).
-    Mine(aws.checksum.Running)
+    /// The checksum so far, to sum the piece into, and the bytes that are in no chunk yet, to
+    /// put the piece behind: both to hand back (`trailer_back`).
+    Mine(aws.checksum.Running, Vec<u8>)
 }
 
 /// Marks the trailer of the call `upload` as taken by the task that writes a piece to it,
@@ -929,17 +933,19 @@ priv fn trailer_turn(mut all: Vec<Trailer>, upload: u64, nothing: bool) -> Trail
         if all[i].busy { return .Busy }
         if nothing || all[i].over { return .Idle(!all[i].over) }
         all[i].busy = true
-        return .Mine(all[i].running.clone())
+        return .Mine(all[i].running.clone(), std.mem.take(mut all[i].pending))
     }
     .Absent
 }
 
-/// Hands the checksum of the call `upload` back once its piece is out. A call that was closed
-/// meanwhile has no trailer any more, and is given none back.
-priv fn trailer_back(mut all: Vec<Trailer>, upload: u64, running: aws.checksum.Running, over: bool) {
+/// Hands the checksum of the call `upload` back once its piece is out, with the bytes that
+/// are in no chunk yet. A call that was closed meanwhile has no trailer any more, and is given
+/// none back.
+priv fn trailer_back(mut all: Vec<Trailer>, upload: u64, running: aws.checksum.Running, pending: Vec<u8>, over: bool) {
     for i in 0..all.len() {
         if all[i].upload == upload && all[i].busy {
             all[i].running = running.clone()
+            all[i].pending = pending.clone()
             all[i].over = over
             all[i].busy = false
             return
@@ -1056,8 +1062,36 @@ priv fn with_trailer(req: Request, algorithm: str) -> Request {
 /// The content encoding of a body in chunks that ends with a trailer.
 priv const AWS_CHUNKED: str = "aws-chunked"
 
+/// The least a chunk of an `aws-chunked` body holds, but for the last one: 64 KiB, the chunk
+/// of the AWS SDK for Go. Amazon S3 refuses a body any chunk of which, but for the last, has
+/// fewer than 8,192 bytes (`InvalidChunkSizeError`), so the chunks are not the pieces a program
+/// writes: `Call.Live` keeps what is written until it has this much.
+priv const CHUNK_LEAST: u64 = 65_536
+
+/// What became of the bytes `write_chunks` was handed.
+priv enum Chunked {
+    /// The transport took the chunks of this many of them: the rest are fewer than
+    /// `CHUNK_LEAST`, and in no chunk yet.
+    Upto(u64)
+    /// The exchange is over before its body: nothing more is written to it.
+    Over
+}
+
+/// Writes `bytes` to the call `upload` in chunks of `CHUNK_LEAST` bytes or more, each no
+/// larger than a transport takes at once with its frame around it (`WRITE_PIECE`), and leaves
+/// out the end that is no chunk of that size yet.
+priv fn write_chunks(upload: u64, bytes: [u8]) -> Chunked needs { Transport } fails { Error } {
+    let at: u64 = 0
+    while bytes.len() - at >= CHUNK_LEAST {
+        let end = if bytes.len() - at > WRITE_PIECE { at + WRITE_PIECE } else { bytes.len() }
+        if !Transport.write(upload, chunk_of(bytes[at..end]))? { return .Over }
+        at = end
+    }
+    .Upto(at)
+}
+
 /// `piece` as one chunk of an `aws-chunked` body: its length in hex, a line break, the bytes
-/// and a line break. A piece of no bytes is no chunk: the chunk of no bytes ends the body.
+/// and a line break. No bytes are no chunk: the chunk of no bytes ends the body.
 priv fn chunk_of(piece: [u8]) -> Vec<u8> {
     let digits: Vec<u8> = []
     let left = piece.len()
@@ -1075,12 +1109,16 @@ priv fn chunk_of(piece: [u8]) -> Vec<u8> {
     out
 }
 
-/// The end of the `aws-chunked` body that `ended` sums: the chunk of no bytes, the trailer and
-/// an empty line. Nothing for a call without a trailer, and for one whose exchange is over.
+/// The end of the `aws-chunked` body that `ended` sums: the bytes that are in no chunk yet as
+/// the last chunk, which alone may be a small one, then the chunk of no bytes, the trailer
+/// and an empty line. Nothing for a call without a trailer, and for one whose exchange is
+/// over.
 priv fn last_chunk_of(ended: Option<Trailer>) -> Option<Vec<u8>> {
     let .Some(trailer) = ended else { return .None }
     if trailer.over { return .None }
-    .Some(std.bytes.of_str("0\r\n${trailer.name}:${trailer.running.value()}\r\n\r\n"))
+    let out: Vec<u8> = if trailer.pending.is_empty() { [] } else { chunk_of(trailer.pending) }
+    out.push_bytes("0\r\n${trailer.name}:${trailer.running.value()}\r\n\r\n")
+    .Some(out)
 }
 
 /// Resolves the endpoint, signs and sends. Its idempotency tokens are version 4 UUIDs made
@@ -1092,8 +1130,13 @@ priv fn last_chunk_of(ended: Option<Trailer>) -> Option<Vec<u8>> {
 ///
 /// A call that is begun (`begin`) has no body to compute a checksum from, so the checksum
 /// comes behind the body, as the AWS SDKs send it: the body travels in the chunks of
-/// `aws-chunked`, one for each piece that is written, and ends with the checksum as a trailer
-/// (`x-amz-trailer: x-amz-checksum-crc32`). The request says `content-encoding: aws-chunked`,
+/// `aws-chunked` and ends with the checksum as a trailer (`x-amz-trailer:
+/// x-amz-checksum-crc32`). The chunks are not the pieces that are written: Amazon S3 refuses
+/// a body one chunk of which, but for the last, has fewer than 8,192 bytes
+/// (`InvalidChunkSizeError`), so what is written is kept until there are 64 KiB of it, which
+/// go out as one chunk with what is written then, and what is left at the end is the last
+/// chunk. So fewer than 64 KiB of such a body wait here, and a `write` of a small piece
+/// returns before the transport was handed it. The request says `content-encoding: aws-chunked`,
 /// its signature says `STREAMING-UNSIGNED-PAYLOAD-TRAILER` of the body, and the length the
 /// caller gave is said in `x-amz-decoded-content-length`, with no `content-length`: the
 /// transport sends the chunks without one. Without a length the request says none at all,
@@ -1226,7 +1269,7 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         let signed = authenticated(config, target, with_trailer(req, algorithm), streamed, offset_s)?
         signed.body = []
         let upload = Transport.begin(signed)?
-        let trailer = Trailer { upload, name: aws.checksum.header_name(algorithm), running, over: false, busy: false }
+        let trailer = Trailer { upload, name: aws.checksum.header_name(algorithm), running, pending: [], over: false, busy: false }
         trailers.with { mut all => all.push(trailer) }
         upload
     }
@@ -1236,18 +1279,31 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         // at once do not wait for each other; the trailer stays where it is meanwhile, marked
         // as taken.
         let turn = trailers.with { mut all => trailer_turn(mut all, upload, piece.is_empty()) }
-        let running = match turn {
+        let (running, pending) = match turn {
             .Absent => return Transport.write(upload, piece)?,
             .Busy => fail concurrent_write(upload, "be written to"),
             .Idle(taken) => return taken,
-            .Mine(sum) => sum,
+            .Mine(sum, kept) => (sum, kept),
         }
         running.update(piece)
-        let written = try Transport.write(upload, chunk_of(piece))
-        let over = !(written is .Ok(true))
-        trailers.with { mut all => trailer_back(mut all, upload, running, over) }
+        // Too little for a chunk: kept, and nothing is asked of the transport.
+        if pending.len() + piece.len() < CHUNK_LEAST {
+            pending.push_bytes(piece)
+            trailers.with { mut all => trailer_back(mut all, upload, running, pending, false) }
+            return true
+        }
+        // What was kept goes out in front of the piece, in the same chunk.
+        let whole = pending.is_empty()
+        if !whole { pending.push_bytes(piece) }
+        let written = try write_chunks(upload, if whole { piece.view_of() } else { pending.view_of() })
+        let rest: Vec<u8> = []
+        if written is .Ok(.Upto(at)) {
+            rest = if whole { piece[at..].to_vec() } else { pending[at..].to_vec() }
+        }
+        let over = !(written is .Ok(.Upto(_)))
+        trailers.with { mut all => trailer_back(mut all, upload, running, rest, over) }
         match written {
-            .Ok(taken) => taken,
+            .Ok(_) => !over,
             .Err(e) => fail e,
         }
     }

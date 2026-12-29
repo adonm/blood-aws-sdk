@@ -387,10 +387,11 @@ priv fn sum_wire(input: SumPut, options: BodyOptions, pieces: Vec<str>, which: u
     sum_framed(begun[begun.len() - 1], SumTakerCtl.body())
 }
 
-/// The body of `helloworld` in two pieces with its CRC32 behind it, byte for byte what
-/// `AwsChunkedWrapper` of botocore 1.45.8 makes of the two pieces; the CRC-32 of `helloworld`
-/// is f9eb20ad (`zlib.crc32`).
-priv const HELLO_WORLD_CHUNKS: str = "5\r\nhello\r\n5\r\nworld\r\n0\r\nx-amz-checksum-crc32:+esgrQ==\r\n\r\n"
+/// The body of `helloworld`, written in two pieces, with its CRC32 behind it: one chunk, since
+/// the pieces are too small to be chunks of their own. Byte for byte what `AwsChunkedWrapper`
+/// of botocore 1.45.9 makes of a body of these ten bytes, which it reads a mebibyte at a time;
+/// the CRC-32 of `helloworld` is f9eb20ad (`zlib.crc32`).
+priv const HELLO_WORLD_CHUNKS: str = "a\r\nhelloworld\r\n0\r\nx-amz-checksum-crc32:+esgrQ==\r\n\r\n"
 
 test "a body that is written piece by piece ends with its checksum, in the chunks and with the headers the AWS SDKs send" {
     provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumTaker(200, 0), Call.Live(sum_config()), Sums.Live } {
@@ -400,7 +401,9 @@ test "a body that is written piece by piece ends with its checksum, in the chunk
         // The bytes handed to the transport, which sends them in the chunks of HTTP: no
         // `content-length` is among the headers.
         assert std.text.from_utf8_lossy(SumTakerCtl.body()) == HELLO_WORLD_CHUNKS
-        assert SumTakerCtl.pieces() == [10, 10, 36]
+        // Ten bytes are no chunk of their own: the transport is handed them at the end, as the
+        // last chunk, with the trailer.
+        assert SumTakerCtl.pieces() == [51]
         assert SumTakerCtl.ended() == 1 && SumTakerCtl.closed() == 1
         // What botocore 1.45.8 says of a streamed `PutObject` over HTTPS, with its
         // `Transfer-Encoding: chunked` left to the transport.
@@ -453,7 +456,7 @@ test "which body ends with a checksum: the settings, the algorithm a caller name
             assert sum_trailed(config, SumPut { key: "a" }, ten, ["hello", "world"], 3)? == "content-encoding: aws-chunked | x-amz-trailer: x-amz-checksum-crc32 | x-amz-decoded-content-length: 10 | x-amz-content-sha256: STREAMING-UNSIGNED-PAYLOAD-TRAILER | ${HELLO_WORLD_CHUNKS}"
             // The algorithm a caller names, as the caller wrote it; the SHA-256 of
             // `helloworld` is 936a185c...af (`hashlib.sha256`).
-            assert sum_trailed(config, SumPut { key: "a", algorithm: .Some("SHA256") }, ten, ["hello", "world"], 0)? == "content-encoding: aws-chunked | x-amz-trailer: x-amz-checksum-sha256 | x-amz-decoded-content-length: 10 | x-amz-content-sha256: STREAMING-UNSIGNED-PAYLOAD-TRAILER | x-amz-sdk-checksum-algorithm: SHA256 | 5\r\nhello\r\n5\r\nworld\r\n0\r\nx-amz-checksum-sha256:k2oYXKqiZrucvpgengXLeM1zKwsygOuURBK7b4+PB68=\r\n\r\n"
+            assert sum_trailed(config, SumPut { key: "a", algorithm: .Some("SHA256") }, ten, ["hello", "world"], 0)? == "content-encoding: aws-chunked | x-amz-trailer: x-amz-checksum-sha256 | x-amz-decoded-content-length: 10 | x-amz-content-sha256: STREAMING-UNSIGNED-PAYLOAD-TRAILER | x-amz-sdk-checksum-algorithm: SHA256 | a\r\nhelloworld\r\n0\r\nx-amz-checksum-sha256:k2oYXKqiZrucvpgengXLeM1zKwsygOuURBK7b4+PB68=\r\n\r\n"
             assert sum_trailed(config, SumPut { key: "a", algorithm: .Some("crc32") }, ten, ["hello", "world"], 0)? == "content-encoding: aws-chunked | x-amz-trailer: x-amz-checksum-crc32 | x-amz-decoded-content-length: 10 | x-amz-content-sha256: STREAMING-UNSIGNED-PAYLOAD-TRAILER | x-amz-sdk-checksum-algorithm: crc32 | ${HELLO_WORLD_CHUNKS}"
             // A checksum the caller states is the checksum: the body goes out as it is written.
             assert sum_trailed(config, SumPut { key: "a", crc32: .Some("mine") }, ten, ["hello", "world"], 0)? == "content-length: 10 | x-amz-content-sha256: UNSIGNED-PAYLOAD | x-amz-checksum-crc32: mine | helloworld"
@@ -561,31 +564,159 @@ test "an algorithm this client does not compute is the same failure wherever it 
     }
 }
 
-test "the chunks of a body are the pieces that are written, and a piece of no bytes is none" {
+/// An `aws-chunked` body as it was handed to a transport, taken apart.
+priv struct SumChunks {
+    /// How many bytes each chunk holds, in the order they came, without the chunk of no bytes.
+    sizes: Vec<u64>
+    /// The bytes of the chunks, one behind the other: the body that was written.
+    data: Vec<u8>
+    /// What comes behind the chunk of no bytes.
+    trailer: str
+}
+
+/// Reads the chunks of `body`: each a length in hex, a line break, that many bytes and a line
+/// break, up to the chunk of no bytes.
+priv fn sum_chunks(body: [u8]) -> SumChunks fails { std.NotFound } {
+    let out = SumChunks { sizes: [], data: [], trailer: "" }
+    let at: u64 = 0
+    loop {
+        let size: u64 = 0
+        let digits: u64 = 0
+        while at < body.len() && body[at] != 13 {
+            let c = body[at]
+            let digit = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else { fail std.NotFound {} }
+            size = size * 16 + digit.to_u64()
+            digits += 1
+            at += 1
+        }
+        if digits == 0 || at + 2 > body.len() || body[at + 1] != 10 { fail std.NotFound {} }
+        at += 2
+        if size == 0 { break }
+        if at + size + 2 > body.len() || body[at + size] != 13 || body[at + size + 1] != 10 { fail std.NotFound {} }
+        out.sizes.push(size)
+        out.data.push_bytes(body[at..at + size])
+        at += size + 2
+    }
+    out.trailer = std.text.from_utf8_lossy(body[at..body.len()])
+    out
+}
+
+/// Fails unless every chunk of `chunks` but the last holds what Amazon S3 asks of it, 8,192
+/// bytes, and what this client makes it, 64 KiB.
+priv fn sum_chunks_large(chunks: SumChunks) {
+    if chunks.sizes.is_empty() { return }
+    for i in 0..chunks.sizes.len() - 1 {
+        assert chunks.sizes[i] >= 8192 && chunks.sizes[i] >= CHUNK_LEAST
+    }
+}
+
+test "the chunks of a body are not the pieces that are written: every chunk but the last holds 64 KiB or more" {
+    // Amazon S3 answers `InvalidChunkSizeError` (HTTP 403), "Only the last chunk is allowed to
+    // have a size less than 8192 bytes", to a body one earlier chunk of which is smaller.
+    assert CHUNK_LEAST == 65_536 && CHUNK_LEAST >= 8192 && CHUNK_LEAST <= WRITE_PIECE
     provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumTaker(200, 0), Call.Live(sum_config()), Sums.Live } {
-        // 300 bytes are 12c in hex, as botocore writes it.
+        // 3000 pieces of 1 to 199 bytes, each of other bytes than the one before.
         let upload = Sums.put_unsigned_upload(SumPut { key: "a" }, BodyOptions {})?
         defer upload.close()
-        let piece = std.Vec.filled<u8>(300, 97u8)
-        upload.write(piece)?
+        let all: Vec<u8> = []
+        for i in 0u64..3000 {
+            let piece = std.Vec.filled<u8>(1 + (i * 37) % 199, (i % 251).to_u8())
+            all.push_bytes(piece)
+            upload.write(piece)?
+            assert upload.written() == all.len()
+        }
+        let before = SumTakerCtl.body()
+        let _ = upload.finish_response()?
+        let chunks = sum_chunks(SumTakerCtl.body())?
+        assert all.len() == 299_813
+        assert chunks.data == all
+        assert chunks.sizes.len() >= 2 && chunks.sizes.len() <= 5
+        sum_chunks_large(chunks)
+        // Before the end the transport had every chunk but the last, and nothing of that one:
+        // what is too little for a chunk waits with the client, fewer than 64 KiB of it.
+        let sent_before: u64 = 0
+        for i in 0..chunks.sizes.len() - 1 {
+            sent_before += chunks.sizes[i]
+        }
+        assert all.len() - sent_before < CHUNK_LEAST
+        assert before == SumTakerCtl.body()[0..before.len()].to_vec() && sum_chunks_cut(before)? == sent_before
+        // The checksum is of the bytes as they were written, whatever chunks they went out in.
+        assert chunks.trailer == "x-amz-checksum-crc32:${aws.checksum.of("CRC32", all) ?? ""}\r\n\r\n"
+        for written in SumTakerCtl.pieces() {
+            assert written <= TRANSPORT_WINDOW
+        }
+    }
+}
+
+/// How many bytes the chunks of `body` hold, which ends behind a chunk and has no end yet.
+priv fn sum_chunks_cut(body: [u8]) -> u64 fails { std.NotFound } {
+    let ended = body.to_vec()
+    ended.push_bytes("0\r\n")
+    sum_chunks(ended)?.data.len()
+}
+
+test "what is written waits until it is a chunk: 64 KiB less one byte are kept, and the next byte sends them" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumTaker(200, 0), Call.Live(sum_config()) } {
+        let upload = Call.begin(sum_begun_by_hand())?
+        assert Call.write(upload, std.Vec.filled<u8>(65_535, 97u8))?
+        assert SumTakerCtl.pieces().is_empty()
+        // No bytes are no chunk, and send nothing.
+        assert Call.write(upload, [])?
+        assert SumTakerCtl.pieces().is_empty()
+        assert Call.write(upload, [98u8])?
+        // 65536 is 10000 in hex.
+        assert SumTakerCtl.pieces() == [65_545]
+        assert SumTakerCtl.body()[0..7].to_vec() == std.bytes.of_str("10000\r\n")
+        // A piece of a chunk or more goes out at once, whole, with nothing kept back.
+        assert Call.write(upload, std.Vec.filled<u8>(65_536, 99u8))?
+        assert SumTakerCtl.pieces() == [65_545, 65_545]
+        // A body that ends on a chunk has no small chunk at its end: the chunk of no bytes
+        // and the trailer are all that is left.
+        Call.end(upload)?
+        let chunks = sum_chunks(SumTakerCtl.body())?
+        assert chunks.sizes == [65_536, 65_536]
+        let all = std.Vec.filled<u8>(65_535, 97u8)
+        all.push(98u8)
+        all.push_bytes(std.Vec.filled<u8>(65_536, 99u8))
+        assert chunks.data == all
+        let last = "0\r\nx-amz-checksum-crc32:${aws.checksum.of("CRC32", all) ?? ""}\r\n\r\n"
+        assert SumTakerCtl.pieces() == [65_545, 65_545, last.len()]
+        Call.close(upload)
+    }
+}
+
+test "a piece larger than a transport takes at once goes out in chunks that fit it, behind what was kept" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumTaker(200, 0), Call.Live(sum_config()), Sums.Live } {
+        let upload = Sums.put_unsigned_upload(SumPut { key: "a" }, BodyOptions {})?
+        defer upload.close()
+        upload.write(std.Vec.filled<u8>(300, 97u8))?
         upload.write(std.bytes.of_str(""))?
-        // A piece larger than an upload hands on at once is two chunks. The first is as much
-        // as fits the window of a transport with its frame around it, 262128 bytes, which is
-        // 3fff0: no chunk is cut in two on its way out.
-        let large = std.Vec.filled<u8>(262_145, 98u8)
-        upload.write(large)?
+        // The 300 bytes that were kept go out in front of the piece, in its chunk: as much as
+        // fits the window of a transport with its frame around it, 262128 bytes, which is
+        // 3fff0. The 317 bytes that are left are the last chunk, 13d.
+        upload.write(std.Vec.filled<u8>(262_145, 98u8))?
+        assert SumTakerCtl.pieces() == [262_137]
         let _ = upload.finish_response()?
         let body = SumTakerCtl.body()
         // The CRC-32 of 300 `a` and 262145 `b` is 4b4580a8 (`zlib.crc32`).
         let last = "0\r\nx-amz-checksum-crc32:S0WAqA==\r\n\r\n"
-        assert SumTakerCtl.pieces() == [307, 262_137, 23, last.len()]
+        assert SumTakerCtl.pieces() == [262_137, 324 + last.len()]
         for written in SumTakerCtl.pieces() {
             assert written <= TRANSPORT_WINDOW
         }
-        assert body[0..5].to_vec() == std.bytes.of_str("12c\r\n") && body[305..307].to_vec() == std.bytes.of_str("\r\n")
-        assert body[307..314].to_vec() == std.bytes.of_str("3fff0\r\n")
-        assert body[262_442..262_448].to_vec() == std.bytes.of_str("\r\n11\r\n") && body[262_465..262_467].to_vec() == std.bytes.of_str("\r\n")
-        assert std.text.from_utf8_lossy(body[262_467..body.len()]) == last
+        assert body[0..7].to_vec() == std.bytes.of_str("3fff0\r\n") && body[7] == 97 && body[307] == 98
+        assert body[262_135..262_142].to_vec() == std.bytes.of_str("\r\n13d\r\n") && body[262_459..262_461].to_vec() == std.bytes.of_str("\r\n")
+        assert std.text.from_utf8_lossy(body[262_461..body.len()]) == last
+        let chunks = sum_chunks(body)?
+        assert chunks.sizes == [262_128, 317]
+
+        // A piece of several windows, handed to `Call.Live` at once: each chunk fits one.
+        let whole = Call.begin(sum_begun_by_hand())?
+        assert Call.write(whole, std.Vec.filled<u8>(600_000, 100u8))?
+        assert SumTakerCtl.pieces() == [262_137, 262_137, 75_753]
+        Call.end(whole)?
+        assert sum_chunks(SumTakerCtl.body())?.sizes == [262_128, 262_128, 75_744]
+        Call.close(whole)
     }
 }
 
@@ -600,12 +731,23 @@ test "the largest piece an upload hands on fits the window of a transport with t
 }
 
 test "an upload that the service ends early is sent no checksum, and one that is given up leaves none behind" {
-    // The transport takes 12 bytes and then answers 403: the second chunk is refused.
+    // The transport takes 70000 bytes and then answers 403: the second chunk is refused.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumTaker(403, 70_000), Call.Live(sum_config()), Sums.Live } {
+        let chunk = std.text.from_utf8_lossy(std.Vec.filled<u8>(65_536, 104u8))
+        let out = try sum_upload(SumPut { key: "a" }, BodyOptions {}, [chunk.clone(), chunk.clone(), "again"], 0)
+        assert out is .Err(e) && e.kind == .Service && e.status == 403 && e.request_id == "sum-2"
+        // The first chunk, and nothing behind it: neither the rest nor the trailer.
+        assert SumTakerCtl.pieces() == [65_545]
+        assert sum_chunks_cut(SumTakerCtl.body())? == 65_536
+        assert SumTakerCtl.closed() == 1
+    }
+    // Pieces that are no chunk yet are with the client when the body ends, and a service that
+    // answers before it takes them is sent neither them nor the trailer: the upload fails as
+    // the service said.
     provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, SumTaker(403, 12), Call.Live(sum_config()), Sums.Live } {
         let out = try sum_upload(SumPut { key: "a" }, BodyOptions {}, ["hello", "world", "again"], 0)
         assert out is .Err(e) && e.kind == .Service && e.status == 403 && e.request_id == "sum-2"
-        // The first chunk, and nothing behind it: neither the rest nor the trailer.
-        assert std.text.from_utf8_lossy(SumTakerCtl.body()) == "5\r\nhello\r\n"
+        assert SumTakerCtl.body().is_empty()
         assert SumTakerCtl.closed() == 1
     }
     // By hand, through `Call`: a call that is closed before its end, and one that is ended
@@ -624,12 +766,14 @@ test "an upload that the service ends early is sent no checksum, and one that is
         let given_up = Call.begin(req)?
         assert Call.write(given_up, std.bytes.of_str("hello"))?
         Call.close(given_up)
-        assert std.text.from_utf8_lossy(SumTakerCtl.body()) == "5\r\nhello\r\n"
+        // What was kept for a chunk goes nowhere: a body that is given up has no end.
+        assert SumTakerCtl.body().is_empty()
 
         let ended = Call.begin(req)?
         assert Call.write(ended, std.bytes.of_str("hello"))?
         // No bytes are no chunk: the chunk of no bytes is the end.
         assert Call.write(ended, [])?
+        assert SumTakerCtl.body().is_empty()
         Call.end(ended)?
         assert std.text.from_utf8_lossy(SumTakerCtl.body()) == "5\r\nhello\r\n0\r\nx-amz-checksum-crc32:NhCmhg==\r\n\r\n"
         // The end was written once: what comes behind it is the transport's to answer.
@@ -1009,10 +1153,13 @@ test "a call that ends with a checksum is written by one task at a time, and one
         // A second task writes, and then ends, a call while the first is still inside the
         // transport with its piece: both are refused, and neither puts a byte between the
         // chunks or sums one in.
+        // The first writes a whole chunk, 64 KiB: less would be kept, and the transport not
+        // asked.
+        let chunk = std.text.from_utf8_lossy(std.Vec.filled<u8>(65_536, 104u8))
         let upload = Call.begin(sum_begun_by_hand())?
         SumGateCtl.arm()
         let (first, second, ended) = scope {
-            let writer: std.tasks.Task<bool, Error> = fork { sum_write(upload, "hello")? }
+            let writer: std.tasks.Task<bool, Error> = fork { sum_write(upload, chunk)? }
             SumGateCtl.inside()
             let second = try sum_write(upload, "world")
             let ended = try Call.end(upload)
@@ -1027,8 +1174,8 @@ test "a call that ends with a checksum is written by one task at a time, and one
         // The call is whole: it goes on, and ends with the checksum of what was written.
         assert sum_write(upload, "!")?
         Call.end(upload)?
-        // The CRC-32 of `hello!` is 9a86c960 (`zlib.crc32`).
-        assert SumGateCtl.body() == "5\r\nhello\r\n1\r\n!\r\n0\r\nx-amz-checksum-crc32:mobJYA==\r\n\r\n"
+        // The CRC-32 of 65536 `h` and `!` is eef1da4c (`zlib.crc32`).
+        assert SumGateCtl.body() == "10000\r\n${chunk}\r\n1\r\n!\r\n0\r\nx-amz-checksum-crc32:7vHaTA==\r\n\r\n"
         Call.close(upload)
 
         // A call that is closed while a piece of it is written is gone when the write
@@ -1036,7 +1183,7 @@ test "a call that ends with a checksum is written by one task at a time, and one
         let given_up = Call.begin(sum_begun_by_hand())?
         SumGateCtl.arm()
         let written = scope {
-            let writer: std.tasks.Task<bool, Error> = fork { sum_write(given_up, "hello")? }
+            let writer: std.tasks.Task<bool, Error> = fork { sum_write(given_up, chunk)? }
             SumGateCtl.inside()
             Call.close(given_up)
             SumGateCtl.go()
@@ -1044,6 +1191,6 @@ test "a call that ends with a checksum is written by one task at a time, and one
         }
         assert written? == true
         Call.end(given_up)?
-        assert SumGateCtl.body() == "5\r\nhello\r\n"
+        assert SumGateCtl.body() == "10000\r\n${chunk}\r\n"
     }
 }

@@ -28,9 +28,9 @@ pub const TRANSPORT_WINDOW: u64 = 262_144
 /// hex, which is 5 digits for a piece below `TRANSPORT_WINDOW`, and two line breaks.
 priv const CHUNK_FRAME_MOST: u64 = 16
 
-/// The most `Upload.write` hands on in one piece: what fits the window of the transport as
-/// one chunk of a body that ends with a checksum (`aws.Call.Live`), so that no piece is cut
-/// in two on its way out.
+/// The most `Upload.write` hands on in one piece, and the most `aws.Call.Live` puts into one
+/// chunk of a body that ends with a checksum: what fits the window of the transport with the
+/// frame of a chunk around it, so that no chunk is cut in two on its way out.
 priv const WRITE_PIECE: u64 = TRANSPORT_WINDOW - CHUNK_FRAME_MOST
 
 /// The most an upload keeps of a body that it sends whole, in bytes: what a transport takes of
@@ -65,8 +65,11 @@ priv const MOST_KEPT: u64 = MOST_AT_ONCE
 /// An operation that takes a checksum of its body, as `PutObject` and `UploadPart` of Amazon
 /// S3 do, is sent one behind the body: `aws.Call.Live` sums the pieces as they are written
 /// and ends the body with the checksum, a CRC32 unless the input names another algorithm
-/// (`aws.Config.request_checksums` says when). It does so over TLS, for a body the signature
-/// does not cover; a checksum the input states itself goes out in its header and nothing
+/// (`aws.Config.request_checksums` says when). Amazon S3 takes such a body in chunks of 8,192
+/// bytes or more, so small pieces are put together: fewer than 64 KiB of what was written wait
+/// for the piece that makes a chunk of them, and `finish` sends what is left. A program may
+/// write pieces of any size. The checksum comes behind the body over TLS only, and for a
+/// body the signature does not cover; a checksum the input states itself goes out in its header and nothing
 /// comes behind the body. Where the body is sent whole after all, the checksum is a header.
 ///
 /// A request that was begun is sent once. Nothing sends it again, `aws.Call.Retry` included:
@@ -237,7 +240,10 @@ priv fn ended_early(request: Request, id: u64) -> Error needs { Call } {
 }
 
 /// Writes the next bytes of the body. It returns when the transport has taken them, which is
-/// when the service has read what was written before.
+/// when the service has read what was written before. A small piece of a body that ends with
+/// a checksum is kept for the next chunk instead (`Upload`), and `write` returns at once: the
+/// service is waited for, and a refusal of it found, by the `write` that sends a chunk, or by
+/// `finish`.
 ///
 /// It fails with the error of the service when the service answered before the end of the
 /// body, as one that refuses the upload does; as `Timeout` when the service took nothing for as
