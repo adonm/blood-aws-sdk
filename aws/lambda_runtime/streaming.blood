@@ -162,8 +162,9 @@ priv fn stream_begin(mut s: ResponseStream) needs { RuntimeApi } fails { aws.Err
 
 /// Sends `bytes` as the next of the answer. The first call with at least one byte begins
 /// the answer: from then on the invocation has an answer, and a failure of the handler is
-/// the end of a stream that was cut, which Lambda tells the caller, and no longer an answer
-/// of its own. A call with no bytes sends nothing and begins nothing.
+/// the end of a stream that was cut, which Lambda hands on to a caller that has a place for
+/// it (see `run_streaming`), and no longer an answer of its own. A call with no bytes sends
+/// nothing and begins nothing.
 ///
 /// It fails when the Runtime API does, and every `write` after that fails the same way.
 /// Where Lambda refused the answer as it came (a status from 400 to 499: 413 for a stream
@@ -249,7 +250,14 @@ priv fn stream_settle(mut s: ResponseStream, outcome: Result<(), aws.Error>) nee
 /// A handler that fails before it wrote a byte has failed its invocation, which is
 /// reported as `run` reports it. One that fails after its first byte ends a stream that
 /// is already the answer: the failure goes out at the end of it (`Failure.of`, in the
-/// trailers of the request), and Lambda tells the caller that the stream was cut. An event
+/// trailers of the request). Lambda takes such an answer as one that succeeded and hands
+/// the failure on with it: a caller of `InvokeWithResponseStream` finds it in the event
+/// `InvokeComplete` (`ErrorCode`, `ErrorDetails`). The caller of a function URL has no such
+/// place: on AWS (seen on 2026-12-29) the answer ended there as a whole one, with the
+/// status 200 and the bytes written before the failure, and a failure before the first
+/// byte was answered with 200 and the failure as JSON for a body, not with 502. A handler
+/// behind a function URL that wants its caller to know writes the failure into the answer
+/// itself: a head with a status of its own before the first byte, a last line after it. An event
 /// that is no `E` is reported as `InvalidEvent`, without the handler being asked. An answer
 /// Lambda refuses with a status from 400 to 499, at its end or while it is written (413 for
 /// one that grew too large), is reported as the failure of its invocation, with the type

@@ -163,7 +163,9 @@ priv fn pages_and_form(bucket: str, dir: str) needs { aws.s3.S3, aws.Call, std.s
     match missing {
         .Ok(_) => fail proof.unexpected("the waiter ObjectExists found an object that was never put"),
         .Err(e) => {
-            if !e.is(aws.error.WAITER_TIMEOUT) { fail e }
+            // A failure of this side, and no answer of S3: `failed_as`, where `is` is for
+            // the codes a service sends.
+            if !e.failed_as(aws.error.WAITER_TIMEOUT) { fail e }
             proof.say("the waiter ObjectExists gave up on an object that is not there: ${e.code}")
         },
     }

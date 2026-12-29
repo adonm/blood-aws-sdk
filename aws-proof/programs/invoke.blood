@@ -8,11 +8,16 @@
 ///     proof.invoke.main -- init FUNCTION         a function that cannot start
 ///     proof.invoke.main -- stream FUNCTION       the answer as a stream of events
 ///     proof.invoke.main -- stream-cut FUNCTION   a stream the function fails in the middle of
+///     proof.invoke.main -- stream-fail FUNCTION  a streaming function that fails before its first byte
 ///     proof.invoke.main -- throttle FUNCTION     429 three times, sent again by the retry layer
 namespace proof.invoke
 
 /// How many times the retry layer of `main` sends a call at most.
 priv const ATTEMPTS: u32 = 3
+
+/// How long `throttle` waits for a limit it set to hold, and between two looks.
+priv const LIMIT_WAIT_S: i64 = 120
+priv const LIMIT_PAUSE_S: i64 = 3
 
 /// The event an HTTP API of API Gateway, or a function URL, hands a function for
 /// `GET path?name=Blood`, with the members the function reads and a few more.
@@ -102,22 +107,59 @@ priv fn stream_cut(function: str) needs { aws.lambda.Lambda, aws.Call, std.sys.S
     if !std.text.contains(text, "Hello ") { fail proof.unexpected("what the function wrote before it failed did not arrive: ${text}") }
 }
 
-priv fn throttle(function: str) needs { aws.lambda.Lambda, proof.Sent, std.sys.Stdio } fails { aws.Error } {
+/// A streaming function whose handler fails before it wrote a byte, asked with
+/// `InvokeWithResponseStream`. The runtime reports that failure as one of a function that
+/// answers whole (`POST .../error`), and how Lambda then ends the stream is not written in
+/// its documentation: this prints it, as the answer to a question, and fails only when the
+/// failure of the function is nowhere in what came.
+priv fn stream_fail(function: str) needs { aws.lambda.Lambda, aws.Call, std.sys.Stdio } fails { aws.Error } {
+    let (text, pieces, ended) = streamed(function, "/fail")?
+    proof.say("InvokeWithResponseStream of a function that fails before its first byte, in ${pieces} pieces: ${text}")
+    let end = ended ?? ""
+    if !std.text.contains(text, "AskedToFail") && !std.text.contains(end, "AskedToFail") {
+        fail proof.unexpected("the failure of the function (AskedToFail) is neither in the payload nor in the InvokeComplete event: `${end}`")
+    }
+    let in_payload = if std.text.contains(text, "AskedToFail") { "the payload is the failure as JSON" } else { "the payload does not hold the failure" }
+    let in_event = if ended is .Some(why) { "the InvokeComplete event has the error code `${why}`" } else { "the InvokeComplete event has no error code" }
+    proof.say("${in_payload}, and ${in_event}")
+}
+
+/// One `Invoke` of a function whose reserved concurrency was just set to zero, and how many
+/// times it was sent. `.None` when Lambda still ran the function, at any of the tries: the
+/// limit does not hold yet.
+priv fn throttled_once(function: str) -> Option<(aws.Error, u64)> needs { aws.lambda.Lambda, proof.Sent } {
+    let before = proof.Sent.count()
+    let answer = try invoke(function, event("/hello"))
+    let tries = proof.Sent.count() - before
+    match answer {
+        .Ok(_) => .None,
+        .Err(e) => .Some((e.clone(), tries)),
+    }
+}
+
+priv fn throttle(function: str) needs { aws.lambda.Lambda, proof.Sent, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
     // No concurrency: Lambda throttles every invocation, which is a failure the retry layer
     // sends again. It gives up at the third try and hands the last answer over.
     let _ = aws.lambda.Lambda.put_function_concurrency(aws.lambda.PutFunctionConcurrencyRequest { function_name: function.clone(), reserved_concurrent_executions: 0 })?
-    let before = proof.Sent.count()
-    let throttled = try invoke(function, event("/hello"))
-    let tries = proof.Sent.count() - before
     let outcome: Result<(), aws.Error> = try {
-        match throttled {
-            .Ok(_) => fail proof.unexpected("a function without concurrency was invoked"),
-            .Err(e) => {
-                if !e.is(aws.lambda.error.TOO_MANY_REQUESTS_EXCEPTION) || e.status != 429 { fail e }
-                proof.say("without concurrency: ${e.code} (HTTP ${e.status}, retryable: ${e.retryable}) after ${tries} tries: ${e.message}")
-                if !e.retryable { fail proof.unexpected("${e.code} was not read as a failure to try again after") }
-            },
+        // Lambda answers PutFunctionConcurrency at once and applies the limit a little
+        // later: an Invoke sent right behind it was still run (seen on AWS, 2026-12-29). So
+        // this asks until an Invoke fails, for two minutes at most, and holds that one
+        // call to what a throttled call has to be. A call the function still answered, at
+        // its first try or at a later one, only says that the limit does not hold yet.
+        let waited: i64 = 0
+        let (e, tries) = loop {
+            if throttled_once(function) is .Some(found) { break found }
+            if waited >= LIMIT_WAIT_S {
+                fail proof.unexpected("a function whose reserved concurrency is 0 was still invoked ${waited} s after PutFunctionConcurrency answered")
+            }
+            proof.say("the function still ran, ${waited} s after its concurrency was set to 0: asking again")
+            std.sys.Clock.sleep(std.time.seconds(LIMIT_PAUSE_S))
+            waited += LIMIT_PAUSE_S
         }
+        if !e.is(aws.lambda.error.TOO_MANY_REQUESTS_EXCEPTION) || e.status != 429 { fail e }
+        proof.say("without concurrency, after ${waited} s: ${e.code} (HTTP ${e.status}, retryable: ${e.retryable}) after ${tries} tries: ${e.message}")
+        if !e.retryable { fail proof.unexpected("${e.code} was not read as a failure to try again after") }
         if tries != ATTEMPTS.to_u64() {
             fail proof.unexpected("a throttled call was sent ${tries} times, and the retry layer was to send it ${ATTEMPTS} times")
         }
@@ -125,7 +167,21 @@ priv fn throttle(function: str) needs { aws.lambda.Lambda, proof.Sent, std.sys.S
     // With its concurrency back, whatever came of that, the same call is answered.
     let _ = aws.lambda.Lambda.delete_function_concurrency(aws.lambda.DeleteFunctionConcurrencyRequest { function_name: function.clone() })?
     if outcome is .Err(e) { fail e.clone() }
-    let again = invoke(function, event("/hello"))?
+    // The limit goes as it came, a little after the answer: a call that is still throttled
+    // is asked again, for as long as the limit was waited for.
+    let waited: i64 = 0
+    let again = loop {
+        let answer = try invoke(function, event("/hello"))
+        match answer {
+            .Ok(found) => break found,
+            .Err(e) => {
+                if !e.is(aws.lambda.error.TOO_MANY_REQUESTS_EXCEPTION) || waited >= LIMIT_WAIT_S { fail e }
+                proof.say("still throttled, ${waited} s after the limit was deleted: asking again")
+                std.sys.Clock.sleep(std.time.seconds(LIMIT_PAUSE_S))
+                waited += LIMIT_PAUSE_S
+            },
+        }
+    }
     if again.function_error is .Some(error) { fail proof.unexpected("with the limit gone the function failed: ${error}") }
     proof.say("with the limit gone: ${said(again.payload)}")
 }
@@ -135,7 +191,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let config = aws.Config.from_env()?
         let args = std.os.args()
         if args.len() != 2 {
-            fail proof.usage("proof.invoke.main -- buffered|failure|invalid|init|stream|stream-cut|throttle FUNCTION")
+            fail proof.usage("proof.invoke.main -- buffered|failure|invalid|init|stream|stream-cut|stream-fail|throttle FUNCTION")
         }
         let mode = args[0].clone()
         let function = args[1].clone()
@@ -156,8 +212,9 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 "init" => fails_as(function, event("/hello"), "NoGreeting", "a function that cannot start")?,
                 "stream" => stream(function)?,
                 "stream-cut" => stream_cut(function)?,
+                "stream-fail" => stream_fail(function)?,
                 "throttle" => throttle(function)?,
-                _ => fail proof.usage("proof.invoke.main -- buffered|failure|invalid|init|stream|stream-cut|throttle FUNCTION"),
+                _ => fail proof.usage("proof.invoke.main -- buffered|failure|invalid|init|stream|stream-cut|stream-fail|throttle FUNCTION"),
             }
         }
         0

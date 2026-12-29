@@ -54,18 +54,21 @@ priv fn clean(refreshed: aws.xray_sampler.Refreshed, what: str) fails { aws.Erro
 }
 
 /// Asks the sampler about `count` requests of the service, each of which the rule has to
-/// decide, and returns how many it recorded.
-priv fn decide(rule: str, service_name: str, count: u64) -> u64 needs { aws.xray_sampler.Sampler, std.sys.Stdio } fails { aws.Error } {
+/// decide, and returns how many it recorded, and whether one of them was borrowed from the
+/// reservoir: a rule borrows until X-Ray assigns it a quota, and never after.
+priv fn decide(rule: str, service_name: str, count: u64) -> (u64, bool) needs { aws.xray_sampler.Sampler, std.sys.Stdio } fails { aws.Error } {
     let recorded: u64 = 0
+    let borrowed = false
     for i in 0..count {
         let said = aws.xray_sampler.Sampler.decide(aws.xray_sampler.Request { service_name: service_name.clone(), http_method: "GET", url_path: "/proof/${i}" })
         if said.rule != rule {
             fail proof.unexpected("a request of ${service_name} was decided by `${said.rule}` (empty is the default), and the rule ${rule} was to decide it")
         }
         if said.sampled { recorded += 1 }
+        if said.how == .Borrowed { borrowed = true }
         proof.say("  request ${i}: ${how_name(said.how)}, by the rule ${said.rule}")
     }
-    recorded
+    (recorded, borrowed)
 }
 
 /// The sampler against X-Ray itself: it fetches the rules of the account until the rule of
@@ -87,9 +90,10 @@ priv fn sample(rule: str, service_name: str) needs { aws.xray_sampler.Sampler, s
 
     // Before a quota: the first request of a second is borrowed, and the rate of 1.0 takes
     // the others.
-    let first = decide(rule, service_name, 5)?
+    let (first, _) = decide(rule, service_name, 5)?
     if first != 5 { fail proof.unexpected("a rule with the rate 1.0 recorded ${first} of 5 requests") }
 
+    let quota = false
     // GetSamplingTargets: twice, each when it is due. The first report tells X-Ray of the
     // requests above and is answered with a quota; the second tells of those decided under it.
     for round in 0..2 {
@@ -105,9 +109,16 @@ priv fn sample(rule: str, service_name: str) needs { aws.xray_sampler.Sampler, s
             std.sys.Clock.sleep(std.time.millis(std.num.min<u64>(std.num.max<u64>(refreshed.wait_ms, 1000), 5000).to_i64()))
         }
         if !reported { fail proof.unexpected("no report was due within the time X-Ray's interval allows") }
-        let after = decide(rule, service_name, 5)?
+        let (after, borrowed) = decide(rule, service_name, 5)?
         if after != 5 { fail proof.unexpected("under the quota of report ${round + 1} the rule recorded ${after} of 5 requests") }
+        // Said, and not held against anything: X-Ray "might not include a quota the first
+        // time", and when it does is its own business. In the run of 2026-12-29 the rule
+        // still borrowed after both reports.
+        // https://docs.aws.amazon.com/xray/latest/devguide/xray-api-sampling.html
+        quota = !borrowed
+        proof.say(if borrowed { "  after report ${round + 1} the rule still borrows: X-Ray has assigned it no quota" } else { "  after report ${round + 1} the rule no longer borrows: X-Ray assigned it a quota, and the sampler took it" })
     }
+    if !quota { proof.say("X-Ray took both reports and assigned no quota in them: what the sampler makes of a quota of AWS was not seen in this run") }
 }
 
 /// A trace of the service from the last ten minutes: found with GetTraceSummaries, which

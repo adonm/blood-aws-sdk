@@ -38,9 +38,9 @@ not run).
 [Response streaming](/guide/lambda#streaming), new in 1.4.0, has met the same emulator and no
 more: it takes the streamed answer of a function and hands it to its caller whole, and says
 nothing of the trailers a stream that failed ends with. That Lambda passes the bytes on as they
-come, reads the head of an HTTP answer off the start of a stream, and tells a caller that a
-stream was cut, is what AWS's runtimes for Node.js and for Rust rely on by sending the same
-bytes; no run has shown it for this one.
+come, reads the head of an HTTP answer off the start of a stream, and hands the failure a
+stream ended with on to a caller of `InvokeWithResponseStream`, is what AWS's runtimes for
+Node.js and for Rust rely on by sending the same bytes; no run has shown it for this one.
 
 Without the option, nothing bounds a Runtime API that stalls in time: under `RuntimeApi.Live`
 and `RuntimeApi.Graceful` the function waits for it to take an answer, a `write` of a stream or

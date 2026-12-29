@@ -103,11 +103,11 @@ memorydb and mrap run only when they are named.
 
 | Part | What it makes | What it shows |
 |---|---|---|
-| `lambda` | Five functions from `baws lambda package`, a layer, a function URL | That AWS Lambda takes the archive and starts the program, on x86-64 and on arm64; a buffered answer; what a caller sees when the handler fails, when it cannot read the event, and when the function cannot start; a streamed answer through `InvokeWithResponseStream` and through a function URL, as it arrives, and a stream that is cut; a throttled `Invoke` sent three times. [The extension](/guide/lambda#extensions) from a layer: Lambda starts it, sends it `platform.report` with its metrics through the Telemetry API, and tells it of the shutdown |
+| `lambda` | Five functions from `baws lambda package`, a layer, a function URL | That AWS Lambda takes the archive and starts the program, on x86-64 and on arm64; a buffered answer; what a caller sees when the handler fails, when it cannot read the event, and when the function cannot start; a streamed answer through `InvokeWithResponseStream` and through a function URL, as it arrives; a stream that is cut, whose failure a caller of `InvokeWithResponseStream` reads in the event `InvokeComplete`, and which a function URL ends as a whole answer of the bytes before the failure; a failure before the first byte, which a function URL that streams answers with 200 and the failure as the body; a throttled `Invoke` sent three times, once the limit holds. [The extension](/guide/lambda#extensions) from a layer: Lambda starts it, sends it `platform.report` with its metrics through the Telemetry API, and tells it of the shutdown |
 | `events` | A function for each source, and the source | A real event of Amazon SQS, Amazon SNS, an Amazon S3 notification, DynamoDB Streams, Kinesis Data Streams, an EventBridge rule, EventBridge Scheduler, a CloudWatch Logs subscription, an HTTP API of API Gateway and a function URL, each read by [the structure the runtime has for it](/guide/lambda#events). The events are kept as they came, to become fixtures of the tests |
 | `signing` | A bucket | The web identity provider of the CRT's default chain, with a token of GitHub; the credentials of a session (`AssumeRole`); Amazon S3 with the bucket in the host, which no emulator serves, and in the path; waiters and paginators; a presigned POST that `curl` sends, and one S3 refuses; restJson1 (AWS Lambda) and rpcv2Cbor (Amazon CloudWatch) |
 | `examples` | What ten [examples](/guide/examples) make | `list`, `handwritten`, `sqs`, `dynamodb`, `sns`, `s3`, `s3checks` with its presigned URLs sent by `curl`, `signatures` and `eventbridgev2`, as they are: streams up and down, multipart, the checksums of S3, what AWS makes of a signature that is wrong |
-| `telemetry` | A sampling rule of AWS X-Ray | [`aws.xray_sampler`](/guide/telemetry#xray-sampling) fetches the rules of the account, decides by the one of the run, reports its statistics and takes the quota X-Ray answers with. The program of the guide sends a trace through the AWS Distro for OpenTelemetry Collector, and it is read back from X-Ray with `BatchGetTraces` |
+| `telemetry` | A sampling rule of AWS X-Ray | [`aws.xray_sampler`](/guide/telemetry#xray-sampling) fetches the rules of the account, decides by the one of the run, reports its statistics, and takes the quota X-Ray answers with when it answers with one. The program of the guide sends a trace through the AWS Distro for OpenTelemetry Collector, and it is read back from X-Ray with `BatchGetTraces` |
 | `cloudfront` | Two key pairs, a key group, a bucket, a distribution | [Signed URLs and cookies](/guide/cloudfront), canned and custom, SHA-1 and SHA-256, RSA and ECDSA: `curl` gets the file with each of the 16, and 403 with what is past its time, signed for another file or another site, or not signed. The private keys never leave the machine of the run |
 | `elasticache` | A user, a user group, a serverless cache of Valkey with a public endpoint | [The token](/guide/credentials#elasticache-tokens) signs the user in (`AUTH`, then `PING`), and one that was changed is refused |
 | `rds` | A `db.t4g.micro` of PostgreSQL, a security group for the address of the run | [The token](/guide/credentials#database-tokens) signs a database user in, with `psql` over TLS that is verified, and one that was changed is refused |
@@ -173,7 +173,14 @@ Each of these was read in AWS's documentation, or remembered, and not seen:
   send segments to X-Ray and nothing else: that the exporter of the AWS Distro for
   OpenTelemetry Collector needs only `xray:PutTraceSegments` is taken from its
   documentation. Its image is named by a digest, computed from what the registry of AWS
-  answered for the tag `v0.52.0`; Docker refuses an image that does not match it.
+  answered for the tag `v0.52.0`; Docker refuses an image that does not match it. That
+  registry, `public.ecr.aws`,
+  [bounds what is pulled from one address without signing in](https://docs.aws.amazon.com/AmazonECR/latest/public/public-service-quotas.html),
+  and a runner of GitHub shares its address: it answered `toomanyrequests: Data limit
+  exceeded`. The pull is tried three times there and then three times from Docker Hub,
+  where AWS publishes the same image, by the same digest. Without a collector the two
+  checks that need one are recorded as `skipped`, "not run: the collector is not there",
+  and the part has failed.
 - **The last job.** It asks for the buckets of every region from one, deletes them through
   the AWS CLI, and lists the event buses of EventBridgeV2 through the client of this
   repository, in four regions, all of which are enabled in a new account.
@@ -188,9 +195,24 @@ Each of these was read in AWS's documentation, or remembered, and not seen:
   that throttles a function sets its reserved concurrency to zero, which needs none.
 - **Function URLs.** One with the auth type `NONE` needs two statements in the policy of
   the function since October 2025, `lambda:InvokeFunctionUrl` and `lambda:InvokeFunction`:
-  the scripts add both. That a function which fails before its first byte is answered
-  with 502, and that a stream that is cut ends in a way `curl` reports, is expected and
-  not documented in those words.
+  the scripts add both.
+- **A failure behind a function URL.** The proof first expected 502 for a function that
+  fails before its first byte, and a stream `curl` sees break for one that fails after
+  it. AWS did neither. Of a failure in the trailers of a stream,
+  [AWS's page on a runtime of one's own](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-custom.html#runtimes-custom-response-streaming)
+  says that Lambda "treats this as a successful response and forwards the error metadata
+  that the runtime provides to the client": through `InvokeWithResponseStream` that is the
+  event `InvokeComplete`, and through the URL `curl` got 200, the six bytes written before
+  the failure, and the end of a body. A failure before the first byte, which the runtime
+  reports as that page says, came through the URL as 200 with the failure as JSON for a
+  body. The two checks hold the URL to exactly that, and print the headers, so that a
+  trailer that names the failure would show. How `InvokeWithResponseStream` ends for a
+  function that fails before its first byte is asked, and recorded as `answered`.
+- **A limit of concurrency takes a moment.** `PutFunctionConcurrency` answered, and the
+  `Invoke` right behind it was still run. How long Lambda takes to apply a limit is not
+  written anywhere this project found: the check asks every three seconds, for two
+  minutes at most, until an `Invoke` is throttled, and holds that one to three tries. It
+  waits the same way for the limit to go.
 - **The shutdown of an extension.** Lambda ends an execution environment when it likes.
   The check changes the configuration of the function and waits twelve minutes for the
   line the extension writes.
@@ -211,7 +233,12 @@ Each of these was read in AWS's documentation, or remembered, and not seen:
   read as `Endpoint.Address`.
 - **X-Ray.** That the Collector's exporter names the segment after `service.name`, so that
   `service("blood-aws-example")` finds the trace; that a new sampling rule is among the
-  answers of `GetSamplingRules` within a minute.
+  answers of `GetSamplingRules` within a minute. When X-Ray assigns a quota is its own
+  business: [its page](https://docs.aws.amazon.com/xray/latest/devguide/xray-api-sampling.html)
+  says the answer "might not include a quota the first time". The check reports twice and
+  says after each whether the rule still borrows from its reservoir; a run in which X-Ray
+  assigned none, as the first did, passes without having shown what the sampler makes of
+  a quota, and its last line says so.
 - **Times.** Every wait has a limit. One that is too short fails a check that would have
   passed a minute later: the log of the check says what it waited for.
 

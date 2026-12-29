@@ -271,8 +271,8 @@ signed.
 
 The codes are those of AWS Emulator: `SignatureDoesNotMatch`, `RequestTimeTooSkewed` and
 `AccessDenied`. AWS words some of them by the protocol of the service, `InvalidSignatureException`
-for a JSON service and `InvalidAccessKeyId` for S3, and the program takes those too. Each line it
-prints says which code came. It has only run against the emulator.
+and `AccessDeniedException` for a JSON service and `InvalidAccessKeyId` for S3, and the program
+takes those too. Each line it prints says which code came. It has only run against the emulator.
 
 One case proves less than it seems. The emulator finds the service of a request in the credential
 scope of its signature, so a request without a signature finds no service there and is refused

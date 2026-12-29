@@ -32,12 +32,42 @@ COLLECTOR=$PREFIX-collector
 # https://github.com/aws-observability/aws-otel-collector/releases
 COLLECTOR_DIGEST=sha256:3e59ab30359e7593c4d43e990284a18641b0ffdc6eda557142014e3739c66923
 COLLECTOR_IMAGE=public.ecr.aws/aws-observability/aws-otel-collector:v0.52.0@$COLLECTOR_DIGEST
+# The same image where AWS also publishes it, on Docker Hub: for v0.52.0 the tag there
+# answered with the same digest on 2026-12-29. The first run on AWS could not pull from
+# public.ecr.aws, which answered "toomanyrequests: Data limit exceeded": it bounds what an
+# address pulls without signing in, and a runner of GitHub shares its address with others.
+# https://docs.aws.amazon.com/AmazonECR/latest/public/public-service-quotas.html
+# Whichever registry answers, Docker pulls by the digest and refuses anything else, so
+# nothing is trusted to Docker Hub: after a new pin (scripts/watch-tools.sh, which asks
+# public.ecr.aws alone) it has that digest or the pull from it fails.
+COLLECTOR_MIRROR=docker.io/amazon/aws-otel-collector@$COLLECTOR_DIGEST
+COLLECTOR_UP=$STATE/telemetry-collector
+rm -f "$COLLECTOR_UP"
 mkdir -p "$WORK"
 build_programs xray
 
 build_example() {
   "$ROOT/scripts/telemetry.sh" pkg fetch
   "$ROOT/scripts/telemetry.sh" build telemetry.example.main -o "$BIN/telemetry-example"
+}
+
+# pull_collector: the image from the registry of AWS, three tries, and then from Docker
+# Hub, three more. The one that came is in $WORK/collector.image.
+pull_collector() {
+  for pull_from in "$COLLECTOR_IMAGE" "$COLLECTOR_MIRROR"; do
+    pull_try=1
+    while [ "$pull_try" -le 3 ]; do
+      if docker pull --quiet "$pull_from"; then
+        printf '%s\n' "$pull_from" >"$WORK/collector.image"
+        return 0
+      fi
+      echo "the pull of $pull_from failed, try $pull_try of 3"
+      pull_try=$((pull_try + 1))
+      [ "$pull_try" -gt 3 ] || sleep $((pull_try * 5))
+    done
+  done
+  echo "no registry gave the image of the collector" >&2
+  return 1
 }
 
 collector_up() {
@@ -48,8 +78,9 @@ collector_up() {
   chmod 644 "$WORK/collector/config.yaml"
   docker rm --force "$COLLECTOR" >/dev/null 2>&1 || :
   # The image, by its digest: Docker refuses what does not hash to it.
-  docker pull --quiet "$COLLECTOR_IMAGE"
-  docker image inspect --format 'the collector is {{index .RepoDigests 0}}' "$COLLECTOR_IMAGE"
+  pull_collector
+  collector_image=$(cat "$WORK/collector.image")
+  docker image inspect --format 'the collector is {{index .RepoDigests 0}}' "$collector_image"
   # Credentials for the collector alone. They are in a file only this user reads, for as
   # long as it takes Docker to read it, and never on a command line.
   aws sts assume-role --role-arn "arn:aws:iam::$(account):role/$PREFIX-collector" --role-session-name "$COLLECTOR" \
@@ -59,7 +90,7 @@ collector_up() {
   rm -f "$WORK/collector.json"
   collector_started=0
   docker run --detach --name "$COLLECTOR" --publish 127.0.0.1:4318:4318 --env-file "$WORK/collector.env" \
-    --volume "$WORK/collector:/etc/proof:ro" "$COLLECTOR_IMAGE" --config /etc/proof/config.yaml || collector_started=$?
+    --volume "$WORK/collector:/etc/proof:ro" "$collector_image" --config /etc/proof/config.yaml || collector_started=$?
   rm -f "$WORK/collector.env"
   [ "$collector_started" -eq 0 ]
   # Its OTLP receiver answers a GET with 405: it listens.
@@ -67,6 +98,8 @@ collector_up() {
     docker logs "$COLLECTOR" >&2 || :
     return 1
   }
+  # For the checks that follow: there is a collector to send to.
+  : >"$COLLECTOR_UP"
 }
 
 collector_listens() {
@@ -99,8 +132,15 @@ check "a sampling rule of the run" "$BIN/proof-xray" create-rule "$RULE" "$SERVI
 check "the sampler: the rules of the account, a report, a quota" "$BIN/proof-xray" sample "$RULE" "$SERVICE"
 if command -v docker >/dev/null 2>&1; then
   check "the AWS Distro for OpenTelemetry Collector, on this machine" collector_up
-  check "a trace, sampled by the rule and sent to the collector" traced
-  check "the trace, read back from X-Ray with BatchGetTraces" "$BIN/proof-xray" traces "$SERVICE"
+  if [ -e "$COLLECTOR_UP" ]; then
+    check "a trace, sampled by the rule and sent to the collector" traced
+    check "the trace, read back from X-Ray with BatchGetTraces" "$BIN/proof-xray" traces "$SERVICE"
+  else
+    # The check above failed, and the part with it. Nothing was sent, so there is nothing
+    # to wait five minutes for in X-Ray.
+    skip "a trace, sampled by the rule and sent to the collector" "not run: the collector is not there"
+    skip "the trace, read back from X-Ray with BatchGetTraces" "not run: the collector is not there"
+  fi
   check "stop the collector" collector_down
 else
   skip "a trace sent through a collector and read back from X-Ray" "no docker on this machine"

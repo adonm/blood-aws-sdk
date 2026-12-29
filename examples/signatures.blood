@@ -16,8 +16,9 @@
 ///
 /// The codes are those of AWS Emulator (`scripts/integration.sh signatures`), which refuses
 /// with `SignatureDoesNotMatch`, `RequestTimeTooSkewed` and `AccessDenied`. AWS words some of
-/// them by the protocol of the service (`InvalidSignatureException` for a JSON service,
-/// `InvalidAccessKeyId` for S3): those are taken too, and each line says which one came.
+/// them by the protocol of the service (`InvalidSignatureException` and
+/// `AccessDeniedException` for a JSON service, `InvalidAccessKeyId` for S3): those are taken
+/// too, and each line says which one came.
 namespace examples.signatures
 
 priv const JSON: str = "application/x-amz-json-1.0"
@@ -35,9 +36,11 @@ priv fn unknown_key() -> Vec<str> {
 
 /// No signature at all. AWS Emulator learns from the signature which service a request is
 /// for, so one without a signature finds no service there, and is refused as `UnknownService`
-/// (HTTP 404) before anything looks at who sent it. It is a refusal all the same.
+/// (HTTP 404) before anything looks at who sent it. It is a refusal all the same. Amazon SQS
+/// itself refuses one as `AccessDeniedException` (HTTP 403, "Access to the resource ... is
+/// denied."): the name of `AccessDenied` in a JSON service.
 priv fn unsigned() -> Vec<str> {
-    ["AccessDenied", "MissingAuthenticationToken", "MissingAuthenticationTokenException", "UnknownService"]
+    ["AccessDenied", "AccessDeniedException", "MissingAuthenticationToken", "MissingAuthenticationTokenException", "UnknownService"]
 }
 
 /// A body that is not the one whose hash was signed. Amazon S3 signs the hash of the body it

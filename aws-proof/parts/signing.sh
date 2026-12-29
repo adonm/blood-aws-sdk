@@ -29,7 +29,17 @@ web_identity() {
     "$BIN/proof-signing" identity
 }
 
+# has_form: the form the check of Amazon S3 writes last. Without it that check failed
+# before its end, and its log says where.
+has_form() {
+  if [ ! -s "$WORK/post.curl" ] || [ ! -s "$WORK/post.txt" ]; then
+    echo "not run: the check before did not come to write the form, $WORK/post.curl" >&2
+    return 1
+  fi
+}
+
 post_by_curl() {
+  has_form
   # The fields the library presigned, then the file, which a POST of S3 wants last. S3
   # answers a form without success_action_status with 204.
   status=$(curl --silent --show-error --max-time 60 --output "$WORK/post.answer" --write-out '%{http_code}' \
@@ -40,6 +50,7 @@ post_by_curl() {
 }
 
 post_refused() {
+  has_form
   # The same form with a file longer than its policy allows: 1024 bytes at most.
   head -c 2048 /dev/zero | tr '\0' 'x' >"$WORK/too-long.txt"
   status=$(curl --silent --show-error --max-time 60 --output "$WORK/post-refused.answer" --write-out '%{http_code}' \

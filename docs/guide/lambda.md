@@ -374,8 +374,18 @@ The function of this page, streaming (`GREETING_MODE=stream`):
   invocation, and Lambda is told so as for `run`. A `write` of no bytes sends nothing and does
   not begin the stream.
 - **After the first byte the stream is the answer.** A handler that fails then ends a stream
-  that was cut: the failure goes out at the end of it, and Lambda tells the caller. The status of
-  an HTTP answer has gone out by then and cannot change.
+  that was cut: the failure goes out at the end of it, and Lambda, which
+  [takes such an answer as one that succeeded](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-custom.html#runtimes-custom-response-streaming),
+  hands the failure on with it. A caller of `InvokeWithResponseStream` finds it in the event
+  `InvokeComplete`, as `ErrorCode` and `ErrorDetails`. The status of an HTTP answer has gone out
+  by then and cannot change.
+- **A function URL does not tell its caller of a failure.** On AWS a stream that was cut ended
+  there as a whole answer: the status 200, the bytes written before the failure, and the end of
+  a body. A handler that failed before its first byte was answered with 200 too, and with the
+  failure as JSON for a body (`{"errorMessage":...,"errorType":...}`), where a URL that buffers
+  answers 502. So a handler behind a function URL says what went wrong in the answer itself:
+  `set_http_head` with a status of its own while nothing is written, and a last line of the body
+  after that.
 - **A stream Lambda takes no more of is the failure of its invocation.** Lambda may answer a
   stream before it is over, and stop reading: 413 for one that grew too large. The `write` that
   meets it fails with that answer (`RuntimeApiRefused`, the status 413), and so does every
