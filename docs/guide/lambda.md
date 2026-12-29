@@ -438,20 +438,42 @@ role.
 A program that links the CRT cannot be one without a C library: the CRT calls functions only
 glibc has. It is built for the machine `baws` runs on, with [`--dynamic`](#packaging), and that
 machine has to be Linux with the processor of the function. The program then asks for the glibc
-it was linked against, and AWS documents `provided.al2023` as having glibc 2.34. Linked on Ubuntu 24.04
-against [the CRT archive of a release](/reference/scripts#install-crt-prebuilt), that of v0.7.0,
-this function asks for nothing later than glibc 2.34. A CRT built on the machine with
-`scripts/build-crt.sh` is built against that machine's glibc, and the function may then ask for a
-later one than Lambda has: `objdump -T bootstrap | grep GLIBC_` lists what it asks for. Under the emulator the
-function was invoked with an SQS endpoint nothing listens on, and answered that its one message
-is to be handed over again.
+it was linked against, and the loader of Lambda refuses a program that asks for more than
+Lambda has: AWS documents `provided.al2023` as having glibc 2.34. Two things decide whether it
+starts there, and `baws` reads both from the program before it writes the archive
+(*new in 1.7.0*):
+
+- **The glibc the CRT was built against.** [The CRT archive of a release](/reference/scripts#install-crt-prebuilt)
+  is built on Ubuntu 22.04, and a function linked against it asks for nothing later than
+  glibc 2.34, also when it is linked on Ubuntu 24.04: that was read from the program with the
+  archive of v0.7.0. A CRT built on the machine with `scripts/build-crt.sh` is built against
+  that machine's glibc. On Ubuntu 24.04, which has glibc 2.39, the function then asks for
+  glibc 2.38, by two names, `__isoc23_strtol` and `__isoc23_sscanf`, which the headers of
+  glibc 2.38 and later put in place of `strtol` and `sscanf` in what is compiled with
+  `_GNU_SOURCE`, as one file of AWS-LC is. Such a function does not start on Lambda. `baws`
+  refuses to package it, with the names: install the archive (`baws crt install`), or build
+  the CRT on a system with an older glibc, as the release does.
+- **Packed relocations.** The linker of a recent system packs the relocations of a program
+  (`DT_RELR`), which a glibc reads from 2.36 on, and the program asks for `GLIBC_ABI_DT_RELR`.
+  Amazon Linux 2023 does not have it: started in AWS's image of `provided.al2023`, a function
+  linked on Ubuntu 24.04 without more ends with ``version `GLIBC_ABI_DT_RELR' not found``,
+  which Lambda reports as `Runtime.ExitError`, `exit status 1`. `baws lambda package --dynamic`
+  asks Blood for relocations that are not packed, by the variable `BLOOD_NO_RELR=1`, which
+  Blood {{ $facts.blood_version }} reads and does not document, and refuses a program that has
+  them all the same. A program built on such a machine with `blood build` alone has them.
+
+`objdump -p bootstrap` lists what a program asks for, under `Version References` and
+`Dynamic Section`. Packaged this way on Ubuntu 24.04 against the archive of v0.7.0, the function
+above was started in AWS's image `provided:al2023` by the emulator in it, invoked with an SQS
+endpoint nothing listens on, and answered that its one message is to be handed over again.
+[The proof on AWS](/project/aws-proof) runs functions packaged this way on AWS Lambda itself.
 
 ## Packaging {#packaging}
 
 ```sh
 baws lambda package examples.lambda_function.main                 # function.zip, for x86_64
 baws lambda package examples.lambda_function.main --arch arm64    # for arm64 (Graviton)
-baws lambda package examples.guide.lambda.main --dynamic          # linked to this machine's glibc
+baws lambda package examples.guide.lambda.main --dynamic          # linked to this machine's glibc, for the CRT
 ```
 
 `baws` runs `blood build` on the entry point, for Linux and the processor named, and writes the

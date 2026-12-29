@@ -35,6 +35,17 @@ priv const BOOTSTRAP: str = "bootstrap"
 priv const LAMBDA_DIRECT_MOST: u64 = 52_428_800
 priv const LAMBDA_UNPACKED_MOST: u64 = 262_144_000
 
+/// The glibc AWS documents for the runtime `provided.al2023`, which is Amazon Linux 2023.
+/// https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html
+priv const LAMBDA_GLIBC: str = "2.34"
+
+/// What `blood build` is told for a program `--dynamic` links: no packed relocations.
+/// Blood asks its linker for them (`-z pack-relative-relocs`) on a machine whose glibc reads
+/// them, which is one from 2.36 on, and the program then asks for `GLIBC_ABI_DT_RELR`,
+/// which the glibc 2.34 of Lambda does not have. Blood 0.0.26 reads this variable and
+/// documents it nowhere: `glibc_problem` holds the program to it whatever a later Blood does.
+priv const NO_PACKED_RELOCATIONS: str = "BLOOD_NO_RELR=1"
+
 /// Whether `entry` is the name of an entry point as `blood build` takes one: names of
 /// letters, digits and `_`, with a `.` between them.
 priv fn is_entry(entry: str) -> bool {
@@ -159,6 +170,49 @@ priv fn build_args(plan: PackagePlan, program: str) -> Vec<str> {
     args
 }
 
+/// The names of `symbols`, the first five of them, as a sentence has them.
+priv fn named(symbols: Vec<str>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < symbols.len() && i < 5 {
+        if i > 0 { out.push(", ") }
+        out.push("`${shown(symbols[i])}`")
+        i += 1
+    }
+    if symbols.len() > 5 { out.push(" and ${symbols.len() - 5} more") }
+    out
+}
+
+/// Why the program `asks` is of does not start on AWS Lambda, one line for each reason;
+/// empty when Lambda's C library has all it asks for.
+priv fn glibc_problems(asks: ElfAsks) -> Vec<str> {
+    let lines: Vec<str> = []
+    for ask in asks.versions {
+        if at_least(LAMBDA_GLIBC, ask.version) { continue }
+        let by = if ask.symbols.is_empty() { "" } else { ", for ${named(ask.symbols)}" }
+        lines.push("it asks for glibc ${shown(ask.version)}${by}")
+    }
+    if asks.relr { lines.push("its relocations are packed (`DT_RELR`, a need of `GLIBC_ABI_DT_RELR`), which glibc reads from 2.36 on") }
+    lines
+}
+
+/// What to do about `glibc_problems`.
+priv fn glibc_advice(asks: ElfAsks) -> str {
+    let out = ""
+    if !at_least(LAMBDA_GLIBC, latest_glibc(asks)) {
+        out.push("\nbaws: something the program links was compiled against the later glibc of this machine. A CRT built here (`scripts/build-crt.sh`) is; the CRT archive of a release (`baws crt install`) is built against an older one. So is a library of C of the project that is compiled with `_GNU_SOURCE` on glibc 2.38 or later")
+    }
+    if asks.relr {
+        out.push("\nbaws: Blood was asked for relocations that are not packed (`${NO_PACKED_RELOCATIONS}`) and packed them: this is not a Blood baws knows how to ask")
+    }
+    out
+}
+
+/// The variables `blood build` is started with for `plan`, beside those of `baws`.
+priv fn build_env(plan: PackagePlan) -> Vec<str> {
+    if plan.dynamic { [NO_PACKED_RELOCATIONS] } else { [] }
+}
+
 /// Why a program built for this machine cannot be the function of `plan`; empty when it can.
 priv fn dynamic_problem(plan: PackagePlan, m: Machine) -> str {
     if m.system != .Linux { return "`--dynamic` builds for the machine baws is on, and AWS Lambda runs Linux: without it, the function is built for Linux from here" }
@@ -170,7 +224,7 @@ priv fn dynamic_problem(plan: PackagePlan, m: Machine) -> str {
 /// Gives the lines that say what was written.
 priv fn package_in(plan: PackagePlan, work: str) -> Vec<str> needs { Tools, std.sys.Fs } fails { Halt } {
     let program = under(work, BOOTSTRAP)
-    let built = Tools.run(ToolCall { program: "blood", args: build_args(plan, program), cwd: plan.project.clone() })
+    let built = Tools.run(ToolCall { program: "blood", args: build_args(plan, program), cwd: plan.project.clone(), env: build_env(plan) })
     if !built.missing.is_empty() {
         fail halt(2, "cannot run `blood` (${built.missing}): install Blood first, see https://github.com/anomalyco/blood")
     }
@@ -188,6 +242,23 @@ priv fn package_in(plan: PackagePlan, work: str) -> Vec<str> needs { Tools, std.
         std.sys.IoError { kind, .. } => fail halt(1, "`blood build` ended well and left no program at `${program}`: ${kind.message()}"),
     }
     if bytes.is_empty() { fail halt(1, "`blood build` left an empty program at `${program}`") }
+    // A program linked to the C library of this machine is held against the one of Lambda
+    // before anything is written: the loader of Lambda would refuse it, and the function
+    // would end at every invocation with `Runtime.ExitError` and nothing of its own to say.
+    let fits = ""
+    if plan.dynamic {
+        match elf_asks(bytes.view_of()) {
+            .Some(asks) => {
+                let problems = glibc_problems(asks)
+                if !problems.is_empty() {
+                    fail halt(1, "the program built for `${plan.entry}` would not start on AWS Lambda, whose runtime `provided.al2023` has glibc ${LAMBDA_GLIBC}:\n  ${std.text.join(problems, "\n  ")}\nbaws: nothing was written${glibc_advice(asks)}")
+                }
+                let latest = latest_glibc(asks)
+                fits = if latest.is_empty() { "The program asks for no glibc at all." } else { "The program asks for glibc ${latest} at most and for no packed relocations: AWS Lambda's `provided.al2023`, which has glibc ${LAMBDA_GLIBC}, has the C library it was linked for." }
+            },
+            .None => fits = "What the program asks of the C library could not be read, so it was not held against AWS Lambda's: `provided.al2023` has glibc ${LAMBDA_GLIBC}, and `readelf -V` lists what a program asks for.",
+        }
+    }
     let plain = bytes.len()
     let archive = zip_of([ZipEntry { name: program_path(plan), bytes, mode: 0o755 }])?
     let size = archive.len()
@@ -198,7 +269,7 @@ priv fn package_in(plan: PackagePlan, work: str) -> Vec<str> needs { Tools, std.
         "${plan.out}: `${plan.entry}` as `${program_path(plan)}`, for Linux on ${plan.arch}, ${if plan.dynamic { "linked to the C library of this machine" } else { "needing no C library" }} (${plain} bytes, ${size} in the archive)",
         if plan.extension.is_empty() { "It is a function of the runtime `provided.al2023` with the architecture `${plan.arch}`; the handler can be any name." } else { "It is the content of a layer for functions of the architecture `${plan.arch}`: AWS Lambda starts `${plan.extension}` beside a function the layer is added to, and the extension registers by that name." },
     ]
-    if plan.dynamic { lines.push("The program asks for the C library of this machine, and starts on AWS Lambda only if Lambda's is not older: `provided.al2023` has glibc 2.34.") }
+    if plan.dynamic { lines.push(fits) }
     if plain > LAMBDA_UNPACKED_MOST { lines.push("The program is more than the ${LAMBDA_UNPACKED_MOST} bytes AWS Lambda unpacks an archive to.") }
     if size > LAMBDA_DIRECT_MOST { lines.push("The archive is more than the ${LAMBDA_DIRECT_MOST} bytes AWS Lambda takes in a request: it goes through Amazon S3.") }
     lines

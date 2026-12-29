@@ -607,7 +607,7 @@ and no AWS account is read: the archive is for whatever deploys.
 |---|---|
 | `--arch x86_64` or `arm64` | The processor of the function, as Lambda names its two. `x86_64` when it is not given, whatever machine `baws` is on. `amd64` and `x64`, `aarch64` are read as the two |
 | `--out FILE` | Where the archive is written. `function.zip` in the current directory when it is not given. A file that is there is replaced |
-| `--dynamic` | Build for the machine `baws` is on and its C library, for [a function that links the CRT](/guide/lambda#calling-aws). Refused, with status 2, on a machine that is not Linux with the processor of `--arch` |
+| `--dynamic` | Build for the machine `baws` is on and its C library, for [a function that links the CRT](/guide/lambda#calling-aws). Refused, with status 2, on a machine that is not Linux with the processor of `--arch`. *New in 1.7.0:* the program is held against the glibc 2.34 of `provided.al2023` before the archive is written, [as below](#lambda-glibc) |
 | `--project DIR` | The project `blood build` is run in |
 | `--extension NAME` | *New in 1.5.0.* The program is an [external extension](/guide/lambda#extensions), and the archive is the content of a layer: the program as `extensions/NAME`, where Lambda looks for the extensions of a function, in place of `bootstrap`. `NAME` is the name the extension registers by: letters, digits, `.`, `_` and `-`, not starting with a `.`; anything else is refused, with status 2. Without `--out` the archive is `extension.zip` |
 
@@ -615,7 +615,8 @@ What it does:
 
 1. It runs `blood build ENTRY --release --target x86_64-unknown-linux-musl`, or
    `aarch64-unknown-linux-musl` for arm64, into a scratch directory that is removed afterwards.
-   The program is one that needs no C library. With `--dynamic` there is no `--target`.
+   The program is one that needs no C library. With `--dynamic` there is no `--target`, and
+   `blood` is started with `BLOOD_NO_RELR=1` beside the environment of `baws`.
 2. It writes the archive itself, with no `zip` on the machine: one file, `bootstrap`, deflated,
    with the mode 0755 and the date 1980-01-01, so that the same program gives the same archive
    byte for byte.
@@ -636,10 +637,36 @@ What the build needs is Blood's to say, and `baws` passes its words on:
 - **A program that links C**, the CRT above all, does not link this way: the linker does not find
   what only glibc has. `baws` then adds a line that names `--dynamic`.
 
+### What `--dynamic` checks {#lambda-glibc}
+
+*New in 1.7.0.* A program linked to the C library
+of the machine starts on AWS Lambda only if Lambda's has all it asks for, and
+`provided.al2023` has glibc 2.34. `baws` reads the program Blood built, as `readelf -V` and
+`readelf -d` would, with no tool of the machine, and writes no archive, with status 1, when:
+
+- a function of glibc it asks for is of a later version than 2.34. The message names the
+  version and up to five of the functions:
+  ``it asks for glibc 2.38, for `__isoc23_sscanf`, `__isoc23_strtol` `` is what a CRT built on
+  Ubuntu 24.04 gives. [The CRT archive of a release](#crt) is built against an older glibc;
+- its relocations are packed (`DT_RELR` in its dynamic section, or a need of
+  `GLIBC_ABI_DT_RELR`), which glibc reads from 2.36 on. `BLOOD_NO_RELR=1` is there so that
+  they are not: Blood {{ $facts.blood_version }} reads the variable and documents it nowhere,
+  so a later Blood may stop reading it, and `baws` would then refuse every such program and
+  say that this is why.
+
+A program that fits is said to: `The program asks for glibc 2.34 at most and for no packed
+relocations`. What is read is an ELF file for a 64-bit little-endian processor; a program
+`baws` cannot read as one is packaged, with a line that says it was not checked. Nothing is
+checked without `--dynamic`: such a program asks for no C library. The check knows the one
+runtime, so a program meant for a container image with a later glibc is not packaged by this
+command.
+
+### Exit status {#lambda-status}
+
 | Status | Meaning |
 |---|---|
 | 0 | The archive was written |
-| 1 | Blood did not build the program, with its own words above the message; or the archive could not be written |
+| 1 | Blood did not build the program, with its own words above the message; or the program built with `--dynamic` asks for more than the C library of Lambda has; or the archive could not be written |
 | 2 | The arguments were wrong, `DIR` is no project, `--dynamic` is not for this machine, or no `blood` was found |
 | 129, 130, 143 | [Interrupted](#interrupted): the scratch directory is removed |
 

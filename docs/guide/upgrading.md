@@ -1029,7 +1029,8 @@ are tried again, `Retry-After` and the pauses.
   compile against the runtime of 1.7.0 as they are:
   [a check in CI](/project/compatibility#generated-yours) builds them with the seven generators.
 - **The C file.** `aws/crt/shim.c` is the file of 1.6.0, byte for byte, and so is the patch.
-- **`baws`** has every command and option of 1.6.0, with the same meaning.
+- **`baws`** has every command and option of 1.6.0, with the same meaning, but for what
+  [`lambda package --dynamic` now refuses](#behaviour-1-7-0).
 - **What goes over the wire.** No request of a client is made differently.
 
 What does not stay is the CRT: s2n-tls is v1.7.17 where it was v1.7.16, and aws-c-http is
@@ -1086,7 +1087,21 @@ more:
   `RuntimeApi.Live` has done since 1.4.0 and as these layers did after every other answer, the
   invocation is answered there once, and the next one is asked for.
 
-One thing changed beside the library, and it is a promise this project made and did not keep:
+Two things changed beside the library. The first is in `baws`:
+
+- **`baws lambda package --dynamic` writes an archive only of a program that can start on
+  AWS Lambda.** On 1.6.0 it packaged whatever Blood linked. Linked on a machine whose glibc
+  is 2.36 or later, Ubuntu 24.04 for one, that program had packed relocations and asked for
+  `GLIBC_ABI_DT_RELR`, which the glibc 2.34 of `provided.al2023` does not have: the function
+  ended every invocation with `Runtime.ExitError`, whatever it was linked against. On 1.7.0
+  `baws` starts `blood build` with `BLOOD_NO_RELR=1`, reads what the program asks of glibc,
+  and ends with status 1 and no archive when that is a version later than 2.34, as with a CRT
+  built on Ubuntu 24.04, or packed relocations. The line it printed on the C library says
+  what was read. A function packaged with 1.6.0 on such a machine is packaged again.
+  [`baws lambda package`](/reference/baws#lambda-glibc) has what is checked, and
+  [Calling AWS from the function](/guide/lambda#calling-aws) what to link against.
+
+The second is a promise this project made and did not keep:
 
 - **`scripts/add-client.sh` is gone.** It was [covered](/project/compatibility#deprecation)
   from 1.0.0, and was to stay through 1.x. [`baws add`](/reference/baws#add) does what it did,

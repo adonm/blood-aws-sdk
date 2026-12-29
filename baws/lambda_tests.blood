@@ -61,14 +61,56 @@ test "what blood built is written as the bootstrap of an archive, and what was w
         assert le32(archive, central + 38) == 0o100755 << 16
 
         // For this machine: no target, and a line on the C library the program asks for.
+        // What cannot be read as a program for Linux is written, and said not to be checked.
         let dynamic = package_in(PackagePlan { entry: "app.main", out: "/p/d.zip", project: "/p", dynamic: true }, "/w")?
         assert dynamic.len() == 3 && std.text.contains(dynamic[0], "for Linux on x86_64, linked to the C library of this machine")
-        assert dynamic[2].starts_with("The program asks for the C library of this machine")
+        assert dynamic[2] == "What the program asks of the C library could not be read, so it was not held against AWS Lambda's: `provided.al2023` has glibc 2.34, and `readelf -V` lists what a program asks for."
         assert ToolLog.calls()[1] == "blood build app.main --release -o /w/bootstrap (in /p)"
         // An archive that cannot be written is said, with where.
         let nowhere = try package_in(PackagePlan { entry: "app.main", out: "/none/f.zip", project: "/p" }, "/w")
         assert nowhere is .Err(_)
         if nowhere is .Err(e) { assert e.code == 1 && e.message.starts_with("cannot write `/none/f.zip`: ") }
+        ()
+    }
+}
+
+test "a program linked to this machine's C library is held against the glibc of Lambda before it is written" {
+    // Blood is asked for relocations that are not packed, for such a program only.
+    assert build_env(PackagePlan { entry: "app.main", dynamic: true }) == ["BLOOD_NO_RELR=1"]
+    assert build_env(PackagePlan { entry: "app.main" }).is_empty()
+    provide { std.sim.SimDisk(), std.sys.SimFs, FakeTools([answers("blood", "build", "")]) } {
+        std.sys.Fs.make_dir_all("/w")?
+        std.sys.Fs.make_dir_all("/p")?
+        // Linked against the CRT archive of a release: nothing later than Lambda has.
+        std.sys.Fs.write_atomic("/w/bootstrap", test_program(fitting_versions(), false))?
+        let fits = package_in(PackagePlan { entry: "app.main", out: "/p/f.zip", project: "/p", dynamic: true }, "/w")?
+        assert fits.len() == 3 && is_there("/p/f.zip")
+        assert fits[2] == "The program asks for glibc 2.34 at most and for no packed relocations: AWS Lambda's `provided.al2023`, which has glibc 2.34, has the C library it was linked for."
+
+        // Linked against a CRT built on glibc 2.39: refused, with what asks for it.
+        let later = fitting_versions()
+        later.push(TestVersion { name: "GLIBC_2.38", index: 5, symbols: ["__isoc23_sscanf", "__isoc23_strtol"] })
+        std.sys.Fs.write_atomic("/w/bootstrap", test_program(later, false))?
+        let refused = try package_in(PackagePlan { entry: "app.main", out: "/p/later.zip", project: "/p", dynamic: true }, "/w")
+        assert refused is .Err(_) && !is_there("/p/later.zip")
+        if refused is .Err(e) {
+            assert e.code == 1
+            assert e.message == "the program built for `app.main` would not start on AWS Lambda, whose runtime `provided.al2023` has glibc 2.34:\n  it asks for glibc 2.38, for `__isoc23_sscanf`, `__isoc23_strtol`\nbaws: nothing was written\nbaws: something the program links was compiled against the later glibc of this machine. A CRT built here (`scripts/build-crt.sh`) is; the CRT archive of a release (`baws crt install`) is built against an older one. So is a library of C of the project that is compiled with `_GNU_SOURCE` on glibc 2.38 or later"
+        }
+
+        // A Blood that packs the relocations all the same: refused, and said to be Blood's.
+        std.sys.Fs.write_atomic("/w/bootstrap", test_program(fitting_versions(), true))?
+        let packed = try package_in(PackagePlan { entry: "app.main", out: "/p/packed.zip", project: "/p", dynamic: true }, "/w")
+        assert packed is .Err(_) && !is_there("/p/packed.zip")
+        if packed is .Err(e) {
+            assert e.code == 1
+            assert std.text.contains(e.message, "\n  its relocations are packed (`DT_RELR`, a need of `GLIBC_ABI_DT_RELR`), which glibc reads from 2.36 on\nbaws: nothing was written\nbaws: Blood was asked for relocations that are not packed (`BLOOD_NO_RELR=1`) and packed them")
+            assert !std.text.contains(e.message, "scripts/build-crt.sh")
+        }
+
+        // Without `--dynamic` nothing is read: such a program asks for no C library.
+        let plain = package_in(PackagePlan { entry: "app.main", out: "/p/plain.zip", project: "/p" }, "/w")?
+        assert plain.len() == 2 && is_there("/p/plain.zip")
         ()
     }
 }

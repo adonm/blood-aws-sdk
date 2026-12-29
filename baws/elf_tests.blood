@@ -1,0 +1,190 @@
+namespace baws
+
+/// A version a test program asks for, by its name and by the index its symbols carry.
+priv struct TestVersion {
+    priv name: str
+    priv index: u16
+    priv symbols: Vec<str> = []
+}
+
+priv fn test_section(mut out: Vec<u8>, kind: u32, offset: u64, size: u64, link: u32, info: u32) {
+    out.push_u32_le(0)
+    out.push_u32_le(kind)
+    out.push_u64_le(0)
+    out.push_u64_le(0)
+    out.push_u64_le(offset)
+    out.push_u64_le(size)
+    out.push_u32_le(link)
+    out.push_u32_le(info)
+    out.push_u64_le(0)
+    out.push_u64_le(0)
+}
+
+/// A program for Linux on a 64-bit little-endian processor, of which only what `elf_asks`
+/// reads is there: it asks `libc.so.6` for `versions`, and has `DT_RELR` when `relr`.
+priv fn test_program(versions: Vec<TestVersion>, relr: bool) -> Vec<u8> {
+    // The names: "", "libc.so.6", then each version and each of its symbols.
+    let names: Vec<u8> = [0]
+    let libc = names.len()
+    names.push_bytes(std.bytes.of_str("libc.so.6").view_of())
+    names.push(0)
+    let symbols: Vec<u8> = Vec.with_capacity(24)
+    let indexes: Vec<u8> = [0, 0]
+    let needs: Vec<u8> = []
+    let i: u64 = 0
+    while i < 24 {
+        symbols.push(0)
+        i += 1
+    }
+    needs.push_u16_le(1)
+    needs.push_u16_le(versions.len().to_u16())
+    needs.push_u32_le(libc.to_u32())
+    needs.push_u32_le(16)
+    needs.push_u32_le(0)
+    let v: u64 = 0
+    while v < versions.len() {
+        let version = versions[v]
+        let at = names.len()
+        names.push_bytes(std.bytes.of_str(version.name).view_of())
+        names.push(0)
+        needs.push_u32_le(0)
+        needs.push_u16_le(0)
+        needs.push_u16_le(version.index)
+        needs.push_u32_le(at.to_u32())
+        needs.push_u32_le(if v + 1 < versions.len() { 16 } else { 0 })
+        for symbol in version.symbols {
+            symbols.push_u32_le(names.len().to_u32())
+            names.push_bytes(std.bytes.of_str(symbol).view_of())
+            names.push(0)
+            let k: u64 = 0
+            while k < 20 {
+                symbols.push(0)
+                k += 1
+            }
+            indexes.push_u16_le(version.index)
+        }
+        v += 1
+    }
+    let dynamic: Vec<u8> = []
+    if relr {
+        dynamic.push_u64_le(36)
+        dynamic.push_u64_le(0x1000)
+    }
+    dynamic.push_u64_le(0)
+    dynamic.push_u64_le(0)
+
+    let out: Vec<u8> = [0x7F, 'E', 'L', 'F', 2, 1, 1, 0]
+    while out.len() < 64 {
+        out.push(0)
+    }
+    let names_at = out.len()
+    out.push_bytes(names.view_of())
+    let symbols_at = out.len()
+    out.push_bytes(symbols.view_of())
+    let indexes_at = out.len()
+    out.push_bytes(indexes.view_of())
+    let needs_at = out.len()
+    out.push_bytes(needs.view_of())
+    let dynamic_at = out.len()
+    out.push_bytes(dynamic.view_of())
+    let table = out.len()
+    test_section(mut out, 0, 0, 0, 0, 0)
+    test_section(mut out, 3, names_at, names.len(), 0, 0)
+    test_section(mut out, 11, symbols_at, symbols.len(), 1, 1)
+    test_section(mut out, 0x6FFF_FFFF, indexes_at, indexes.len(), 2, 0)
+    test_section(mut out, 0x6FFF_FFFE, needs_at, needs.len(), 1, 1)
+    test_section(mut out, 6, dynamic_at, dynamic.len(), 1, 0)
+    out.put_u64_le(0x28, table)
+    out.put_u16_le(0x3A, 64)
+    out.put_u16_le(0x3C, 6)
+    out
+}
+
+/// A program as one linked on Ubuntu 24.04 against the CRT archive of a release is.
+priv fn fitting_versions() -> Vec<TestVersion> {
+    [
+        TestVersion { name: "GLIBC_2.2.5", index: 2, symbols: ["malloc", "strtol"] },
+        TestVersion { name: "GLIBC_2.34", index: 3, symbols: ["__libc_start_main", "pthread_create"] },
+        TestVersion { name: "GLIBC_2.7", index: 4, symbols: ["__isoc99_sscanf"] },
+    ]
+}
+
+/// What `program` asks, for a test that has a program that can be read.
+priv fn read_asks(program: Vec<u8>) -> ElfAsks {
+    match elf_asks(program.view_of()) {
+        .Some(asks) => asks,
+        .None => ElfAsks { versions: [GlibcAsk { version: "not read" }] },
+    }
+}
+
+priv fn asks_text(asks: ElfAsks) -> str {
+    let parts: Vec<str> = []
+    for ask in asks.versions {
+        parts.push("${ask.version}: ${std.text.join(ask.symbols, " ")}")
+    }
+    "${std.text.join(parts, "; ")}; relr=${asks.relr}"
+}
+
+test "what a program asks of glibc is read from it: each version with its functions, and packed relocations" {
+    let fitting = read_asks(test_program(fitting_versions(), false))
+    assert asks_text(fitting) == "2.2.5: malloc strtol; 2.34: __libc_start_main pthread_create; 2.7: __isoc99_sscanf; relr=false"
+    assert latest_glibc(fitting) == "2.34" && glibc_problems(fitting).is_empty()
+
+    // Linked against a CRT built on glibc 2.39, with the relocations Ubuntu 24.04 packs.
+    let later = fitting_versions()
+    later.push(TestVersion { name: "GLIBC_2.38", index: 5, symbols: ["__isoc23_sscanf", "__isoc23_strtol"] })
+    later.push(TestVersion { name: "GLIBC_ABI_DT_RELR", index: 6 })
+    let asks = read_asks(test_program(later, true))
+    assert latest_glibc(asks) == "2.38" && asks.relr
+    assert glibc_problems(asks) == [
+        "it asks for glibc 2.38, for `__isoc23_sscanf`, `__isoc23_strtol`",
+        "its relocations are packed (`DT_RELR`, a need of `GLIBC_ABI_DT_RELR`), which glibc reads from 2.36 on",
+    ]
+    // Either sign of packed relocations is one: the entry of `.dynamic`, the version asked for.
+    assert read_asks(test_program(fitting_versions(), true)).relr
+    let named = fitting_versions()
+    named.push(TestVersion { name: "GLIBC_ABI_DT_RELR", index: 6 })
+    let by_name = read_asks(test_program(named, false))
+    assert by_name.relr && latest_glibc(by_name) == "2.34" && glibc_problems(by_name).len() == 1
+
+    // 2.4 is before 2.34, and 2.100 after it: a version is numbers, not text.
+    let numbers = read_asks(test_program([TestVersion { name: "GLIBC_2.4", index: 2, symbols: ["__stack_chk_fail"] }, TestVersion { name: "GLIBC_2.100", index: 3, symbols: ["a", "b", "c", "d", "e", "f", "g"] }, TestVersion { name: "GLIBC_PRIVATE", index: 4, symbols: ["__libc_x"] }], false))
+    assert latest_glibc(numbers) == "2.100"
+    assert glibc_problems(numbers) == ["it asks for glibc 2.100, for `a`, `b`, `c`, `d`, `e` and 2 more"]
+    // A program that asks for no library asks for no version.
+    let none = read_asks(test_program([], false))
+    assert latest_glibc(none) == "" && !none.relr && glibc_problems(none).is_empty()
+}
+
+test "what is no program for Linux, or is cut short, is not read and stops nothing" {
+    assert elf_asks(std.bytes.of_str("#!/bin/sh\n").view_of()) is .None
+    assert elf_asks(sample(4000).view_of()) is .None
+    let whole = test_program(fitting_versions(), true)
+    // For a 32-bit processor, and for a big-endian one.
+    let narrow = whole.clone()
+    narrow[4] = 1
+    assert elf_asks(narrow.view_of()) is .None
+    let big = whole.clone()
+    big[5] = 2
+    assert elf_asks(big.view_of()) is .None
+    // Cut anywhere, it is either read as far as it says or not read: never past its end.
+    let n: u64 = 0
+    while n < whole.len() {
+        let _ = elf_asks(whole[0..n])
+        n += 1
+    }
+    assert elf_asks(whole[0..whole.len() - 1]) is .None
+    // A table that says it is elsewhere, or larger than the file.
+    let far = whole.clone()
+    far.put_u64_le(0x28, 0xFFFF_FFFF_FFFF_FF00)
+    assert elf_asks(far.view_of()) is .None
+    let table = std.bytes.load_u64_le(whole.view_of(), 0x28)
+    let wide = whole.clone()
+    wide.put_u64_le(table + 4 * 64 + 0x20, 0xFFFF_FFFF_FFFF_FFF0)
+    assert elf_asks(wide.view_of()) is .None
+    // Offsets inside the needs that lead out of the file.
+    let needs_at = std.bytes.load_u64_le(whole.view_of(), table + 4 * 64 + 0x18)
+    let astray = whole.clone()
+    astray.put_u32_le(needs_at + 8, 0xFFFF_FFF0)
+    assert elf_asks(astray.view_of()) is .None
+}

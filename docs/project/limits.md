@@ -35,6 +35,16 @@ functions of the Python and Node.js runtimes inside its own process, and answers
 a `provided.al2023` function with `InvalidRuntimeException` (read in its source at v1.0.1413,
 not run).
 
+A function that calls AWS links the CRT, and with it the glibc of the machine it is built on
+([Calling AWS from the function](/guide/lambda#calling-aws)). It starts on Lambda, which has
+glibc 2.34, when it is linked against the CRT archive of a release, or against a CRT built on
+a system with a glibc older than 2.38, and not against a CRT built on Ubuntu 24.04:
+`baws lambda package --dynamic` refuses that one from 1.7.0 on, and before 1.7.0 packaged a
+function that could not start, whatever CRT it was linked against, because its relocations
+were packed. That it does not pack them rests on a variable Blood does not document,
+`BLOOD_NO_RELR`. For arm64 none of this was tried: the check reads a program for arm64 the
+same way, and no function for arm64 that links the CRT was built or started anywhere.
+
 [Response streaming](/guide/lambda#streaming), new in 1.4.0, has met the same emulator and no
 more: it takes the streamed answer of a function and hands it to its caller whole, and says
 nothing of the trailers a stream that failed ends with. That Lambda passes the bytes on as they

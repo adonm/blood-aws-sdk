@@ -1,0 +1,216 @@
+/// What a program linked on Linux asks of the C library that starts it, read from the
+/// program itself: `baws lambda package --dynamic` holds it against the glibc of AWS Lambda
+/// before it writes an archive.
+///
+/// A program linked to glibc names, for every function it takes from it, the version of
+/// glibc that function is of (`strtol@GLIBC_2.2.5`, `__isoc23_strtol@GLIBC_2.38`), and the
+/// loader of an older glibc refuses the program before a line of it runs: "version
+/// `GLIBC_2.38' not found". The same goes for a program whose relocations are packed
+/// (`DT_RELR`, the linker's `-z pack-relative-relocs`): it asks for `GLIBC_ABI_DT_RELR`,
+/// which glibc has from 2.36 on.
+///
+/// Read here: the section headers of an ELF file for a 64-bit little-endian processor,
+/// which both of Lambda's are, and of them `.dynamic`, `.dynsym`, `.gnu.version` and
+/// `.gnu.version_r`. It is what `readelf -V` and `objdump -T` print.
+namespace baws
+
+/// A version of glibc a program asks for, and the functions it asks it for.
+priv struct GlibcAsk {
+    /// `2.38`
+    priv version: str
+    priv symbols: Vec<str> = []
+}
+
+/// What a program asks of the C library.
+priv struct ElfAsks {
+    /// Every version of glibc it names, as `2.34`, each once, in the order of the file.
+    priv versions: Vec<GlibcAsk> = []
+    /// Its relocations are packed: `DT_RELR` in `.dynamic`, or a need of `GLIBC_ABI_DT_RELR`.
+    priv relr: bool = false
+}
+
+priv const SHT_DYNAMIC: u64 = 6
+priv const SHT_DYNSYM: u64 = 11
+priv const SHT_GNU_VERNEED: u64 = 0x6FFF_FFFE
+priv const SHT_GNU_VERSYM: u64 = 0x6FFF_FFFF
+priv const DT_RELR: u64 = 36
+/// What a version need of packed relocations is named.
+priv const ABI_DT_RELR: str = "GLIBC_ABI_DT_RELR"
+
+/// The most entries of one table that are read: a program has a few hundred.
+priv const ELF_ENTRIES_MOST: u64 = 1_000_000
+
+priv fn elf_u16(b: [u8], at: u64) -> Option<u64> {
+    if at > b.len() || b.len() - at < 2 { return .None }
+    .Some(std.bytes.load_u16_le(b, at).to_u64())
+}
+
+priv fn elf_u32(b: [u8], at: u64) -> Option<u64> {
+    if at > b.len() || b.len() - at < 4 { return .None }
+    .Some(std.bytes.load_u32_le(b, at).to_u64())
+}
+
+priv fn elf_u64(b: [u8], at: u64) -> Option<u64> {
+    if at > b.len() || b.len() - at < 8 { return .None }
+    .Some(std.bytes.load_u64_le(b, at))
+}
+
+/// One section: what it is, where its bytes are, and the section it points at.
+priv struct ElfSection {
+    priv kind: u64
+    priv offset: u64
+    priv size: u64
+    priv link: u64
+    priv info: u64
+}
+
+/// The sections of `b`, or none when `b` is no ELF file of a 64-bit little-endian
+/// processor with section headers that lie inside it.
+priv fn elf_sections(b: [u8]) -> Option<Vec<ElfSection>> {
+    if b.len() < 64 || b[0] != 0x7F || b[1] != 'E' || b[2] != 'L' || b[3] != 'F' { return .None }
+    // EI_CLASS 2 is 64 bits, EI_DATA 1 is little-endian.
+    if b[4] != 2 || b[5] != 1 { return .None }
+    let table = elf_u64(b, 0x28)?
+    let each = elf_u16(b, 0x3A)?
+    let count = elf_u16(b, 0x3C)?
+    if each < 64 || count == 0 { return .None }
+    let out: Vec<ElfSection> = []
+    let i: u64 = 0
+    while i < count {
+        if table > b.len() || (b.len() - table) / each <= i { return .None }
+        let at = table + i * each
+        let s = ElfSection {
+            kind: elf_u32(b, at + 4)?,
+            offset: elf_u64(b, at + 0x18)?,
+            size: elf_u64(b, at + 0x20)?,
+            link: elf_u32(b, at + 0x28)?,
+            info: elf_u32(b, at + 0x2C)?,
+        }
+        // A section that holds bytes holds them inside the file.
+        if s.kind == SHT_DYNAMIC || s.kind == SHT_DYNSYM || s.kind == SHT_GNU_VERNEED || s.kind == SHT_GNU_VERSYM {
+            if s.offset > b.len() || b.len() - s.offset < s.size { return .None }
+        }
+        out.push(s)
+        i += 1
+    }
+    .Some(out)
+}
+
+/// The name at `at` of the table of names `names`: the bytes up to the next zero.
+priv fn elf_name(b: [u8], names: ElfSection, at: u64) -> Option<str> {
+    if names.offset > b.len() || b.len() - names.offset < names.size || at >= names.size { return .None }
+    let from = names.offset + at
+    let end = from
+    while end < names.offset + names.size && b[end] != 0 {
+        end += 1
+    }
+    .Some(std.text.from_utf8_lossy(b[from..end]))
+}
+
+/// `2.38` of `GLIBC_2.38`; empty for a name that is no version of glibc by its number
+/// (`GLIBC_PRIVATE`, `GLIBC_ABI_DT_RELR`, the version of another library).
+priv fn glibc_number(name: str) -> str {
+    if !name.starts_with("GLIBC_") { return "" }
+    let number: str = name[6..].clone()
+    if number.is_empty() { return "" }
+    let i: u64 = 0
+    while i < number.len() {
+        let c = number.byte(i)
+        if !((c >= '0' && c <= '9') || c == '.') { return "" }
+        i += 1
+    }
+    number
+}
+
+/// What the program `b` asks of the C library, or none when `b` cannot be read as a
+/// program for Linux on a 64-bit little-endian processor. A program that asks for no
+/// shared library at all, as one built for musl, asks for no version.
+priv fn elf_asks(b: [u8]) -> Option<ElfAsks> {
+    let sections = elf_sections(b)?
+    let asks = ElfAsks {}
+    // The index a symbol carries in `.gnu.version`, for each version of glibc named.
+    let indexes: Vec<u64> = []
+    let at_version: Vec<u64> = []
+    let dynsym: Option<ElfSection> = .None
+    let versym: Option<ElfSection> = .None
+    for s in sections {
+        if s.kind == SHT_DYNAMIC {
+            let i: u64 = 0
+            while i < s.size / 16 && i < ELF_ENTRIES_MOST {
+                let tag = elf_u64(b, s.offset + i * 16)?
+                if tag == 0 { break }
+                if tag == DT_RELR { asks.relr = true }
+                i += 1
+            }
+        }
+        if s.kind == SHT_DYNSYM { dynsym = .Some(s.clone()) }
+        if s.kind == SHT_GNU_VERSYM { versym = .Some(s.clone()) }
+        if s.kind == SHT_GNU_VERNEED {
+            if s.link >= sections.len() { return .None }
+            let names = sections[s.link]
+            // One entry for each library, each with the versions asked of it.
+            let need = s.offset
+            let n: u64 = 0
+            while n < s.info && n < ELF_ENTRIES_MOST {
+                let count = elf_u16(b, need + 2)?
+                let aux = need + elf_u32(b, need + 8)?
+                let k: u64 = 0
+                while k < count && k < ELF_ENTRIES_MOST {
+                    let index = elf_u16(b, aux + 6)?
+                    let name = elf_name(b, names, elf_u32(b, aux + 8)?)?
+                    if name == ABI_DT_RELR { asks.relr = true }
+                    let number = glibc_number(name)
+                    if !number.is_empty() {
+                        let known: Option<u64> = .None
+                        let v: u64 = 0
+                        while v < asks.versions.len() {
+                            if asks.versions[v].version == number { known = .Some(v) }
+                            v += 1
+                        }
+                        let place = known ?? asks.versions.len()
+                        if known is .None { asks.versions.push(GlibcAsk { version: number }) }
+                        indexes.push(index)
+                        at_version.push(place)
+                    }
+                    let next = elf_u32(b, aux + 12)?
+                    if next == 0 { break }
+                    aux += next
+                    k += 1
+                }
+                let next = elf_u32(b, need + 12)?
+                if next == 0 { break }
+                need += next
+                n += 1
+            }
+        }
+    }
+    // Which function is of which version: `.gnu.version` has one index for each symbol
+    // of `.dynsym`. Without the two the versions are known, and not what asks for them.
+    if dynsym is .Some(symbols) && versym is .Some(versions) && symbols.link < sections.len() {
+        let names = sections[symbols.link]
+        let i: u64 = 0
+        while i < symbols.size / 24 && i < versions.size / 2 && i < ELF_ENTRIES_MOST {
+            // The high bit says the symbol is hidden, and is no part of the index.
+            let index = elf_u16(b, versions.offset + i * 2)? & 0x7FFF
+            let k: u64 = 0
+            while k < indexes.len() {
+                if indexes[k] == index {
+                    let name = elf_name(b, names, elf_u32(b, symbols.offset + i * 24)?) ?? ""
+                    if !name.is_empty() { asks.versions[at_version[k]].symbols.push(name) }
+                }
+                k += 1
+            }
+            i += 1
+        }
+    }
+    .Some(asks)
+}
+
+/// The latest version of glibc `asks` names; empty when it names none.
+priv fn latest_glibc(asks: ElfAsks) -> str {
+    let latest = ""
+    for ask in asks.versions {
+        if latest.is_empty() || !at_least(latest, ask.version) { latest = ask.version.clone() }
+    }
+    latest
+}
