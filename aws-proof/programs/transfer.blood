@@ -1,0 +1,1544 @@
+/// Large and streamed data on Amazon S3 itself, for the part `transfer` of the proof.
+///
+///     proof.transfer.main -- create BUCKET                 the bucket, which has to be new
+///     proof.transfer.main -- multipart BUCKET FILE DIR     FILE up in parts, back in ranges into DIR/big.back
+///     proof.transfer.main -- checksums BUCKET              every checksum a multipart upload can state
+///     proof.transfer.main -- sha512 BUCKET                 asks: a multipart upload with SHA-512
+///     proof.transfer.main -- unstated BUCKET               asks: ObjectChecksum.None under the default settings
+///     proof.transfer.main -- streams BUCKET FILE SHA MIB   FILE written as it comes and read as it arrives
+///     proof.transfer.main -- unknown BUCKET FILE           a body nobody says the length of
+///     proof.transfer.main -- no-length BUCKET              asks: a streamed PutObject without a length
+///     proof.transfer.main -- abort BUCKET                  uploads that fail or are cut off leave no parts
+///     proof.transfer.main -- corrupt BUCKET                bytes that change on the way are refused
+///     proof.transfer.main -- copy BUCKET                   CopyObject and UploadPartCopy
+///     proof.transfer.main -- keys BUCKET                   a key of odd characters, and tags that are not ASCII
+///     proof.transfer.main -- metadata BUCKET               asks: metadata that is not ASCII
+///     proof.transfer.main -- sse BUCKET                    SSE-S3, and SSE-KMS with the key aws/s3
+///     proof.transfer.main -- versioned BUCKET              a second bucket, told to keep versions
+///     proof.transfer.main -- versions BUCKET               its versions, listed in pages and deleted, and the bucket
+///     proof.transfer.main -- presign BUCKET DIR            put.curl and get.curl, for curl to send
+///     proof.transfer.main -- express BUCKET ZONE           a directory bucket of S3 Express One Zone
+///     proof.transfer.main -- accesspoint BUCKET NAME       an access point of the bucket
+///     proof.transfer.main -- regions BUCKET REGION         a bucket in REGION, reached from the region of the settings
+///     proof.transfer.main -- endpoints BUCKET HOW          HOW is dualstack, fips or both
+///     proof.transfer.main -- cut BUCKET HOW SHA            HOW is ranges or stream: a connection that is cut
+///     proof.transfer.main -- clean BUCKET                  every object, every upload, and the bucket
+///
+/// FILE is a file the shell made, SHA its SHA-256 as `sha256sum` says it, so what this
+/// program reads back is held against something it did not compute. `multipart` leaves the
+/// object `BIG` for `cut`, which reads it through a proxy that cuts the connection.
+namespace proof.transfer
+
+priv const MIB: u64 = 1_048_576
+/// The object `multipart` uploads and `cut` reads.
+priv const BIG: str = "big/uploaded-in-parts.bin"
+priv const STREAMED: str = "streams/written-as-it-comes.bin"
+priv const UNKNOWN: str = "streams/of-unknown-length.bin"
+/// How much of FILE `unknown` uploads: eight parts.
+priv const UNKNOWN_MOST: u64 = 64 * MIB
+/// A body of three parts, the last a short one.
+priv const THREE_PARTS: u64 = 11 * MIB + 17
+priv const PART: u64 = aws.s3transfer.MIN_PART_SIZE
+/// A key with what a path, a query string and an XML document each have a meaning for:
+/// spaces, `+`, `%` alone and as an escape, `?`, `&`, `=`, `#`, and letters of three scripts.
+priv const ODD_KEY: str = "odd/sp ace+plus%percent%2Fslash/ü–日本語/😀?q=1&a=b#frag<x>.txt"
+
+// ---- What the program keeps of its own calls -------------------------------------------------
+
+priv struct Kept {
+    lines: Vec<str> = []
+    fault: u64 = 0
+}
+
+priv fn nothing_kept() -> std.sync.Mutex<Kept> {
+    std.sync.Mutex.new(Kept {})
+}
+
+/// What the calls of this program were and how they ended, and which fault the transport is
+/// to make next.
+pub shareable service Ops {
+    /// One more line: an operation and its status, or what a layer did.
+    fn note(line: str)
+    /// Every line so far.
+    fn all() -> Vec<str>
+    /// The fault `Garbling` makes: 0 none, 1 a byte of the second part of an upload, 2 a byte
+    /// of the next large piece of a body that is written as it comes.
+    fn arm(fault: u64)
+    fn armed() -> u64
+}
+
+pub layer Ops.Kept: Ops {
+    let kept: std.sync.Mutex<Kept> = nothing_kept()
+
+    fn note(line: str) {
+        let text = line.clone()
+        kept.with { mut k => k.lines.push(text.clone()) }
+    }
+
+    fn all() -> Vec<str> {
+        kept.with { mut k => k.lines.clone() }
+    }
+
+    fn arm(fault: u64) {
+        kept.with { mut k => k.fault = fault }
+    }
+
+    fn armed() -> u64 {
+        kept.with { mut k => k.fault }
+    }
+}
+
+/// What stands between `open` and the next `close` in `text`, or nothing.
+priv fn between(text: str, open: str, close: str) -> str {
+    let .Some(start) = (try std.text.find(text, open)).ok() else { return "" }
+    let from = start + open.len()
+    let .Some(end) = (try std.text.find_from(text, close, from)).ok() else { return "" }
+    text[from..end].clone()
+}
+
+/// Tells `Ops` every try of every call: `Operation STATUS`, or `Operation !Code`. The id of
+/// a multipart upload that was created is told too, as `UploadId ID`. It stands beneath the
+/// retry layer.
+pub layer Noted: aws.Call needs { aws.Call, Ops } {
+    fn send(req: aws.Request) -> aws.HttpResponse fails { aws.Error } {
+        let result = try aws.Call.send(req)
+        match result {
+            .Ok(resp) => {
+                Ops.note("${req.operation} ${resp.status}")
+                if req.operation == "CreateMultipartUpload" {
+                    Ops.note("UploadId ${between(std.text.from_utf8_lossy(resp.body), "<UploadId>", "</UploadId>")}")
+                }
+                resp
+            },
+            .Err(e) => {
+                Ops.note("${req.operation} !${e.code}")
+                fail e
+            },
+        }
+    }
+    ..
+}
+
+/// The transport, with the fault `Ops.armed` names made on the way out, after the request
+/// was signed and its checksum computed: what a fault between this machine and S3 would do.
+pub layer Garbling: aws.Transport needs { aws.Transport, Ops } {
+    fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
+        if Ops.armed() != 1 || req.method != "PUT" || !std.text.contains(req.url, "partNumber=2") || req.body.is_empty() {
+            return aws.Transport.send(req)?
+        }
+        let body = req.body.clone()
+        let at = body.len() / 2
+        body[at] = body[at] ^ 0x01
+        Ops.note("flipped a bit of byte ${at} of part 2 on its way out")
+        aws.Transport.send(aws.HttpRequest { method: req.method.clone(), url: req.url.clone(), headers: req.headers.clone(), body, streamed: req.streamed, payload: req.payload.clone(), http2: req.http2 })?
+    }
+
+    fn write(upload: u64, piece: Vec<u8>) -> bool fails { aws.Error } {
+        if Ops.armed() != 2 || piece.len() < 4096 {
+            return aws.Transport.write(upload, piece)?
+        }
+        Ops.arm(0)
+        let changed = piece.clone()
+        let at = changed.len() / 2
+        changed[at] = changed[at] ^ 0x01
+        Ops.note("flipped a bit of byte ${at} of a piece of ${changed.len()} bytes on its way out")
+        aws.Transport.write(upload, changed)?
+    }
+    ..
+}
+
+// ---- Small things ----------------------------------------------------------------------------
+
+priv fn must(ok: bool, what: str) fails { aws.Error } {
+    if !ok { fail proof.unexpected(what) }
+}
+
+priv fn cannot(doing: str, path: str, e: std.sys.IoError) -> aws.Error {
+    aws.Error { kind: .Config, code: "FileError", message: "cannot ${doing} ${path}: ${e.kind.message()}" }
+}
+
+priv fn file_size(path: str) -> u64 needs { std.sys.Fs } fails { aws.Error } {
+    let looked = try std.sys.Fs.stat(path)
+    match looked {
+        .Ok(stat) => stat.len,
+        .Err(e) => fail cannot("look at", path, e),
+    }
+}
+
+priv fn read_some(file: std.os.Fd, at: u64, most: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let into = std.bytes.Bytes.with_capacity(most)
+    let _ = std.sys.Fs.read_at(file, at, most, mut into)?
+    std.bytes.Bytes.into_vec(move into)
+}
+
+/// The `len` bytes of the file from `at` on, or fewer where the file ends first.
+priv fn slice_of(path: str, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { aws.Error } {
+    let opened = try std.sys.Fs.open(path, std.sys.OpenHow.Read)
+    let file = match opened {
+        .Ok(file) => file,
+        .Err(e) => fail cannot("open", path, e),
+    }
+    defer std.sys.Fs.close_quiet(move file)
+    let out: Vec<u8> = []
+    while out.len() < len {
+        let read = try read_some(file, at + out.len(), len - out.len())
+        match read {
+            .Ok(piece) => {
+                if piece.is_empty() { break }
+                out.push_bytes(piece)
+            },
+            .Err(e) => fail cannot("read", path, e),
+        }
+    }
+    out
+}
+
+/// `n` bytes that follow from `seed` alone.
+priv fn bytes_of(seed: u64, n: u64) -> Vec<u8> {
+    let out = std.Vec.zeroed_u8(n)
+    let x = seed % 2_147_483_647 + 1
+    let at: u64 = 0
+    while at < n {
+        x = (x * 1_103_515_245 + 12_345) % 2_147_483_648
+        let word = x / 128
+        let end = if at + 3 > n { n } else { at + 3 }
+        while at < end {
+            out[at] = (word % 256).to_u8()
+            word = word / 256
+            at += 1
+        }
+    }
+    out
+}
+
+priv fn sha_of(bytes: [u8]) -> str {
+    std.enc.hex_32(std.crypto.sha256(bytes))
+}
+
+priv fn text_of(body: Option<aws.Blob>) -> str {
+    let .Some(blob) = body else { return "" }
+    std.text.from_utf8_lossy(blob.bytes)
+}
+
+priv fn bytes_in(body: Option<aws.Blob>) -> Vec<u8> {
+    let .Some(blob) = body else { return [] }
+    blob.bytes.clone()
+}
+
+/// The number at the start of `text`.
+priv fn leading_number(text: str) -> u64 {
+    let n: u64 = 0
+    for b in std.bytes.of_str(std.text.trim(text)) {
+        if b < '0' || b > '9' { break }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    n
+}
+
+/// The most resident memory this process ever held, in KiB: `VmHWM` of `/proc/self/status`,
+/// or nothing where the system does not say.
+priv fn peak_kib() -> Option<u64> needs { std.sys.Fs } {
+    let .Some(bytes) = (try std.sys.Fs.read("/proc/self/status")).ok() else { return .None }
+    let status = std.text.from_utf8_lossy(bytes)
+    for line in std.text.lines(status) {
+        if line.starts_with("VmHWM:") { return .Some(leading_number(line[6..])) }
+    }
+    .None
+}
+
+priv fn say_peak(what: str) needs { std.sys.Fs, std.sys.Stdio } {
+    match peak_kib() {
+        .Some(kib) => proof.say("the most memory this process held, ${what}: ${kib / 1024} MiB resident"),
+        .None => proof.say("this system does not say the memory of a process in /proc/self/status"),
+    }
+}
+
+/// How many megabytes a second `bytes` in `ns` are, as text.
+priv fn rate(bytes: u64, ns: u64) -> str {
+    if ns == 0 { return "?" }
+    let tenths = bytes * 10_000 / MIB * 1_000_000 / ns
+    "${tenths / 10}.${tenths % 10} MiB/s"
+}
+
+priv fn checksum_type(kind: Option<aws.s3.ChecksumType>) -> str {
+    if kind is .Some(found) { found.value.clone() } else { "" }
+}
+
+/// The checksum of `algorithm` among those an answer to `HeadObject` states.
+priv fn stated(head: aws.s3.HeadObjectOutput, algorithm: str) -> str {
+    let found = match algorithm {
+        "CRC32" => head.checksum_crc32.clone(),
+        "CRC32C" => head.checksum_crc32c.clone(),
+        "CRC64NVME" => head.checksum_crc64_nvme.clone(),
+        "SHA1" => head.checksum_sha1.clone(),
+        "SHA256" => head.checksum_sha256.clone(),
+        _ => head.checksum_sha512.clone(),
+    }
+    found ?? ""
+}
+
+priv fn head_of(bucket: str, key: str) -> aws.s3.HeadObjectOutput needs { aws.s3.S3 } fails { aws.Error } {
+    aws.s3.S3.head_object(aws.s3.HeadObjectRequest { bucket: bucket.clone(), key: key.clone(), checksum_mode: .Some(aws.s3.ChecksumMode.ENABLED) })?
+}
+
+/// Fails unless the object is not there.
+priv fn is_absent(bucket: str, key: str) needs { aws.s3.S3 } fails { aws.Error } {
+    let head = try aws.s3.S3.head_object(aws.s3.HeadObjectRequest { bucket: bucket.clone(), key: key.clone() })
+    match head {
+        .Ok(_) => fail proof.unexpected("`${key}` is there, and it was refused"),
+        .Err(e) => {
+            if e.status != 404 { fail e }
+        },
+    }
+}
+
+/// The multipart uploads of the bucket that are under way under `prefix`: `key id`.
+priv fn uploads_under(bucket: str, prefix: str) -> Vec<str> needs { aws.s3.S3 } fails { aws.Error } {
+    let found: Vec<str> = []
+    let key_marker: Option<str> = .None
+    let upload_id_marker: Option<str> = .None
+    loop {
+        let page = aws.s3.S3.list_multipart_uploads(aws.s3.ListMultipartUploadsRequest {
+            bucket: bucket.clone(),
+            prefix: if prefix.is_empty() { .None } else { .Some(prefix.clone()) },
+            key_marker: key_marker.clone(),
+            upload_id_marker: upload_id_marker.clone(),
+        })?
+        for upload in page.uploads ?? [] {
+            found.push("${upload.key ?? "?"} ${upload.upload_id ?? "?"}")
+        }
+        if !(page.is_truncated ?? false) { break }
+        key_marker = page.next_key_marker.clone()
+        upload_id_marker = page.next_upload_id_marker.clone()
+    }
+    found
+}
+
+/// Fails unless no multipart upload is under way under `prefix`.
+priv fn no_uploads(bucket: str, prefix: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
+    let left = uploads_under(bucket, prefix)?
+    must(left.is_empty(), "multipart uploads are still under way under `${prefix}`, with the parts they hold: ${std.text.join(left, ", ")}")?
+    proof.say("ListMultipartUploads under `${prefix}`: none is under way")
+}
+
+/// How many lines of `Ops` are `line`.
+priv fn noted(line: str) -> u64 needs { Ops } {
+    let n: u64 = 0
+    for l in Ops.all() {
+        if l == line { n += 1 }
+    }
+    n
+}
+
+/// The ids of the multipart uploads this program created so far.
+priv fn upload_ids() -> Vec<str> needs { Ops } {
+    let ids: Vec<str> = []
+    for l in Ops.all() {
+        if l.starts_with("UploadId ") { ids.push(l[9..].clone()) }
+    }
+    ids
+}
+
+priv fn create(bucket: str, region_name: str) needs { aws.s3.S3, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let there = try aws.s3.S3.head_bucket(aws.s3.HeadBucketRequest { bucket: bucket.clone() })
+    if there is .Ok(_) {
+        fail aws.Error { kind: .Config, code: "BucketExists", message: "the bucket ${bucket} exists, and this program deletes its bucket with all that is in it" }
+    }
+    let place: Option<aws.s3.CreateBucketConfiguration> = if region_name == "us-east-1" {
+        .None
+    } else {
+        .Some(aws.s3.CreateBucketConfiguration { location_constraint: .Some(aws.s3.BucketLocationConstraint { value: region_name.clone() }) })
+    }
+    let _ = aws.s3.S3.create_bucket(aws.s3.CreateBucketRequest { bucket: bucket.clone(), create_bucket_configuration: place })?
+    aws.s3.waiters.bucket_exists(aws.s3.HeadBucketRequest { bucket: bucket.clone() }, aws.WaitOptions { max_wait_s: 120, min_delay_s: .Some(1), max_delay_s: .Some(3) })?
+    proof.say("created the bucket ${bucket} in ${region_name}")
+}
+
+// ---- multipart: a large file up in parts, and back in ranges ----------------------------------
+
+priv fn multipart(bucket: str, file: str, dir: str) needs { aws.s3.S3, std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let size = file_size(file)?
+    let part_size = aws.s3transfer.DEFAULT_PART_SIZE
+    let parts = size / part_size + (if size % part_size == 0 { 0 } else { 1 })
+    must(parts >= 8, "${file} has ${size} bytes, and this check is of a file of eight parts of ${part_size} bytes or more")?
+    // Four parts at once: with the copies the client makes of a part that is on its way,
+    // some 130 MiB, which is less than half the file.
+    let at = std.sys.Clock.now()
+    let stored = aws.s3transfer.upload_file(
+        aws.s3.PutObjectRequest { bucket: bucket.clone(), key: BIG, checksum_algorithm: .Some(aws.s3.ChecksumAlgorithm.CRC64_NVME), content_type: .Some("application/octet-stream") },
+        aws.s3transfer.UploadOptions { concurrency: 4 },
+        file,
+    )?
+    let took = std.sys.Clock.now() - at
+    let etag = stored.etag ?? ""
+    proof.say("uploaded ${stored.size} bytes in ${stored.parts} parts, four at once, in ${took / 1_000_000} ms (${rate(size, took)}): ETag ${etag}")
+    must(stored.size == size && stored.parts == parts, "${file} has ${size} bytes, which are ${parts} parts, and went as ${stored.size} bytes in ${stored.parts} parts")?
+    must(stored.answer is .Multipart(_), "the upload was not answered by CompleteMultipartUpload")?
+    must(std.text.contains(etag, "-${parts}"), "the ETag of an object of ${parts} parts ends in -${parts}, and it is ${etag}")?
+
+    let head = head_of(bucket, BIG)?
+    let whole = stated(head, "CRC64NVME")
+    proof.say("HeadObject: ${head.content_length ?? -1} bytes, checksum type ${checksum_type(head.checksum_type)}, CRC64NVME ${whole}")
+    must((head.content_length ?? -1) == size.to_i64(), "S3 says the object has ${head.content_length ?? -1} bytes")?
+    must(checksum_type(head.checksum_type) == "FULL_OBJECT" && !whole.is_empty(), "S3 states no CRC64NVME of the whole object, which the upload stated when it completed")?
+
+    // Back in ranges, four at once, into a file the shell compares with the one that went up.
+    let back = "${dir}/big.back"
+    let at = std.sys.Clock.now()
+    let done = aws.s3transfer.download_file(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: BIG }, aws.s3transfer.DownloadOptions { concurrency: 4 }, back)?
+    let took = std.sys.Clock.now() - at
+    let checked = if done.checked is .Some(algorithm) { algorithm.value.clone() } else { "" }
+    proof.say("downloaded ${done.size} bytes in ${done.requests} ranges, four at once, in ${took / 1_000_000} ms (${rate(size, took)}), held against ${if checked.is_empty() { "nothing" } else { checked.clone() }}: wrote ${back}")
+    must(done.size == size && done.requests == parts, "the object has ${size} bytes, which are ${parts} ranges, and came as ${done.size} bytes in ${done.requests} requests")?
+    must(checked == "CRC64NVME", "the download was not held against the CRC64NVME of the whole object that S3 states")?
+    must(file_size(back)? == size, "${back} has ${file_size(back)?} bytes")?
+
+    // A slice from the middle, across the border of two parts, and the last bytes.
+    let first = part_size * 3 - 1000
+    let last = first + 65_535
+    let got = aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: BIG, range: .Some("bytes=${first}-${last}") })?
+    let wanted = slice_of(file, first, 65_536)?
+    let range = got.content_range.clone() ?? ""
+    let bytes = bytes_in(got.body)
+    proof.say("GetObject of bytes=${first}-${last}: ${bytes.len()} bytes, Content-Range `${range}`")
+    must(range == "bytes ${first}-${last}/${size}", "the range ${first}-${last} of ${size} was answered as `${range}`")?
+    must(bytes.len() == 65_536 && sha_of(bytes) == sha_of(wanted), "the bytes ${first} to ${last} are not those of the file")?
+    let tail = aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: BIG, range: .Some("bytes=-1000") })?
+    let wanted = slice_of(file, size - 1000, 1000)?
+    let range = tail.content_range.clone() ?? ""
+    let bytes = bytes_in(tail.body)
+    proof.say("GetObject of bytes=-1000: ${bytes.len()} bytes, Content-Range `${range}`")
+    must(range == "bytes ${size - 1000}-${size - 1}/${size}", "the last 1000 bytes of ${size} were answered as `${range}`")?
+    must(bytes.len() == 1000 && sha_of(bytes) == sha_of(wanted), "the last 1000 bytes are not those of the file")?
+    say_peak("with four parts of 8 MiB on their way at once")
+}
+
+// ---- checksums: what a multipart upload can state ---------------------------------------------
+
+/// What S3 keeps as the composite checksum of an object of these parts: the checksum of the
+/// checksums of the parts, as bytes, one after the other, then `-` and how many there are.
+priv fn composite(algorithm: str, body: [u8], part_size: u64) -> str fails { aws.Error } {
+    let all: Vec<u8> = []
+    let count: u64 = 0
+    let at: u64 = 0
+    while at < body.len() {
+        let end = if body.len() - at > part_size { at + part_size } else { body.len() }
+        let one = aws.checksum.of(algorithm, body[at..end]) ?? ""
+        let raw = try std.enc.base64_decode_vec(std.bytes.of_str(one), .Standard)
+        match raw {
+            .Ok(bytes) => all.push_bytes(bytes),
+            .Err(_) => fail proof.unexpected("the ${algorithm} of a part is not Base64: `${one}`"),
+        }
+        count += 1
+        at = end
+    }
+    "${aws.checksum.of(algorithm, all) ?? ""}-${count}"
+}
+
+/// A body of three parts with the checksum `how` of `algorithm`, there and back.
+priv fn one_checksum(bucket: str, body: [u8], algorithm: aws.s3.ChecksumAlgorithm, how: aws.s3transfer.ObjectChecksum) needs { aws.s3.S3, std.tasks.Tasks, std.sys.Stdio } fails { aws.Error } {
+    let name = algorithm.value.clone()
+    let full = how == aws.s3transfer.ObjectChecksum.FullObject
+    let key = "checksums/${if full { "full-object" } else { "composite" }}-${name}.bin"
+    let stored = aws.s3transfer.upload_bytes(
+        aws.s3.PutObjectRequest { bucket: bucket.clone(), key: key.clone(), checksum_algorithm: .Some(algorithm.clone()) },
+        aws.s3transfer.UploadOptions { multipart_threshold: PART, part_size: PART, concurrency: 3, checksum: how },
+        body,
+    )?
+    must(stored.parts == 3, "`${key}` went in ${stored.parts} parts, and it has three")?
+    let head = head_of(bucket, key)?
+    let kept = stated(head, name)
+    let kind = checksum_type(head.checksum_type)
+    let want = if full { aws.checksum.of(name, body) ?? "" } else { composite(name, body, PART)? }
+    let want_kind = if full { "FULL_OBJECT" } else { "COMPOSITE" }
+    must(kind == want_kind, "`${key}` was uploaded with a checksum of the kind ${want_kind}, and S3 says ${kind}")?
+    must(kept == want && !want.is_empty(), "`${key}` has the ${name} ${want} (${want_kind}), and S3 states `${kept}`")?
+    let (bytes, done) = aws.s3transfer.download_bytes(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: key.clone() }, aws.s3transfer.DownloadOptions { range_size: 4 * MIB, concurrency: 3 })?
+    must(sha_of(bytes) == sha_of(body), "`${key}` did not come back as it went")?
+    let checked = if done.checked is .Some(with) { with.value.clone() } else { "" }
+    // A composite checksum says nothing of bytes that are read in other pieces: not checked.
+    must(checked == (if full { name.clone() } else { "" }), "the download of `${key}` was held against `${checked}`")?
+    proof.say("${name}, ${want_kind}: S3 keeps ${kept}; back in ${done.requests} ranges, held against ${if checked.is_empty() { "nothing, as documented" } else { checked.clone() }}")
+}
+
+/// An upload the transfer manager has to refuse before anything is sent.
+priv fn refused_locally(bucket: str, body: [u8], algorithm: aws.s3.ChecksumAlgorithm, how: aws.s3transfer.ObjectChecksum) needs { aws.s3.S3, Ops, std.tasks.Tasks, std.sys.Stdio } fails { aws.Error } {
+    let before = Ops.all().len()
+    let outcome = try aws.s3transfer.upload_bytes(
+        aws.s3.PutObjectRequest { bucket: bucket.clone(), key: "checksums/refused.bin", checksum_algorithm: .Some(algorithm.clone()) },
+        aws.s3transfer.UploadOptions { multipart_threshold: PART, part_size: PART, checksum: how },
+        body,
+    )
+    match outcome {
+        .Ok(_) => fail proof.unexpected("an upload in parts with a ${algorithm.value} that S3 has no such checksum for went through"),
+        .Err(e) => {
+            if !e.failed_as(aws.error.INVALID_REQUEST) { fail e }
+            must(Ops.all().len() == before, "a request was sent for an upload that was refused as InvalidRequest")?
+            proof.say("${algorithm.value} as ${if how == aws.s3transfer.ObjectChecksum.FullObject { "FULL_OBJECT" } else { "COMPOSITE" }}: refused before anything is sent (${e.code})")
+        },
+    }
+}
+
+priv fn checksums(bucket: str) needs { aws.s3.S3, Ops, std.tasks.Tasks, std.sys.Stdio } fails { aws.Error } {
+    let body = bytes_of(41, THREE_PARTS)
+    for algorithm in [aws.s3.ChecksumAlgorithm.CRC32, aws.s3.ChecksumAlgorithm.CRC32C, aws.s3.ChecksumAlgorithm.CRC64_NVME] {
+        one_checksum(bucket, body, algorithm, .FullObject)?
+    }
+    for algorithm in [aws.s3.ChecksumAlgorithm.CRC32, aws.s3.ChecksumAlgorithm.CRC32C, aws.s3.ChecksumAlgorithm.SHA1, aws.s3.ChecksumAlgorithm.SHA256] {
+        one_checksum(bucket, body, algorithm, .Composite)?
+    }
+    refused_locally(bucket, body, aws.s3.ChecksumAlgorithm.SHA256, .FullObject)?
+    refused_locally(bucket, body, aws.s3.ChecksumAlgorithm.CRC64_NVME, .Composite)?
+
+
+    // A checksum of the whole body that the caller states and the bytes do not have: the
+    // transfer manager finds out when it has read them, and aborts.
+    let key = "checksums/stated-wrong.bin"
+    let outcome = try aws.s3transfer.upload_bytes(
+        aws.s3.PutObjectRequest { bucket: bucket.clone(), key: key.clone(), checksum_crc32: .Some(aws.checksum.of("CRC32", bytes_of(42, 100)) ?? "") },
+        aws.s3transfer.UploadOptions { multipart_threshold: PART, part_size: PART, concurrency: 3 },
+        body,
+    )
+    match outcome {
+        .Ok(_) => fail proof.unexpected("an upload that states the CRC32 of another body went through"),
+        .Err(e) => {
+            if !e.failed_as(aws.error.CHECKSUM_MISMATCH) { fail e }
+            proof.say("a stated CRC32 of another body: ${e.code}, and the upload is aborted")
+        },
+    }
+    is_absent(bucket, key)?
+    no_uploads(bucket, "checksums/")?
+}
+
+/// What S3 makes of a multipart upload whose parts carry a SHA-512, which the model of S3
+/// names and this client computes. The last line is the answer.
+priv fn sha512(bucket: str) needs { aws.s3.S3, std.tasks.Tasks, std.sys.Stdio } {
+    let body = bytes_of(41, THREE_PARTS)
+    let outcome = try one_checksum(bucket, body, aws.s3.ChecksumAlgorithm.SHA512, .Composite)
+    match outcome {
+        .Ok(_) => proof.say("S3 takes a multipart upload with a SHA-512 of each part, and keeps the composite checksum this client expects"),
+        .Err(e) => proof.say("a multipart upload with a SHA-512 of each part did not go as expected: ${e.code} (HTTP ${e.status}, ${e.kind.name()}): ${e.message}"),
+    }
+}
+
+/// What S3 makes of `ObjectChecksum.None` under the default settings: an upload that is
+/// created without an algorithm, whose parts the client beneath still gives a CRC32. The
+/// last line is the answer.
+priv fn unstated(bucket: str) needs { aws.s3.S3, std.tasks.Tasks, std.sys.Stdio } {
+    let body = bytes_of(41, THREE_PARTS)
+    let key = "checksums/none.bin"
+    let outcome: Result<str, aws.Error> = try {
+        let stored = aws.s3transfer.upload_bytes(
+            aws.s3.PutObjectRequest { bucket: bucket.clone(), key: key.clone() },
+            aws.s3transfer.UploadOptions { multipart_threshold: PART, part_size: PART, concurrency: 3, checksum: .None },
+            body,
+        )?
+        let head = head_of(bucket, key)?
+        let (bytes, done) = aws.s3transfer.download_bytes(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: key.clone() }, aws.s3transfer.DownloadOptions {})?
+        "S3 took it in ${stored.parts} parts; it says checksum type `${checksum_type(head.checksum_type)}`, CRC32 `${stated(head, "CRC32")}`, CRC64NVME `${stated(head, "CRC64NVME")}`; the bytes came back ${if sha_of(bytes) == sha_of(body) { "the same" } else { "DIFFERENT" }}, held against ${if done.checked is .Some(with) { with.value.clone() } else { "nothing" }}"
+    }
+    match outcome {
+        .Ok(said) => proof.say("ObjectChecksum.None under the default settings: ${said}"),
+        .Err(e) => proof.say("ObjectChecksum.None under the default settings was refused: ${e.code} (HTTP ${e.status}, ${e.kind.name()}): ${e.message}"),
+    }
+}
+
+// ---- streams: a body written as it comes, and read as it arrives ------------------------------
+
+/// What a body that was written or read piece by piece came to.
+priv struct Passed {
+    size: u64 = 0
+    sha: str = ""
+    crc: str = ""
+    /// The CRC64NVME S3 stated.
+    told: str = ""
+}
+
+/// The first `most` bytes of the file as one `PutObject` whose body is written piece by
+/// piece, with a CRC64NVME behind it.
+priv fn write_as_it_comes(bucket: str, key: str, file: std.os.Fd, most: u64) -> Passed needs { aws.s3.S3, aws.Call, std.sys.Fs } fails { aws.Error } {
+    let .Some(crc) = aws.checksum.Running.new("CRC64NVME") else { fail proof.unexpected("this client computes no CRC64NVME") }
+    let sha = std.crypto.Sha256.new()
+    let upload = aws.s3.S3.put_object_upload(
+        aws.s3.PutObjectRequest { bucket: bucket.clone(), key: key.clone(), checksum_algorithm: .Some(aws.s3.ChecksumAlgorithm.CRC64_NVME) },
+        aws.BodyOptions { length: .Some(most) },
+    )?
+    defer upload.close()
+    let at: u64 = 0
+    while at < most {
+        let want = if most - at > MIB { MIB } else { most - at }
+        let read = try read_some(file, at, want)
+        let piece = match read {
+            .Ok(piece) => piece,
+            .Err(e) => fail cannot("read", "the file", e),
+        }
+        if piece.is_empty() { fail proof.unexpected("the file ends after ${at} bytes, and it had ${most}") }
+        crc.update(piece)
+        sha.update(piece)
+        upload.write(piece)?
+        at += piece.len()
+    }
+    let put = upload.finish()?
+    Passed { size: at, sha: std.enc.hex_32(sha.finish()), crc: crc.value(), told: put.checksum_crc64_nvme ?? "" }
+}
+
+/// The object read as it arrives, to its end: the client holds the bytes against the
+/// checksum S3 states, and says so by answering the last `next` at all.
+priv fn read_as_it_arrives(bucket: str, key: str) -> Passed needs { aws.s3.S3, aws.Call } fails { aws.Error } {
+    let object = aws.s3.S3.get_object_stream(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: key.clone() })?
+    defer object.close()
+    let told = (object.output.checksum_crc64_nvme ?? "").clone()
+    let sha = std.crypto.Sha256.new()
+    let size: u64 = 0
+    while object.next()? is .Some(piece) {
+        sha.update(piece)
+        size += piece.len()
+    }
+    Passed { size, sha: std.enc.hex_32(sha.finish()), told }
+}
+
+priv fn opened(path: str) -> std.os.Fd needs { std.sys.Fs } fails { aws.Error } {
+    let opened = try std.sys.Fs.open(path, std.sys.OpenHow.Read)
+    match opened {
+        .Ok(file) => file,
+        .Err(e) => fail cannot("open", path, e),
+    }
+}
+
+priv fn streams(bucket: str, file: str, sha: str, most_mib: u64) needs { aws.s3.S3, aws.Call, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let size = file_size(file)?
+    let source = opened(file)?
+    defer std.sys.Fs.close_quiet(move source)
+    let at = std.sys.Clock.now()
+    let up = write_as_it_comes(bucket, STREAMED, source, size)?
+    let took = std.sys.Clock.now() - at
+    proof.say("wrote ${up.size} bytes as they came, 1 MiB at a time, in ${took / 1_000_000} ms (${rate(size, took)}): S3 says it kept the CRC64NVME ${up.told}")
+    must(up.sha == sha, "the file has the SHA-256 ${sha}, and what was read from it to upload has ${up.sha}")?
+    must(up.told == up.crc && !up.crc.is_empty(), "the bytes that were written have the CRC64NVME ${up.crc}, and S3 says it kept `${up.told}`")?
+
+    let at = std.sys.Clock.now()
+    let down = read_as_it_arrives(bucket, STREAMED)?
+    let took = std.sys.Clock.now() - at
+    proof.say("read ${down.size} bytes as they arrived in ${took / 1_000_000} ms (${rate(size, took)}): SHA-256 ${down.sha}, and S3 stated the CRC64NVME ${down.told}")
+    must(down.size == size && down.sha == sha, "the file has ${size} bytes and the SHA-256 ${sha}, and ${down.size} bytes with ${down.sha} arrived")?
+    must(down.told == up.crc, "S3 stated the CRC64NVME `${down.told}` with the object, so nothing held the bytes against ${up.crc} on the way")?
+
+    // Neither way held the object: the most memory the process ever had is far below its size.
+    say_peak("writing and reading ${size / MIB} MiB piece by piece")
+    if peak_kib() is .Some(kib) {
+        must(kib / 1024 < most_mib, "the process held ${kib / 1024} MiB at its most, and ${most_mib} MiB are allowed for an object of ${size / MIB} MiB that is never in memory whole")?
+        must(most_mib * 2 <= size / MIB, "the bound of ${most_mib} MiB is not well under the ${size / MIB} MiB of the object")?
+    }
+}
+
+/// The first 64 MiB of the file through the transfer manager, which is not told how long
+/// the body is.
+priv fn unknown(bucket: str, file: str) needs { aws.s3.S3, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { aws.Error } {
+    let size = file_size(file)?
+    let most = if size > UNKNOWN_MOST { UNKNOWN_MOST } else { size }
+    let source = opened(file)?
+    defer std.sys.Fs.close_quiet(move source)
+    let sent = std.crypto.Sha256.new()
+    let at: u64 = 0
+    let stored = aws.s3transfer.upload(
+        aws.s3.PutObjectRequest { bucket: bucket.clone(), key: UNKNOWN },
+        aws.s3transfer.UploadOptions { concurrency: 3 },
+        .None,
+        { ask =>
+            // A pipe gives what it has: at most 3 MiB at a time here, whatever is asked for.
+            let want = if ask > 3 * MIB { 3 * MIB } else { ask }
+            let want = if most - at < want { most - at } else { want }
+            let read = try read_some(source, at, want)
+            let answer: Result<Vec<u8>, aws.Error> = match read {
+                .Ok(piece) => {
+                    sent.update(piece)
+                    at += piece.len()
+                    .Ok(piece)
+                },
+                .Err(e) => .Err(cannot("read", "the file", e)),
+            }
+            answer
+        },
+    )?
+    let parts = most / aws.s3transfer.DEFAULT_PART_SIZE + (if most % aws.s3transfer.DEFAULT_PART_SIZE == 0 { 0 } else { 1 })
+    must(stored.size == most && stored.parts == parts, "a body of ${most} bytes is ${parts} parts, and went as ${stored.size} bytes in ${stored.parts} parts")?
+    let was = std.enc.hex_32(sent.finish())
+    let got = std.crypto.Sha256.new()
+    let done = aws.s3transfer.download(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: UNKNOWN }, aws.s3transfer.DownloadOptions { concurrency: 3 }, { piece =>
+        got.update(piece)
+        .Ok(())
+    })?
+    let is = std.enc.hex_32(got.finish())
+    must(was == is, "`${UNKNOWN}` was sent with the SHA-256 ${was} and read with ${is}")?
+    must(done.checked is .Some(_), "S3 stated no checksum of the whole of `${UNKNOWN}`, so the download was held against nothing")?
+    proof.say("a body of unknown length went as ${stored.size} bytes in ${stored.parts} parts, and came back the same in ${done.requests} ranges")
+}
+
+/// What S3 makes of a `PutObject` whose body is written as it comes and whose length nobody
+/// said. The last line is the answer.
+priv fn no_length(bucket: str) needs { aws.s3.S3, aws.Call, std.sys.Stdio } {
+    let key = "streams/no-length.bin"
+    let body = bytes_of(7, MIB)
+    let outcome: Result<aws.s3.PutObjectOutput, aws.Error> = try {
+        let upload = aws.s3.S3.put_object_upload(aws.s3.PutObjectRequest { bucket: bucket.clone(), key: key.clone() }, aws.BodyOptions {})?
+        defer upload.close()
+        upload.write(body)?
+        upload.finish()?
+    }
+    match outcome {
+        .Ok(put) => {
+            let head = try aws.s3.S3.head_object(aws.s3.HeadObjectRequest { bucket: bucket.clone(), key: key.clone() })
+            let length = match head {
+                .Ok(found) => found.content_length ?? -1,
+                .Err(_) => -1,
+            }
+            proof.say("S3 took a streamed PutObject of 1 MiB without a length: the object has ${length} bytes, CRC32 ${put.checksum_crc32 ?? "not stated"}")
+        },
+        .Err(e) => proof.say("S3 refused a streamed PutObject without a length: ${e.code} (HTTP ${e.status}, ${e.kind.name()}): ${e.message}"),
+    }
+}
+
+// ---- abort: an upload that does not complete leaves nothing ------------------------------------
+
+/// Fails unless S3 says the upload `id` of `key` is not there.
+priv fn upload_is_gone(bucket: str, key: str, id: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
+    let parts = try aws.s3.S3.list_parts(aws.s3.ListPartsRequest { bucket: bucket.clone(), key: key.clone(), upload_id: id.clone() })
+    match parts {
+        .Ok(found) => fail proof.unexpected("the upload of `${key}` is still there after its abort, with ${(found.parts ?? []).len()} parts"),
+        .Err(e) => {
+            if !e.is("NoSuchUpload") || e.status != 404 { fail e }
+            proof.say("ListParts of the aborted upload of `${key}`: ${e.code} (HTTP ${e.status})")
+        },
+    }
+}
+
+priv fn abort(bucket: str) needs { aws.s3.S3, Ops, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    // 1. The source of the body fails after three parts and a half.
+    let key = "abort/source-failed.bin"
+    let at: u64 = 0
+    let outcome = try aws.s3transfer.upload(
+        aws.s3.PutObjectRequest { bucket: bucket.clone(), key: key.clone() },
+        aws.s3transfer.UploadOptions { multipart_threshold: PART, part_size: PART, concurrency: 2 },
+        .None,
+        { ask =>
+            let answer: Result<Vec<u8>, aws.Error> = if at >= 3 * PART + PART / 2 {
+                .Err(aws.Error { kind: .Transport, code: "SourceBroke", message: "the source of the body broke after ${at} bytes" })
+            } else {
+                let now = if ask > MIB { MIB } else { ask }
+                at += now
+                .Ok(std.Vec.filled<u8>(now, 'a'))
+            }
+            answer
+        },
+    )
+    match outcome {
+        .Ok(_) => fail proof.unexpected("an upload whose source broke was stored"),
+        .Err(e) => {
+            if e.code != "SourceBroke" { fail e }
+            proof.say("the upload failed as its source did: ${e.describe()}")
+        },
+    }
+    let ids = upload_ids()
+    must(ids.len() == 1 && !ids[0].is_empty(), "one multipart upload was to be created, and ${ids.len()} were")?
+    must(noted("UploadPart 200") >= 1, "no part was stored before the source broke, so the abort had nothing to remove")?
+    must(noted("AbortMultipartUpload 204") == 1, "the upload was not aborted with one AbortMultipartUpload that S3 answered 204")?
+    proof.say("${noted("UploadPart 200")} parts were stored, and AbortMultipartUpload was answered 204")
+    upload_is_gone(bucket, key, ids[0])?
+    is_absent(bucket, key)?
+
+    // 2. The scope of the upload is cancelled while parts are on their way.
+    let key = "abort/cancelled.bin"
+    let ended: str = try {
+        with_timeout(std.time.millis(2500)) {
+            let cut = try aws.s3transfer.upload(
+                aws.s3.PutObjectRequest { bucket: bucket.clone(), key: key.clone() },
+                aws.s3transfer.UploadOptions { multipart_threshold: PART, part_size: PART, concurrency: 2 },
+                .None,
+                { ask =>
+                    // A source that never ends, and gives a part every 300 ms.
+                    std.sys.Clock.sleep(std.time.millis(300))
+                    let answer: Result<Vec<u8>, aws.Error> = .Ok(std.Vec.filled<u8>(ask, 'b'))
+                    answer
+                },
+            )
+            match cut {
+                .Ok(_) => "stored",
+                .Err(e) => e.code.clone(),
+            }
+        }
+    } catch {
+        std.tasks.Timeout {} => "timed out",
+    }
+    proof.say("an upload of a body without end, cut off after 2.5 s: ${if ended == "timed out" { "its scope ended with the timeout" } else { "it ended as ${ended}" }}")
+    must(ended == "timed out" || ended == aws.error.CANCELLED, "an upload whose scope was cancelled ended as ${ended}, and `Cancelled` is what it fails as")?
+    let ids = upload_ids()
+    must(ids.len() == 2, "a second multipart upload was to be created, and there are ${ids.len()}")?
+    must(noted("AbortMultipartUpload 204") == 2, "the upload that was cut off was not aborted: AbortMultipartUpload was answered 204 ${noted("AbortMultipartUpload 204")} times in all")?
+    upload_is_gone(bucket, key, ids[1])?
+    is_absent(bucket, key)?
+    no_uploads(bucket, "abort/")?
+}
+
+// ---- corrupt: bytes that change on the way ------------------------------------------------------
+
+priv fn corrupt(bucket: str) needs { aws.s3.S3, aws.Call, Ops, std.tasks.Tasks, std.sys.Stdio } fails { aws.Error } {
+    let body = bytes_of(43, THREE_PARTS)
+
+    // 1. A part that states the checksum of other bytes.
+    let key = "corrupt/stated-wrong.bin"
+    let created = aws.s3.S3.create_multipart_upload(aws.s3.CreateMultipartUploadRequest { bucket: bucket.clone(), key: key.clone(), checksum_algorithm: .Some(aws.s3.ChecksumAlgorithm.CRC32) })?
+    let id = created.upload_id ?? ""
+    let part = try aws.s3.S3.upload_part(aws.s3.UploadPartRequest {
+        bucket: bucket.clone(),
+        key: key.clone(),
+        upload_id: id.clone(),
+        part_number: 1,
+        body: .Some(aws.Blob.from_bytes(body[0..PART].to_vec())),
+        checksum_crc32: .Some(aws.checksum.of("CRC32", body[PART..2 * PART]) ?? ""),
+    })
+    let _ = aws.s3.S3.abort_multipart_upload(aws.s3.AbortMultipartUploadRequest { bucket: bucket.clone(), key: key.clone(), upload_id: id.clone() })?
+    match part {
+        .Ok(_) => fail proof.unexpected("S3 took a part whose stated CRC32 is the one of other bytes"),
+        .Err(e) => {
+            if !e.is("BadDigest") || e.status != 400 { fail e }
+            proof.say("UploadPart with the CRC32 of other bytes: ${e.code} (HTTP ${e.status}): ${e.message}")
+        },
+    }
+
+    // 2. A part one bit of which changes after it was signed and summed. S3 holds it against
+    // the checksum the client sent with it, or against the hash the signature covers.
+    let key = "corrupt/on-the-way.bin"
+    Ops.arm(1)
+    let outcome = try aws.s3transfer.upload_bytes(
+        aws.s3.PutObjectRequest { bucket: bucket.clone(), key: key.clone() },
+        aws.s3transfer.UploadOptions { multipart_threshold: PART, part_size: PART, concurrency: 1 },
+        body,
+    )
+    Ops.arm(0)
+    let flips: u64 = 0
+    for l in Ops.all() {
+        if l.starts_with("flipped a bit") && std.text.contains(l, "part 2") { flips += 1 }
+    }
+    must(flips >= 1, "no part was changed on its way, so nothing was shown")?
+    match outcome {
+        .Ok(_) => fail proof.unexpected("S3 stored an upload one part of which changed on the way"),
+        .Err(e) => {
+            if e.status != 400 || !(e.is("BadDigest") || e.is("XAmzContentSHA256Mismatch")) { fail e }
+            proof.say("a part that changed on the way (${flips} tries): ${e.code} (HTTP ${e.status}): ${e.message}")
+        },
+    }
+    is_absent(bucket, key)?
+
+    // 3. A body that is written as it comes, one bit of which changes on the way: the
+    // signature does not cover it, and the checksum behind it is all S3 has to go by.
+    let key = "corrupt/written-as-it-comes.bin"
+    Ops.arm(2)
+    let outcome: Result<aws.s3.PutObjectOutput, aws.Error> = try {
+        let upload = aws.s3.S3.put_object_upload(aws.s3.PutObjectRequest { bucket: bucket.clone(), key: key.clone() }, aws.BodyOptions { length: .Some(3 * MIB) })?
+        defer upload.close()
+        for i in 0..3 {
+            upload.write(body[i * MIB..(i + 1) * MIB])?
+        }
+        upload.finish()?
+    }
+    let flipped = Ops.armed() == 0
+    Ops.arm(0)
+    must(flipped, "no piece of the body was changed on its way, so nothing was shown")?
+    match outcome {
+        .Ok(_) => fail proof.unexpected("S3 stored a body one bit of which changed on the way, with the checksum of the body as it was behind it"),
+        .Err(e) => {
+            if !e.is("BadDigest") || e.status != 400 { fail e }
+            proof.say("a streamed body that changed on the way: ${e.code} (HTTP ${e.status}): ${e.message}")
+        },
+    }
+    is_absent(bucket, key)?
+    no_uploads(bucket, "corrupt/")?
+}
+
+// ---- copy ---------------------------------------------------------------------------------------
+
+priv fn one_entry(name: str, value: str) -> Map<str, str> {
+    let map: Map<str, str> = Map.new()
+    let _ = map.insert(name.clone(), value.clone())
+    map
+}
+
+/// A multipart upload that is made of ranges of another object.
+priv struct Copying {
+    bucket: str
+    source: str
+    key: str
+    id: str
+}
+
+priv fn copy_in_parts(c: Copying, size: u64) needs { aws.s3.S3 } fails { aws.Error } {
+    let Copying { bucket, source, key, id } = c
+    let parts: Vec<aws.s3.CompletedPart> = []
+    let ranges: Vec<(u64, u64)> = [(0, PART - 1), (PART, size - 1)]
+    let number: i32 = 1
+    for (first, last) in ranges {
+        let copied = aws.s3.S3.upload_part_copy(aws.s3.UploadPartCopyRequest {
+            bucket: bucket.clone(),
+            key: key.clone(),
+            upload_id: id.clone(),
+            part_number: number,
+            copy_source: "${bucket}/${source}",
+            copy_source_range: .Some("bytes=${first}-${last}"),
+        })?
+        let .Some(result) = copied.copy_part_result else { fail proof.unexpected("UploadPartCopy answered without the result of the copy") }
+        parts.push(aws.s3.CompletedPart { etag: result.etag.clone(), part_number: .Some(number) })
+        number += 1
+    }
+    let _ = aws.s3.S3.complete_multipart_upload(aws.s3.CompleteMultipartUploadRequest {
+        bucket: bucket.clone(),
+        key: key.clone(),
+        upload_id: id.clone(),
+        multipart_upload: .Some(aws.s3.CompletedMultipartUpload { parts: .Some(parts) }),
+    })?
+}
+
+priv fn copy(bucket: str) needs { aws.s3.S3, std.tasks.Tasks, std.sys.Stdio } fails { aws.Error } {
+    let source = "copy/source.bin"
+    let size = PART + MIB
+    let body = bytes_of(44, size)
+    let _ = aws.s3.S3.put_object(aws.s3.PutObjectRequest { bucket: bucket.clone(), key: source.clone(), body: .Some(aws.Blob.from_bytes(body.clone())), metadata: .Some(one_entry("origin", "source")) })?
+
+    // CopyObject, with metadata of its own.
+    let key = "copy/whole.bin"
+    let copied = aws.s3.S3.copy_object(aws.s3.CopyObjectRequest {
+        bucket: bucket.clone(),
+        key: key.clone(),
+        copy_source: "${bucket}/${source}",
+        metadata_directive: .Some(aws.s3.MetadataDirective.REPLACE),
+        metadata: .Some(one_entry("origin", "copy")),
+    })?
+    must(copied.copy_object_result is .Some(_), "CopyObject answered without the result of the copy")?
+    let got = aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: key.clone() })?
+    let origin = (try (got.metadata.clone() ?? Map.new()).get("origin")).ok() ?? ""
+    must(sha_of(bytes_in(got.body)) == sha_of(body), "the copy `${key}` does not have the bytes of `${source}`")?
+    must(origin == "copy", "the copy was given the metadata origin=copy, and has origin=${origin}")?
+    proof.say("CopyObject: ${size} bytes, the same, with the metadata of the copy (origin=${origin})")
+
+    // UploadPartCopy: the same object as two parts of a multipart upload.
+    let key = "copy/in-parts.bin"
+    let created = aws.s3.S3.create_multipart_upload(aws.s3.CreateMultipartUploadRequest { bucket: bucket.clone(), key: key.clone() })?
+    let id = created.upload_id ?? ""
+    let outcome = try copy_in_parts(Copying { bucket: bucket.clone(), source: source.clone(), key: key.clone(), id: id.clone() }, size)
+    if outcome is .Err(e) {
+        let aborted = try aws.s3.S3.abort_multipart_upload(aws.s3.AbortMultipartUploadRequest { bucket: bucket.clone(), key: key.clone(), upload_id: id.clone() })
+        if aborted is .Err(left) { proof.say("could not abort the upload of `${key}`: ${left.describe()}") }
+        fail e
+    }
+    let (bytes, done) = aws.s3transfer.download_bytes(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: key.clone() }, aws.s3transfer.DownloadOptions {})?
+    must(bytes.len() == size && sha_of(bytes) == sha_of(body), "the object of two copied parts does not have the bytes of `${source}`")?
+    must(std.text.contains(done.etag, "-2"), "the ETag of an object of two parts ends in -2, and it is ${done.etag}")?
+    proof.say("UploadPartCopy: two ranges of `${source}` as two parts, completed: ${bytes.len()} bytes, the same, ETag ${done.etag}")
+    no_uploads(bucket, "copy/")?
+}
+
+// ---- keys, tags, metadata, encryption ------------------------------------------------------------
+
+priv fn keys(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
+    let text = "under a key of odd characters\n"
+    let _ = aws.s3.S3.put_object(aws.s3.PutObjectRequest { bucket: bucket.clone(), key: ODD_KEY, body: .Some(aws.Blob.from_text(text)) })?
+    let head = aws.s3.S3.head_object(aws.s3.HeadObjectRequest { bucket: bucket.clone(), key: ODD_KEY })?
+    must((head.content_length ?? -1) == text.len().to_i64(), "HeadObject of the odd key says ${head.content_length ?? -1} bytes")?
+    let got = aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: ODD_KEY })?
+    must(text_of(got.body) == text, "the object under the odd key reads back as: ${text_of(got.body)}")?
+    let listed: Vec<str> = []
+    let pages = aws.Pages.new(aws.s3.ListObjectsV2Request { bucket: bucket.clone(), prefix: .Some("odd/") })
+    while aws.s3.pages.list_objects_v2(mut pages)? is .Some(page) {
+        for object in page.contents ?? [] {
+            listed.push((object.key ?? "").clone())
+        }
+    }
+    must(listed.len() == 1 && listed[0] == ODD_KEY, "the listing under odd/ is [${std.text.join(listed, ", ")}], and the one key there is `${ODD_KEY}`")?
+    proof.say("the key `${ODD_KEY}`: put, HeadObject, GetObject and ListObjectsV2 all name the same object")
+
+    // Tags whose keys and values are not ASCII. S3 takes letters, digits, spaces and + - = . _ : / @.
+    let wanted: Vec<(str, str)> = [("ключ", "värde 日本語"), ("plain", "a+b=c @ d/e"), ("año", "2026")]
+    let tags: Vec<aws.s3.Tag> = []
+    for (name, value) in wanted {
+        tags.push(aws.s3.Tag { key: name.clone(), value: value.clone() })
+    }
+    let _ = aws.s3.S3.put_object_tagging(aws.s3.PutObjectTaggingRequest { bucket: bucket.clone(), key: ODD_KEY, tagging: aws.s3.Tagging { tag_set: tags } })?
+    let kept = aws.s3.S3.get_object_tagging(aws.s3.GetObjectTaggingRequest { bucket: bucket.clone(), key: ODD_KEY })?
+    let has: Vec<str> = []
+    for tag in kept.tag_set {
+        has.push("${tag.key}=${tag.value}")
+    }
+    has.sort()
+    let want: Vec<str> = []
+    for (name, value) in wanted {
+        want.push("${name}=${value}")
+    }
+    want.sort()
+    must(std.text.join(has, "; ") == std.text.join(want, "; "), "the tags were put as [${std.text.join(want, "; ")}] and read as [${std.text.join(has, "; ")}]")?
+    proof.say("its tags, put and read back: ${std.text.join(has, "; ")}")
+
+    let _ = aws.s3.S3.delete_object(aws.s3.DeleteObjectRequest { bucket: bucket.clone(), key: ODD_KEY })?
+    is_absent(bucket, ODD_KEY)?
+    proof.say("deleted it, and HeadObject says 404")
+}
+
+/// What S3 makes of metadata whose value is not ASCII. The last line is the answer.
+priv fn metadata(bucket: str) needs { aws.s3.S3, std.sys.Stdio } {
+    let key = "metadata/not-ascii.txt"
+    let value = "naïve café ☕"
+    let put = try aws.s3.S3.put_object(aws.s3.PutObjectRequest { bucket: bucket.clone(), key: key.clone(), body: .Some(aws.Blob.from_text("x")), metadata: .Some(one_entry("note", value)) })
+    if put is .Err(e) {
+        proof.say("a PutObject with the metadata note=`${value}` failed: ${e.code} (HTTP ${e.status}, ${e.kind.name()}): ${e.message}")
+        return
+    }
+    let head = try aws.s3.S3.head_object(aws.s3.HeadObjectRequest { bucket: bucket.clone(), key: key.clone() })
+    match head {
+        .Ok(found) => {
+            let back = (try (found.metadata.clone() ?? Map.new()).get("note")).ok() ?? "(no such entry)"
+            proof.say("the metadata note=`${value}` was taken, and HeadObject gives it back as `${back}`${if back == value { ", the same" } else { ", which is not what was put" }}")
+        },
+        .Err(e) => proof.say("the metadata note=`${value}` was taken, and the HeadObject after it failed: ${e.describe()}"),
+    }
+}
+
+priv fn sse(bucket: str) needs { aws.s3.S3, std.tasks.Tasks, std.sys.Stdio } fails { aws.Error } {
+    let text = "encrypted at rest\n"
+    for how in [aws.s3.ServerSideEncryption.AES256, aws.s3.ServerSideEncryption.AWS_KMS] {
+        let key = "sse/${if how.value == "AES256" { "sse-s3" } else { "sse-kms" }}.txt"
+        // No key is named: for aws:kms that is the key AWS manages for S3, aws/s3.
+        let put = aws.s3.S3.put_object(aws.s3.PutObjectRequest { bucket: bucket.clone(), key: key.clone(), body: .Some(aws.Blob.from_text(text)), server_side_encryption: .Some(how.clone()) })?
+        let said = if put.server_side_encryption is .Some(with) { with.value.clone() } else { "" }
+        let got = aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: key.clone() })?
+        let kept = if got.server_side_encryption is .Some(with) { with.value.clone() } else { "" }
+        must(said == how.value && kept == how.value, "`${key}` was put with ${how.value}; PutObject says `${said}` and GetObject `${kept}`")?
+        must(text_of(got.body) == text, "`${key}` reads back as: ${text_of(got.body)}")?
+        let kms_key = got.ssekms_key_id.clone() ?? ""
+        if how.value == "aws:kms" {
+            must(std.text.contains(kms_key, ":key/"), "an object under SSE-KMS names its key, and GetObject names `${scrubbed(kms_key)}`")?
+        }
+        proof.say("${how.value}: put and read back${if kms_key.is_empty() { "" } else { ", under the key ${scrubbed(kms_key)}" }}")
+    }
+    // And a multipart upload under SSE-KMS: every part is encrypted with the key of the upload.
+    let key = "sse/sse-kms-in-parts.bin"
+    let body = bytes_of(45, THREE_PARTS)
+    let stored = aws.s3transfer.upload_bytes(
+        aws.s3.PutObjectRequest { bucket: bucket.clone(), key: key.clone(), server_side_encryption: .Some(aws.s3.ServerSideEncryption.AWS_KMS) },
+        aws.s3transfer.UploadOptions { multipart_threshold: PART, part_size: PART, concurrency: 3 },
+        body,
+    )?
+    let (bytes, done) = aws.s3transfer.download_bytes(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: key.clone() }, aws.s3transfer.DownloadOptions { range_size: 4 * MIB })?
+    let kept = if done.head.server_side_encryption is .Some(with) { with.value.clone() } else { "" }
+    must(stored.parts == 3 && sha_of(bytes) == sha_of(body) && kept == "aws:kms", "`${key}` went in ${stored.parts} parts under `${kept}` and did not come back as it went")?
+    proof.say("aws:kms, uploaded in ${stored.parts} parts and read back in ${done.requests} ranges")
+}
+
+/// An ARN with the digits of its account taken out: the log of a run is public.
+priv fn scrubbed(arn: str) -> str {
+    let parts = std.text.split(arn, ":")
+    if parts.len() < 6 { return arn.clone() }
+    let out = ""
+    let i: u64 = 0
+    for part in parts {
+        if i > 0 { out.push(":") }
+        if i == 4 { out.push("<account>") } else { out.push(part) }
+        i += 1
+    }
+    out
+}
+
+// ---- versions ----------------------------------------------------------------------------------
+
+/// One version of an object or one delete marker, as a listing names it.
+priv struct Version {
+    key: str
+    id: str
+    latest: bool
+    marker: bool
+}
+
+/// Every version and delete marker of the bucket, in pages of `page` keys, and how many
+/// pages that were.
+priv fn versions_of(bucket: str, page: i32) -> (Vec<Version>, u64) needs { aws.s3.S3 } fails { aws.Error } {
+    let all: Vec<Version> = []
+    let count: u64 = 0
+    let key_marker: Option<str> = .None
+    let version_id_marker: Option<str> = .None
+    loop {
+        let listed = aws.s3.S3.list_object_versions(aws.s3.ListObjectVersionsRequest {
+            bucket: bucket.clone(),
+            max_keys: .Some(page),
+            key_marker: key_marker.clone(),
+            version_id_marker: version_id_marker.clone(),
+        })?
+        count += 1
+        for v in listed.versions ?? [] {
+            all.push(Version { key: (v.key ?? "").clone(), id: (v.version_id ?? "").clone(), latest: v.is_latest ?? false, marker: false })
+        }
+        for m in listed.delete_markers ?? [] {
+            all.push(Version { key: (m.key ?? "").clone(), id: (m.version_id ?? "").clone(), latest: m.is_latest ?? false, marker: true })
+        }
+        if !(listed.is_truncated ?? false) { break }
+        key_marker = listed.next_key_marker.clone()
+        version_id_marker = listed.next_version_id_marker.clone()
+        if count > 1000 { fail proof.unexpected("the versions of ${bucket} do not end after 1000 pages") }
+    }
+    (all, count)
+}
+
+/// Deletes every version and delete marker of the bucket with `DeleteObjects`, a thousand
+/// to a request at most. Answers how many S3 said it deleted.
+priv fn delete_versions(bucket: str) -> u64 needs { aws.s3.S3 } fails { aws.Error } {
+    let (all, _) = versions_of(bucket, 1000)?
+    let deleted: u64 = 0
+    let at: u64 = 0
+    while at < all.len() {
+        let end = if all.len() - at > 1000 { at + 1000 } else { all.len() }
+        let objects: Vec<aws.s3.ObjectIdentifier> = []
+        for i in at..end {
+            objects.push(aws.s3.ObjectIdentifier { key: all[i].key.clone(), version_id: if all[i].id.is_empty() { .None } else { .Some(all[i].id.clone()) } })
+        }
+        let answer = aws.s3.S3.delete_objects(aws.s3.DeleteObjectsRequest { bucket: bucket.clone(), delete: aws.s3.Delete { objects } })?
+        let errors = answer.errors ?? []
+        if !errors.is_empty() {
+            fail proof.unexpected("DeleteObjects could not delete ${errors.len()} of ${end - at}: the first is `${errors[0].key ?? "?"}`, ${errors[0].code ?? "?"}")
+        }
+        deleted += (answer.deleted ?? []).len()
+        at = end
+    }
+    deleted
+}
+
+/// A new bucket that is told to keep versions. S3 says the change may take up to fifteen
+/// minutes to be known everywhere, so this is done when the part begins, and `versions`
+/// comes at its end.
+priv fn versioned(bucket: str, region_name: str) needs { aws.s3.S3, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    create(bucket, region_name)?
+    let _ = aws.s3.S3.put_bucket_versioning(aws.s3.PutBucketVersioningRequest {
+        bucket: bucket.clone(),
+        versioning_configuration: aws.s3.VersioningConfiguration { status: .Some(aws.s3.BucketVersioningStatus.ENABLED) },
+    })?
+    proof.say("told the bucket ${bucket} to keep versions")
+}
+
+priv fn versions(bucket: str) needs { aws.s3.S3, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    // Until five puts one after the other are each answered with a version, for two
+    // minutes at most.
+    let warm: u64 = 0
+    let with_version: u64 = 0
+    while with_version < 5 {
+        let put = aws.s3.S3.put_object(aws.s3.PutObjectRequest { bucket: bucket.clone(), key: "warm/${warm}", body: .Some(aws.Blob.from_text("warm")) })?
+        warm += 1
+        if (put.version_id ?? "").len() > 4 {
+            with_version += 1
+            continue
+        }
+        with_version = 0
+        if warm >= 60 { fail proof.unexpected("a PutObject is still answered without a version, long after versioning was enabled") }
+        std.sys.Clock.sleep(std.time.seconds(2))
+    }
+    proof.say("the bucket keeps versions: ${warm} puts, the last five each answered with a version")
+
+    // Three keys, four versions each; then the first key is deleted, which adds a marker.
+    let first_of_b = ""
+    for n in 0..4 {
+        for name in ["v/a.txt", "v/b.txt", "v/c.txt"] {
+            let put = aws.s3.S3.put_object(aws.s3.PutObjectRequest { bucket: bucket.clone(), key: name.clone(), body: .Some(aws.Blob.from_text("${name} version ${n}")) })?
+            must((put.version_id ?? "").len() > 4, "the version ${n} of `${name}` was put without a version id")?
+            if n == 0 && name == "v/b.txt" { first_of_b = (put.version_id ?? "").clone() }
+        }
+    }
+    let gone = aws.s3.S3.delete_object(aws.s3.DeleteObjectRequest { bucket: bucket.clone(), key: "v/a.txt" })?
+    must(gone.delete_marker ?? false, "DeleteObject of `v/a.txt` in a bucket that keeps versions did not say it left a delete marker")?
+
+    let (all, count) = versions_of(bucket, 5)?
+    let kept: u64 = 0
+    let markers: u64 = 0
+    let latest: u64 = 0
+    for v in all {
+        if !v.key.starts_with("v/") { continue }
+        if v.marker { markers += 1 } else { kept += 1 }
+        if v.latest { latest += 1 }
+    }
+    proof.say("ListObjectVersions, five to a page: ${all.len()} entries in ${count} pages; under v/ ${kept} versions and ${markers} delete marker, ${latest} of them the latest of their key")
+    must(kept == 12 && markers == 1 && latest == 3, "under v/ there are 12 versions, one delete marker and three latest entries, and the listing has ${kept}, ${markers} and ${latest}")?
+    must(count >= (all.len() + 4) / 5 && count >= 3, "${all.len()} entries came in ${count} pages of five at most")?
+
+    // The object under a key is its latest version, and an older one is read by its id.
+    let old = aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: "v/b.txt", version_id: .Some(first_of_b.clone()) })?
+    let now = aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: "v/b.txt" })?
+    must(text_of(old.body) == "v/b.txt version 0" && text_of(now.body) == "v/b.txt version 3", "the first version of v/b.txt reads `${text_of(old.body)}` and the latest `${text_of(now.body)}`")?
+    let deleted = try aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: "v/a.txt" })
+    match deleted {
+        .Ok(_) => fail proof.unexpected("`v/a.txt` is read after it was deleted"),
+        .Err(e) => {
+            if e.status != 404 { fail e }
+        },
+    }
+    proof.say("the first version of v/b.txt is read by its id, the key gives the latest, and v/a.txt is gone behind its marker")
+
+    // DeleteObjects: every version and marker, in one request.
+    let removed = delete_versions(bucket)?
+    must(removed == all.len(), "DeleteObjects was given ${all.len()} versions and markers, and says it deleted ${removed}")?
+    let (left, _) = versions_of(bucket, 1000)?
+    must(left.is_empty(), "${left.len()} versions are left after DeleteObjects")?
+    let _ = aws.s3.S3.delete_bucket(aws.s3.DeleteBucketRequest { bucket: bucket.clone() })?
+    proof.say("DeleteObjects deleted all ${removed} in one request; no version is left, and the bucket is deleted")
+}
+
+// ---- presigned URLs for curl ---------------------------------------------------------------------
+
+/// A presigned request as a file of options for `curl --config`. curl writes `host` itself.
+priv fn curl_options(presigned: aws.Presigned) -> str {
+    let out = "url = \"${presigned.url}\"\nrequest = \"${presigned.method}\"\n"
+    for h in presigned.headers {
+        if std.text.eq_ignore_ascii_case(h.name, "host") { continue }
+        out.push("header = \"${h.name}: ${h.value}\"\n")
+    }
+    out
+}
+
+priv fn presign(bucket: str, dir: str) needs { aws.Call, std.sys.Fs, std.sys.Stdio } fails { aws.Error } {
+    let key = "presigned/megabytes-by-curl.bin"
+    let put = aws.s3.presign.put_object(aws.s3.PutObjectRequest { bucket: bucket.clone(), key: key.clone() }, 600)?
+    let get = aws.s3.presign.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: key.clone() }, 600)?
+    proof.write_file("${dir}/put.curl", curl_options(put))?
+    proof.write_file("${dir}/get.curl", curl_options(get))?
+    proof.say("wrote ${dir}/put.curl (${put.method} ${proof.without_query(put.url)}, ${put.headers.len()} headers) and ${dir}/get.curl, good for ten minutes")
+}
+
+// ---- a directory bucket of S3 Express One Zone ---------------------------------------------------
+
+priv fn express(bucket: str, zone: str) needs { aws.s3.S3, Ops, std.sys.Stdio } fails { aws.Error } {
+    must(bucket.ends_with("--${zone}--x-s3"), "a directory bucket in the zone ${zone} has a name that ends in --${zone}--x-s3, and this is ${bucket}")?
+    let _ = aws.s3.S3.create_bucket(aws.s3.CreateBucketRequest {
+        bucket: bucket.clone(),
+        create_bucket_configuration: .Some(aws.s3.CreateBucketConfiguration {
+            location: .Some(aws.s3.LocationInfo { r#type: .Some(aws.s3.LocationType.AVAILABILITY_ZONE), name: .Some(zone.clone()) }),
+            bucket: .Some(aws.s3.BucketInfo { r#type: .Some(aws.s3.BucketType.DIRECTORY), data_redundancy: .Some(aws.s3.DataRedundancy.SINGLE_AVAILABILITY_ZONE) }),
+        }),
+    })?
+    proof.say("created the directory bucket ${bucket}")
+    let outcome: Result<(), aws.Error> = try {
+        let body = bytes_of(46, 2 * MIB + 5)
+        let key = "express/two-megabytes.bin"
+        let _ = aws.s3.S3.put_object(aws.s3.PutObjectRequest { bucket: bucket.clone(), key: key.clone(), body: .Some(aws.Blob.from_bytes(body.clone())) })?
+        let head = aws.s3.S3.head_object(aws.s3.HeadObjectRequest { bucket: bucket.clone(), key: key.clone() })?
+        let got = aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: key.clone() })?
+        must((head.content_length ?? -1) == body.len().to_i64() && sha_of(bytes_in(got.body)) == sha_of(body), "`${key}` did not come back from the directory bucket as it went")?
+        let listed: u64 = 0
+        let pages = aws.Pages.new(aws.s3.ListObjectsV2Request { bucket: bucket.clone() })
+        while aws.s3.pages.list_objects_v2(mut pages)? is .Some(page) {
+            listed += (page.contents ?? []).len()
+        }
+        must(listed == 1, "the directory bucket lists ${listed} objects, and one was put")?
+        let _ = aws.s3.S3.delete_object(aws.s3.DeleteObjectRequest { bucket: bucket.clone(), key: key.clone() })?
+        // Five calls to the bucket, and one session between them.
+        let sessions = noted("CreateSession 200")
+        proof.say("put, HeadObject, GetObject, ListObjectsV2 and DeleteObject in the directory bucket, signed with the credentials of ${sessions} session")
+        must(sessions == 1, "the five calls to the bucket were to share one session, and CreateSession was answered 200 ${sessions} times")?
+    }
+    let deleted = try aws.s3.S3.delete_bucket(aws.s3.DeleteBucketRequest { bucket: bucket.clone() })
+    if outcome is .Err(e) { fail e }
+    if deleted is .Err(e) { fail e }
+    proof.say("deleted the directory bucket")
+}
+
+// ---- an access point -------------------------------------------------------------------------------
+
+priv fn through_access_point(arn: str, bucket: str) needs { aws.s3.S3, proof.Sent, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let key = "accesspoint/through-the-access-point.txt"
+    let text = "Hello from Blood, through an access point.\n"
+    // An access point takes a moment to take calls after it was made.
+    loop (tries: u32 = 0) {
+        let put = try aws.s3.S3.put_object(aws.s3.PutObjectRequest { bucket: arn.clone(), key: key.clone(), body: .Some(aws.Blob.from_text(text)) })
+        match put {
+            .Ok(_) => break,
+            .Err(e) => {
+                if tries >= 20 || !(e.status == 404 || e.status == 403) { fail e }
+            },
+        }
+        std.sys.Clock.sleep(std.time.seconds(3))
+        continue(tries + 1)
+    }
+    let put_at = proof.Sent.last()
+    must(std.text.contains(put_at, ".s3-accesspoint."), "the call through the access point went to ${put_at}")?
+    let got = aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: arn.clone(), key: key.clone() })?
+    must(text_of(got.body) == text, "the object read back through the access point is not what was put")?
+    let direct = aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: key.clone() })?
+    must(text_of(direct.body) == text, "the object is not in the bucket behind the access point")?
+    proof.say("through the access point: PUT to a host of s3-accesspoint, read back the same, and it is in the bucket behind it")
+    let _ = aws.s3.S3.delete_object(aws.s3.DeleteObjectRequest { bucket: arn.clone(), key: key.clone() })?
+}
+
+priv fn accesspoint(bucket: str, name: str) needs { aws.s3.S3, aws.s3control.S3Control, aws.sts.Sts, proof.Sent, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let account = aws.sts.Sts.get_caller_identity(aws.sts.GetCallerIdentityRequest {})?.account ?? ""
+    must(account.len() == 12, "STS answered without an account of twelve digits")?
+    let made = aws.s3control.S3Control.create_access_point(aws.s3control.CreateAccessPointRequest { account_id: account.clone(), name: name.clone(), bucket: bucket.clone() })?
+    let arn = made.access_point_arn ?? ""
+    proof.say("created the access point ${scrubbed(arn)}")
+    let outcome: Result<(), aws.Error> = try {
+        must(arn.ends_with(":accesspoint/${name}"), "CreateAccessPoint answered with the ARN ${scrubbed(arn)}")?
+        through_access_point(arn, bucket)?
+    }
+    let deleted = try aws.s3control.S3Control.delete_access_point(aws.s3control.DeleteAccessPointRequest { account_id: account.clone(), name: name.clone() })
+    if outcome is .Err(e) { fail e }
+    if deleted is .Err(e) { fail e }
+    proof.say("deleted the access point")
+}
+
+// ---- a bucket in another region ------------------------------------------------------------------
+
+/// Without `aws.Call.S3Redirect`: a call to a bucket of another region fails as S3 refused it.
+priv fn not_followed(bucket: str, key: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
+    let got = try aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: key.clone() })
+    match got {
+        .Ok(_) => fail proof.unexpected("a call to a bucket of another region was answered without the layer that follows a redirect"),
+        .Err(e) => {
+            let known = e.status == 301 || e.status == 307 || e.is("PermanentRedirect") || e.is("TemporaryRedirect") || e.is("AuthorizationHeaderMalformed")
+            if !known { fail e }
+            proof.say("without aws.Call.S3Redirect the call fails as S3 refused it: ${e.code} (HTTP ${e.status})")
+        },
+    }
+}
+
+/// With the layer: the first call is sent twice, the second once.
+priv struct Elsewhere {
+    bucket: str
+    key: str
+    text: str
+    /// The region of the settings, and the region the bucket is in.
+    home: str
+    other: str
+}
+
+priv fn followed(e: Elsewhere) needs { aws.s3.S3, proof.Sent, std.sys.Stdio } fails { aws.Error } {
+    let Elsewhere { bucket, key, text, home, other } = e
+    let before = proof.Sent.count()
+    let got = aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: key.clone() })?
+    let first = proof.Sent.count() - before
+    let at = proof.Sent.last()
+    must(text_of(got.body) == text, "the object of the bucket in ${other} reads back as: ${text_of(got.body)}")?
+    must(std.text.contains(at, ".${other}."), "the call that was answered went to ${at}, and the bucket is in ${other}")?
+    must(first >= 2, "the first call to the bucket was to be refused in ${home} and sent again to ${other}, and ${first} requests went out")?
+    let before = proof.Sent.count()
+    let put = aws.s3.S3.put_object(aws.s3.PutObjectRequest { bucket: bucket.clone(), key: "regions/put-from-${home}.txt", body: .Some(aws.Blob.from_text(text)) })?
+    let second = proof.Sent.count() - before
+    let _ = put
+    must(second == 1 && std.text.contains(proof.Sent.last(), ".${other}."), "the region of the bucket was to be remembered, and the next call took ${second} requests, the last to ${proof.Sent.last()}")?
+    proof.say("with aws.Call.S3Redirect: the first call took ${first} requests and was answered from ${at}; the next went straight there, in one")
+}
+
+// ---- endpoints -------------------------------------------------------------------------------------
+
+priv fn endpoint(bucket: str, host: str) needs { aws.s3.S3, proof.Sent, std.sys.Stdio } fails { aws.Error } {
+    let listed = aws.s3.S3.list_buckets(aws.s3.ListBucketsRequest { prefix: .Some(bucket.clone()) })?
+    let list_at = proof.Sent.last()
+    let found = false
+    for b in listed.buckets ?? [] {
+        if (b.name ?? "") == bucket { found = true }
+    }
+    must(std.text.contains(list_at, "//${host}/") || list_at.ends_with("//${host}"), "ListBuckets was to go to ${host}, and went to ${list_at}")?
+    must(found, "ListBuckets at ${host} does not name ${bucket}")?
+    let head = aws.s3.S3.head_bucket(aws.s3.HeadBucketRequest { bucket: bucket.clone() })?
+    let head_at = proof.Sent.last()
+    must(std.text.contains(head_at, host), "HeadBucket was to go to ${host}, and went to ${head_at}")?
+    proof.say("${list_at} names the bucket, and ${head_at} says it is in ${head.bucket_region ?? "?"}")
+}
+
+// ---- a connection that is cut ----------------------------------------------------------------------
+
+/// The object `BIG` through a proxy that cuts connections in the middle of a body.
+priv fn cut_ranges(bucket: str, sha: str) needs { aws.s3.S3, Ops, std.tasks.Tasks, std.sys.Stdio } fails { aws.Error } {
+    let got = std.crypto.Sha256.new()
+    let done = aws.s3transfer.download(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: BIG }, aws.s3transfer.DownloadOptions { concurrency: 4 }, { piece =>
+        got.update(piece)
+        .Ok(())
+    })?
+    let is = std.enc.hex_32(got.finish())
+    let answered = noted("GetObject 206")
+    let tries: u64 = 0
+    let failed: u64 = 0
+    for l in Ops.all() {
+        if l.starts_with("GetObject ") { tries += 1 }
+        if l.starts_with("GetObject !") { failed += 1 }
+    }
+    proof.say("${done.size} bytes in ${done.requests} ranges: ${tries} tries of GetObject, ${failed} of which failed and were sent again; SHA-256 ${is}")
+    must(is == sha, "the object has the SHA-256 ${sha}, and what came through the cuts has ${is}")?
+    must(answered == done.requests, "${done.requests} ranges were asked for and ${answered} tries were answered")?
+    must(failed >= 1, "no try of a range failed, so the proxy cut nothing and nothing was shown")?
+}
+
+/// The same object read as it arrives, through the same proxy: a body that is cut is not
+/// asked for again, and the read fails.
+priv fn cut_stream(bucket: str) needs { aws.s3.S3, aws.Call, std.sys.Stdio } fails { aws.Error } {
+    let outcome = try read_as_it_arrives(bucket, BIG)
+    match outcome {
+        .Ok(read) => fail proof.unexpected("${read.size} bytes were read to the end of the body through a proxy that was to cut it"),
+        .Err(e) => {
+            if e.kind != .Transport || e.failed_as(aws.error.CHECKSUM_MISMATCH) { fail e }
+            proof.say("the read failed where the body was cut, and was not sent again: ${e.describe()}")
+        },
+    }
+}
+
+// ---- clean -----------------------------------------------------------------------------------------
+
+priv fn clean(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error } {
+    let aborted: u64 = 0
+    for upload in uploads_under(bucket, "")? {
+        let parts = std.text.split(upload, " ")
+        let id = parts[parts.len() - 1].clone()
+        let key = upload[0..upload.len() - id.len() - 1].clone()
+        let _ = aws.s3.S3.abort_multipart_upload(aws.s3.AbortMultipartUploadRequest { bucket: bucket.clone(), key, upload_id: id })?
+        aborted += 1
+    }
+    let removed: u64 = 0
+    loop {
+        let page = aws.s3.S3.list_objects_v2(aws.s3.ListObjectsV2Request { bucket: bucket.clone() })?
+        let objects: Vec<aws.s3.ObjectIdentifier> = []
+        for object in page.contents ?? [] {
+            objects.push(aws.s3.ObjectIdentifier { key: (object.key ?? "").clone() })
+        }
+        if objects.is_empty() { break }
+        let answer = aws.s3.S3.delete_objects(aws.s3.DeleteObjectsRequest { bucket: bucket.clone(), delete: aws.s3.Delete { objects, quiet: .Some(true) } })?
+        let errors = answer.errors ?? []
+        if !errors.is_empty() { fail proof.unexpected("DeleteObjects could not delete `${errors[0].key ?? "?"}`: ${errors[0].code ?? "?"}") }
+        removed += (page.contents ?? []).len()
+    }
+    let _ = aws.s3.S3.delete_bucket(aws.s3.DeleteBucketRequest { bucket: bucket.clone() })?
+    proof.say("aborted ${aborted} uploads that were under way, deleted ${removed} objects with DeleteObjects, and deleted the bucket ${bucket}")
+    must(aborted == 0, "${aborted} multipart uploads were still under way at the end of the part: a check before this one left them")?
+}
+
+priv fn number(text: str) -> u64 fails { aws.Error } {
+    let .Some(n) = (try std.num.parse_u64(std.text.trim(text))).ok() else { fail proof.usage("a whole number where `${text}` stands") }
+    n
+}
+
+// A layer that binds C, as those of `aws.crt` do, is provided in the body of `main`: so the
+// stacks of this program are all here.
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        let args = std.os.args()
+        let mode: str = if args.is_empty() { "" } else { args[0].clone() }
+        let n = args.len()
+        let retry = aws.RetryPolicy { max_attempts: 4 }
+        provide {
+            std.tasks.Tasks = std.tasks.PoolTasks,
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            Ops.Kept,
+            proof.Sent.Kept,
+            proof.Watched,
+            Garbling,
+            aws.Call.Live(config),
+            Noted,
+            proof.Traced,
+            aws.Call.Retry(retry),
+            aws.s3.S3.Live,
+            aws.s3control.S3Control.Live,
+            aws.sts.Sts.Live,
+        } {
+            if mode == "create" && n == 2 {
+                create(args[1], config.region_name)?
+            } else if mode == "multipart" && n == 4 {
+                multipart(args[1], args[2], args[3])?
+            } else if mode == "checksums" && n == 2 {
+                checksums(args[1])?
+            } else if mode == "streams" && n == 5 {
+                streams(args[1], args[2], args[3], number(args[4])?)?
+            } else if mode == "unknown" && n == 3 {
+                unknown(args[1], args[2])?
+            } else if mode == "no-length" && n == 2 {
+                no_length(args[1])
+            } else if mode == "sha512" && n == 2 {
+                sha512(args[1])
+            } else if mode == "unstated" && n == 2 {
+                unstated(args[1])
+            } else if mode == "abort" && n == 2 {
+                abort(args[1])?
+            } else if mode == "corrupt" && n == 2 {
+                corrupt(args[1])?
+            } else if mode == "copy" && n == 2 {
+                copy(args[1])?
+            } else if mode == "keys" && n == 2 {
+                keys(args[1])?
+            } else if mode == "metadata" && n == 2 {
+                metadata(args[1])
+            } else if mode == "sse" && n == 2 {
+                sse(args[1])?
+            } else if mode == "versioned" && n == 2 {
+                versioned(args[1], config.region_name)?
+            } else if mode == "versions" && n == 2 {
+                versions(args[1])?
+            } else if mode == "presign" && n == 3 {
+                presign(args[1], args[2])?
+            } else if mode == "express" && n == 3 {
+                // The layer that asks for a session of the bucket, between `aws.Call.Live` and
+                // the retry layer, with `Noted` beneath it to count the sessions.
+                provide { aws.Call.Live(config), Noted, proof.Traced, aws.Call.S3Express(config), aws.Call.Retry(retry), aws.s3.S3.Live } {
+                    express(args[1], args[2])?
+                }
+            } else if mode == "accesspoint" && n == 3 {
+                accesspoint(args[1], args[2])?
+            } else if mode == "regions" && n == 3 {
+                let bucket = args[1].clone()
+                let other = args[2].clone()
+                must(other != config.region_name, "the second region is the region of the settings, ${other}")?
+                let key = "regions/put-in-its-own-region.txt"
+                let text = "Hello from Blood, in ${other}.\n"
+                // A stack for the other region makes the bucket and puts an object.
+                let there = config.clone()
+                there.region_name = other.clone()
+                provide { aws.Call.Live(there), proof.Traced, aws.Call.Retry(retry), aws.s3.S3.Live } {
+                    create(bucket, other)?
+                    let _ = aws.s3.S3.put_object(aws.s3.PutObjectRequest { bucket: bucket.clone(), key: key.clone(), body: .Some(aws.Blob.from_text(text)) })?
+                }
+                // From the region of the settings: without the layer, then with it.
+                let outcome: Result<(), aws.Error> = try {
+                    not_followed(bucket, key)?
+                    provide { aws.Call.Live(config), proof.Traced, aws.Call.S3Redirect(config), aws.Call.Retry(retry), aws.s3.S3.Live } {
+                        followed(Elsewhere { bucket: bucket.clone(), key: key.clone(), text: text.clone(), home: config.region_name.clone(), other: other.clone() })?
+                    }
+                }
+                let cleaned: Result<(), aws.Error> = try {
+                    provide { aws.Call.Live(there), proof.Traced, aws.Call.Retry(retry), aws.s3.S3.Live } {
+                        clean(bucket)?
+                    }
+                }
+                if outcome is .Err(e) { fail e }
+                if cleaned is .Err(e) { fail e }
+            } else if mode == "endpoints" && n == 3 {
+                let how = args[2].clone()
+                let other = config.clone()
+                other.use_dual_stack = how == "dualstack" || how == "both"
+                other.use_fips = how == "fips" || how == "both"
+                // No bucket in the host name, so that the host is the endpoint and nothing else.
+                other.s3_addressing_style = .Path
+                let host = match how {
+                    "dualstack" => "s3.dualstack.${config.region_name}.amazonaws.com",
+                    "fips" => "s3-fips.${config.region_name}.amazonaws.com",
+                    "both" => "s3-fips.dualstack.${config.region_name}.amazonaws.com",
+                    _ => fail proof.usage("proof.transfer.main -- endpoints BUCKET dualstack|fips|both"),
+                }
+                provide { aws.Call.Live(other), proof.Traced, aws.Call.Retry(retry), aws.s3.S3.Live } {
+                    endpoint(args[1], host)?
+                }
+            } else if mode == "cut" && n == 4 && args[2] == "ranges" {
+                cut_ranges(args[1], args[3])?
+            } else if mode == "cut" && n == 4 && args[2] == "stream" {
+                cut_stream(args[1])?
+            } else if mode == "clean" && n == 2 {
+                clean(args[1])?
+            } else {
+                fail proof.usage("proof.transfer.main -- create|checksums|sha512|unstated|abort|corrupt|copy|keys|metadata|sse|versioned|versions|no-length|clean BUCKET, or one of the forms the head of aws-proof/programs/transfer.blood lists")
+            }
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}
