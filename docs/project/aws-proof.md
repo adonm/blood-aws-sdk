@@ -121,7 +121,7 @@ from documentation alone is under [What the first run may trip over](#assumption
 | `elasticache` | A user, a user group, a serverless cache of Valkey with a public endpoint | [The token](/guide/credentials#elasticache-tokens) signs the user in (`AUTH`, then `PING`), and one that was changed is refused |
 | `rds` | A `db.t4g.micro` of PostgreSQL, a security group for the address of the run | [The token](/guide/credentials#database-tokens) signs a database user in, with `psql` over TLS that is verified, and one that was changed is refused |
 | `transfer` | Three buckets, one of them in a second region and one that keeps versions; a directory bucket; an access point | [`aws.s3transfer`](/guide/s3) with a file of 300 MiB: up in 38 parts, four at once, with a CRC64NVME of the whole object, back in ranges, and the same file by `cmp` and `sha256sum`; every checksum a multipart upload can state, of the whole object and of its parts, as S3 keeps it; the same 300 MiB written as they come with a checksum behind them and read as they arrive, in a process that never holds a third of them; a body of unknown length; an upload whose source breaks and one that is cut off, which leave no part; a stated checksum, a part and a streamed body that are wrong, each refused; `CopyObject` and `UploadPartCopy`; a key of spaces, `+`, `%`, `?`, `#` and three scripts; tags that are not ASCII; SSE-S3 and SSE-KMS; versions listed in pages and deleted with `DeleteObjects`; presigned PUT and GET of 8 MiB sent by `curl`; a directory bucket with one session for five calls; an access point; a bucket in another region through `aws.Call.S3Redirect`; the dual-stack and FIPS endpoints; a download through a proxy that cuts connections, sent again range by range, and a stream that fails where it is cut |
-| `load` | Two tables, three queues, a stream of two shards | Many calls at once, for minutes: 200 tasks that each put an item and read it back at the same moment, every 400 ms for 150 s (some 75,000 round trips, each held against what was put), with the calls a second, the latency of each operation at p50, p90 and p99, the requests the retry layer sent again, the memory of the process thirty seconds in and at the end (32 MiB more fail the check) and its descriptors before and after; `BatchWriteItem` until nothing comes back unprocessed; a table of 1 WCU that DynamoDB throttles, on which each of the [three retry layers](/guide/retries-logging) is counted try by try: three tries and pauses of 250 to 500 ms and 500 to 1,000 ms for `Simple`, four tries that each say which they are in `amz-sdk-request` for the standard strategy, and a quota of 10 tokens that allows two retries and then none; 5,000 messages through Amazon SQS in batches from 50 tasks, received and deleted by 40, none lost and the duplicates counted; a long poll; a FIFO queue whose eight groups each arrive in order and whose repeated batch is taken once; `PutRecords` at three times what a shard takes, the records that failed put again, and both shards read back; a scope cut off with 150 calls under way, each of which ends as `Cancelled`, after which the same pools serve 200 calls |
+| `load` | Two tables, three queues, a stream of two shards | Many calls at once, for minutes: 200 tasks that each put an item and read it back at the same moment, every 400 ms for 150 s (some 75,000 round trips, each held against what was put), with the calls a second, the latency of each operation at p50, p90 and p99, the requests the retry layer sent again, the memory of the process thirty seconds in and at the end (32 MiB more fail the check) and its descriptors before and after; `BatchWriteItem` until nothing comes back unprocessed; a table of 1 WCU that DynamoDB throttles, on which the [retry layers](/guide/retries-logging) are counted try by try: three tries and pauses of 250 to 500 ms and 500 to 1,000 ms for `Simple`, four tries that each say which they are in `amz-sdk-request` for the standard strategy, and a quota of 10 tokens that every call is held against, retry by retry, whatever DynamoDB chose to throttle; 5,000 messages through Amazon SQS in batches from 50 tasks, received and deleted by 40, none lost and the duplicates counted; a long poll; a FIFO queue whose eight groups each arrive in order and whose repeated batch is taken once; `PutRecords` at three times what a shard takes, the records that failed put again, and both shards read back; a scope cut off with 150 calls under way, each of which ends as `Cancelled`, after which the same pools serve 200 calls |
 | `services` | Nothing | [One call to every service](#services) that has a call which asks for nothing: 377 of AWS's 457, each through its generated client, in seven protocols; and where a call goes: 17 regions, the FIPS and dual-stack endpoints, the services with one endpoint for the world |
 | `memorydb` | A cluster of one node, a function inside its VPC | The same for [Amazon MemoryDB](/guide/credentials#memorydb-tokens), whose clusters have no public endpoint: the token is made by the library and tried by a function of Python inside the VPC. The slowest part |
 | `mrap` | A bucket and a Multi-Region Access Point | An object through the access point, which takes Signature Version 4A and nothing else |
@@ -209,11 +209,11 @@ Each answer is put in a class (`aws-proof/generated/answer.blood`):
 | `denied` | An error of the service that says the caller may not: the signature was taken | No |
 | `refused` | Another error of the service with a code (a validation, a throttle) | No |
 | `fault` | A 5xx | No |
-| `bare` | An error with no code and no body that names one: an answer of a gateway | No |
+| `bare` | An error with no code, and nothing in its headers or its body that names one: an answer of a gateway | No |
 | `unreachable` | No answer: no such address in the region, or no connection | No |
 | `signature` | AWS did not accept the signature or the credential scope | Yes |
 | `no-operation` | The service does not know the operation | Yes |
-| `unreadable` | An answer the client could not read, or an error whose code it missed | Yes |
+| `unreadable` | An answer the client could not read, or an error whose answer holds a code that is not the one the client gave it | Yes |
 | `client` | The library could not make the call | Yes |
 
 The role of the proof is not given read access for this: of the 377 calls it may make
@@ -224,6 +224,8 @@ service, after the signature.
 A call that ends in a failing class for a reason that is the service's doing is listed in
 `aws-proof/services/known.tsv` with the reason; a line there that no longer holds fails the
 part. The file is empty. The table of a run is kept with its logs, as `services-table.tsv`.
+For a call in a failing class the log also has what the answer held: the header that names
+an error, the type of the body and its first 300 bytes.
 
 The same part asks where a call goes:
 
@@ -231,7 +233,11 @@ The same part asks where a call goes:
   each has to answer at `sts.REGION.amazonaws.com`, with the account.
 - The FIPS, dual-stack and FIPS dual-stack endpoints of STS, S3 and DynamoDB in
   `us-east-1`: nine calls, each to the address expected, each served or refused by the
-  service.
+  service. Two of them have nowhere to go: `ListBuckets` names no bucket, and
+  [the FIPS endpoints of S3](/guide/endpoints#s3) have an address only under the name of
+  a bucket. This part makes no bucket, so for those two the check takes one other end: not
+  sent, because the transport says `AWS_IO_DNS_NO_ADDRESS_FOR_HOST` of that very name. The
+  part `transfer` reaches the same endpoints through its bucket.
 - IAM, Route 53, CloudFront and Organizations from a client set up for `eu-west-1`: each
   has to go to the one endpoint of the service, and be served or refused by it, which
   shows the signature was made for `us-east-1`.
@@ -281,6 +287,49 @@ worked around in the program of the part:
 - Blood 0.0.26 parks some 254 threads, and `std.tasks.for_n_bounded` runs 64 at once at
   most ([Pagination and parallel calls](/guide/pagination-concurrency)): "many calls at once"
   is 200 tasks forked in a scope, and the check fails under 100.
+
+What the fourth run on AWS, the first of every part, showed AWS does otherwise than a check
+had taken from documentation. Each check now asserts what AWS did:
+
+- **DynamoDB does not throttle steadily.** A table of 1 WCU that had refused items of
+  40 KB for half a minute, with four more a second sent at it, took eight in a row. A table
+  may spend what it saved up, up to 300 seconds of its capacity, and when it does is
+  DynamoDB's business. The check of the retry layers `Simple` and standard therefore makes
+  calls until one was throttled (6 at the least, 30 at the most) and holds each call to its
+  policy; the check of the retry quota holds every call against what a quota of 10 tokens
+  allowed at that moment, by a model of the quota that follows the calls one by one; and
+  whether the quota was seen to run out is a question, recorded as `answered`.
+- **A stream of Kinesis is not there for every call at once.** `CreateStream` answered, and
+  a call that reads the stream in its first seconds, `DescribeStreamSummary` or
+  `ListShards` (the log of that run does not say which), was answered
+  `ResourceNotFoundException`. The check takes that answer from those two calls as "not
+  yet" for one minute, says how often each gave it, and names the operation of any call
+  that fails.
+- **MemoryDB authorizes `CreateCluster` on every parameter group** when the call names
+  none: it was refused "on resource: `parametergroup/*`" to a role that allowed
+  `parametergroup/default.*`. The role allows that one action on parameter groups; the
+  cluster, its ACL and its subnet group stay held by name.
+- **A program linked on Ubuntu 24.04 does not start on Ubuntu 22.04.** The build of AWS
+  CodeBuild ran on `aws/codebuild/standard:7.0`, whose glibc is 2.35, and the program
+  asked for 2.38. It now runs on `aws/codebuild/standard:8.0`, which
+  [AWS lists](https://docs.aws.amazon.com/codebuild/latest/userguide/ec2-compute-images.html)
+  as Ubuntu 24.04, as the runner is, and the build says the glibc of its image.
+- **A service may name its error as a status is named.** Kinesis Video Streams answered
+  `ListFragments` with HTTP 400 and the code `BadRequest`, which is also the name the
+  library gives an answer of that status in which it finds no code, and the part
+  `services` took the one for the other and called the answer `unreadable`. It now looks
+  where the code is: one the answer names itself is the service's code. The call is one
+  AWS does not serve at that address in any case: the operations of
+  `kinesis-video-archived-media` are
+  [to be sent to an endpoint that `GetDataEndpoint` names for a stream](https://docs.aws.amazon.com/kinesisvideostreams/latest/APIReference/API_reader_ListFragments.html),
+  and the part has no stream. What that answer held beside its status and its code is not
+  known from that run: if it holds a code the library did not read, the next run fails for
+  it and shows the answer.
+- **What STS decodes of a refusal of Amazon EC2** did not hold `"allowed":false`, in a
+  document of 1,315 bytes the run did not print. The library reads the element as it is,
+  entities and all, which a test now holds; the check reads the document with blanks or
+  without, with `false` as a value or as a text (AWS's reference shows the text), and
+  prints the first 400 bytes, without account ids, when it still does not say so.
 
 Left out, and why: an Application Load Balancer as a source of events, which bills from
 its first minute and takes minutes to come up; a REST API of API Gateway; the examples that
@@ -443,8 +492,8 @@ Each of these was read in AWS's documentation, or remembered, and not seen:
   `ec2:MetadataHttpTokens`, `ec2:InstanceProfile`) and the list of resources that call is
   authorized on; that `sts:TagSession` is asked of the trust policy with `aws:RequestTag`;
   that a build of AWS CodeBuild has `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` and no keys in
-  its environment; that the image `aws/codebuild/standard:7.0` has a glibc of 2.34 or
-  later, which the program needs; that an instance of the default VPC gets a public
+  its environment; that the image `aws/codebuild/standard:8.0` has the glibc of the
+  runner or a later one, which the program needs; that an instance of the default VPC gets a public
   address, without which it reaches neither Amazon S3 nor STS. Recorded and not asserted,
   since AWS documents no code for them: the code of `GetSessionToken` refused to the
   credentials of a role, the code STS gives a request signed half an hour off, and whether
@@ -476,11 +525,12 @@ Each of these was read in AWS's documentation, or remembered, and not seen:
 - **The part `load`.** Nothing of it ran on AWS before its first run; its program ran
   against a stand-in written for the purpose, which shows that the harness counts right and
   nothing about AWS. Three checks need AWS to refuse something, and fail with "nothing was
-  shown" when it does not: that a table of 1 WCU throttles items of 40 KB within 200 puts
-  and stays throttled while four such items a second are sent at it; that a shard refuses
-  part of 3,000 records of 1 KiB sent in one second; that DynamoDB names the first as
-  `ProvisionedThroughputExceededException`. What the adaptive strategy does on that table
-  is a question and fails nothing. The numbers of the retry layers that are checked are the
+  shown" when it does not: that a table of 1 WCU throttles items of 40 KB within 200 puts,
+  and at least one of 30 more while four such items a second are sent at it; that a shard
+  refuses part of 3,000 records of 1 KiB sent in one second; that DynamoDB names the first
+  as `ProvisionedThroughputExceededException`. That the table stays throttled is no longer
+  assumed: [it did not](#found). What the adaptive strategy does on that table, and whether
+  the retry quota runs out on it, are questions and fail nothing. The numbers of the retry layers that are checked are the
   ones [the guide](/guide/retries-logging#sdk-strategies) states. Whether a runner of
   GitHub lets the limit of descriptors rise to 4,096 is not known: 200 calls at once held
   some 710 here.
