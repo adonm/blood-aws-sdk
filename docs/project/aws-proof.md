@@ -39,10 +39,11 @@ It is never started by a push or a pull request. [Once a week](#schedule) it sta
 itself, when the repository says which role to use. No key of AWS is stored anywhere: each
 job asks GitHub for a token (OpenID Connect) and exchanges it for credentials of the role
 that last an hour, and the role trusts the tokens of the environment `aws-proof` of this
-repository alone. The repository is trusted by its name, `owner/name`, which is what the
-token says: an organization that is renamed, or a repository that is transferred, no longer
-matches, and whoever later takes the old name does. The stack is then deployed again with the
-new name (`GitHubRepository`), or deleted.
+repository alone. The repository is trusted by what the token says of it. This organization
+has GitHub write immutable subjects, the names with their ids
+(`guizmaii-opensource@143508362/blood-aws@1509719105`), so a renamed organization or a
+transferred repository no longer matches, and whoever later takes the old name does not
+either. The first run on AWS was refused for this: the template expected `owner/name`.
 
 The region is one of four: `us-east-1`, `us-west-2`, `eu-west-1`, `ap-southeast-2`. The
 scripts refuse any other, because the last job looks through exactly those.

@@ -22,9 +22,14 @@ Description: >-
 Parameters:
   GitHubRepository:
     Type: String
-    Default: guizmaii-opensource/blood-aws
-    AllowedPattern: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
-    Description: The one repository whose workflows may assume the role, as owner/name.
+    Default: guizmaii-opensource@143508362/blood-aws@1509719105
+    AllowedPattern: "^[A-Za-z0-9_.-]+(@[0-9]+)?/[A-Za-z0-9_.-]+(@[0-9]+)?$"
+    Description: >-
+      The one repository whose workflows may assume the role, as GitHub writes it in the
+      subject of its tokens. Where the organization uses immutable subjects, as this one
+      does, that is owner@OWNER_ID/name@REPOSITORY_ID, which a renamed or re-created
+      repository of the same name does not match; otherwise owner/name.
+      `gh api repos/OWNER/NAME/actions/oidc/customization/sub` shows it as sub_claim_prefix.
   GitHubEnvironment:
     Type: String
     Default: aws-proof
@@ -265,7 +270,9 @@ Resources:
   # The role of the workflow.
   # https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html
   # A job that names a GitHub environment gets the subject
-  # repo:OWNER/NAME:environment:ENVIRONMENT, whatever branch it runs on:
+  # repo:OWNER/NAME:environment:ENVIRONMENT, whatever branch it runs on, and with immutable
+  # subjects repo:OWNER@ID/NAME@ID:environment:ENVIRONMENT. The first run on AWS was refused
+  # for expecting the first form where the organization sends the second:
   # https://docs.github.com/en/actions/reference/security/oidc#example-subject-claims
   ProofRole:
     Type: AWS::IAM::Role

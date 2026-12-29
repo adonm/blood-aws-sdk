@@ -64,9 +64,13 @@ of the account, against a stand-in for the AWS CLI that fails on demand.
    branch rule and the fact that only someone who may write to the repository can start
    the workflow are the guard.
 
-   The role trusts the repository by its name. If the organization is renamed or the
-   repository is transferred, deploy the stack again with `GitHubRepository` set to the
-   new name, or delete it: the old name is free for someone else to take.
+   The role trusts the repository by the subject GitHub writes into its tokens. This
+   organization uses immutable subjects, so that is the names with their ids,
+   `guizmaii-opensource@143508362/blood-aws@1509719105`, the default of the parameter
+   `GitHubRepository`: a renamed organization or a transferred repository no longer
+   matches, and neither does whoever later takes the old name. A fork of the project in an
+   organization without immutable subjects passes `owner/name`, and deploys again or
+   deletes the stack when the name changes hands.
 
 ## A run
 
