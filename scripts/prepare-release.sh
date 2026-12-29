@@ -28,7 +28,8 @@
 #   - a bare OLD becomes NEW where it is the version of the checkout and no history:
 #       in a file of Blood  between quotes (`version: "OLD"` of every package.blood, the
 #                           generated ones too, and what the tests expect), and after
-#                           `blood-aws/`, `aws.codegen ` and `baws `;
+#                           `blood-aws/`, `scope blood-aws ` (what the tests of aws.otlp
+#                           read back), `aws.codegen ` and `baws `;
 #       in a page (*.md)    after `baws `, `aws.codegen ` and `blood-aws `, between quotes,
 #                           and in the sentences of PHRASES below, which say what the
 #                           current version is;
@@ -138,7 +139,7 @@ rewrite() {
             }
             if (pre == "\"" && (starts(after, "\"") || starts(after, "\\") || starts(after, "-"))) return 1
             if (ends(before, "aws.codegen ") || ends(before, "baws ")) return 1
-            if (class == "blood") return ends(before, "blood-aws/")
+            if (class == "blood") return ends(before, "blood-aws/") || ends(before, "scope blood-aws ")
             if (ends(before, "blood-aws ")) return 1
             for (i = 1; i <= count; i++) {
                 if (side[i] == "<" && ends(before, words[i] " ")) return 1
@@ -362,6 +363,7 @@ self_test() {
     printf '// Generated.\n// Generator: aws.codegen 1.5.0. Models: m.\n/// As the events of 1.5.0 are.\n' > "$tree/aws/sqs/service.blood"
     cat > "$tree/aws/tests.blood" << 'EOF'
 assert agent == "blood-aws/1.5.0 app/tests"
+assert line == "scope blood-aws 1.5.0"
 assert said == "write it as the tag is, v1.5.0 or v1.5.0-rc.1\n"
 assert locked == .Some("1.5.0")
 /// What 1.5.0 added, and what 11.5.0 and 1.5.01 are not.
@@ -428,6 +430,7 @@ EOF
     has aws/sqs/service.blood '// Generator: aws.codegen 1.6.0. Models: m.'
     has aws/sqs/service.blood '/// As the events of 1.5.0 are.'
     has aws/tests.blood 'assert agent == "blood-aws/1.6.0 app/tests"'
+    has aws/tests.blood 'assert line == "scope blood-aws 1.6.0"'
     has aws/tests.blood 'assert said == "write it as the tag is, v1.6.0 or v1.6.0-rc.1\n"'
     has aws/tests.blood 'assert locked == .Some("1.6.0")'
     has aws/tests.blood '/// What 1.5.0 added, and what 11.5.0 and 1.5.01 are not.'
