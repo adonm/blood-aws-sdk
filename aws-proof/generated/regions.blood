@@ -89,15 +89,34 @@ priv fn opt_in(config: aws.Config, name: str) needs { aws.Transport, aws.Signer,
 /// One call that only lists, of each of the three services, with the stack of `config`.
 /// A call the role may not make is as good as one it may: the refusal comes from the
 /// service at that address, after it took the signature.
+///
+/// Under `use_fips` the call to Amazon S3 is `ListBuckets`, which names no bucket, and the
+/// endpoint rules send it to `s3-fips.REGION.amazonaws.com`: in the regions of the partition
+/// `aws` that is a name without an address (only the names of buckets under it have one, see
+/// `endpoint_by_name` of aws-proof/programs/transfer.blood, which reaches the endpoint by a
+/// bucket; this part has none). So there the call is held to one of two ends: served or
+/// refused at that host, or not sent because the transport says that this very name has no
+/// address. Any other failure fails.
 priv fn three(config: aws.Config, how: str, sts: str, s3: str, dynamodb: str) needs { aws.Transport, aws.Signer, aws.CredentialsProvider, proof.Sent, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { aws.Error } {
     provide { aws.Call.Live(config), proof.Traced, aws.sts.Sts.Live, aws.s3.S3.Live, aws.dynamodb.DynamoDb.Live } {
         let me = try aws.sts.Sts.get_caller_identity(aws.sts.GetCallerIdentityRequest {})
         served("STS, ${how}", sts, if me is .Err(e) { .Some(e.clone()) } else { .None })?
         let buckets = try aws.s3.S3.list_buckets(aws.s3.ListBucketsRequest {})
-        served("Amazon S3, ${how}", s3, if buckets is .Err(e) { .Some(e.clone()) } else { .None })?
+        if config.use_fips && buckets is .Err(e) && without_address(e, s3) {
+            proof.say("Amazon S3, ${how}: ${s3} is a name without an address, and ListBuckets names no bucket: not sent (${e.message})")
+        } else {
+            served("Amazon S3, ${how}", s3, if buckets is .Err(e) { .Some(e.clone()) } else { .None })?
+        }
         let tables = try aws.dynamodb.DynamoDb.list_tables(aws.dynamodb.ListTablesInput {})
         served("DynamoDB, ${how}", dynamodb, if tables is .Err(e) { .Some(e.clone()) } else { .None })?
     }
+}
+
+/// Whether `e` is the transport saying that the host of the address `url` is a name that
+/// exists and has no address: `AWS_IO_DNS_NO_ADDRESS_FOR_HOST`, and the name it looked up.
+priv fn without_address(e: aws.Error, url: str) -> bool {
+    let host = std.text.replace(std.text.replace(url, "https://", ""), "/", "")
+    e.kind == .Transport && e.code == aws.error.CONNECTION_ERROR && std.text.contains(e.message, "AWS_IO_DNS_NO_ADDRESS_FOR_HOST") && std.text.contains(e.message, "`${host}`")
 }
 
 /// Fails unless the call that just ended went to `host`, and was served or was refused as

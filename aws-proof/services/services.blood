@@ -63,7 +63,11 @@ pub fn told(mut tally: Tally, call: Call, before: u64, outcome: Result<(), aws.E
         .Ok(_) => proof.say("row\t${proof.answer.OK}\t${call.service}\t${call.protocol}\t${call.operation}\t200\t-\t-\t${address}\t-"),
         .Err(e) => {
             let class = proof.answer.class_of(e)
-            if proof.answer.fails(class) { tally.failed += 1 }
+            if proof.answer.fails(class) {
+                tally.failed += 1
+                // What the answer held: the part shows it beside the call it fails for.
+                proof.say("held\t${call.service}\t${field(proof.answer.held(e), 600)}")
+            }
             proof.say("row\t${class}\t${call.service}\t${call.protocol}\t${call.operation}\t${e.status}\t${or_dash(field(e.code, 80))}\t${or_dash(field(e.request_id, 80))}\t${address}\t${or_dash(field(e.message, 300))}")
         },
     }

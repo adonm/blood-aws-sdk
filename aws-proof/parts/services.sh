@@ -84,6 +84,9 @@ judged() {
           echo "known: $service $operation ($protocol): $class, HTTP $status $code"
         else
           echo "FAILS: $service $operation ($protocol) at $address: $class, HTTP $status $code [$request]: $message"
+          # What the answer held, as the program said it: the header that names an error,
+          # and the beginning of the body.
+          cat "$WORK"/shard-*.out | awk -F '\t' -v service="$service" '$1 == "held" && $2 == service { print "   the answer: " $3 }'
           judged_bad=1
         fi
         ;;

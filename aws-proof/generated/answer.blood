@@ -118,14 +118,56 @@ priv fn one_of(text: str, all: [str]) -> bool {
     false
 }
 
-/// Whether the error answer `e` has a code somewhere that the library did not read: its
-/// `code` is then the name of its status, and its body or its headers hold one.
-priv fn code_was_missed(e: aws.Error) -> bool {
-    if !one_of(e.code, STATUS_NAMES) { return false }
+/// `com.amazonaws.sqs#QueueDoesNotExist:http://internal/...` names `QueueDoesNotExist`: the
+/// name a code has once what a service writes around it is taken away.
+priv fn named(raw: str) -> str {
+    let code = raw.trim()
+    if (try code.find("#")).ok() is .Some(hash) { code = code[hash + 1..].clone() }
+    if (try code.find(":")).ok() is .Some(colon) { code = code[0..colon].clone() }
+    code
+}
+
+/// Where the code of an error answer is, held against the one the library gave the error.
+priv enum Code {
+    /// The answer names it, in a header or in its body, as the library does.
+    Read
+    /// The answer holds a code, and it is not the one the library gave.
+    Missed
+    /// The answer holds none.
+    Absent
+}
+
+/// Where the code of the error answer `e` is. A code that is the name of a status is what
+/// the library gives an answer in which it found none, and it is also what some services
+/// write themselves (`BadRequest`, `Forbidden`): the two are told apart by the answer.
+priv fn code_in(e: aws.Error) -> Code {
     for header in e.headers {
-        if std.text.lower(header.name) == "x-amzn-errortype" && !header.value.is_empty() { return true }
+        if std.text.lower(header.name) == "x-amzn-errortype" && !header.value.is_empty() {
+            return if named(header.value) == e.code { .Read } else { .Missed }
+        }
     }
-    any_in(std.text.from_utf8_lossy(e.body), CODE_MARKS)
+    let c = std.json.Cursor.new(e.body)
+    for key in ["__type", "code", "Code"] {
+        let said = (c.opt_str(key) ?? .None) ?? ""
+        if !said.is_empty() { return if named(said) == e.code { .Read } else { .Missed } }
+    }
+    let text = std.text.from_utf8_lossy(e.body)
+    if std.text.contains(text, "<Code>${e.code}</Code>") { return .Read }
+    if any_in(text, CODE_MARKS) { .Missed } else { .Absent }
+}
+
+/// What an error answer held, for the line of a call that ended in a class that fails:
+/// the header that names an error, the type of the body, and the beginning of the body,
+/// with what looks like the id of an account taken out.
+pub fn held(e: aws.Error) -> str {
+    let kind = ""
+    let content = ""
+    for header in e.headers {
+        let name = std.text.lower(header.name)
+        if name == "x-amzn-errortype" || name == "x-amz-errortype" { kind.push(" ${name}: ${header.value};") }
+        if name == "content-type" { content = header.value.clone() }
+    }
+    "HTTP ${e.status};${if kind.is_empty() { " no header that names an error;" } else { kind.clone() }} content-type: ${if content.is_empty() { "none" } else { content.clone() }}; a body of ${e.body.len()} bytes: ${proof.head_masked(std.text.from_utf8_lossy(e.body), 300)}"
 }
 
 /// The class of a call that failed with `e`.
@@ -137,12 +179,18 @@ pub fn class_of(e: aws.Error) -> str {
         _ => return CLIENT,
     }
     if one_of(e.code, NOT_SIGNED) || any_in(e.message, SIGNED_FOR_ANOTHER) { return SIGNATURE }
-    if e.code.is_empty() || code_was_missed(e) { return UNREADABLE }
+    if e.code.is_empty() { return UNREADABLE }
     if one_of(e.code, STATUS_NAMES) {
-        // No code, and none to be found. `Forbidden` and `Unauthorized` are among the
-        // names: an answer of that status without a code says too little to count as a
-        // refusal of the caller.
-        return BARE
+        match code_in(e) {
+            // A code the answer holds and the library did not give the error.
+            .Missed => return UNREADABLE,
+            // No code, and none to be found. `Forbidden` and `Unauthorized` are among the
+            // names: an answer of that status without a code says too little to count as a
+            // refusal of the caller.
+            .Absent => return BARE,
+            // The service itself named its error as a status is named: it is its code.
+            .Read => (),
+        }
     }
     if one_of(e.code, NOT_KNOWN) { return NO_OPERATION }
     if e.status >= 500 { return FAULT }
