@@ -113,6 +113,33 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <dlfcn.h>
+#include <netdb.h>
+
+/*
+ * The resolver of this program: the system's, but for one name, which it finds and finds no
+ * address under (EAI_NODATA), as a name server answers for `s3-fips.us-east-1.amazonaws.com`. No
+ * name of `.invalid` is ever asked of a name server that way, so the check needs no network.
+ * The CRT and shim.c are linked into this program, and both call this one.
+ */
+#define NO_ADDRESS_HOST "blood-aws-check-no-address.invalid"
+#if defined(EAI_NODATA)
+static atomic_int s_no_address_lookups;
+
+int getaddrinfo(
+    const char *restrict node,
+    const char *restrict service,
+    const struct addrinfo *restrict hints,
+    struct addrinfo **restrict found) {
+    if (node != NULL && strcmp(node, NO_ADDRESS_HOST) == 0) {
+        atomic_fetch_add(&s_no_address_lookups, 1);
+        return EAI_NODATA;
+    }
+    int (*real)(const char *, const char *, const struct addrinfo *, struct addrinfo **) =
+        (int (*)(const char *, const char *, const struct addrinfo *, struct addrinfo **))dlsym(RTLD_NEXT, "getaddrinfo");
+    return real == NULL ? EAI_FAIL : real(node, service, hints, found);
+}
+#endif
 
 /*
  * The limits of shim.c, which this program goes past: both files are built with the same small
@@ -3398,6 +3425,29 @@ static void s_check_urls(struct server *server) {
     snprintf(url, sizeof(url), "http://[::1]:%u/", port);
     x = s_request(rt, "GET", url, NULL, 5000);
     CHECK(!x.ok && x.code == -3 && s_starts(x.err, "connect: "), "an address of IP version 6: code %d: %s", x.code, x.err);
+
+#if defined(EAI_NODATA)
+    /* A host name that exists and has no address, as `s3-fips.us-east-1.amazonaws.com` is: the
+     * CRT calls what getaddrinfo says of it a system call that failed, and the shim says what it
+     * is, and which name. The resolver of this program answers for the name (getaddrinfo, above). */
+    x = s_request(rt, "GET", "http://" NO_ADDRESS_HOST ":8080/", NULL, 5000);
+    CHECK(
+        !x.ok && x.code == -3 && s_starts(x.err, "connect: AWS_IO_DNS_NO_ADDRESS_FOR_HOST: ") &&
+            strstr(x.err, "the name looked up is `" NO_ADDRESS_HOST "`: the name exists, and no address is recorded under it") != NULL &&
+            strstr(x.err, "SYS_CALL_FAILURE") == NULL,
+        "a host name without an address: code %d: %s",
+        x.code,
+        x.err);
+    CHECK(atomic_load(&s_no_address_lookups) >= 2, "a host name without an address was looked up %d times", atomic_load(&s_no_address_lookups));
+    /* A name that does not exist is still called that, with the name. */
+    x = s_request(rt, "GET", "http://blood-aws-check-no-such-name.invalid:8080/", NULL, 5000);
+    CHECK(
+        !x.ok && x.code == -3 && s_starts(x.err, "connect: AWS_IO_DNS_") &&
+            strstr(x.err, "the name looked up is `blood-aws-check-no-such-name.invalid`") != NULL,
+        "a host name that does not exist: code %d: %s",
+        x.code,
+        x.err);
+#endif
 
     blood_aws_runtime_free(rt);
     CHECK(s_crt_threads_settled() == 0, "threads left after the URLs: %d", s_crt_threads());

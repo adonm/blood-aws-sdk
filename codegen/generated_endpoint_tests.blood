@@ -244,6 +244,30 @@ priv fn s3_list_buckets(config: aws.Config) -> str needs { std.sys.Random, std.s
     went(net_sent(w), failure)
 }
 
+test "the FIPS endpoints of S3: the names the rules give, with and without a bucket in them" {
+    // What the endpoint rule set of Amazon S3 gives, and what AWS documents
+    // (https://docs.aws.amazon.com/general/latest/gr/s3.html): `s3-fips.REGION.amazonaws.com`
+    // and `s3-fips.dualstack.REGION.amazonaws.com`. A call that names no bucket, and one in
+    // the path style, goes to that name itself, which in the regions of the partition `aws`
+    // is a name without an address (seen on 2026-12-29: its name servers answer with no
+    // record, and with addresses for the name of a bucket under it). So only the first form
+    // of each pair below can be connected to there. The rules are AWS's and the client
+    // follows them, as the AWS SDKs do: the transport says of the others that the name has no
+    // address.
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let fips = aws.Config { region_name: "us-east-1", use_fips: true }
+        assert s3_get(fips, "my-bucket", "k") == "GET https://my-bucket.s3-fips.us-east-1.amazonaws.com/k?x-id=GetObject for us-east-1/s3"
+        assert s3_head_bucket(fips, "my-bucket") == "HEAD https://my-bucket.s3-fips.us-east-1.amazonaws.com/ for us-east-1/s3"
+        assert s3_list_buckets(fips) == "GET https://s3-fips.us-east-1.amazonaws.com/?x-id=ListBuckets for us-east-1/s3"
+        let by_path = aws.Config { region_name: "us-east-1", use_fips: true, s3_addressing_style: .Path }
+        assert s3_head_bucket(by_path, "my-bucket") == "HEAD https://s3-fips.us-east-1.amazonaws.com/my-bucket for us-east-1/s3"
+
+        let both = aws.Config { region_name: "us-east-1", use_fips: true, use_dual_stack: true }
+        assert s3_head_bucket(both, "my-bucket") == "HEAD https://my-bucket.s3-fips.dualstack.us-east-1.amazonaws.com/ for us-east-1/s3"
+        assert s3_list_buckets(both) == "GET https://s3-fips.dualstack.us-east-1.amazonaws.com/?x-id=ListBuckets for us-east-1/s3"
+    }
+}
+
 test "S3 puts a bucket in the host name when the name allows it, else in the path" {
     provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
         assert s3_get(in_region("eu-west-1"), "my-bucket", "a/b c.txt") == "GET https://my-bucket.s3.eu-west-1.amazonaws.com/a/b%20c.txt?x-id=GetObject for eu-west-1/s3"

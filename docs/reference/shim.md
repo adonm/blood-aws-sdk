@@ -334,6 +334,16 @@ write to a request that is (`UploadClosed`) would fail the same way again, and n
 call that was `Cancelled`. Credentials that are not resolved in time fail as `NoCredentials`, not as
 `Timeout`.
 
+**A host name that is not turned into an address says so, and which name it was.** The message of
+such a `ConnectionError` starts with `connect: AWS_IO_DNS_` and ends with the name that was looked
+up, the proxy's where the environment names one. The CRT's own lookup calls every failure of
+`getaddrinfo` it has no word for `AWS_ERROR_SYS_CALL_FAILURE`, "System call failure", and a name
+that exists and has no address is one of them (`EAI_NODATA`). The shim gives the CRT a lookup of
+its own making around the CRT's: where that one ends this way, the name is asked for once more,
+for the reason, and a name without an address fails as `AWS_IO_DNS_NO_ADDRESS_FOR_HOST`. It
+happens on the resolver's thread, on Linux and macOS, and only behind a lookup that failed.
+[A FIPS endpoint of Amazon S3](/guide/endpoints#s3) is such a name.
+
 ## What a request must look like {#requests}
 
 The shim checks a request before the CRT sees it:

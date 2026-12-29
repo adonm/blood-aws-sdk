@@ -84,7 +84,10 @@
 #if !defined(_WIN32)
 #include <errno.h>
 #include <fcntl.h>
+#include <netdb.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <unistd.h>
 #else
 /* For the cache file of an IAM Identity Center session: its time of writing, and a new one put in
@@ -699,6 +702,52 @@ void blood_aws_runtime_free(uint64_t runtime) {
 }
 
 /*
+ * Looks a host name up for the CRT, as the CRT's own function does, and says why when there is
+ * no address to connect to.
+ *
+ * The CRT's function on POSIX (aws_default_dns_resolve of aws-c-io) names five failures of
+ * getaddrinfo, EAI_FAIL, EAI_AGAIN, EAI_MEMORY, EAI_NONAME and EAI_SERVICE, and calls every other
+ * one AWS_ERROR_SYS_CALL_FAILURE, "System call failure". One of the others is EAI_NODATA: the name
+ * exists and no address is recorded under it. `s3-fips.us-east-1.amazonaws.com` is such a name
+ * (Amazon S3 gives addresses to the names of buckets under it, and none to the name itself), and
+ * a caller that is told "connect: system call failure" for it looks for the fault in sockets.
+ * So where the CRT says that, the name is asked for once more, for the reason alone, and a name
+ * without an address is called that: AWS_IO_DNS_NO_ADDRESS_FOR_HOST.
+ *
+ * This runs on the resolver's thread of the host name, where a lookup may block, and the second
+ * lookup comes only behind a first that failed this way. The CRT asks again when the name is
+ * next connected to.
+ */
+static int s_dns_resolve(
+    struct aws_allocator *alloc,
+    const struct aws_string *host_name,
+    struct aws_array_list *output_addresses,
+    void *user_data) {
+    int outcome = aws_default_dns_resolve(alloc, host_name, output_addresses, user_data);
+#if !defined(_WIN32) && defined(EAI_NODATA)
+    if (outcome != AWS_OP_SUCCESS && aws_last_error() == AWS_ERROR_SYS_CALL_FAILURE) {
+        struct addrinfo hints;
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        struct addrinfo *found = NULL;
+        int why = getaddrinfo(aws_string_c_str(host_name), NULL, &hints, &found);
+        if (found != NULL) {
+            freeaddrinfo(found);
+        }
+        bool no_address = why == EAI_NODATA;
+#if defined(EAI_ADDRFAMILY)
+        no_address = no_address || why == EAI_ADDRFAMILY;
+#endif
+        /* getaddrinfo may have set errno and the CRT's error on its way: the error is said last. */
+        return aws_raise_error(no_address ? AWS_IO_DNS_NO_ADDRESS_FOR_HOST : AWS_ERROR_SYS_CALL_FAILURE);
+    }
+#endif
+    return outcome;
+}
+
+
+/*
  * ca_file: a PEM bundle that replaces the system trust store; empty keeps the system store.
  * proxy_from_env: non-zero honours HTTPS_PROXY / HTTP_PROXY / NO_PROXY (and their lowercase
  *   names, which win), for requests and for what the credential chain fetches.
@@ -810,10 +859,13 @@ uint64_t blood_aws_runtime_new(
         goto fail;
     }
 
+    struct aws_host_resolution_config resolution = aws_host_resolver_init_default_resolution_config();
+    resolution.impl = s_dns_resolve;
     struct aws_client_bootstrap_options bootstrap_options;
     AWS_ZERO_STRUCT(bootstrap_options);
     bootstrap_options.event_loop_group = rt->elg;
     bootstrap_options.host_resolver = rt->resolver;
+    bootstrap_options.host_resolution_config = &resolution; /* copied by the bootstrap */
     rt->bootstrap = aws_client_bootstrap_new(alloc, &bootstrap_options);
     if (rt->bootstrap == NULL) {
         s_set_crt_err(err_buf, err_cap, err_len, "client bootstrap", aws_last_error());
@@ -2306,6 +2358,28 @@ static void s_on_connection(struct aws_http_connection *connection, int error_co
                 "connect: %s: %s (the proxy URL in the environment names no port: write it as http://host:port)",
                 aws_error_name(error_code),
                 aws_error_str(error_code));
+        } else if (
+            error_code == AWS_IO_DNS_NO_ADDRESS_FOR_HOST || error_code == AWS_IO_DNS_INVALID_NAME ||
+            error_code == AWS_IO_DNS_QUERY_FAILED) {
+            /*
+             * No connection was tried: a name was not turned into an address. Which name is what
+             * the caller can act on. It is the host of the URL, unless the environment names a
+             * proxy for it, whose name is then the one that was looked up.
+             */
+            bool by_proxy = call->proxy_from_env &&
+                            s_env_proxy(call->alloc, s_scheme_is_tls(&call->req.uri) == 1, call->req.uri.host_name) !=
+                                BA_ENV_PROXY_NONE;
+            s_call_fail_locked(
+                call,
+                BA_ERR_IO,
+                "connect: %s: %s (the name looked up is %s`" PRInSTR "`%s)",
+                aws_error_name(error_code),
+                aws_error_str(error_code),
+                by_proxy ? "that of the proxy the environment names for " : "",
+                AWS_BYTE_CURSOR_PRI(call->req.uri.host_name),
+                error_code == AWS_IO_DNS_NO_ADDRESS_FOR_HOST
+                    ? ": the name exists, and no address is recorded under it"
+                    : "");
         } else {
             int shown = error_code != 0 ? error_code : AWS_ERROR_UNKNOWN;
             s_call_fail_locked(call, BA_ERR_IO, "connect: %s: %s", aws_error_name(shown), aws_error_str(shown));

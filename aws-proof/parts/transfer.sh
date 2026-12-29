@@ -144,11 +144,13 @@ check "an access point of the bucket, named by its ARN" "$T" accesspoint "$BUCKE
 check "a bucket in $SECOND, reached from $AWS_REGION with aws.Call.S3Redirect" "$T" regions "$ELSEWHERE" "$SECOND"
 check "the dual-stack endpoint: ListBuckets and HeadBucket" "$T" endpoints "$BUCKET" dualstack
 if [ "$FIPS" = yes ]; then
-  check "the FIPS endpoint: ListBuckets and HeadBucket" "$T" endpoints "$BUCKET" fips
-  check "the FIPS endpoint over dual stack: ListBuckets and HeadBucket" "$T" endpoints "$BUCKET" both
+  # By the name of the bucket: s3-fips.REGION.amazonaws.com itself is a name without an
+  # address, so ListBuckets has nowhere to go there, and the check says what became of it.
+  check "the FIPS endpoint: HeadBucket, PutObject and GetObject by the name of the bucket, and what becomes of ListBuckets" "$T" endpoints "$BUCKET" fips
+  check "the FIPS endpoint over dual stack: HeadBucket, PutObject and GetObject by the name of the bucket, and what becomes of ListBuckets" "$T" endpoints "$BUCKET" both
 else
-  skip "the FIPS endpoint: ListBuckets and HeadBucket" "Amazon S3 has no FIPS endpoint in $AWS_REGION"
-  skip "the FIPS endpoint over dual stack: ListBuckets and HeadBucket" "Amazon S3 has no FIPS endpoint in $AWS_REGION"
+  skip "the FIPS endpoint: HeadBucket, PutObject and GetObject by the name of the bucket, and what becomes of ListBuckets" "Amazon S3 has no FIPS endpoint in $AWS_REGION"
+  skip "the FIPS endpoint over dual stack: HeadBucket, PutObject and GetObject by the name of the bucket, and what becomes of ListBuckets" "Amazon S3 has no FIPS endpoint in $AWS_REGION"
 fi
 check "a download in ranges through connections that are cut: each range is asked for again" through_cuts ranges 2
 check "a body read as it arrives through a connection that is cut: the read fails, and says so" through_cuts stream 1

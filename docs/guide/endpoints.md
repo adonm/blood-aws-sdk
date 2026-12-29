@@ -96,6 +96,19 @@ S3's rule set is the largest, because a bucket is part of the address:
 FIPS and dual stack change the host name the same way they do for any service. What S3 has and this
 client does not is listed under [Limits: Amazon S3](/project/limits#s3).
 
+**A FIPS endpoint of S3 is reached by the name of a bucket.** With `use_fips` a call to a bucket
+goes to `my-bucket.s3-fips.us-east-1.amazonaws.com`, and one that names no bucket, `ListBuckets`
+for one, to `s3-fips.us-east-1.amazonaws.com`: those are the rules of AWS, and the names
+[AWS documents](https://docs.aws.amazon.com/general/latest/gr/s3.html). In the regions of the
+partition `aws` the second is a name without an address: its name servers answer for the bucket
+names under it and have no record for the name itself, as they had none on 2026-12-29 for
+`us-east-1`, `us-east-2`, `us-west-2` and `ca-central-1`, and for the dual-stack FIPS names too. So
+with `use_fips` there, `ListBuckets`, and any call under `s3_addressing_style: .Path` or to a
+bucket whose name cannot be a host name, is not sent: it fails as `ConnectionError`, and the message
+names `AWS_IO_DNS_NO_ADDRESS_FOR_HOST` and the host. The AWS SDKs follow the same rules to the
+same name. A program that needs the list of buckets under FIPS asks a client without `use_fips`,
+or a region of `aws-us-gov`, whose `s3-fips` names have addresses.
+
 ### The settings of S3 {#s3-settings}
 
 Five fields of `aws.Config` are built-ins of S3's rule set, and each is the

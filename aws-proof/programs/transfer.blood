@@ -21,6 +21,8 @@
 ///     proof.transfer.main -- accesspoint BUCKET NAME       an access point of the bucket
 ///     proof.transfer.main -- regions BUCKET REGION         a bucket in REGION, reached from the region of the settings
 ///     proof.transfer.main -- endpoints BUCKET HOW          HOW is dualstack, fips or both
+///                                                          (fips and both: by the name of the bucket,
+///                                                          the only names of those endpoints with an address)
 ///     proof.transfer.main -- cut BUCKET HOW SHA            HOW is ranges or stream: a connection that is cut
 ///     proof.transfer.main -- clean BUCKET                  every object, every upload, and the bucket
 ///
@@ -1344,6 +1346,56 @@ priv fn endpoint(bucket: str, host: str) needs { aws.s3.S3, proof.Sent, std.sys.
     proof.say("${list_at} names the bucket, and ${head_at} says it is in ${head.bucket_region ?? "?"}")
 }
 
+/// The FIPS endpoint `host` of Amazon S3, reached the one way it can be: under the name of a
+/// bucket.
+///
+/// `s3-fips.REGION.amazonaws.com` and `s3-fips.dualstack.REGION.amazonaws.com` are names
+/// without an address in the regions of the partition `aws`: their name servers answer a
+/// question for one with no record (seen on 2026-12-29 for us-east-1, us-east-2, us-west-2
+/// and ca-central-1; `s3-fips.us-gov-west-1.amazonaws.com` has addresses). The names of the
+/// buckets under them have addresses. So a call that names a bucket goes to the endpoint in
+/// the virtual-hosted style, and that is checked here with three operations; and a call that
+/// names none, `ListBuckets`, or one in the path style, has nowhere to go, as it has for
+/// every AWS SDK, whose endpoint rules are the same. What becomes of `ListBuckets` is said,
+/// and fails the check only where it is neither served at `host` nor a name without an
+/// address.
+priv fn endpoint_by_name(bucket: str, host: str) needs { aws.s3.S3, proof.Sent, std.sys.Stdio } fails { aws.Error } {
+    let named = "${bucket}.${host}"
+    let head = aws.s3.S3.head_bucket(aws.s3.HeadBucketRequest { bucket: bucket.clone() })?
+    let head_at = proof.Sent.last()
+    must(std.text.contains(head_at, "//${named}/") || head_at.ends_with("//${named}"), "HeadBucket was to go to ${named}, and went to ${head_at}")?
+    let key = "endpoints/${host}.txt"
+    let text = "through ${host}"
+    let _ = aws.s3.S3.put_object(aws.s3.PutObjectRequest { bucket: bucket.clone(), key: key.clone(), body: .Some(aws.Blob.from_text(text)) })?
+    let put_at = proof.Sent.last()
+    must(std.text.contains(put_at, "//${named}/"), "PutObject was to go to ${named}, and went to ${put_at}")?
+    let got = aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: bucket.clone(), key: key.clone() })?
+    let get_at = proof.Sent.last()
+    must(std.text.contains(get_at, "//${named}/"), "GetObject was to go to ${named}, and went to ${get_at}")?
+    must(text_of(got.body) == text, "the object written through ${named} reads back as: ${text_of(got.body)}")?
+    proof.say("HEAD ${head_at} says the bucket is in ${head.bucket_region ?? "?"}; an object was written and read through ${named}")
+
+    let listed = try aws.s3.S3.list_buckets(aws.s3.ListBucketsRequest { prefix: .Some(bucket.clone()) })
+    let list_at = proof.Sent.last()
+    match listed {
+        .Ok(out) => {
+            let found = false
+            for b in out.buckets ?? [] {
+                if (b.name ?? "") == bucket { found = true }
+            }
+            must(std.text.contains(list_at, "//${host}/") || list_at.ends_with("//${host}"), "ListBuckets was to go to ${host}, and went to ${list_at}")?
+            must(found, "ListBuckets at ${host} does not name ${bucket}")?
+            proof.say("ListBuckets: ${host} has an address now, and names the bucket")
+        },
+        .Err(e) => {
+            // The transport says which name it looked up, and that it has no address.
+            let no_address = e.kind == .Transport && e.code == aws.error.CONNECTION_ERROR && std.text.contains(e.message, "AWS_IO_DNS_") && std.text.contains(e.message, "`${host}`")
+            if !no_address { fail e }
+            proof.say("ListBuckets: not sent, ${host} is a name without an address: ${e.message}")
+        },
+    }
+}
+
 // ---- a connection that is cut ----------------------------------------------------------------------
 
 /// The object `BIG` through a proxy that cuts connections in the middle of a body.
@@ -1513,8 +1565,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 let other = config.clone()
                 other.use_dual_stack = how == "dualstack" || how == "both"
                 other.use_fips = how == "fips" || how == "both"
-                // No bucket in the host name, so that the host is the endpoint and nothing else.
-                other.s3_addressing_style = .Path
+                // No bucket in the host name, so that the host is the endpoint and nothing else:
+                // where the endpoint has an address under its own name, which a FIPS endpoint
+                // of Amazon S3 has not (`endpoint_by_name`).
+                if !other.use_fips { other.s3_addressing_style = .Path }
                 let host = match how {
                     "dualstack" => "s3.dualstack.${config.region_name}.amazonaws.com",
                     "fips" => "s3-fips.${config.region_name}.amazonaws.com",
@@ -1522,7 +1576,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     _ => fail proof.usage("proof.transfer.main -- endpoints BUCKET dualstack|fips|both"),
                 }
                 provide { aws.Call.Live(other), proof.Traced, aws.Call.Retry(retry), aws.s3.S3.Live } {
-                    endpoint(args[1], host)?
+                    if other.use_fips { endpoint_by_name(args[1], host)? } else { endpoint(args[1], host)? }
                 }
             } else if mode == "cut" && n == 4 && args[2] == "ranges" {
                 cut_ranges(args[1], args[3])?

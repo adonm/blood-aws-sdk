@@ -1069,6 +1069,14 @@ more:
   counts the calls of `write`, or compares the chunks byte for byte, sees other calls and
   other chunks. [Uploads](/guide/streams#upload-chunks) has the rule. A body with no checksum
   behind it, and a stream of events, go out as they are written, as before.
+- **A host name without an address is called that.** A call to a name that exists and has no
+  address failed on 1.6.0 as `ConnectionError` with the message `connect:
+  AWS_ERROR_SYS_CALL_FAILURE: System call failure.`, which is what the CRT makes of it. On
+  1.7.0 the message is `connect: AWS_IO_DNS_NO_ADDRESS_FOR_HOST: No address was found for the
+  supplied host name.`, and every failure to look a name up ends with the name that was looked
+  up. The kind, the code and `retryable` are the same. `ListBuckets` under `use_fips` is the
+  call that meets it: [a FIPS endpoint of S3](/guide/endpoints#s3) has no address under its
+  own name.
 
 One thing changed beside the library, and it is a promise this project made and did not keep:
 
