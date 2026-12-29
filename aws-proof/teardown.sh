@@ -436,6 +436,24 @@ delete_everything() {
     gone 120 buses_v2 || :
   fi
 
+  # AWS Lambda writes the last lines of a function after the function is deleted, and makes
+  # the log group anew when it is gone: the run of 2026-12-29 left one that way. The log
+  # groups are deleted again, until none came back for half a minute, for two minutes at most.
+  quiet=0
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    again=$(log_groups)
+    if [ -z "$again" ]; then
+      quiet=$((quiet + 1))
+      if [ "$quiet" -ge 3 ]; then break; fi
+    else
+      quiet=0
+      for name in $again; do
+        try aws logs delete-log-group --log-group-name "$name"
+      done
+    fi
+    sleep "$GONE_PAUSE"
+  done
+
   # A bucket behind an access point is deleted after the access point.
   if [ -n "$(access_points)" ]; then
     say "wait until the Multi-Region Access Points are deleted"
