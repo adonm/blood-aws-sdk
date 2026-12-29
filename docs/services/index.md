@@ -107,9 +107,21 @@ an `aws.Duplex`.
 for HTTP/2 without sending events, because the service sends its events over nothing else:
 <template v-for="(s, at) in $facts.coverage.streams.http2" :key="s.model"><template v-if="at > 0">, </template>{{ s.title }} <template v-for="(name, i) in s.functions" :key="name"><template v-if="i > 0">, </template><code>{{ name }}</code></template></template>.
 
-Generated means that the package type-checks against the runtime. None of these operations has
-been sent to a service or to an emulator, and HTTP/2 has been spoken to peers the tests play,
-without TLS, and to nothing else: see [Limits](/project/limits#streaming).
+Generated means that the package type-checks against the runtime. Two of these operations have
+been answered by their service, in the [proof on AWS](/project/aws-proof#streams):
+`StartStreamTranscription` of Amazon Transcribe and `SubscribeToShard` of Kinesis, over HTTP/2
+and TLS. None of the others has been sent to a service, none to an emulator, and on every push
+HTTP/2 is spoken to peers the tests play, without TLS: see [Limits](/project/limits#streaming).
+
+## Operations that need a discovered endpoint {#discovery}
+
+The two Amazon Timestream services, Timestream Query and Timestream Write, have operations that
+no regional endpoint handles: 14 of the first and 18 of the second. Their clients need the layer
+`aws.Call.Discovery(config)` after `aws.Call.Live(config)`, which asks the service's
+`DescribeEndpoints` for the address and sends the call there. Without the layer such an
+operation is refused before anything is sent, as `NoEndpointDiscovery`:
+[Endpoint discovery](/guide/endpoints#discovery). No other service needs it; DynamoDB allows it
+for 46 operations, and it is off unless asked for.
 
 ## Where these numbers come from
 
