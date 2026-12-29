@@ -57,9 +57,10 @@ on:
           - ap-southeast-2
       parts:
         description: >-
-          Which parts, separated by spaces: lambda events signing examples telemetry
-          cloudfront elasticache rds memorydb mrap. Or `quick` (the first five: minutes,
-          cents), or `all` (those and cloudfront, elasticache, rds: up to an hour).
+          Which parts, separated by spaces: lambda events signing examples telemetry app
+          credentials streams cloudfront elasticache rds transfer load services memorydb
+          mrap refresh. Or `quick` (the first five: minutes, cents), or `all` (every part
+          but refresh: up to an hour and a half, under one US dollar).
         required: true
         default: quick
         type: string
@@ -120,7 +121,9 @@ jobs:
           esac
           case "$PARTS" in
             quick) PARTS="lambda events signing examples telemetry" ;;
-            all) PARTS="lambda events signing examples telemetry cloudfront elasticache rds" ;;
+            # Every part but `refresh`, which waits a quarter of an hour for credentials to
+            # end and runs only when it is named.
+            all) PARTS="lambda events signing examples telemetry app credentials streams cloudfront elasticache rds transfer load services memorydb mrap" ;;
           esac
           # For each part: two letters that name what it makes, and how many minutes it
           # may run before it is stopped. Deleting comes after that, with its own limit,
@@ -138,6 +141,13 @@ jobs:
               rds) code=rd minutes=40 ;;
               memorydb) code=md minutes=55 ;;
               mrap) code=mr minutes=50 ;;
+              app) code=ap minutes=25 ;;
+              credentials) code=cr minutes=25 ;;
+              streams) code=st minutes=20 ;;
+              transfer) code=tr minutes=40 ;;
+              load) code=lo minutes=25 ;;
+              services) code=sv minutes=45 ;;
+              refresh) code=rf minutes=25 ;;
               *)
                 echo "::error::there is no part \`$part\`"
                 exit 1
@@ -220,8 +230,14 @@ jobs:
           fi
           aws --version
 
-      # Before there are credentials: the hour they last is for AWS.
-      - name: Build baws and the programs of the proof
+      # Before there are credentials: the hour they last is for AWS. What this part runs,
+      # and no program of the others. For the parts `streams` and `services` that is also
+      # the models of AWS, fetched at the pinned commit (scripts/fetch-models.sh), and the
+      # clients generated from them: seven for `streams`, every one for `services`, which
+      # takes about ten minutes.
+      - name: Build what the part runs
+        env:
+          PROOF_BUILD_PART: ${{ matrix.part }}
         run: aws-proof/run.sh --build
 
       - name: Assume the role, with a token of GitHub
@@ -233,10 +249,11 @@ jobs:
           role-duration-seconds: 3600
           mask-aws-account-id: true
 
-      # The part `signing` exchanges a token itself, with the provider of the library: a
-      # token of its own, in a file only this user reads. It is good for five minutes.
+      # The parts `signing` and `credentials` exchange a token themselves, with the provider
+      # of the library: a token of their own, in a file only this user reads. It is good
+      # for five minutes.
       - name: A token of GitHub for the web identity provider of the library
-        if: matrix.part == 'signing'
+        if: matrix.part == 'signing' || matrix.part == 'credentials'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |

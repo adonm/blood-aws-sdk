@@ -33,9 +33,10 @@
 #
 # What it does not do. Nobody signs in during a run, so a profile of IAM Identity Center
 # or of `aws login` is not here (docs/guide/credentials.md says what was held against
-# what). A function on AWS Lambda is not here either: a function `baws lambda package`
-# builds is a program without the CRT, and calls no service. The quarter of an hour it
-# takes to see the chain renew credentials, and credentials end, is the part `refresh`.
+# what). A function on AWS Lambda is not here either: the part `app` has functions that
+# are linked to the CRT and call AWS with the credentials of their execution role. The
+# quarter of an hour it takes to see the chain renew credentials, and credentials end, is
+# the part `refresh`.
 #
 # The roles it assumes are made by the stack of aws-proof/role.yaml, like every role of
 # the proof: blood-aws-proof-chain (trusts the role of the workflow, the role of the
@@ -51,8 +52,8 @@
 # run. The instance has no key pair and its security group lets nothing in. It shuts
 # itself down, which terminates it, and is terminated by the check besides.
 #
-# Without a default VPC in the region the check of the instance is left out, and says so:
-# the part makes no network of its own.
+# Without a default VPC in the region the check of the instance is left out, and says how
+# one is made (`aws ec2 create-default-vpc`): the part makes no network of its own.
 # shellcheck shell=sh disable=SC2154  # the variables of aws-proof/lib.sh
 
 # The part `refresh` reads this file too, and runs its last section alone.
@@ -327,11 +328,6 @@ EOF
 
 # --- the instance metadata service: an EC2 instance ---------------------------------------
 
-has_default_vpc() {
-  default_vpc=$(aws ec2 describe-vpcs --filters Name=is-default,Values=true --query 'Vpcs[0].VpcId' --output text)
-  [ -n "$default_vpc" ] && [ "$default_vpc" != None ]
-}
-
 instance() {
   has_bucket
   rm -rf "$WORK/instance"
@@ -462,12 +458,12 @@ check "a clock half an hour behind: RequestTimeTooSkewed" "$BIN/proof-creds" ske
 
 check "a bucket with the program, for the build and the instance" bucket
 check "AWS CodeBuild: the container endpoint, and a profile with credential_source EcsContainer" build
-if has_default_vpc; then
-  check "an EC2 instance: the metadata service with a token (IMDSv2), and a profile with credential_source Ec2InstanceMetadata" instance
+if without_default_vpc; then
+  skip "an EC2 instance: the metadata service with a token (IMDSv2), and a profile with credential_source Ec2InstanceMetadata" "$NO_DEFAULT_VPC"
 else
-  skip "an EC2 instance: the metadata service with a token (IMDSv2), and a profile with credential_source Ec2InstanceMetadata" "the region $AWS_REGION has no default VPC, and the part makes no network"
+  check "an EC2 instance: the metadata service with a token (IMDSv2), and a profile with credential_source Ec2InstanceMetadata" instance
 fi
 
 skip "a profile of IAM Identity Center or of aws login" "a person has to sign in: no run can"
-skip "a function on AWS Lambda calls a service with the credentials of its role" "a function baws packages is a program without the CRT, and calls no service"
+skip "a function on AWS Lambda calls a service with the credentials of its role" "the part app: its functions are linked to the CRT, and call AWS as their execution role"
 skip "the chain renews credentials before they end; ExpiredToken" "a quarter of an hour: the part refresh"

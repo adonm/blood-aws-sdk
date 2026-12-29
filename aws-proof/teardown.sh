@@ -17,7 +17,7 @@
 # In each region it asks every service a part of the proof uses, deletes what it finds with
 # the prefix, waits for what is deleted slowly or behind the answer of the call (a
 # distribution of CloudFront, a database, a cache, a cluster, a Multi-Region Access Point,
-# a table, a stream, a queue), and then lists what is still there.
+# a table, a stream, a queue, an instance), and then lists what is still there.
 #
 # It ends with the status 0 only when it asked everything and found nothing. It ends with
 # 1 when something is left, which it names, and also when a service could not be asked,
@@ -250,6 +250,18 @@ databases() { listed aws rds describe-db-instances --query 'DBInstances[].DBInst
 security_groups() {
   listed aws ec2 describe-security-groups --filters "Name=tag:$PREFIX,Values=true" "Name=group-name,Values=$P*" --query 'SecurityGroups[].GroupId' --output text
 }
+build_projects() { listed aws codebuild list-projects --query 'projects[]' --output text | with_prefix; }
+# The instances of the part `credentials` that are not on their way out: one that is
+# shutting down is gone within the minute, and EC2 lists one that is terminated for an
+# hour more.
+instances() {
+  listed aws ec2 describe-instances \
+    --filters "Name=tag:$PREFIX,Values=true" "Name=tag:Name,Values=$P*" "Name=instance-state-name,Values=pending,running,stopping,stopped" \
+    --query 'Reservations[].Instances[].InstanceId' --output text
+}
+# What the part `transfer` makes beside its buckets, each in the region of the run.
+directory_buckets() { listed aws s3api list-directory-buckets --query 'Buckets[].Name' --output text | with_prefix; }
+plain_access_points() { listed aws s3control list-access-points --account-id "$ACCOUNT" --query 'AccessPointList[].Name' --output text | with_prefix; }
 access_points() {
   has_globals || return 0
   listed aws s3control list-multi-region-access-points --region us-west-2 --account-id "$ACCOUNT" --query 'AccessPoints[].Name' --output text | with_prefix
@@ -258,7 +270,8 @@ access_points() {
 # The kinds, in the order the last list names them.
 KINDS='functions layers log_groups queues topics buckets tables streams rules buses buses_v2 schedules http_apis
   sampling_rules distributions key_groups public_keys origin_access_controls caches cache_groups cache_users
-  clusters cluster_acls cluster_users cluster_subnets databases security_groups access_points'
+  clusters cluster_acls cluster_users cluster_subnets databases security_groups access_points
+  build_projects instances directory_buckets plain_access_points'
 
 # by_hand KIND: where to look for a kind that could not be asked: the console, and the
 # command that lists it. The names to look for begin with blood-aws-proof- (and, for a
@@ -293,6 +306,10 @@ by_hand() {
     databases) echo "RDS, Databases (BILLED while they exist): aws rds describe-db-instances" ;;
     security_groups) echo "EC2, Security groups, tag blood-aws-proof: aws ec2 describe-security-groups" ;;
     access_points) echo "Amazon S3, Multi-Region Access Points: aws s3control list-multi-region-access-points --region us-west-2 --account-id ACCOUNT" ;;
+    directory_buckets) echo "Amazon S3, Directory buckets: aws s3api list-directory-buckets" ;;
+    plain_access_points) echo "Amazon S3, Access Points: aws s3control list-access-points --account-id ACCOUNT" ;;
+    build_projects) echo "CodeBuild, Build projects: aws codebuild list-projects" ;;
+    instances) echo "EC2, Instances, tag blood-aws-proof (BILLED while they run): aws ec2 describe-instances" ;;
     *) echo "$1" ;;
   esac
 }
@@ -329,6 +346,19 @@ empty_bucket() {
     try aws s3api abort-multipart-upload --bucket "$1" --key "$key" --upload-id "$id"
   done
   try aws s3 rm "s3://$1" --recursive --only-show-errors
+  # A bucket that keeps versions (the part `transfer`): every version and delete marker, a
+  # thousand to a request, twenty thousand at most: the part leaves a few hundred. A bucket
+  # that keeps none, and a directory bucket, list nothing.
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    versions=$(aws s3api list-object-versions --bucket "$1" --max-items 1000 --output json 2>/dev/null |
+      jq -c '{Objects: ([.Versions[]?, .DeleteMarkers[]?] | map({Key, VersionId})), Quiet: true}' 2>/dev/null) || break
+    [ -n "$versions" ] || break
+    [ "$(printf '%s' "$versions" | jq '.Objects | length')" -gt 0 ] || break
+    aws s3api delete-objects --bucket "$1" --delete "$versions" >/dev/null 2>"$OUT/teardown.err" || {
+      warn "could not delete the versions of $1 ($(tr '\n' ' ' <"$OUT/teardown.err" | cut -c 1-300 | scrub))"
+      break
+    }
+  done
 }
 
 # close_function_urls: a function URL of the proof has the auth type NONE, so it is the one
@@ -364,6 +394,14 @@ delete_everything() {
   for name in $(clusters); do
     say "delete the cluster $name"
     try aws memorydb delete-cluster --cluster-name "$name"
+  done
+  for id in $(instances); do
+    say "terminate the instance $id"
+    try aws ec2 terminate-instances --instance-ids "$id"
+  done
+  for name in $(build_projects); do
+    say "delete the build project $name"
+    try aws codebuild delete-project --name "$name"
   done
   for name in $(access_points); do
     say "delete the Multi-Region Access Point $name"
@@ -432,6 +470,8 @@ delete_everything() {
   gone 300 tables || :
   gone 300 streams || :
   gone 120 queues || :
+  # An instance that was told to end is listed as running for some seconds more.
+  gone 300 instances || :
   if [ -x "$BIN/proof-buses" ]; then
     gone 120 buses_v2 || :
   fi
@@ -459,6 +499,16 @@ delete_everything() {
     say "wait until the Multi-Region Access Points are deleted"
     gone 1500 access_points || :
   fi
+  # An access point goes before its bucket.
+  for name in $(plain_access_points); do
+    say "delete the access point $name"
+    try aws s3control delete-access-point --account-id "$ACCOUNT" --name "$name"
+  done
+  for name in $(directory_buckets); do
+    say "delete the directory bucket $name"
+    empty_bucket "$name"
+    try aws s3api delete-bucket --bucket "$name"
+  done
   for name in $(buckets); do
     say "delete the bucket $name"
     empty_bucket "$name"

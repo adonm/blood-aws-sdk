@@ -45,6 +45,27 @@ of the account, against a stand-in for the AWS CLI that fails on demand.
    (`token.actions.githubusercontent.com`, under IAM, Identity providers) cannot have a
    second: add `--parameter-overrides CreateOidcProvider=false` to the command.
 
+   **Updating the stack**, when `aws-proof/role.yaml` changed (a new part, a statement
+   more): the same command, with the repository given again. In AWS CloudShell:
+
+   ```sh
+   curl -fsSL -o role.yaml https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/main/aws-proof/role.yaml && aws cloudformation deploy --region us-east-1 --stack-name blood-aws-proof --template-file role.yaml --capabilities CAPABILITY_NAMED_IAM --parameter-overrides GitHubRepository=guizmaii-opensource@143508362/blood-aws@1509719105 && aws cloudformation describe-stacks --region us-east-1 --stack-name blood-aws-proof --query 'Stacks[0].Outputs' --output table
+   ```
+
+   Pass `--parameter-overrides GitHubRepository=...` on every update. A stack keeps the
+   values its parameters were last given, and not the defaults of a newer template: an
+   update without the override keeps the repository the stack was made with, and the
+   role then goes on trusting that one (a stack made before the template knew of
+   immutable subjects trusts `owner/name`, which GitHub no longer sends here). When the
+   repository is all that would change, CloudFormation says "No changes to deploy" and
+   changes nothing. The line `Subject` of the outputs shows what the role trusts: it has
+   to read `repo:guizmaii-opensource@143508362/blood-aws@1509719105:environment:aws-proof`.
+   An account whose stack was made with `CreateOidcProvider=false` needs no second
+   override: that value is kept.
+
+   The update changes IAM only, and needs nothing else done: it adds roles and policies
+   and changes the policies of the roles that are there, whose names and ARNs stay.
+
    IAM is the same in every region, so the region of the stack does not decide where a run
    may work.
 
@@ -81,7 +102,7 @@ gh workflow run aws-proof.yml --repo guizmaii-opensource/blood-aws -f role-arn=a
 ```
 
 `parts` is `quick`, `all`, or names of parts separated by spaces. The first run should be
-`quick`.
+`quick`. `all` is every part but `refresh`, which runs only when it is named.
 
 ### Every week, by itself
 
@@ -111,12 +132,15 @@ Nothing that costs: IAM only.
 | What | Name | For |
 |---|---|---|
 | An identity provider | `token.actions.githubusercontent.com` | GitHub's tokens. No thumbprint: IAM trusts GitHub by its own list of certificate authorities. |
-| The role of the workflow | `blood-aws-proof` | Assumed with a token whose audience is `sts.amazonaws.com` and whose subject is exactly `repo:guizmaii-opensource/blood-aws:environment:aws-proof`. A session lasts an hour at most. Six managed policies, `blood-aws-proof-lambda`, `-events`, `-signing`, `-cloudfront`, `-tokens`, `-telemetry`. |
-| An execution role | `blood-aws-proof-function` | What a function of the proof runs as: its logs, and reading the queue and the streams that feed it. |
+| The role of the workflow | `blood-aws-proof` | Assumed with a token whose audience is `sts.amazonaws.com` and whose subject is exactly `repo:guizmaii-opensource@143508362/blood-aws@1509719105:environment:aws-proof`. A session lasts an hour at most. Eight managed policies, `blood-aws-proof-lambda`, `-events`, `-signing`, `-cloudfront`, `-tokens`, `-telemetry`, `-credentials`, `-streams`: a role takes ten, and the largest of them is under three quarters of what IAM lets a policy hold. |
+| An execution role | `blood-aws-proof-function` | What a function of the proof runs as: its logs, and reading the queue and the streams that feed it. For the functions of the part `app`, which call AWS themselves: reading an object, writing an item, sending to a queue and a topic of the proof, and an event of the source `blood-aws.proof` on the default bus. |
 | A role for EventBridge Scheduler | `blood-aws-proof-scheduler` | Invoking a function of the proof. |
 | A role to assume | `blood-aws-proof-session` | The proof of session credentials. It may do nothing. |
 | A role for the collector | `blood-aws-proof-collector` | What the OpenTelemetry collector of the part `telemetry` runs as, in a container: it may send trace segments to AWS X-Ray and nothing else. The role of the workflow assumes it for a quarter of an hour, so its own credentials never enter the container. |
-| A permissions boundary | `blood-aws-proof-boundary` | On the four roles above: whatever is attached to them later, they stay inside it. |
+| A role for a build | `blood-aws-proof-build` | What the build of the part `credentials` runs as in AWS CodeBuild: its log, its source, and assuming `blood-aws-proof-chain`. |
+| A role and an instance profile | `blood-aws-proof-instance` | What the EC2 instance of the part `credentials` runs as: assuming `blood-aws-proof-chain`, and nothing else. |
+| Three roles to assume | `blood-aws-proof-chain`, `-chain2`, `-tagged` | The profiles of the part `credentials`: a role with an external id, a role assumed from it, and a role that asks for a session tag. The last two may do nothing. |
+| A permissions boundary | `blood-aws-proof-boundary` | On the nine roles above: whatever is attached to them later, they stay inside it. |
 
 The role of the workflow may create, change and delete only what is named
 `blood-aws-proof-...` (and, for three services, `blood-aws-example...`, which the examples
@@ -124,26 +148,39 @@ name), wherever the service lets a policy say so. Where a service chooses the id
 role is held by another mark, and the template says which beside the statement, with the
 page of AWS it was read on:
 
-- a security group of Amazon EC2 and a distribution of Amazon CloudFront by the tag
-  `blood-aws-proof=true`, which the role must give in the call that makes them. For a
-  security group it can give it at no other time. For a distribution CloudFront has no such
+- a security group and an instance of Amazon EC2 and a distribution of Amazon CloudFront
+  by the tag `blood-aws-proof=true`, which the role must give in the call that makes them.
+  For a security group and an instance it can give it at no other time, and an instance
+  is held to one type besides (`t3.nano`), to the instance profile of the stack and to a
+  metadata service that asks for a token. For a distribution CloudFront has no such
   rule, so the role could tag a distribution it did not make: in an account that is for
   the proof alone there is none;
 - an HTTP API of API Gateway by its name;
 - a database of Amazon RDS, beside its name, by its class and engine (`db.t4g.micro`,
   PostgreSQL), and a serverless cache of Amazon ElastiCache by its limits (1 GB, 1000
   ECPUs a second), so that neither can be made bigger than the proof asks;
-- an event on the default bus of Amazon EventBridge by its source, `blood-aws.proof`.
+- an event on the default bus of Amazon EventBridge by its source, `blood-aws.proof`;
+- a model of Amazon Bedrock by its id: Amazon Nova Micro, through its inference profiles,
+  and no other.
 
 What no policy can hold, and why: the public keys, key groups and origin access controls
 of CloudFront (no tags and no condition keys; they cost nothing and give nothing until a
 distribution names them), a Multi-Region Access Point of Amazon S3 (its ARN has an alias S3
 chooses; the objects behind it are still held to the buckets of the proof), the node type
-of a cluster of Amazon MemoryDB (the service has no key for it), and the calls that list.
+of a cluster of Amazon MemoryDB (the service has no key for it), a sentence spoken by
+Amazon Polly and transcribed by Amazon Transcribe (neither action takes a resource, and
+neither keeps anything), and the calls that list.
+
+The part `services` gets no permission of its own but one call that lists
+(`ec2:ListImagesInRecycleBin`): of its 377 calls the role may make twelve, and the others
+are to be refused by their service.
 
 **The role cannot write IAM**: it creates no
-role, no user and no policy, and may hand to a service only the execution role and the role
-of EventBridge Scheduler (`iam:PassRole`). The one exception is `iam:CreateServiceLinkedRole` for API Gateway, Amazon
+role, no user and no policy. It may hand a role of the stack to its service and to no
+other (`iam:PassRole`): the execution role to AWS Lambda, the role of EventBridge Scheduler
+to it, the role of a build to AWS CodeBuild, the role of an instance to Amazon EC2. It may
+assume three roles of the stack (`blood-aws-proof-session`, `-collector`, `-chain`), each
+of which trusts it by name. The one exception is `iam:CreateServiceLinkedRole` for API Gateway, Amazon
 RDS, Amazon ElastiCache and Amazon MemoryDB, which make such a role for themselves the first
 time they are used in an account.
 
@@ -160,6 +197,23 @@ them again before you rely on one. A new account's free tier covers some of it.
 | rds | 20 to 35 minutes | about 0.02 USD: a `db.t4g.micro`, 20 GB and a public IPv4 address for half an hour |
 | memorydb | 45 to 90 minutes | about 0.10 USD: a `db.t4g.small` node for an hour |
 | mrap | 15 to 60 minutes | nothing to speak of |
+| app | 6 to 9 minutes, and the build | under 0.01 USD: under a hundred invocations, some hundred requests to a table billed by the request, ten small objects |
+| credentials | 8 to 15 minutes | about 0.01 USD: one build of a minute on the smallest machine of AWS CodeBuild, a `t3.nano` with 8 GB and a public IPv4 address for about three minutes |
+| streams | about 6 minutes | under 0.05 USD: a Kinesis shard and a consumer for some minutes, under a minute of Amazon Transcribe, some hundred tokens of Amazon Nova Micro, a live tail of under two minutes |
+| transfer | 15 to 25 minutes | about 0.10 USD, 0.15 with retries: 1.3 GB sent to Amazon S3 and 0.9 GB read back to a runner outside AWS, which is billed as data transfer out |
+| load | 9 to 12 minutes | about 0.10 USD: some 150,000 requests to a DynamoDB table billed by the request, two Kinesis shards billed by the hour |
+| services | about 25 minutes, ten of them the build | nothing: some 400 calls that list or are refused |
+| refresh | 17 minutes | nothing: some dozens of requests to STS, which are free |
+| `all`: every part but refresh | up to an hour and a half, the parts side by side | about 0.60 USD |
+
+None of the estimates of the last seven parts was read again on AWS's price lists, and
+none of those parts has run: the first run of each says what it costs.
+
+The parts `rds` and `memorydb`, and the check of `credentials` on an EC2 instance, work in
+the default VPC of the region. A region without one (an account can delete it) makes the
+first check of `rds` and of `memorydb` fail, and leaves the check on an instance out, each
+with the command that makes one: `aws ec2 create-default-vpc --region us-east-1`. A default
+VPC costs nothing. No part makes a network.
 
 The weekly run is `quick`: 52 runs a year at under 0.10 USD each, so under 5.20 USD a
 year, or under 0.45 USD a month.
@@ -200,8 +254,9 @@ The stack:
 aws cloudformation delete-stack --region us-east-1 --stack-name blood-aws-proof && aws cloudformation wait stack-delete-complete --region us-east-1 --stack-name blood-aws-proof
 ```
 
-What neither deletes, and what costs nothing: the service-linked roles that API Gateway,
-RDS, ElastiCache and MemoryDB made for themselves (IAM, Roles, names that begin with
+What neither deletes, and what costs nothing: an EC2 instance of the part `credentials`
+that was terminated, which EC2 lists for an hour more; the service-linked roles that API
+Gateway, RDS, ElastiCache and MemoryDB made for themselves (IAM, Roles, names that begin with
 `AWSServiceRoleFor`), the default subnet group RDS made, and the environment `aws-proof` on
 GitHub.
 

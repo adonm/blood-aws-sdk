@@ -3,16 +3,25 @@
 # what the workflow .github/workflows/aws-proof.yml runs in a job for each part.
 #
 #   aws-proof/run.sh PART
-#   aws-proof/run.sh --build         # builds baws and the programs of aws-proof/programs
+#   aws-proof/run.sh --build         # builds baws and the programs of the proof, or with
+#                                    # PROOF_BUILD_PART=PART what that part runs, alone
 #   aws-proof/run.sh --build-sweep   # builds the one program aws-proof/teardown.sh --all runs
 #   aws-proof/run.sh --summary       # the results of $PROOF_OUT as a table, in Markdown
 #   aws-proof/run.sh --scrub         # replaces the id of the account in what a run keeps
 #
-# PART is one of: lambda, events, signing, examples, cloudfront, elasticache, rds,
-# memorydb, telemetry, mrap. Each makes what it needs under the name
-# blood-aws-proof-$PROOF_RUN-..., asks AWS through the programs of aws-proof/programs, and
-# writes one line for each check into $PROOF_OUT/results.tsv. It ends with the status 0
-# when every check passed, 1 when one failed, 2 when it could not start.
+# PART is one of: lambda, events, signing, examples, telemetry, app, credentials, streams,
+# cloudfront, elasticache, rds, transfer, load, services, memorydb, mrap, refresh. Each
+# makes what it needs under the name blood-aws-proof-$PROOF_RUN-..., asks AWS through the
+# programs of the proof, and writes one line for each check into $PROOF_OUT/results.tsv.
+# It ends with the status 0 when every check passed, 1 when one failed, 2 when it could
+# not start.
+#
+# The programs are those of aws-proof/programs and aws-proof/app, which are packages of
+# the workspace, and for the parts `streams` and `services` those of aws-proof/generated
+# and aws-proof/services, which call clients that are not checked in: aws-proof/generated.sh
+# generates those clients from AWS's models, which it fetches (scripts/fetch-models.sh)
+# unless PROOF_MODELS names the `models` directory of a checkout of them, and builds each
+# program in a workspace of its own under $PROOF_OUT/generated.
 #
 # A part builds what it needs unless `--build` did: the workflow builds first, so that the
 # hour its credentials last is spent on AWS.
@@ -35,8 +44,10 @@
 # run, or else from PROOF_ROLE_ARN, and ends with the status 1 when it knows neither.
 #
 # and on the machine: blood, the CRT (scripts/build-crt.sh), the AWS CLI version 2, curl,
-# jq, openssl, python3, zip, and for the parts that package a function musl-dev (for arm64
-# on x86-64 also what scripts/check-lambda.sh names, with PROOF_ARM64_SYSROOT).
+# jq, openssl, python3, zip, for the parts `app` and `credentials` objdump (and for `app`
+# unzip), for the parts `streams` and `services` git, and for the parts that package a
+# function without the CRT musl-dev (for arm64 on x86-64 also what scripts/check-lambda.sh
+# names, with PROOF_ARM64_SYSROOT).
 set -eu
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
@@ -44,7 +55,8 @@ PATH="$HOME/.blood/bin:$PATH"
 export PATH
 
 usage() {
-  echo "usage: run.sh lambda|events|signing|examples|cloudfront|elasticache|rds|memorydb|telemetry|mrap" >&2
+  echo "usage: run.sh lambda|events|signing|examples|telemetry|app|credentials|streams|cloudfront|elasticache|rds|" >&2
+  echo "              transfer|load|services|memorydb|mrap|refresh" >&2
   echo "       run.sh --build | --build-sweep | --summary | --scrub" >&2
   exit 2
 }
@@ -79,8 +91,44 @@ if [ "$1" = --build ]; then
   PART=build
   # shellcheck source-path=SCRIPTDIR source=lib.sh
   . "$ROOT/aws-proof/lib.sh"
-  build_baws
-  build_programs signing invoke cloudfront tokens xray
+  # What one part runs, when the workflow says which: a job is one part, and builds no
+  # program of the others. A part builds what is still missing itself.
+  case ${PROOF_BUILD_PART:-} in
+    '')
+      build_baws
+      build_programs signing invoke cloudfront tokens xray creds transfer load
+      build_app
+      ;;
+    lambda)
+      build_baws
+      build_programs invoke
+      ;;
+    events) build_baws ;;
+    signing | mrap) build_programs signing ;;
+    examples) ;;
+    telemetry) build_programs xray ;;
+    cloudfront) build_programs cloudfront ;;
+    elasticache | rds | memorydb) build_programs tokens ;;
+    credentials | refresh) build_programs creds ;;
+    transfer) build_programs transfer ;;
+    load) build_programs load ;;
+    app)
+      build_baws
+      build_app
+      ;;
+    streams)
+      # shellcheck source-path=SCRIPTDIR source=generated.sh
+      . "$ROOT/aws-proof/generated.sh"
+      build_streams
+      ;;
+    services)
+      # shellcheck source-path=SCRIPTDIR source=generated.sh
+      . "$ROOT/aws-proof/generated.sh"
+      build_regions
+      build_services
+      ;;
+    *) die "PROOF_BUILD_PART is \`$PROOF_BUILD_PART\`, and there is no such part" ;;
+  esac
   exit 0
 fi
 
@@ -94,7 +142,8 @@ fi
 
 PART=$1
 case $PART in
-  lambda | events | signing | examples | cloudfront | elasticache | rds | memorydb | telemetry | mrap) ;;
+  lambda | events | signing | examples | telemetry | app | credentials | streams) ;;
+  cloudfront | elasticache | rds | transfer | load | services | memorydb | mrap | refresh) ;;
   *) usage ;;
 esac
 

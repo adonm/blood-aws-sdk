@@ -1,8 +1,8 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   blood-aws, the proof on AWS itself: the role a GitHub Actions workflow of one repository
-  assumes through OpenID Connect, with no stored key, and the four roles AWS services and
-  the collector of traces take during a run. Nothing here costs money. docs/project/aws-proof.md says what the proof does.
+  assumes through OpenID Connect, with no stored key, and the nine roles AWS services, the
+  collector of traces and the part `credentials` take during a run. Nothing here costs money. docs/project/aws-proof.md says what the proof does.
 
 # Everything a run makes is named blood-aws-proof-..., and the role may touch nothing else
 # wherever the service lets a policy say so. Where a service names things by ids of its
@@ -12,8 +12,10 @@ Description: >-
 # Gateway). Where a service has neither (the keys, key groups and origin access controls of
 # CloudFront, a Multi-Region Access Point, the listing calls), the statement says `*` and
 # the comment beside it says why. The proof creates no IAM role, user or policy: the roles
-# Lambda and EventBridge Scheduler need are made here, once, under a permissions boundary,
-# and the role of the workflow may only hand those to the two services.
+# Lambda, EventBridge Scheduler, AWS CodeBuild and an EC2 instance need, and the roles the
+# part `credentials` assumes one after the other, are made here, once, under a permissions
+# boundary, and the role of the workflow may only hand them to their services or assume
+# the first of them.
 #
 # Each condition key and resource type below was read in the Service Authorization
 # Reference, on the page the comment names. Nothing of this template has met AWS:
@@ -81,7 +83,29 @@ Resources:
               - logs:CreateLogGroup
               - logs:CreateLogStream
               - logs:PutLogEvents
-            Resource: !Sub "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:/aws/lambda/blood-aws-proof-*"
+            Resource:
+              - !Sub "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:/aws/lambda/blood-aws-proof-*"
+              # The log group of the build of the part `credentials`.
+              - !Sub "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:blood-aws-proof-*"
+          # The part `credentials`: a build of AWS CodeBuild reads its source from a
+          # bucket of the run, and each role of that part assumes the next one. The part
+          # `app`: its function reads the object a notification names.
+          - Sid: ReadTheObjectsOfTheProof
+            Effect: Allow
+            Action:
+              - s3:GetObject
+              - s3:GetObjectVersion
+              - s3:GetBucketLocation
+            Resource:
+              - !Sub "arn:${AWS::Partition}:s3:::blood-aws-proof-*"
+              - !Sub "arn:${AWS::Partition}:s3:::blood-aws-proof-*/*"
+          - Sid: AssumeTheNextRoleOfTheCredentialsPart
+            Effect: Allow
+            Action: sts:AssumeRole
+            Resource:
+              - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/blood-aws-proof-chain"
+              - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/blood-aws-proof-chain2"
+              - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/blood-aws-proof-tagged"
           - Sid: ReadTheSourcesOfEvents
             Effect: Allow
             Action:
@@ -132,6 +156,33 @@ Resources:
             Effect: Allow
             Action: xray:PutTraceSegments
             Resource: "*"
+          # The functions of the part `app` call AWS themselves: the object a notification
+          # names (ReadTheObjectsOfTheProof), the table, the queue, the topic, and the bus
+          # `default` with the source of the proof alone (see
+          # EventsOfTheProofOnTheDefaultBus).
+          - Sid: WriteTheItemsOfTheProof
+            Effect: Allow
+            Action:
+              - dynamodb:PutItem
+              - dynamodb:UpdateItem
+            Resource: !Sub "arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/blood-aws-proof-*"
+          - Sid: SendToTheQueuesAndTopicsOfTheProof
+            Effect: Allow
+            Action:
+              - sqs:SendMessage
+              - sns:Publish
+            Resource:
+              - !Sub "arn:${AWS::Partition}:sqs:*:${AWS::AccountId}:blood-aws-proof-*"
+              - !Sub "arn:${AWS::Partition}:sns:*:${AWS::AccountId}:blood-aws-proof-*"
+          - Sid: PutEventsOfTheProofOnTheDefaultBus
+            Effect: Allow
+            Action: events:PutEvents
+            Resource: !Sub "arn:${AWS::Partition}:events:*:${AWS::AccountId}:event-bus/default"
+            Condition:
+              "ForAllValues:StringEquals":
+                "events:source": blood-aws.proof
+              "Null":
+                "events:source": "false"
 
   # The execution role of every function of the proof.
   FunctionRole:
@@ -193,6 +244,33 @@ Resources:
                   - ec2:DeleteNetworkInterface
                   - ec2:AssignPrivateIpAddresses
                   - ec2:UnassignPrivateIpAddresses
+                Resource: "*"
+              # What the functions of the part `app` ask AWS for (aws-proof/app/function.blood).
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "arn:${AWS::Partition}:s3:::blood-aws-proof-*/*"
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                Resource: !Sub "arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/blood-aws-proof-*"
+              - Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                  - sns:Publish
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:sqs:*:${AWS::AccountId}:blood-aws-proof-*"
+                  - !Sub "arn:${AWS::Partition}:sns:*:${AWS::AccountId}:blood-aws-proof-*"
+              - Effect: Allow
+                Action: events:PutEvents
+                Resource: !Sub "arn:${AWS::Partition}:events:*:${AWS::AccountId}:event-bus/default"
+                Condition:
+                  "ForAllValues:StringEquals":
+                    "events:source": blood-aws.proof
+                  "Null":
+                    "events:source": "false"
+              - Effect: Allow
+                Action: sts:GetCallerIdentity
                 Resource: "*"
 
   # The role EventBridge Scheduler takes to invoke the function of a schedule.
@@ -267,6 +345,169 @@ Resources:
                 Action: xray:PutTraceSegments
                 Resource: "*"
 
+  # The roles of the part `credentials`. None may do anything but assume the next one, and
+  # ask STS who it is, which needs no permission.
+  #
+  # What a build of AWS CodeBuild runs as: it reads its source, writes its log, and
+  # assumes ChainRole. CodeBuild sends aws:SourceAccount when it assumes the role of a
+  # project, and AWS recommends the condition:
+  # https://docs.aws.amazon.com/codebuild/latest/userguide/cross-service-confused-deputy-prevention.html
+  BuildRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: blood-aws-proof-build
+      Description: What the build of the blood-aws proof runs as in AWS CodeBuild. It reads its source, writes its log and assumes blood-aws-proof-chain.
+      PermissionsBoundary: !Ref ServiceRoleBoundary
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: codebuild.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                "aws:SourceAccount": !Ref AWS::AccountId
+      Policies:
+        - PolicyName: build
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:blood-aws-proof-*"
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                  - s3:GetBucketLocation
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:s3:::blood-aws-proof-*"
+                  - !Sub "arn:${AWS::Partition}:s3:::blood-aws-proof-*/*"
+              - Effect: Allow
+                Action: sts:AssumeRole
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/blood-aws-proof-chain"
+
+  # What the EC2 instance of the part `credentials` runs as: it assumes ChainRole, and
+  # that is all. It reads and writes Amazon S3 through presigned URLs, with no permission
+  # of its own. No condition on the trust, as AWS writes the trust policy of a role for
+  # EC2: https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-ec2.html
+  # What holds the role to this account is iam:PassRole, as for FunctionRole.
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: blood-aws-proof-instance
+      Description: What the EC2 instance of the blood-aws proof runs as. It assumes blood-aws-proof-chain.
+      PermissionsBoundary: !Ref ServiceRoleBoundary
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: instance
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: sts:AssumeRole
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/blood-aws-proof-chain"
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: blood-aws-proof-instance
+      Roles:
+        - !Ref InstanceRole
+
+  # The role a profile of the shared config file names (`role_arn`), assumed with an
+  # external id: by the role of the workflow, by the build and by the instance. The id is
+  # no secret here: it stands for the one a third party would be told, and
+  # aws-proof/parts/credentials.sh has the same text. A session may be given the one tag
+  # TaggedRole asks for, by the role of the workflow alone.
+  # https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_common-scenarios_third-party.html
+  # https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html#id_session-tags_permissions-required
+  ChainRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: blood-aws-proof-chain
+      Description: Assumed by the blood-aws proof through a profile, with an external id. It assumes blood-aws-proof-chain2 and blood-aws-proof-tagged.
+      PermissionsBoundary: !Ref ServiceRoleBoundary
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS:
+                - !GetAtt ProofRole.Arn
+                - !GetAtt BuildRole.Arn
+                - !GetAtt InstanceRole.Arn
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                "sts:ExternalId": blood-aws-proof-external
+          - Effect: Allow
+            Principal:
+              AWS: !GetAtt ProofRole.Arn
+            Action: sts:TagSession
+            Condition:
+              StringEquals:
+                "aws:RequestTag/blood-aws-proof-stage": tagged
+              "ForAllValues:StringEquals":
+                "aws:TagKeys": blood-aws-proof-stage
+      Policies:
+        - PolicyName: next
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: sts:AssumeRole
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/blood-aws-proof-chain2"
+                  - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/blood-aws-proof-tagged"
+
+  # The second role of a chain: only a session of ChainRole assumes it. It may do nothing.
+  Chain2Role:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: blood-aws-proof-chain2
+      Description: Assumed by a session of blood-aws-proof-chain, to show a role assumed from an assumed role. It may do nothing.
+      PermissionsBoundary: !Ref ServiceRoleBoundary
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !GetAtt ChainRole.Arn
+            Action: sts:AssumeRole
+
+  # A role that takes a session of ChainRole only when the session has the tag: what a
+  # session tag is shown by. A tag of a session is a tag of its principal:
+  # https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html
+  TaggedRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: blood-aws-proof-tagged
+      Description: Assumed by a session of blood-aws-proof-chain that has the tag blood-aws-proof-stage=tagged, and by no other. It may do nothing.
+      PermissionsBoundary: !Ref ServiceRoleBoundary
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !GetAtt ChainRole.Arn
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                "aws:PrincipalTag/blood-aws-proof-stage": tagged
+
   # The role of the workflow.
   # https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html
   # A job that names a GitHub environment gets the subject
@@ -301,6 +542,8 @@ Resources:
         - !Ref ProofCloudFrontPolicy
         - !Ref ProofTokensPolicy
         - !Ref ProofTelemetryPolicy
+        - !Ref ProofCredentialsPolicy
+        - !Ref ProofStreamsPolicy
 
   # Part a, and the functions of parts b and e.
   ProofLambdaPolicy:
@@ -394,7 +637,7 @@ Resources:
             Action: logs:DescribeLogGroups
             Resource: "*"
 
-  # Part b: the sources of events.
+  # Part b: the sources of events, and the streams of the parts `load` and `streams`.
   ProofEventsPolicy:
     Type: AWS::IAM::ManagedPolicy
     Properties:
@@ -427,6 +670,11 @@ Resources:
               - kinesis:DescribeStreamSummary
               - kinesis:PutRecord
               - kinesis:AddTagsToStream
+              # The part `load`: PutRecords with partial failures, and both shards read back.
+              - kinesis:PutRecords
+              - kinesis:ListShards
+              - kinesis:GetShardIterator
+              - kinesis:GetRecords
             Resource: !Sub "arn:${AWS::Partition}:kinesis:*:${AWS::AccountId}:stream/blood-aws-proof-*"
           - Sid: RulesAndBuses
             Effect: Allow
@@ -529,7 +777,8 @@ Resources:
                   - elasticache.amazonaws.com
                   - memorydb.amazonaws.com
 
-  # Part c, and what parts b and d keep in S3, SQS and DynamoDB.
+  # Part c, and what parts b and d and the parts `app`, `transfer`, `load`, `streams` and
+  # `credentials` keep in S3, SQS and DynamoDB.
   ProofSigningPolicy:
     Type: AWS::IAM::ManagedPolicy
     Properties:
@@ -562,6 +811,14 @@ Resources:
               - s3:DeleteObject
               - s3:AbortMultipartUpload
               - s3:ListMultipartUploadParts
+              # The part `transfer`: a bucket that keeps versions (PutBucketVersioning), its
+              # versions listed (ListObjectVersions) and each read and deleted by its id.
+              # GetBucketVersioning is for teardown.
+              - s3:PutBucketVersioning
+              - s3:GetBucketVersioning
+              - s3:ListBucketVersions
+              - s3:GetObjectVersion
+              - s3:DeleteObjectVersion
             Resource:
               - !Sub "arn:${AWS::Partition}:s3:::blood-aws-proof-*"
               - !Sub "arn:${AWS::Partition}:s3:::blood-aws-proof-*/*"
@@ -596,6 +853,35 @@ Resources:
               - s3:PutObject
               - s3:DeleteObject
             Resource: !Sub "arn:${AWS::Partition}:s3::${AWS::AccountId}:accesspoint/*/object/*"
+          # The part `transfer`: a directory bucket of S3 Express One Zone. Its objects are
+          # not authorized call by call: CreateSession is, and the credentials of the
+          # session sign the rest.
+          # https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazons3express.html
+          - Sid: DirectoryBucketsOfTheProof
+            Effect: Allow
+            Action:
+              - s3express:CreateBucket
+              - s3express:DeleteBucket
+              - s3express:CreateSession
+            Resource: !Sub "arn:${AWS::Partition}:s3express:*:${AWS::AccountId}:bucket/blood-aws-proof-*"
+          # The part `transfer`: an access point of a bucket of the proof, named by the
+          # proof. Unlike a Multi-Region Access Point, its ARN holds its name.
+          # https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazons3.html
+          # (resource type `accesspoint`)
+          - Sid: AccessPointsOfTheProof
+            Effect: Allow
+            Action:
+              - s3:CreateAccessPoint
+              - s3:DeleteAccessPoint
+              - s3:GetAccessPoint
+            Resource: !Sub "arn:${AWS::Partition}:s3:*:${AWS::AccountId}:accesspoint/blood-aws-proof-*"
+          - Sid: ObjectsThroughAnAccessPointOfTheProof
+            Effect: Allow
+            Action:
+              - s3:GetObject
+              - s3:PutObject
+              - s3:DeleteObject
+            Resource: !Sub "arn:${AWS::Partition}:s3:*:${AWS::AccountId}:accesspoint/blood-aws-proof-*/object/*"
           - Sid: Queues
             Effect: Allow
             Action:
@@ -627,6 +913,12 @@ Resources:
               - dynamodb:Scan
               - dynamodb:TagResource
               - dynamodb:DescribeStream
+              # The part `app`: BatchGetItem, and the ConditionCheck of a TransactWriteItems
+              # (its Put and Update are dynamodb:PutItem and dynamodb:UpdateItem). The part
+              # `load`: BatchWriteItem, with what comes back unprocessed.
+              - dynamodb:BatchGetItem
+              - dynamodb:BatchWriteItem
+              - dynamodb:ConditionCheckItem
             Resource:
               - !Sub "arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/blood-aws-proof-*"
               - !Sub "arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/${ExamplePrefix}*"
@@ -638,11 +930,17 @@ Resources:
               - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/blood-aws-proof-collector"
           # Calls that list, KMS GenerateRandom of the example of a service written by hand
           # and CloudWatch ListMetrics, which is asked over rpcv2Cbor: none takes a resource.
+          # The directory buckets and the access points are listed by teardown.
+          # ec2:ListImagesInRecycleBin is the one call of the part `services` to Amazon EC2,
+          # the only service of ec2Query: of the calls of that part the role may make a
+          # dozen, one or more of each protocol, and no more on purpose.
           - Sid: List
             Effect: Allow
             Action:
               - s3:ListAllMyBuckets
               - s3:ListMultiRegionAccessPoints
+              - s3:ListAccessPoints
+              - s3express:ListAllMyDirectoryBuckets
               - sqs:ListQueues
               - dynamodb:ListTables
               - dynamodb:ListStreams
@@ -650,6 +948,7 @@ Resources:
               - kms:GenerateRandom
               - kms:ListKeys
               - cloudwatch:ListMetrics
+              - ec2:ListImagesInRecycleBin
             Resource: "*"
 
   # Part d. CloudFront names a distribution, a public key, a key group and an origin access
@@ -940,6 +1239,167 @@ Resources:
               - xray:GetTraceSummaries
               - xray:BatchGetTraces
             Resource: "*"
+
+  # The part `credentials`. The roles it assumes and hands over are those above; what it
+  # makes is a build project of AWS CodeBuild, named, and one EC2 instance, which has an
+  # id of EC2's own and is held to the proof by the tag blood-aws-proof=true it gets in
+  # the call that starts it. Every key and resource type here is from
+  # https://docs.aws.amazon.com/service-authorization/latest/reference/list_ec2.html
+  # https://docs.aws.amazon.com/service-authorization/latest/reference/list_awscodebuild.html
+  # https://docs.aws.amazon.com/service-authorization/latest/reference/list_awssystemsmanager.html
+  # Its bucket and its log group are covered by ProofSigningPolicy and ProofLambdaPolicy.
+  ProofCredentialsPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: blood-aws-proof-credentials
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # The role a profile names, with and without the session tag. The trust policy
+          # of the role says the same; both are written so that neither is relied on alone.
+          # By its name: the role trusts this one, and so cannot be referred to here.
+          - Sid: TheRoleAProfileNames
+            Effect: Allow
+            Action:
+              - sts:AssumeRole
+              - sts:TagSession
+            Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/blood-aws-proof-chain"
+          # It has no resource type. What it decodes is a refusal this role was given.
+          - Sid: DecodeARefusal
+            Effect: Allow
+            Action: sts:DecodeAuthorizationMessage
+            Resource: "*"
+          - Sid: HandTheRolesOfThisStackToTheirServices
+            Effect: Allow
+            Action: iam:PassRole
+            Resource:
+              - !GetAtt BuildRole.Arn
+              - !GetAtt InstanceRole.Arn
+            Condition:
+              StringEquals:
+                "iam:PassedToService":
+                  - codebuild.amazonaws.com
+                  - ec2.amazonaws.com
+          - Sid: BuildProjectsOfTheProof
+            Effect: Allow
+            Action:
+              - codebuild:CreateProject
+              - codebuild:DeleteProject
+              - codebuild:StartBuild
+              - codebuild:StopBuild
+              - codebuild:BatchGetBuilds
+              - codebuild:BatchGetProjects
+            Resource: !Sub "arn:${AWS::Partition}:codebuild:*:${AWS::AccountId}:project/blood-aws-proof-*"
+          # The image of Ubuntu, by the public parameter Canonical keeps: its ARN has no
+          # account. https://documentation.ubuntu.com/aws/aws-how-to/instances/find-ubuntu-images/
+          - Sid: TheImageOfUbuntu
+            Effect: Allow
+            Action: ssm:GetParameter
+            Resource: !Sub "arn:${AWS::Partition}:ssm:*::parameter/aws/service/canonical/ubuntu/server/*"
+          # One kind of instance, the smallest; with the tag of the proof; with the
+          # instance profile of this stack and no other; and with a metadata service that
+          # takes requests with a token alone.
+          - Sid: StartTheSmallestInstanceWithTheTagOfTheProof
+            Effect: Allow
+            Action: ec2:RunInstances
+            Resource: !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:instance/*"
+            Condition:
+              StringEquals:
+                "ec2:InstanceType": t3.nano
+                "aws:RequestTag/blood-aws-proof": "true"
+                "ec2:MetadataHttpTokens": required
+              ArnEquals:
+                "ec2:InstanceProfile": !GetAtt InstanceProfile.Arn
+          # What RunInstances looks at besides the instance: an image of anyone's (its ARN
+          # has no account), and in this account the subnet and the security group of the
+          # default VPC, the network interface and the volume it makes.
+          - Sid: WhatAnInstanceIsMadeOf
+            Effect: Allow
+            Action: ec2:RunInstances
+            Resource:
+              - !Sub "arn:${AWS::Partition}:ec2:*::image/*"
+              - !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:subnet/*"
+              - !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:security-group/*"
+              - !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:network-interface/*"
+              - !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:volume/*"
+          - Sid: TagAnInstanceOnlyAsItIsMade
+            Effect: Allow
+            Action: ec2:CreateTags
+            Resource: !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:instance/*"
+            Condition:
+              StringEquals:
+                "ec2:CreateAction": RunInstances
+          - Sid: EndAnInstanceOfTheProof
+            Effect: Allow
+            Action: ec2:TerminateInstances
+            Resource: !Sub "arn:${AWS::Partition}:ec2:*:${AWS::AccountId}:instance/*"
+            Condition:
+              StringEquals:
+                "aws:ResourceTag/blood-aws-proof": "true"
+          - Sid: List
+            Effect: Allow
+            Action:
+              - codebuild:ListProjects
+              - ec2:DescribeInstances
+              - ec2:DescribeVpcs
+            Resource: "*"
+
+  # The part `streams`: the answers and the calls that are streams of events.
+  # https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonbedrock.html
+  # https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonkinesisdatastreams.html
+  # https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoncloudwatchlogs.html
+  ProofStreamsPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: blood-aws-proof-streams
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # Amazon Nova Micro, and nothing else: through the inference profiles of the
+          # three parts of the world, and the model they hand the request to, in whichever
+          # region that is. Converse is authorized as InvokeModel, ConverseStream as
+          # InvokeModelWithResponseStream.
+          - Sid: OneSmallModel
+            Effect: Allow
+            Action:
+              - bedrock:InvokeModel
+              - bedrock:InvokeModelWithResponseStream
+            Resource:
+              - !Sub "arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/us.amazon.nova-micro-v1:0"
+              - !Sub "arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/eu.amazon.nova-micro-v1:0"
+              - !Sub "arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/apac.amazon.nova-micro-v1:0"
+              - !Sub "arn:${AWS::Partition}:bedrock:*::foundation-model/amazon.nova-micro-v1:0"
+          # Neither keeps anything, and neither action takes a resource: a sentence is
+          # spoken, and transcribed.
+          - Sid: SpeechThereAndBack
+            Effect: Allow
+            Action:
+              - polly:SynthesizeSpeech
+              - transcribe:StartStreamTranscription
+            Resource: "*"
+          # The consumers of the streams of the proof. ProofEventsPolicy lets the role
+          # make, describe, fill and delete a stream named blood-aws-proof-*, and list its
+          # shards. SubscribeToShard is authorized on the consumer, the others on the
+          # stream or the consumer.
+          - Sid: ConsumersOfTheStreams
+            Effect: Allow
+            Action:
+              - kinesis:RegisterStreamConsumer
+              - kinesis:DescribeStreamConsumer
+              - kinesis:DeregisterStreamConsumer
+              - kinesis:ListStreamConsumers
+              - kinesis:SubscribeToShard
+            Resource:
+              - !Sub "arn:${AWS::Partition}:kinesis:*:${AWS::AccountId}:stream/blood-aws-proof-*"
+              - !Sub "arn:${AWS::Partition}:kinesis:*:${AWS::AccountId}:stream/blood-aws-proof-*/consumer/*"
+          # ProofLambdaPolicy lets the role make, write and delete a log group named
+          # blood-aws-proof-*.
+          - Sid: TailOfTheLogs
+            Effect: Allow
+            Action:
+              - logs:StartLiveTail
+              - logs:StopLiveTail
+            Resource: !Sub "arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:blood-aws-proof-*"
 
 Outputs:
   RoleArn:

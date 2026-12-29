@@ -25,7 +25,7 @@ build_programs tokens
 cluster() {
   vpc=$(aws ec2 describe-vpcs --filters Name=is-default,Values=true --query 'Vpcs[0].VpcId' --output text)
   [ "$vpc" != None ] || {
-    echo "the region has no default VPC" >&2
+    echo "$NO_DEFAULT_VPC" >&2
     return 1
   }
   # MemoryDB is not in every availability zone: the first subnet it takes is the one.
@@ -101,7 +101,13 @@ refused() {
   jq -er '.auth | startswith("-")' "$WORK/answer.json" >/dev/null
 }
 
-check "a user that signs in with IAM, its access control list, and a cluster of one node" cluster
+# The cluster stands in the default VPC of the region. Where there is none, the first
+# check says so, and how one is made: the part makes no network.
+if without_default_vpc; then
+  refuse "a user that signs in with IAM, its access control list, and a cluster of one node" "$NO_DEFAULT_VPC"
+else
+  check "a user that signs in with IAM, its access control list, and a cluster of one node" cluster
+fi
 if [ -s "$STATE/memorydb-host" ]; then
   check "a function inside the VPC, to sign in from" probe
   check "the token signs the user in: AUTH, then PING" sign_in

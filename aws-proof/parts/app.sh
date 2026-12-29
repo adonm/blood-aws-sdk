@@ -69,14 +69,6 @@ glibc_fits() {
   }
 }
 
-# The driver: proof.app.driver.main as $BIN/proof-app, built once.
-build_app() {
-  if [ ! -x "$BIN/proof-app" ]; then
-    say "build proof.app.driver.main"
-    (cd "$ROOT" && blood build proof.app.driver.main --release -o "$BIN/proof-app")
-  fi
-}
-
 for tool in unzip objdump; do
   command -v "$tool" >/dev/null 2>&1 || die "no \`$tool\` command"
 done

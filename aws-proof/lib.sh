@@ -247,6 +247,25 @@ skip() {
   record "$PART" "$1" skipped "$2"
 }
 
+# refuse NAME REASON: a check that cannot be run until something is put right, and what:
+# it is recorded as FAILED with the reason for its line, and the part has failed.
+refuse() {
+  record "$PART" "$1" FAILED "$2"
+  FAILED=1
+}
+
+# What a part that works in the default VPC of the region says where there is none: the
+# parts `rds` and `memorydb` as the failure of their first check, the part `credentials`
+# as the reason its check on an instance is left out. No part makes a network.
+NO_DEFAULT_VPC="the region has no default VPC: \`aws ec2 create-default-vpc --region $AWS_REGION\` makes one"
+
+# without_default_vpc: true when Amazon EC2 answered and the region has no default VPC.
+# When EC2 could not be asked it is false: the check that follows then says why.
+without_default_vpc() {
+  vpc_asked=$(aws ec2 describe-vpcs --filters Name=is-default,Values=true --query 'Vpcs[0].VpcId' --output text 2>/dev/null) || return 1
+  [ -z "$vpc_asked" ] || [ "$vpc_asked" = None ]
+}
+
 # retry TRIES PAUSE COMMAND...: the command until it succeeds, TRIES times at most.
 retry() {
   retry_tries=$1
@@ -358,6 +377,15 @@ build_programs() {
       (cd "$ROOT" && blood build "proof.$program.main" --release -o "$BIN/proof-$program")
     fi
   done
+}
+
+# build_app: builds proof.app.driver.main, the driver of the part `app`, into
+# $BIN/proof-app, once. Its package is aws-proof/app, which it shares with the functions.
+build_app() {
+  if [ ! -x "$BIN/proof-app" ]; then
+    say "build proof.app.driver.main"
+    (cd "$ROOT" && blood build proof.app.driver.main --release -o "$BIN/proof-app")
+  fi
 }
 
 # build_baws: builds baws into $BIN/baws, once.

@@ -98,8 +98,14 @@ Fifty-two runs of `quick` a year are under 0.45 USD a month by the estimates of
 
 ## The parts {#parts}
 
-`quick` is the first five: minutes, and cents. `all` adds cloudfront, elasticache and rds.
-memorydb and mrap run only when they are named.
+`quick` is the first five: minutes, and cents, and what [runs each week](#schedule). `all`
+is every part but `refresh`, which waits a quarter of an hour for credentials to end and
+runs only when it is named: sixteen jobs side by side, up to an hour and a half, under one
+US dollar by the estimates of `aws-proof/README.md`. Any part runs by its name.
+
+The parts `app`, `credentials`, `streams`, `transfer`, `load`, `services` and `refresh`
+were written after the first runs on AWS, and none of them has run there: what each takes
+from documentation alone is under [What the first run may trip over](#assumptions).
 
 | Part | What it makes | What it shows |
 |---|---|---|
@@ -108,18 +114,182 @@ memorydb and mrap run only when they are named.
 | `signing` | A bucket | The web identity provider of the CRT's default chain, with a token of GitHub; the credentials of a session (`AssumeRole`); Amazon S3 with the bucket in the host, which no emulator serves, and in the path; waiters and paginators; a presigned POST that `curl` sends, and one S3 refuses; restJson1 (AWS Lambda) and rpcv2Cbor (Amazon CloudWatch) |
 | `examples` | What ten [examples](/guide/examples) make | `list`, `handwritten`, `sqs`, `dynamodb`, `sns`, `s3`, `s3checks` with its presigned URLs sent by `curl`, `signatures` and `eventbridgev2`, as they are: streams up and down, multipart, the checksums of S3, what AWS makes of a signature that is wrong |
 | `telemetry` | A sampling rule of AWS X-Ray | [`aws.xray_sampler`](/guide/telemetry#xray-sampling) fetches the rules of the account, decides by the one of the run, reports its statistics, and takes the quota X-Ray answers with when it answers with one. The program of the guide sends a trace through the AWS Distro for OpenTelemetry Collector, and it is read back from X-Ray with `BatchGetTraces` |
+| `app` | A bucket, a table with a stream, three queues, a topic, a rule, four functions | A small application of which everything is written with the library. The functions are Blood programs that call AWS with the credentials of their execution role, linked to the CRT with `baws lambda package --dynamic`: a notification of Amazon S3 is read, the object is fetched, an item is written once (`PutItem` with a condition) and counted (`UpdateItem`), and a message, a notification and an event are sent on. A second function answers Amazon SQS with a [partial batch response](/guide/lambda#events): the message that fails reaches the dead-letter queue, the others of its batch are not handed over again. A third reads the stream of the table. The driver makes all of it through the clients (`CreateFunction`, `CreateEventSourceMapping`, `PutBucketNotificationConfiguration`), then reads it back: `Query` and `Scan` in pages, `BatchGetItem`, `TransactWriteItems` and its cancellation reasons, `FilterLogEvents` for each request id, a cold start and warm invocations, a function stopped at its time limit |
+| `credentials` | A bucket, a build project of AWS CodeBuild, an EC2 `t3.nano` | Every source of the [default chain](/guide/credentials) with AWS at the other end: a token of GitHub by the variables of the environment and by a profile with `web_identity_token_file`; keys in the environment; profiles of the shared credentials file and of the config file, `AWS_PROFILE` and `default`; `role_arn` with `source_profile`, an external id and a session name, three profiles deep; `credential_process`; the container endpoint inside a build of AWS CodeBuild and `credential_source = EcsContainer`; the metadata service with a token (IMDSv2) on an instance and `credential_source = Ec2InstanceMetadata`. The order of the chain. STS: `AssumeRole` refused for a wrong external id, session tags, a duration and one that is refused, `GetSessionToken`, the endpoint of the region and `sts.amazonaws.com`, `DecodeAuthorizationMessage` on a refusal of Amazon EC2. A clock half an hour off, both ways: `RequestTimeTooSkewed` |
+| `streams` | A stream of one shard with two consumers, a log group, a bucket with one object | [Streams of events, and HTTP/2](#streams): Bedrock's `Converse`, `ConverseStream` and `InvokeModelWithResponseStream` with Amazon Nova Micro; Amazon Transcribe, a call that goes both ways, with speech of Amazon Polly; Kinesis `SubscribeToShard`; a live tail of CloudWatch Logs; `SelectObjectContent` of Amazon S3 |
 | `cloudfront` | Two key pairs, a key group, a bucket, a distribution | [Signed URLs and cookies](/guide/cloudfront), canned and custom, SHA-1 and SHA-256, RSA and ECDSA: `curl` gets the file with each of the 16, and 403 with what is past its time, signed for another file or another site, or not signed. The private keys never leave the machine of the run |
 | `elasticache` | A user, a user group, a serverless cache of Valkey with a public endpoint | [The token](/guide/credentials#elasticache-tokens) signs the user in (`AUTH`, then `PING`), and one that was changed is refused |
 | `rds` | A `db.t4g.micro` of PostgreSQL, a security group for the address of the run | [The token](/guide/credentials#database-tokens) signs a database user in, with `psql` over TLS that is verified, and one that was changed is refused |
+| `transfer` | Three buckets, one of them in a second region and one that keeps versions; a directory bucket; an access point | [`aws.s3transfer`](/guide/s3) with a file of 300 MiB: up in 38 parts, four at once, with a CRC64NVME of the whole object, back in ranges, and the same file by `cmp` and `sha256sum`; every checksum a multipart upload can state, of the whole object and of its parts, as S3 keeps it; the same 300 MiB written as they come with a checksum behind them and read as they arrive, in a process that never holds a third of them; a body of unknown length; an upload whose source breaks and one that is cut off, which leave no part; a stated checksum, a part and a streamed body that are wrong, each refused; `CopyObject` and `UploadPartCopy`; a key of spaces, `+`, `%`, `?`, `#` and three scripts; tags that are not ASCII; SSE-S3 and SSE-KMS; versions listed in pages and deleted with `DeleteObjects`; presigned PUT and GET of 8 MiB sent by `curl`; a directory bucket with one session for five calls; an access point; a bucket in another region through `aws.Call.S3Redirect`; the dual-stack and FIPS endpoints; a download through a proxy that cuts connections, sent again range by range, and a stream that fails where it is cut |
+| `load` | Two tables, three queues, a stream of two shards | Many calls at once, for minutes: 200 tasks that each put an item and read it back at the same moment, every 400 ms for 150 s (some 75,000 round trips, each held against what was put), with the calls a second, the latency of each operation at p50, p90 and p99, the requests the retry layer sent again, the memory of the process thirty seconds in and at the end (32 MiB more fail the check) and its descriptors before and after; `BatchWriteItem` until nothing comes back unprocessed; a table of 1 WCU that DynamoDB throttles, on which each of the [three retry layers](/guide/retries-logging) is counted try by try: three tries and pauses of 250 to 500 ms and 500 to 1,000 ms for `Simple`, four tries that each say which they are in `amz-sdk-request` for the standard strategy, and a quota of 10 tokens that allows two retries and then none; 5,000 messages through Amazon SQS in batches from 50 tasks, received and deleted by 40, none lost and the duplicates counted; a long poll; a FIFO queue whose eight groups each arrive in order and whose repeated batch is taken once; `PutRecords` at three times what a shard takes, the records that failed put again, and both shards read back; a scope cut off with 150 calls under way, each of which ends as `Cancelled`, after which the same pools serve 200 calls |
+| `services` | Nothing | [One call to every service](#services) that has a call which asks for nothing: 377 of AWS's 457, each through its generated client, in seven protocols; and where a call goes: 17 regions, the FIPS and dual-stack endpoints, the services with one endpoint for the world |
 | `memorydb` | A cluster of one node, a function inside its VPC | The same for [Amazon MemoryDB](/guide/credentials#memorydb-tokens), whose clusters have no public endpoint: the token is made by the library and tried by a function of Python inside the VPC. The slowest part |
 | `mrap` | A bucket and a Multi-Region Access Point | An object through the access point, which takes Signature Version 4A and nothing else |
+| `refresh` | Nothing | The chain hands out new credentials of a role before the old ones end, in a program that runs for sixteen minutes; credentials that ended are refused as `ExpiredToken` |
+
+The parts `rds` and `memorydb` and the check of `credentials` on an EC2 instance work in
+the default VPC of the region, and no part makes a network. In a region without one the
+first check of `rds` and of `memorydb` fails, and the check on an instance is `skipped`,
+each with the same line: the region has no default VPC, and
+`aws ec2 create-default-vpc --region REGION` makes one.
+
+### `streams`: streams of events, and HTTP/2 {#streams}
+
+The library frames, checks and signs the messages of AWS's event streams itself. Until
+this part, the calls that send events while they are answered, and HTTP/2 at all, had only
+met a server of the test suite.
+
+- **Bedrock**, with Amazon Nova Micro through the inference profile of the region:
+  `Converse` answered whole, with a usage that adds up; `ConverseStream`, whose events
+  have to come in order (the start of the message, deltas of text, the end of the block,
+  the end of the message, then the metadata with the usage, once);
+  `InvokeModelWithResponseStream`, each chunk a JSON document of the model; a conversation
+  without a message, refused as `ValidationException` (HTTP 400) before any stream; and a
+  stream closed at its first piece of text, three times over, with a call after it.
+- **Amazon Transcribe**, `StartStreamTranscription`: HTTP/2 over TLS, the request a stream
+  of signed events. A sentence Amazon Polly speaks (16-bit PCM at 16 kHz) is sent a tenth
+  of a second at a time, the end is said, and the transcript is read to the end of the
+  answer: a whole result has to come, and hold one of the words that were spoken. A second
+  call asks for a sample rate of 1 Hz and has to be refused with an error of the service,
+  from the head of the answer or as its first event.
+- **Kinesis**, `SubscribeToShard`, which Kinesis serves over HTTP/2 only: a consumer is
+  registered on a stream of one shard; three records put before are read; eight records of
+  256 KiB are put while the subscription is open and nobody reads, then read half a second
+  an event (2 MiB wait behind a window of 256 KiB); three more are put and read. Every
+  record is held, byte for byte and in order, against what was put. A second subscription
+  of the same consumer has to be answered with an error of the service that names its
+  request, or taken.
+- **CloudWatch Logs**, `StartLiveTail`: the session start is the first event, and a line
+  written while the tail is open comes down it.
+- **Amazon S3**, `SelectObjectContent`: AWS no longer offers S3 Select to accounts that
+  never used it. Either the query runs, and its record, statistics and end have to come as
+  events; or S3 refuses it with an error of the service, which the check says.
+
+Three questions are recorded and fail nothing: what Transcribe says to a call that stops
+sending, what a subscription says when its consumer is deregistered, and (in the line of
+the check of S3) which of the two answers this account gets.
+
+What it assumes. The account can call Amazon Nova Micro in the region. If Bedrock refuses
+the account (not the role), the five checks of Bedrock are `skipped`, with what Bedrock
+said. The region has Bedrock with Nova Micro, Transcribe streaming and Polly: `us-east-1`
+does. `PROOF_BEDROCK_MODEL` names another model or inference profile, which the role then
+has to be allowed: `aws-proof/role.yaml` names Nova Micro and nothing else.
+
+What it does not show. `InvokeModelWithBidirectionalStream` (Nova Sonic) is not called: it
+is not cheap to hold a session, and the model needs its own access. Several exchanges on
+one HTTP/2 connection are not shown, because the library does not offer them: each stream
+has a connection of its own. An exception sent in the middle of a stream is not provoked by
+a check, since none of the four services gives a sure way to; the three questions are where
+one would show.
+
+Its program calls four clients that are not checked in (Kinesis, Transcribe Streaming,
+CloudWatch Logs, Polly): `aws-proof/generated.sh` fetches their models at the pinned
+commit, generates them and builds the program in a workspace of its own, before the job
+has credentials.
+
+### `services`: one call to every service {#services}
+
+For 377 of AWS's 457 services, a call of the generated client reaches the service at the
+address its endpoint rules give, with a signature the service accepts, and the answer is
+read in the protocol of the service: restJson1 217, awsJson1_1 88, awsJson1_0 47, awsQuery
+15, rpcv2Cbor 6, restXml 3, ec2Query 1. The table of what is called is
+`aws-proof/services/table.tsv`, written by rule from AWS's models
+(`aws-proof/services/pick.py`): for each service the first operation, by a fixed order,
+that begins with List, Describe or Get and asks for nothing. Of the other 80, 78 have no
+such operation and 2 are not signed with Signature Version 4, and the table says so. Five
+operations that ask for nothing are passed over by name, because they answer with
+credentials, a token or a password; the next by the rule is taken instead. The part holds
+the table against the models and the generator before it makes a call.
+
+Each answer is put in a class (`aws-proof/generated/answer.blood`):
+
+| Class | What came | Fails the part |
+|---|---|---|
+| `ok` | A success, read into the type of the model | No |
+| `denied` | An error of the service that says the caller may not: the signature was taken | No |
+| `refused` | Another error of the service with a code (a validation, a throttle) | No |
+| `fault` | A 5xx | No |
+| `bare` | An error with no code and no body that names one: an answer of a gateway | No |
+| `unreachable` | No answer: no such address in the region, or no connection | No |
+| `signature` | AWS did not accept the signature or the credential scope | Yes |
+| `no-operation` | The service does not know the operation | Yes |
+| `unreadable` | An answer the client could not read, or an error whose code it missed | Yes |
+| `client` | The library could not make the call | Yes |
+
+The role of the proof is not given read access for this: of the 377 calls it may make
+twelve, one or more of each of the seven protocols, and those twelve have to be `ok`. The
+rest are expected to be `denied`, and that is the point: the refusal comes from the
+service, after the signature.
+
+A call that ends in a failing class for a reason that is the service's doing is listed in
+`aws-proof/services/known.tsv` with the reason; a line there that no longer holds fails the
+part. The file is empty. The table of a run is kept with its logs, as `services-table.tsv`.
+
+The same part asks where a call goes:
+
+- STS `GetCallerIdentity` in each of the 17 regions an account has from its first day:
+  each has to answer at `sts.REGION.amazonaws.com`, with the account.
+- The FIPS, dual-stack and FIPS dual-stack endpoints of STS, S3 and DynamoDB in
+  `us-east-1`: nine calls, each to the address expected, each served or refused by the
+  service.
+- IAM, Route 53, CloudFront and Organizations from a client set up for `eu-west-1`: each
+  has to go to the one endpoint of the service, and be served or refused by it, which
+  shows the signature was made for `us-east-1`.
+
+Questions, recorded and never failing: how the calls fall by class; how many refusals name
+their request, by protocol; what STS of a region the account has to ask for (`af-south-1`)
+answers.
+
+`aws-proof/services/try.sh` runs all of it on a machine without an account: once sending
+nothing (every call is made ready and signed, and has to have an address of AWS), and seven
+times against a server of the machine that answers every request one way, in the protocol
+of the request. One client is not held by `AWS_ENDPOINT_URL`: the endpoint rules of AWS
+Sign-In send its `ListSessions` to `signin.REGION.api.aws` whatever endpoint is set. The
+programs therefore take `PROOF_SEND_TO`, and send nowhere else.
+
+What it does not show. One call says nothing of the other operations of a service. A
+`denied` shows the error was read, not that a success would be. Services of other
+partitions are not called.
+
+One program with the clients of every service is more than Blood builds in the memory of a
+runner, so the calls are four programs, each with a quarter of them and the clients of
+those alone: about ten minutes to generate and build, before the job has credentials.
+
+### What the parts found the library does not do {#found}
+
+Written down while the parts were, each shown by a check that would fail if it changed, or
+worked around in the program of the part:
+
+- Keys in the environment come before `AWS_PROFILE`, so a profile with
+  `credential_source = Environment` is never reached by the default chain.
+- The region of a profile is not read: `aws.Config.from_env` wants `AWS_REGION` or
+  `AWS_DEFAULT_REGION` and fails with `NoRegion` otherwise.
+- A profile cannot ask for a duration or session tags; credentials of a role last 900
+  seconds and are renewed. The window of renewal is not settable, so its proof takes a
+  quarter of an hour (the part `refresh`).
+- The clock is not corrected: a clock that is off is refused, and the error says so.
+- The generated client of Amazon S3 has pages for `ListObjectsV2`, `ListParts`,
+  `ListBuckets` and `ListDirectoryBuckets` only: the part `transfer` pages
+  `ListObjectVersions` and `ListMultipartUploads` by hand, with their markers.
+- A stream that breaks is not asked for again: that is the caller's to do
+  ([Streams](/guide/streams)), and the part `transfer` checks exactly that the read fails.
+- The client does not say how many connections it has open: the part `load` reports the
+  descriptors of the process instead, at work and at rest.
+- Blood 0.0.26 parks some 254 threads, and `std.tasks.for_n_bounded` runs 64 at once at
+  most ([Pagination and parallel calls](/guide/pagination-concurrency)): "many calls at once"
+  is 200 tasks forked in a scope, and the check fails under 100.
 
 Left out, and why: an Application Load Balancer as a source of events, which bills from
 its first minute and takes minutes to come up; a REST API of API Gateway; the examples that
 make IAM roles or a VPC (`iam`, `session`, `lambda`, `scheduler`, `ec2`), since the role of
-the proof may not write IAM, and the parts `signing`, `lambda` and `events` stand in for
-them; `bedrock`, which needs access to a model; and `load`. Nothing here measures speed,
-and nothing runs for long: [what was never run under load](/project/limits) stays so.
+the proof may not write IAM, and the parts `signing`, `lambda`, `events` and `credentials`
+stand in for them; the examples `bedrock` and `load`, which the parts `streams` and `load`
+stand in for, on AWS's own model and with AWS's own throttling; a profile of IAM Identity
+Center or of `aws login`, which a person has to sign in to; Amazon ECS on Fargate, whose
+container endpoint is the one a build of AWS CodeBuild has, and which would need a
+cluster, a task definition, an image and a network for the same answer. The part `load` is
+the one part that runs for minutes on purpose and reports latencies; it measures one run
+from one runner, and is no benchmark.
 
 ## Where it is {#files}
 
@@ -128,13 +298,17 @@ and nothing runs for long: [what was never run under load](/project/limits) stay
 | `aws-proof/role.yaml` | The CloudFormation template: the role of the workflow and what it may do |
 | `aws-proof/README.md` | For the owner of the account |
 | `.github/workflows/aws-proof.yml` | The workflow |
-| `aws-proof/run.sh`, `aws-proof/parts/` | A part: what it makes with the AWS CLI, and its checks |
+| `aws-proof/run.sh`, `aws-proof/parts/` | A part: what it makes, and its checks |
 | `aws-proof/teardown.sh` | Deletes by the prefix, and lists what is left and what it could not ask |
-| `aws-proof/programs/` | The package `proof`: the programs that ask AWS through the library (`proof.signing.main`, `proof.invoke.main`, `proof.cloudfront.main`, `proof.tokens.main`, `proof.xray.main`), and `proof.buses.main`, with which teardown lists and deletes the event bus the example of EventBridgeV2 makes |
+| `aws-proof/programs/` | The package `proof`: the programs that ask AWS through the library (`proof.signing.main`, `proof.invoke.main`, `proof.cloudfront.main`, `proof.tokens.main`, `proof.xray.main`, `proof.creds.main`, `proof.transfer.main`, `proof.load.main`), and `proof.buses.main`, with which teardown lists and deletes the event bus the example of EventBridgeV2 makes |
 | `aws-proof/events_function/` | The function that reads an event with its structure and logs it as it came |
+| `aws-proof/app/` | The package `proof.app` of the part `app`: its functions (`proof.app.function.main`) and the driver that makes and reads everything (`proof.app.driver.main`) |
+| `aws-proof/generated.sh`, `aws-proof/generated/` | The programs that call clients which are not checked in (`proof.streams.main`, `proof.regions.main`), and what generates those clients and builds each program in a workspace of its own |
+| `aws-proof/services/` | The part `services`: the table of its calls, the rule that writes it, the program, and `try.sh`, which runs it without an account |
+| `aws-proof/cut_proxy.py` | The proxy of the part `transfer` that cuts connections in the middle of an answer |
 
-The AWS CLI makes and deletes things, and reads the logs. Whatever is being proven goes
-through the library: a program of `aws-proof/programs`, an example, or a function built
+The AWS CLI makes and deletes things, and reads the logs; in the part `app` the library
+makes them too. Whatever is being proven goes through the library: a program of `aws-proof/programs`, an example, or a function built
 with `aws.lambda_runtime`. Where another program has to take what the library made (a
 presigned URL or form, a signed URL or cookie, a token), `curl`, `psql` or a few lines of
 Python take it.
@@ -241,6 +415,85 @@ Each of these was read in AWS's documentation, or remembered, and not seen:
   says after each whether the rule still borrows from its reservoir; a run in which X-Ray
   assigned none, as the first did, passes without having shown what the sampler makes of
   a quota, and its last line says so.
+- **The part `app`.** It holds AWS to these, each from AWS's documentation and none tried
+  before its first run: the keys of an S3 notification are encoded as a form is (`+` for a
+  space); Lambda checks that the time limit of a function is no longer than the visibility
+  timeout of its queue; the reasons of a cancelled transaction come in the order of its
+  items, with the code `None` for the item that did not fail; the answer to an invocation
+  stopped at its time limit says `Task timed out after`; a line `REPORT RequestId: <id>` is
+  in the log of each invocation. One thing is asked and not held to anything: what Lambda
+  names the session of the execution role. Its functions are linked on the runner to the
+  glibc of the runner: a check reads which versions of glibc's symbols the program asks
+  for, and fails before anything is made if one is later than the 2.34 of
+  `provided.al2023`. Built in this repository's sandbox the program asked for 2.34 at
+  most; a later image of the runner or a later CRT can change that. A message that fails
+  is handed to the function twice (`maxReceiveCount` 2) before Amazon SQS moves it, each
+  time after a visibility timeout of 20 seconds, and the check waits three minutes for the
+  dead-letter queue. It fails if no batch held the failing message together with another:
+  five messages sent in one `SendMessageBatch` to an idle queue with a batch window of
+  three seconds are expected in one batch, and AWS does not promise it.
+- **The part `credentials`.** Read and not seen: that a session of a role under a
+  permissions boundary needs the boundary to allow `sts:AssumeRole` on a role that trusts
+  it; the condition keys of `ec2:RunInstances` (`ec2:InstanceType`, `aws:RequestTag`,
+  `ec2:MetadataHttpTokens`, `ec2:InstanceProfile`) and the list of resources that call is
+  authorized on; that `sts:TagSession` is asked of the trust policy with `aws:RequestTag`;
+  that a build of AWS CodeBuild has `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` and no keys in
+  its environment; that the image `aws/codebuild/standard:7.0` has a glibc of 2.34 or
+  later, which the program needs; that an instance of the default VPC gets a public
+  address, without which it reaches neither Amazon S3 nor STS. Recorded and not asserted,
+  since AWS documents no code for them: the code of `GetSessionToken` refused to the
+  credentials of a role, the code STS gives a request signed half an hour off, and whether
+  the dry run of Amazon EC2 carries an encoded message. The token of GitHub the part
+  exchanges is good for five minutes, so its two checks of web identity come first.
+- **The part `streams`.** Nothing of it ran on AWS before its first run, and no emulator
+  speaks these streams: the duplex call to Transcribe is the first time the library's
+  HTTP/2 request stream meets a service. The order of Bedrock's events is asserted as AWS
+  documents it for a text answer; a `contentBlockStart` is allowed anywhere and not
+  required. That the transcript of Polly's sentence holds "test", "three", "five", "3" or
+  "5": if Transcribe hears none, the check fails and the log has the transcript. The body
+  of `InvokeModelWithResponseStream` is Nova's own schema (`messages`, `inferenceConfig`
+  with `maxTokens`), from AWS's documentation of Nova. That an Amazon model needs nothing
+  switched on in the console of Bedrock in a commercial region.
+- **The part `transfer`.** Nothing of it ran on AWS before its first run. Read in AWS's
+  documentation and not seen: that a part or a streamed body one bit of which changes on
+  the way is refused as `BadDigest` or `XAmzContentSHA256Mismatch` with status 400; that a
+  bucket told to keep versions does so within the minutes the part gives it (S3 says up to
+  fifteen; the part asks first and looks last, and waits for five puts in a row that are
+  answered with a version); the zone of S3 Express One Zone it names for each region; that
+  `aws s3api` of the runner knows directory buckets; that the role needs no KMS statement
+  for the key `aws/s3`, whose key policy AWS writes (if the check of SSE-KMS is refused for
+  `kms:GenerateDataKey`, the role takes a statement held to `kms:ViaService` and the alias
+  `alias/aws/s3`); that the AWS CLI follows S3's redirect when teardown empties and deletes
+  the bucket of the second region. Four things are questions and fail nothing: SHA-512 in
+  a multipart upload, `ObjectChecksum.None` under the default settings, a streamed
+  `PutObject` without a length, metadata that is not ASCII. The proxy that cuts
+  connections was tried with `curl` on a local server, never between the library and S3.
+- **The part `load`.** Nothing of it ran on AWS before its first run; its program ran
+  against a stand-in written for the purpose, which shows that the harness counts right and
+  nothing about AWS. Three checks need AWS to refuse something, and fail with "nothing was
+  shown" when it does not: that a table of 1 WCU throttles items of 40 KB within 200 puts
+  and stays throttled while four such items a second are sent at it; that a shard refuses
+  part of 3,000 records of 1 KiB sent in one second; that DynamoDB names the first as
+  `ProvisionedThroughputExceededException`. What the adaptive strategy does on that table
+  is a question and fails nothing. The numbers of the retry layers that are checked are the
+  ones [the guide](/guide/retries-logging#sdk-strategies) states. Whether a runner of
+  GitHub lets the limit of descriptors rise to 4,096 is not known: 200 calls at once held
+  some 710 here.
+- **The part `services`.** No answer of AWS was seen: which class each service falls in is
+  what the first run shows. The codes that count as `signature`, `no-operation` and
+  `denied` are AWS's documented common error codes; a service that words a refusal
+  otherwise lands in `refused`, which fails nothing. The other way is the risk worth
+  naming: a gateway that answers an unknown operation with an uncoded 403 or 404 is `bare`,
+  which does not fail. That each of the twelve calls that have to be served is allowed by
+  the role as it is deployed. The two services of Timestream are called at an address they
+  are asked for first, and for the role of the proof that first question is expected to be
+  refused: the refusal is the line of the call. After the first run its table is to be
+  read: a call in a failing class is a bug of the library, or the service's doing and a
+  line of `known.tsv`.
+- **Sixteen jobs at once.** `all` runs every part side by side in one account. A new
+  account has small quotas (the concurrency of AWS Lambda among them, which the parts
+  `lambda`, `events` and `app` share): a check that fails only when everything runs at
+  once is to be run again by its name.
 - **Times.** Every wait has a limit. One that is too short fails a check that would have
   passed a minute later: the log of the check says what it waited for.
 

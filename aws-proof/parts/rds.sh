@@ -27,7 +27,7 @@ instance() {
   }
   vpc=$(aws ec2 describe-vpcs --filters Name=is-default,Values=true --query 'Vpcs[0].VpcId' --output text)
   [ "$vpc" != None ] || {
-    echo "the region has no default VPC" >&2
+    echo "$NO_DEFAULT_VPC" >&2
     return 1
   }
   here=$(curl --silent --show-error --fail --max-time 20 https://checkip.amazonaws.com)
@@ -91,7 +91,13 @@ refused() {
   grep -q 'PAM authentication failed' "$WORK/refused.out"
 }
 
-check "a PostgreSQL instance with IAM authentication" instance
+# The instance stands in the default VPC of the region. Where there is none, the first
+# check says so, and how one is made: the part makes no network.
+if without_default_vpc; then
+  refuse "a PostgreSQL instance with IAM authentication" "$NO_DEFAULT_VPC"
+else
+  check "a PostgreSQL instance with IAM authentication" instance
+fi
 if [ -s "$STATE/rds-host" ]; then
   check "a database user that signs in with IAM" database_user
   check "the token signs the user in, over verified TLS" sign_in
