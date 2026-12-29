@@ -43,7 +43,8 @@
 # files only when it succeeded: it takes the account from what STS answered earlier in the
 # run, or else from PROOF_ROLE_ARN, and ends with the status 1 when it knows neither.
 #
-# and on the machine: blood, the CRT (scripts/build-crt.sh), the AWS CLI version 2, curl,
+# and on the machine: blood, the CRT (scripts/build-crt.sh; for the part `app` one built
+# against an older glibc, aws-proof/crt-for-lambda.sh), the AWS CLI version 2, curl,
 # jq, openssl, python3, zip, for the parts `app` and `credentials` objdump (and for `app`
 # unzip), for the parts `streams` and `services` git, and for the parts that package a
 # function without the CRT musl-dev (for arm64 on x86-64 also what scripts/check-lambda.sh

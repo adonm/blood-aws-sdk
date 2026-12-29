@@ -191,6 +191,24 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
+        with:
+          # The part `app` links another CRT than the one built on this runner: below.
+          crt: ${{ matrix.part != 'app' }}
+      # The functions of the part `app` link the CRT, and run on the glibc 2.34 of AWS Lambda.
+      # A CRT built on this runner asks for glibc 2.38, and no such function starts: the
+      # first run of the part showed it. So the part links a CRT built on Ubuntu 22.04, in a
+      # container, as the archives of a release are (aws-proof/crt-for-lambda.sh says more).
+      # Under a key of its own: the cache of the setup action holds what this runner built.
+      - name: Restore the CRT built on Ubuntu 22.04
+        if: matrix.part == 'app'
+        id: lambda-crt
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: aws/crt/vendor
+          key: crt-for-lambda-${{ runner.arch }}-${{ hashFiles('aws-proof/crt-for-lambda.sh', 'scripts/build-crt.sh', 'aws/crt/patches/**') }}
+      - name: Build the CRT on Ubuntu 22.04
+        if: matrix.part == 'app' && steps.lambda-crt.outputs.cache-hit != 'true'
+        run: aws-proof/crt-for-lambda.sh
       # Outside the checkout, so that nothing of a run can be taken for a file of the repository.
       - name: Where the results go
         run: echo "PROOF_OUT=$RUNNER_TEMP/aws-proof" >> "$GITHUB_ENV"

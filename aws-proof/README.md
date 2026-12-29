@@ -210,7 +210,7 @@ them again before you rely on one. A new account's free tier covers some of it.
 | rds | 20 to 35 minutes | about 0.02 USD: a `db.t4g.micro`, 20 GB and a public IPv4 address for half an hour |
 | memorydb | 45 to 90 minutes | about 0.10 USD: a `db.t4g.small` node for an hour |
 | mrap | 15 to 60 minutes | nothing to speak of |
-| app | 6 to 9 minutes, and the build | under 0.01 USD: under a hundred invocations, some hundred requests to a table billed by the request, ten small objects |
+| app | 6 to 9 minutes, and the build (some ten minutes more the first time, for a CRT built on Ubuntu 22.04 in a container, which is then cached) | under 0.01 USD: under a hundred invocations, some hundred requests to a table billed by the request, ten small objects |
 | credentials | 8 to 15 minutes | about 0.01 USD: one build of a minute on the smallest machine of AWS CodeBuild, a `t3.nano` with 8 GB and a public IPv4 address for about three minutes |
 | streams | about 6 minutes | under 0.05 USD: a Kinesis shard and a consumer for some minutes, under a minute of Amazon Transcribe, some hundred tokens of Amazon Nova Micro, a live tail of under two minutes |
 | transfer | 15 to 25 minutes | about 0.10 USD, 0.15 with retries: 1.3 GB sent to Amazon S3 and 0.9 GB read back to a runner outside AWS, which is billed as data transfer out |

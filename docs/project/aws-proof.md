@@ -274,6 +274,24 @@ worked around in the program of the part:
   [Configuration](/guide/configuration#profile-region)); and a clock that is off is
   corrected from the `Date` of the refusal
   ([Retries and logging](/guide/retries-logging#clock-skew)).
+- A function that calls AWS, packaged with `baws lambda package --dynamic` on Ubuntu 24.04,
+  did not start on AWS Lambda: every invocation of the first run of the part `app` ended
+  with `Runtime.ExitError`, `exit status 1`, and none of the checks behind the functions
+  passed. Two causes, each enough. The CRT of that run was built on the runner, against
+  glibc 2.39, and the program asked for glibc 2.38, by `__isoc23_strtol` and
+  `__isoc23_sscanf` from `bcm.c` of AWS-LC, where `provided.al2023` has 2.34: the part's
+  own check said so before anything was made. And Blood has its linker pack the relocations
+  on such a machine, so the program asks for `GLIBC_ABI_DT_RELR`, which Amazon Linux 2023
+  does not have. That one was not read from the run: it was seen afterwards on the same
+  Ubuntu in this repository's sandbox, where in AWS's image of the runtime the loader says
+  ``version `GLIBC_ABI_DT_RELR' not found``, also for a program linked against the CRT
+  archive of a release, of which the guide said that it fits Lambda. Put right in 1.7.0:
+  `baws lambda package --dynamic` asks Blood for relocations that are not packed and
+  refuses a program that asks for more than Lambda has, with the names
+  ([`baws lambda package`](/reference/baws#lambda-glibc)), and the part links a CRT built
+  on Ubuntu 22.04. Nothing can be done in `scripts/build-crt.sh` about the first cause:
+  the headers of glibc 2.38 and later have no way to keep `strtol` for a file compiled
+  with `_GNU_SOURCE`.
 - A profile cannot ask for a duration or session tags; credentials of a role last 900
   seconds and are renewed. The window of renewal is not settable, so its proof takes a
   quarter of an hour (the part `refresh`).
@@ -356,6 +374,7 @@ from one runner, and is no benchmark.
 | `aws-proof/teardown.sh` | Deletes by the prefix, and lists what is left and what it could not ask |
 | `aws-proof/programs/` | The package `proof`: the programs that ask AWS through the library (`proof.signing.main`, `proof.invoke.main`, `proof.cloudfront.main`, `proof.tokens.main`, `proof.xray.main`, `proof.creds.main`, `proof.transfer.main`, `proof.load.main`), and `proof.buses.main`, with which teardown lists and deletes the event bus the example of EventBridgeV2 makes |
 | `aws-proof/events_function/` | The function that reads an event with its structure and logs it as it came |
+| `aws-proof/crt-for-lambda.sh` | Builds the CRT on Ubuntu 22.04, in a container, for the functions of the part `app`: what they link has to fit the glibc 2.34 of Lambda |
 | `aws-proof/app/` | The package `proof.app` of the part `app`: its functions (`proof.app.function.main`) and the driver that makes and reads everything (`proof.app.driver.main`) |
 | `aws-proof/generated.sh`, `aws-proof/generated/` | The programs that call clients which are not checked in (`proof.streams.main`, `proof.regions.main`), and what generates those clients and builds each program in a workspace of its own |
 | `aws-proof/services/` | The part `services`: the table of its calls, the rule that writes it, the program, and `try.sh`, which runs it without an account |
@@ -476,11 +495,15 @@ Each of these was read in AWS's documentation, or remembered, and not seen:
   items, with the code `None` for the item that did not fail; the answer to an invocation
   stopped at its time limit says `Task timed out after`; a line `REPORT RequestId: <id>` is
   in the log of each invocation. One thing is asked and not held to anything: what Lambda
-  names the session of the execution role. Its functions are linked on the runner to the
-  glibc of the runner: a check reads which versions of glibc's symbols the program asks
-  for, and fails before anything is made if one is later than the 2.34 of
-  `provided.al2023`. Built in this repository's sandbox the program asked for 2.34 at
-  most; a later image of the runner or a later CRT can change that. A message that fails
+  names the session of the execution role. Its functions are linked on the runner, Ubuntu
+  24.04, to the glibc of the runner and to a CRT built on Ubuntu 22.04 in a container
+  (`aws-proof/crt-for-lambda.sh`), which is how the CRT archives of a release are built: a
+  CRT built on the runner itself asks for glibc 2.38
+  ([what the first run found](#found)). A check reads with `objdump` which versions of
+  glibc's symbols the program asks for and whether its relocations are packed, and when one
+  is later than the 2.34 of `provided.al2023`, or they are, the part fails there and makes
+  nothing on AWS. Built that way in this repository's sandbox, the program asked for 2.34
+  at most, and started in AWS's image of `provided.al2023`. A message that fails
   is handed to the function twice (`maxReceiveCount` 2) before Amazon SQS moves it, each
   time after a visibility timeout of 20 seconds, and the check waits three minutes for the
   dead-letter queue. It fails if no batch held the failing message together with another:
