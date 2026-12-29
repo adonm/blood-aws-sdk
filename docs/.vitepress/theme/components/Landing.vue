@@ -364,10 +364,9 @@ const mapping = [
               {{ missing.map((p: any) => p.name).join(', ') }}.
             </li>
             <li>
-              <!-- PROOF-PENDING: app, credentials, transfer, load, services, memorydb, refresh. The counts follow the table of docs/project/aws-proof.md#ran. -->
               <b>Run against AWS itself since 1.7.0, in part.</b> A workflow makes real things in a real account and asks
-              them through the library: ten of its seventeen parts have passed, six have run and not passed in full, and one
-              has not run. What no part calls has met AWS Emulator or scripted peers alone, and on every push it is still
+              them through the library: each of its seventeen parts has passed, over three runs, in one account and one
+              region. What no part calls has met AWS Emulator or scripted peers alone, and on every push it is still
               the emulator that stands in for AWS.
             </li>
             <li><b>Only the latest release gets fixes.</b></li>

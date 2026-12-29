@@ -557,11 +557,9 @@ parameters in another order, and `X-Amz-Expires=899`, one second fewer than it a
   renewal, and keep none, as [above](#database-tokens). IAM authentication "is not supported
   in `MULTI EXEC` commands".
 
-**What is not checked.** This library has no client for
-Valkey or Redis, and no cluster has taken a token made here: the part `memorydb` of the
-[proof on AWS](/project/aws-proof#ran) had not passed when this was written, because its role lacked a permission to make
-the cluster.
-<!-- PROOF-PENDING: memorydb. When it passes: "**What is checked on AWS.** In the part `memorydb` of the proof on AWS, which passed, a cluster of one node took a token made here, tried by a function inside its VPC, and refused one that was changed." -->
+**What is checked on AWS.** This library has no client for Valkey or Redis. In the part
+`memorydb` of the [proof on AWS](/project/aws-proof#ran), which passed, a cluster of one node
+took a token made here, tried by a function inside its VPC, and refused one that was changed.
 
 ## Against an emulator
 

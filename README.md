@@ -34,14 +34,12 @@
 > [!WARNING]
 > **On a pre-alpha language, and run against AWS itself in part.** Blood makes no compatibility
 > promise, and this is written against 0.0.26. Since 1.7.0 the library has been run against AWS
-> itself, by [a workflow that makes real things in a real account][site-aws-proof]: ten of its
-> seventeen parts have passed there, six have run and not passed in full, and one has not run.
-> What no part covers has met AWS Emulator, AWS's own local emulator, or scripted peers alone,
+> itself, by [a workflow that makes real things in a real account][site-aws-proof]: each of its
+> seventeen parts has passed there, over three runs of 29 December 2026, in one account and one
+> region. What no part covers has met AWS Emulator, AWS's own local emulator, or scripted peers alone,
 > and the emulator still stands in for AWS on every push.
 > Linux and macOS, and Windows inside a clone only. [Limits](#limits) has the rest, and
 > [Compatibility][site-compatibility] says what 1.0.0 promises and what it cannot.
-
-<!-- PROOF-PENDING: app, credentials, transfer, load, services, memorydb, refresh. "ten of its seventeen parts have passed, six not in full, one has not run" follows the table of docs/project/aws-proof.md#ran; the same counts are under "Tested", in the paragraph after the table of checks and in the first item of Limits. -->
 
 **1.7.0 is the last feature release that is planned.** After it the library is kept up, not
 grown: a minor release when a new Blood breaks source or when AWS's models bring something
@@ -289,10 +287,12 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   are those of 1.5.0: [From 1.5.0 to 1.6.0][site-upgrading-1-6-0].
 - **New in 1.7.0: run against AWS itself, on Blood 0.0.26.** [A workflow][site-aws-proof]
   runs the library against a real AWS account, in seventeen parts: a function and an
-  extension on AWS Lambda, real events of ten sources, signing and presigned requests, the
-  examples, a trace in AWS X-Ray, streams of events and HTTP/2, signed URLs of CloudFront,
-  tokens for a cache and a database, and a Multi-Region Access Point have passed there; six
-  parts have run and not passed in full, and one has not run. What the runs found is put
+  extension on AWS Lambda, real events of ten sources, a small application of functions that
+  call AWS, the sources of credentials and their renewal, signing and presigned requests, the
+  examples, a trace in AWS X-Ray, streams of events and HTTP/2, 300 MiB through Amazon S3,
+  minutes of calls at once, one call to each of 377 services, signed URLs of CloudFront,
+  tokens for two caches and a database, and a Multi-Region Access Point. Each part has passed
+  there, over three runs of 29 December 2026. What the runs found is put
   right: a streamed upload with a checksum behind it goes to Amazon S3 in chunks of 64 KiB or
   more, `baws lambda package --dynamic` writes only a function AWS Lambda can start, a call
   refused because the clock of the machine is wrong is signed again by the service's time,
@@ -304,8 +304,8 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
 - **Tested.** 1,740 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,869 endpoint
   tests of AWS's models, 28 fuzz targets for everything that reads what a service sends, the C
   code under sanitizers, and seventeen example programs against AWS Emulator on every push, one of
-  them a run under load. And, since 1.7.0, against AWS itself: ten of the seventeen parts of
-  [the proof][site-aws-proof] have passed.
+  them a run under load. And, since 1.7.0, against AWS itself: each of the seventeen parts of
+  [the proof][site-aws-proof] has passed, over three runs.
 
 ## Quick start
 
@@ -737,15 +737,16 @@ request CI sends to the real Amazon SQS is answered by AWS with
 against the real service. What runs with real credentials is [the proof on AWS
 itself][site-aws-proof], new in 1.7.0: a workflow started by hand, and once a week for five of
 its parts where a repository names a role. It makes real things in an account, asks them
-through the library and deletes them. Ten of its seventeen parts have passed, in one account
-and one region; six have run and not passed in full, and one has not run. That page has each
+through the library and deletes them. Each of its seventeen parts has passed, in one account
+and one region, over three runs of 29 December 2026 and not in one. That page has each
 part, what it shows, and what the runs found. What no part calls, bearer tokens and endpoint
 discovery among it, has met the emulator or scripted peers alone.
 
 ## Limits
 
-- **Run against AWS itself in part**, as said above: ten of the seventeen parts of the proof
-  have passed. Whatever the items below do not say was run on AWS, was not.
+- **Run against AWS itself in part**, as said above: each of the seventeen parts of the proof
+  has passed, and a part shows nothing of the operations it does not call. Whatever the items
+  below do not say was run on AWS, was not.
 - **Blood is early pre-alpha** and makes no compatibility promise. A later Blood may not
   compile this. When Blood breaks source, a minor version of blood-aws follows it and lists
   what a program has to change: [Compatibility][site-compatibility].
@@ -795,10 +796,9 @@ discovery among it, has met the emulator or scripted peers alone.
   proof, a waiter of DynamoDB and pages and waiters of Amazon S3 ran, and no more than a few.
 - **The retry strategies have met little of AWS.** They run against scripted answers. Against
   AWS Emulator one throttled call of Lambda is sent three times, and on AWS Lambda, in the
-  proof, the same. The part of the proof that counts the tries and the pauses of each
-  strategy on a table DynamoDB throttles has run and not passed in full.
-  <!-- PROOF-PENDING: load. When it passes: "The part `load` of the proof held each strategy to its tries and its pauses on a table DynamoDB throttles." -->
-  The
+  proof, the same. The part `load` of the proof held `Simple`, the standard strategy and a
+  retry quota to their tries and their pauses on a table DynamoDB throttles; of the adaptive
+  strategy it records what it did and holds it to nothing. The
   constants of the adaptive rate limiter were written from memory of how the SDKs behave. A
   default that follows the AWS SDKs may change in a minor version.
 - **The endpoints of an account and endpoint discovery have met no service in a check**, AWS or
@@ -807,14 +807,13 @@ discovery among it, has met the emulator or scripted peers alone.
   allow it, off unless `endpoint_discovery` is `.Enabled`. It needs the permission
   `dynamodb:DescribeEndpoints`.
 - **Much has met nothing but scripted peers.** The checksum in a trailer and the transfer manager have met AWS Emulator,
-  through the S3 example in CI, and Amazon S3 in the proof on AWS, where the part for them has
-  not passed in full: S3 refused the streamed uploads of 1.6.0, whose chunks were too small,
-  and those of 1.7.0 had not been taken by that part when this was written.
-  <!-- PROOF-PENDING: transfer. When it passes: "... and Amazon S3 in the proof on AWS, whose part `transfer` passed." Directory buckets and the redirect then move out of the next sentence. -->
-  SigV4A has met a Multi-Region Access Point of S3, in the proof. Directory buckets, the SSO and login profiles where
-  they are answered with credentials, the presigned URL of a copy, the redirect to the
-  region of a bucket, optional endpoint discovery and `aws.s3control` have met nothing but
-  scripted peers.
+  through the S3 example in CI, and Amazon S3 in the proof on AWS, whose part `transfer` passed:
+  S3 refused the streamed uploads of 1.6.0, whose chunks were too small, and took those of
+  1.7.0. SigV4A has met a Multi-Region Access Point of S3, in the proof; a directory bucket
+  and the redirect to the region of a bucket have met Amazon S3 there, each in one check. The
+  SSO and login profiles where they are answered with credentials, the presigned URL of a
+  copy and optional endpoint discovery have met nothing but scripted peers, and so has
+  `aws.s3control` but for the access points the proof makes and deletes.
 - **Unions are `enum`s.** A member this client does not know is read as `Unknown`,
   without its content. End a `match` on a union or an enum of the library with `_`: a patch
   release may add a variant.

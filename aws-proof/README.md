@@ -5,14 +5,13 @@ for whoever owns the AWS account: what to make in it once, what a run costs, and
 delete everything.
 
 **What has been run.** The stack was deployed and the workflow has run in one account, the
-maintainer's, in `us-east-1`. On 29 December 2026 ten of its seventeen parts had passed there,
-six had run and not passed in full, and `refresh` had not run:
-`docs/project/aws-proof.md`, "What has run on AWS", has each of them. The other three regions
+maintainer's, in `us-east-1`. Each of its seventeen parts has passed there, over three runs of
+29 December 2026 and not in one: `docs/project/aws-proof.md`, "What has run on AWS", has the
+run each passed in. The other three regions
 a run may work in (`us-west-2`, `eu-west-1`, `ap-southeast-2`) have not been tried. Teardown,
 and what replaces the id of the account, were also run against a stand-in for the AWS CLI
 that fails on demand; the template, the workflow and the scripts pass the tools that read
 them (`cfn-lint`, `actionlint`, `shellcheck`, `blood check`).
-<!-- PROOF-PENDING: app, credentials, transfer, load, services, memorydb, refresh. The counts "ten passed, six not in full, refresh not run" follow the table of docs/project/aws-proof.md#ran. -->
 
 ## Once: an account, a budget, one stack
 

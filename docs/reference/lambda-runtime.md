@@ -133,8 +133,9 @@ Lambda passes a stream on as it comes only to a caller that asked for one: a fun
 invoke mode is `RESPONSE_STREAM`, or `InvokeWithResponseStream`. That is set on the function, not
 here. The emulator AWS publishes takes a streamed answer and hands it to its caller whole, the
 HTTP head and the eight bytes of 0 included, and says nothing of the trailers;
-[`check-lambda.sh`](/reference/scripts#check-lambda) runs that. Nothing of it has run on AWS
-Lambda.
+[`check-lambda.sh`](/reference/scripts#check-lambda) runs that. On AWS Lambda, in the part
+`lambda` of the [proof on AWS](/project/aws-proof#ran), a streamed answer came through
+`InvokeWithResponseStream` and through a function URL.
 
 ## The Runtime API {#runtime-api}
 

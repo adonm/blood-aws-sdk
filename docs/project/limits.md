@@ -14,15 +14,14 @@ is missing, most important first. [Roadmap](/project/roadmap) says what each wou
 Through 1.6.0 no signed request of this library had been accepted by AWS itself with real
 credentials: the project was built without any. 1.7.0 is the release in which it was run against
 AWS: [Proof on AWS itself](/project/aws-proof) is a workflow that makes real things in a real
-account, asks them through the library and deletes them. Of its seventeen parts, ten have passed,
-six have run and had not passed in full when this was written, and one has not run:
-[What has run on AWS](/project/aws-proof#ran) has each of them, with what failed and why.
-<!-- PROOF-PENDING: the counts "ten passed, six had not passed in full, one has not run" follow the table of docs/project/aws-proof.md#ran: change them when app, credentials, transfer, load, services, memorydb or refresh pass. -->
+account, asks them through the library and deletes them. Each of its seventeen parts has passed
+on AWS, over three runs of 29 December 2026 and not in one:
+[What has run on AWS](/project/aws-proof#ran) has each of them, with the run it passed in and
+what had failed before.
 
-So this page says of each thing one of three: that a part of the proof passed with it on AWS,
-which is named; that a part ran with it and had not passed; or that it has met an emulator or a
-scripted peer alone, and nothing of AWS. Whatever no part covers is of the third kind, as it was
-in 1.6.0. One account, one region (`us-east-1`) and a handful of runs are what "on AWS" means
+So this page says of each thing one of two: that a part of the proof passed with it on AWS,
+which is named; or that it has met an emulator or a scripted peer alone, and nothing of AWS.
+Whatever no part covers is of the second kind, as it was in 1.6.0. One account, one region (`us-east-1`) and a handful of runs are what "on AWS" means
 here: a part that passed shows that AWS took what the part sent on that day, and nothing of the
 operations it did not call.
 
@@ -57,11 +56,11 @@ function that could not start, whatever CRT it was linked against, because its r
 were packed. That it does not pack them rests on a variable Blood does not document,
 `BLOOD_NO_RELR`. For arm64 none of this was tried: the check reads a program for arm64 the
 same way, and no function for arm64 that links the CRT was built or started anywhere. On AWS
-Lambda itself no function that links the CRT had started when this was written: those of the
-part `app` of the proof, packaged by 1.6.0's rule, could not, which is how this was found, and
-what 1.7.0 packages has started in AWS's image of `provided.al2023` on a machine of the
-project, and not yet on the service.
-<!-- PROOF-PENDING: app. When the part app passes on AWS, the last sentence becomes: "On AWS Lambda the functions of the part `app` of the proof, packaged this way on Ubuntu 24.04 for x86-64, start and call AWS." -->
+Lambda the functions of the part `app` of the proof, packaged by 1.6.0's rule, could not
+start, which is how this was found. Packaged by 1.7.0's on Ubuntu 24.04 for x86-64, and
+linked against a CRT built in a container of Ubuntu 22.04, they start and call AWS: the part
+has passed. A function linked against the CRT archive of a release was not started on the
+service by any part.
 
 [Response streaming](/guide/lambda#streaming), new in 1.4.0, has met the same emulator, which
 takes the streamed answer of a function and hands it to its caller whole, and says nothing of
@@ -131,8 +130,8 @@ the schema `2025-01-29`, which the subscription asks for by default and of which
 shows fewer examples than of the two before it. The subscription asks for the protocol `HTTP`
 unless it is told otherwise.
 
-[Telemetry over TCP](/reference/lambda-runtime#telemetry-tcp), new in 1.7.0, has read no event
-of AWS Lambda. AWS's pages name the protocol and its format (lines of JSON) and show no
+[Telemetry over TCP](/reference/lambda-runtime#telemetry-tcp), new in 1.7.0, has read events
+of AWS Lambda in one run, as said below. AWS's pages name the protocol and its format (lines of JSON) and show no
 subscription for it: the [reference of the Telemetry
 API](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api-reference.html) gives `"HTTP"` and `"TCP"` as the values
 of `protocol`, marks `destination.URI` as required, and has an example for HTTP alone. The
@@ -140,8 +139,9 @@ destination this package sends, `{"protocol":"TCP","port":N}`, has no `URI`. It 
 the schema AWS publishes for the Logs API and of the source of AWS's emulator, in a part of it
 that no release serves yet: that the Telemetry API of AWS Lambda takes it rests on those two,
 and on no page of the Telemetry API. The [proof on AWS](/project/aws-proof) asks AWS Lambda for
-such a subscription once, in the part `lambda`, as a question that fails nothing: what Lambda
-said is in the log of a run, and is not yet written on this page. The reading of a stream is tested against a server of the
+such a subscription once, in the part `lambda`, as a question that fails nothing. On the run
+of 29 December 2026 AWS Lambda took the subscription over TCP, and the extension read two
+reports off the stream: one function, one region, one day. The reading of a stream is tested against a server of the
 tests that writes what that source writes, and against senders that are not Lambda: a line
 that never ends, one that is too long, bytes that come one by one while an event waits, a
 fifth connection, which takes the place of the one that said nothing for the longest. Not shown: that Lambda takes the subscription, that it reaches a listener
@@ -218,20 +218,20 @@ the events of `InvokeWithResponseStream`.
 Of the parts below, two have met AWS
 Emulator in CI. The rest has met only peers the tests script, on every push: most of it
 [the emulator cannot serve](/project/testing#emulator-cannot). The last column says what the
-[proof on AWS](/project/aws-proof#ran) added, as it stood when this was written:
+[proof on AWS](/project/aws-proof#ran) added:
 
 | What | Has met, on every push | On AWS |
 |---|---|---|
-| The checksum behind a streamed upload | AWS Emulator, in CI: the S3 example writes 3 MiB in 49 pieces through `put_object_upload` over TLS, and the emulator takes it. The S3 checksums example writes one with a CRC64NVME behind it, and the emulator then states that checksum for the object. From its source, the emulator does not hold the body against the checksum of the trailer | The two examples passed there, in the part `examples`. In the part `transfer`, S3 refused the streamed uploads, whose chunks were under 8,192 bytes: [put right in 1.7.0](/guide/upgrading#behaviour-1-7-0), and the chunks of 1.7.0 had not been taken by S3 in that part when this was written <!-- PROOF-PENDING: transfer. When it passes: "The part `transfer` passed: 300 MiB written as they come with a checksum behind them, and a streamed body that is wrong refused." --> |
-| The transfer manager | AWS Emulator, in CI: the S3 example uploads 5 MiB in two parts and reads them back in three ranges, checked against the CRC32 of the object, and the S3 checksums example uploads a body of unknown length in two parts. The rest is tested against a fake of the S3 client | The part `transfer` ran and had not passed in full: 19 of its 23 checks passed, among them 300 MiB up in parts and back in ranges, the checksums of a multipart upload, SSE, and a download through a proxy that cuts connections <!-- PROOF-PENDING: transfer. When it passes: "The part `transfer` passed", and keep the list. --> |
-| The redirect to the region of a bucket | Nothing. The tests answer from a script what botocore 1.45.8 is answered, and compare the requests with its | The part `transfer` has a check of it; this page does not say how it ended until the part has passed <!-- PROOF-PENDING: transfer. When it passes: "A bucket in another region was reached through `aws.Call.S3Redirect`, in the part `transfer`." --> |
+| The checksum behind a streamed upload | AWS Emulator, in CI: the S3 example writes 3 MiB in 49 pieces through `put_object_upload` over TLS, and the emulator takes it. The S3 checksums example writes one with a CRC64NVME behind it, and the emulator then states that checksum for the object. From its source, the emulator does not hold the body against the checksum of the trailer | The two examples passed there, in the part `examples`. In the part `transfer`, S3 first refused the streamed uploads, whose chunks were under 8,192 bytes: [put right in 1.7.0](/guide/upgrading#behaviour-1-7-0). The part `transfer` then passed: 300 MiB written as they come with a checksum behind them, and a streamed body that is wrong refused |
+| The transfer manager | AWS Emulator, in CI: the S3 example uploads 5 MiB in two parts and reads them back in three ranges, checked against the CRC32 of the object, and the S3 checksums example uploads a body of unknown length in two parts. The rest is tested against a fake of the S3 client | The part `transfer` passed: among its checks, 300 MiB up in parts and back in ranges, the checksums of a multipart upload, SSE, and a download through a proxy that cuts connections |
+| The redirect to the region of a bucket | Nothing. The tests answer from a script what botocore 1.45.8 is answered, and compare the requests with its | A bucket in another region was reached through `aws.Call.S3Redirect`, in the part `transfer`: one bucket in `us-west-2`, from `us-east-1` |
 | Optional endpoint discovery | Nothing. The tests play `DescribeEndpoints` from a script | Nothing: no part asks for it |
-| `aws.s3control` and its Outposts ARNs | Nothing. The addresses are those of the endpoint tests of the model and of botocore 1.45.8. No example calls the client | Nothing: no part calls the client |
+| `aws.s3control` and its Outposts ARNs | Nothing. The addresses are those of the endpoint tests of the model and of botocore 1.45.8. No example calls the client | The part `transfer` made an access point and deleted it through the client. No other operation of it was called, and no Outposts ARN |
 | Signature Version 4A | Nothing. The signature of the CRT is verified in a test with the public key the test suite of aws-c-auth publishes for its credentials, and the addresses are those of the endpoint tests of the models | The part `mrap` passed: an object was put and read through a Multi-Region Access Point of S3, which takes Signature Version 4A and nothing else. No other service that asks for SigV4A was called |
-| Directory buckets and their sessions | Nothing. The tests play `CreateSession` from a script | The part `transfer` has a check with one session for five calls; this page does not say how it ended until the part has passed <!-- PROOF-PENDING: transfer. When it passes: "A directory bucket took five calls under one session, in the part `transfer`." --> |
+| Directory buckets and their sessions | Nothing. The tests play `CreateSession` from a script | A directory bucket took five calls under one session, in the part `transfer`. No session was seen to end and be renewed |
 | IAM Identity Center and `aws login` profiles | Nothing that answers with credentials. The tests renew a token at an SSO OIDC service they play, and see through a proxy which hosts the chain asks. No test has the portal or the sign-in service answer | Nothing: a person has to sign in |
 | The presigned URL of a copy | Nothing. The forms are compared with those botocore sends | Nothing |
-| The settings of S3 and STS | Nothing. The addresses are those of the endpoint tests of the models, and of botocore where a test says so | The parts `signing`, which passed, addressed a bucket by its host and by its path, and `services` and `transfer`, which had not, call the dual-stack and FIPS endpoints and the two endpoints of STS. Transfer acceleration: nothing <!-- PROOF-PENDING: services, transfer. When both pass: "... and `services` and `transfer` reached the dual-stack and FIPS endpoints of S3, STS and DynamoDB." --> |
+| The settings of S3 and STS | Nothing. The addresses are those of the endpoint tests of the models, and of botocore where a test says so | The part `signing` addressed a bucket by its host and by its path, `services` and `transfer` reached the dual-stack and FIPS endpoints of S3, STS and DynamoDB, and `credentials` the two endpoints of STS. Transfer acceleration: nothing |
 
 The limits of these parts:
 
@@ -264,10 +264,9 @@ The limits of these parts:
   1.7.0.* `aws.Call.Live` learns the difference from a refusal and signs the next tries by the
   service's time. A presigned URL, the policy of a presigned POST and a stream of events are
   signed by the clock as it is, and the difference is learnt from the answer to a call that is
-  sent whole and from no other. On AWS the part `credentials` checks it with a clock half an
-  hour off, both ways; that check was among the 27 of its 29 that passed in the one run so far,
-  and the part as a whole had not passed when this was written: [A clock that is wrong](/guide/retries-logging#clock-skew).
-  <!-- PROOF-PENDING: credentials. When it passes: "On AWS, in the part `credentials`, a call signed half an hour off was refused, signed again by the service's time and taken." -->
+  sent whole and from no other. On AWS, in the part `credentials`, a call signed half an hour
+  off, ahead and behind, was refused, signed again by the service's time and taken:
+  [A clock that is wrong](/guide/retries-logging#clock-skew).
 - **An SSO or login profile is the whole chain.** The environment comes first and nothing comes
   after the session. `role_arn` over a `source_profile` that signs in through IAM Identity Center
   is not followed. A session that has ended is not renewed past its refresh token: the message
@@ -416,7 +415,9 @@ OpenTelemetry Collector to X-Ray and was read back from it:
   the account with `GetSamplingRules`, decided by a rule the run had made, and X-Ray took its
   statistics twice (`GetSamplingTargets`). X-Ray assigns a quota when it chooses to, and a run
   passes without one: the last line of the check says whether the sampler was seen to take a
-  quota of X-Ray, and in the first run it was not. On every push it is tested as before:
+  quota of X-Ray. In the first run it was not. On the run of 29 December 2026 in which the
+  part passed, the rule of the run still borrowed after the first report and no longer did
+  after the second: X-Ray had assigned it a quota, and the sampler took it. On every push it is tested as before:
   [It](/guide/telemetry#xray-sampling) is tested with the test layer of the
   generated client, which scripts the answers of `GetSamplingRules` and `GetSamplingTargets`,
   and its matching and its reservoirs with the cases and the numbers of the tests of the
@@ -425,8 +426,10 @@ OpenTelemetry Collector to X-Ray and was read back from it:
   at that commit), each test under the name of its source. The program of the guide fetches
   rules from a stand-in over HTTP, signed for `xray`, on every push; no stand-in is asked for
   targets. Shown on AWS: that X-Ray takes the statistics as they are written, for a rule that
-  matched. Not shown, unless a run's log says X-Ray assigned a quota: that the quotas it
-  assigns are read as it means them. Not shown at all: a report for
+  matched. Seen once: a rule that stops borrowing when X-Ray assigns it a quota. Not
+  shown: that the quotas X-Ray assigns are read as it means them, since the log holds neither
+  the size of that quota nor its time, and the fixed rate of the rule records every request
+  either way. Not shown at all: a report for
   a rule that matched nothing, or
   what a real account's rules look like beyond the documented fields. Where it knowingly
   differs from the OpenTelemetry sampler is [on the page of the
@@ -772,7 +775,7 @@ is left of it:
   No replication group has been given the token of `aws.tokens.elasticache`. boto3 has no function for this token to hold it to;
   Valkey GLIDE and AWS's Developer Toolkit for ElastiCache make it, and neither was run
   beside this library.
-- **The token of Amazon MemoryDB has met no cluster.**
+- **The token of Amazon MemoryDB has met one cluster.**
   [`aws.tokens.memorydb`](/guide/credentials#memorydb-tokens), new in 1.5.0, presigns the
   request that the two samples of the MemoryDB Developer Guide build in
   [Authenticating with IAM](https://docs.aws.amazon.com/memorydb/latest/devguide/auth-iam.html) (read on 2026-12-28): the one of ElastiCache for the
@@ -780,10 +783,9 @@ is left of it:
   that page returns (`MemoryDBIAMProvider`, which signs with botocore's
   `SigV4QueryAuth(credentials, "memorydb", region, expires=900)`), and to the signature the
   Java sample gave when it was run once. The Java sample writes `X-Amz-Expires=899` and its
-  parameters in another order; this library writes 900 and the order of botocore. No cluster has taken a
-  token: the part `memorydb` of [the proof on AWS](/project/aws-proof#ran) had not passed when
-  this was written, because its role lacked a permission to make the cluster.
-  <!-- PROOF-PENDING: memorydb. When it passes: heading "The token of Amazon MemoryDB has met one cluster.", and "In the part `memorydb` of the proof on AWS, which passed, a cluster of one node took the token, tried by a function inside its VPC, and refused one that was changed." -->
+  parameters in another order; this library writes 900 and the order of botocore. In the part
+  `memorydb` of [the proof on AWS](/project/aws-proof#ran), which passed, a cluster of one node
+  took the token, tried by a function inside its VPC, and refused one that was changed.
 - **The signed URLs and cookies of Amazon CloudFront have met one distribution.**
   [`aws.cloudfront_signer`](/guide/cloudfront), new in 1.5.0, signs with a key of RSA or of
   ECDSA on P-256, over SHA-1 or over SHA-256. In the part `cloudfront` of
@@ -1254,10 +1256,10 @@ left:
 - Little of it has met AWS. The layers run against scripted answers. Against AWS Emulator, in CI,
   `aws.Call.Retry` sends one throttled call of Lambda three times, and one read of S3 whose
   checksum does not match. On AWS, in the part `lambda` of [the proof](/project/aws-proof#ran),
-  which passed, a throttled `Invoke` was sent three times. The part `load` counts the tries
-  and the pauses of each layer and holds a retry quota against a table DynamoDB throttles; it
-  ran, 8 of its 10 checks passed, and it had not passed in full when this was written.
-  <!-- PROOF-PENDING: load. When it passes: "The part `load` passed: on a table DynamoDB throttles, `Simple` made three tries with its pauses, the standard strategy four, and every call was held to a retry quota of 10 tokens." -->
+  which passed, a throttled `Invoke` was sent three times. The part `load` passed: on a table
+  DynamoDB throttles, `Simple` made three tries with its pauses, the standard strategy four,
+  and every call was held to a retry quota of 10 tokens, which ran out on the run of
+  29 December 2026.
   No run has seen a service send `Retry-After`, and what the adaptive layer does against a
   service is a question of that part, which fails nothing.
 - A default that follows the AWS SDKs, such as the number of tries or the size of the quota, may

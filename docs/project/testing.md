@@ -411,9 +411,8 @@ Through 1.6.0 one thing was not verified at all: a signed request accepted by AW
 1.7.0 it is verified for what the [proof on AWS itself](/project/aws-proof) calls, and for
 nothing else: a workflow that makes real things in a real account, asks them through the
 library and deletes them. It is started by hand, and once a week for five of its parts where a
-repository names a role; no push runs it. Of its seventeen parts, ten had passed when this was
-written, six had run and not passed in full, and one had not run: [What has run on AWS](/project/aws-proof#ran).
-<!-- PROOF-PENDING: app, credentials, transfer, load, services, memorydb, refresh. The counts follow the table of docs/project/aws-proof.md#ran. -->
+repository names a role; no push runs it. Each of its seventeen parts has passed, over three
+runs of 29 December 2026 and not in one: [What has run on AWS](/project/aws-proof#ran).
 
 Nothing that runs on a push has credentials of AWS, and 1.0.0 was cut on what [the emulator proves](#emulator). What CI does on every push, on each platform, is send one request
 to the real Amazon SQS with credentials AWS does not know: [`check-real-aws.sh`](/reference/scripts#check-real-aws).

@@ -595,8 +595,9 @@ client, which scripts X-Ray's answers; and [the program of this page](#example) 
 rules from a stand-in on every push, over HTTP, signed. On AWS, in the part `telemetry` of the
 [proof on AWS](/project/aws-proof#ran), which passed, it fetched the rules of an account from
 X-Ray, decided by one of them, and X-Ray took its report twice. X-Ray assigns a quota when it
-chooses to, and assigned none in the first run: whether the sampler has been seen to take a
-quota of X-Ray is in the log of a run, and not claimed here
+chooses to, and assigned none in the first run. On the run of 29 December 2026 it assigned the
+rule of the run one after the second report, and the rule no longer borrowed. That quotas are
+read as X-Ray means them is not claimed from that
 ([Not verified](/project/limits#telemetry)).
 
 `aws.xray_sampler` ships as **experimental**, [outside the compatibility

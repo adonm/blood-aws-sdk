@@ -322,10 +322,8 @@ document:
 
 - **Little here has met AWS.** The three layers run against scripted answers in the tests of the
   runtime and of the examples. On AWS, in the part `lambda` of the [proof on AWS](/project/aws-proof#ran), which passed, a
-  throttled `Invoke` was sent three times. The part `load`, which counts the tries and the
-  pauses of each strategy on a table DynamoDB throttles, had run and not passed in full when
-  this was written.
-  <!-- PROOF-PENDING: load. When it passes: "The part `load` passed too: it held `Simple`, the standard strategy and a retry quota to their numbers on a table DynamoDB throttles." -->
+  throttled `Invoke` was sent three times. The part `load` passed too: it held `Simple`, the
+  standard strategy and a retry quota to their numbers on a table DynamoDB throttles.
 - **One retried call has met AWS Emulator.** [The Lambda example](/guide/examples#lambda) leaves a
   function no concurrency, the emulator answers each `Invoke` with 429
   `TooManyRequestsException`, and the example fails unless `aws.Call.Retry` sent the call three

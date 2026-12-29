@@ -678,10 +678,10 @@ Runtime API that AWS publishes, for both processors
 ([`scripts/check-lambda.sh`](/reference/scripts#check-lambda)). AWS Lambda took it, for both
 processors, and started its program, in the part `lambda` of the
 [proof on AWS](/project/aws-proof#ran), which passed; that was a static program. An archive of
-`--dynamic`, of a function that links the CRT, has not started on AWS Lambda: those of 1.6.0
-could not when they were built on Ubuntu 24.04, and what 1.7.0 writes started in AWS's image of
-the runtime on a machine of the project.
-<!-- PROOF-PENDING: app. When it passes: "An archive of the option dynamic, of a function that links the CRT, started on AWS Lambda in the part `app`, on x86-64." -->
+`--dynamic`, of a function that links the CRT, started on AWS Lambda in the part `app`, on
+x86-64, written on Ubuntu 24.04 and linked against a CRT built in a container of Ubuntu
+22.04. Those of 1.6.0 could not start when they were built on Ubuntu 24.04. For arm64 no
+such archive was started anywhere.
 The archive of an extension has been unpacked the same way and its program started by the
 same emulator, for the processor of the machine; published as a layer, AWS Lambda started it
 beside a function in the same part `lambda`.

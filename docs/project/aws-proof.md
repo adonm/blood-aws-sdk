@@ -1,6 +1,6 @@
 ---
 title: Proof on AWS itself
-description: A workflow, started by hand, that runs blood-aws against a real AWS account - a function and an extension on AWS Lambda, real events of ten sources, signatures and credentials, signed URLs of Amazon CloudFront, tokens for a cache and a database, a trace in AWS X-Ray - what each part shows, which parts have passed on AWS and which have not, what the runs found, and what a run costs.
+description: A workflow, started by hand, that runs blood-aws against a real AWS account - a function and an extension on AWS Lambda, real events of ten sources, signatures and credentials, signed URLs of Amazon CloudFront, tokens for a cache and a database, a trace in AWS X-Ray - what each part shows, in which run each part passed on AWS, what the runs found, and what a run costs.
 ---
 
 # Proof on AWS itself
@@ -14,22 +14,69 @@ says, thing by thing, what that leaves.
 ## What has run on AWS {#ran}
 
 The workflow has run in an account of the maintainer, in `us-east-1`, from GitHub Actions,
-with a role assumed through OpenID Connect and no stored key. This is how each part stood on
-29 December 2026:
+with a role assumed through OpenID Connect and no stored key. Each of the seventeen parts
+has passed there, over three runs of 29 December 2026. No run had every part pass:
 
-| Part | On AWS |
+| Part | Passed on AWS |
 |---|---|
-| `lambda`, `events`, `signing`, `examples`, `telemetry`, `streams`, `cloudfront`, `elasticache`, `rds`, `mrap` | **Passed**, in the last run of every part |
-| `app` | **Not passed.** In its first run no function started, so no check behind the functions passed: [what the run found](#found). What 1.7.0 packages started in AWS's image of the runtime on a machine of the project, and had not yet run on AWS Lambda <!-- PROOF-PENDING: app. When it passes, move `app` to the first row. --> |
-| `credentials` | **Not passed in full**: 27 of 29 checks passed, among them the keys of the environment, the profiles, a role three profiles deep, `credential_process`, the web identity of GitHub, the metadata service of an EC2 instance (IMDSv2), and a clock that is wrong. The two that failed, the container endpoint in a build of AWS CodeBuild and the decoded refusal of Amazon EC2, failed for reasons of the proof's own scripts: [below](#found) <!-- PROOF-PENDING: credentials. When it passes, move `credentials` to the first row. --> |
-| `transfer` | **Not passed in full**: 19 of 23 checks passed, among them 300 MiB in a multipart upload, ranges, checksums, SSE, presigned URLs and connections that are cut. The streamed uploads failed, for a fault of the library: Amazon S3 refuses a chunk of under 8,192 bytes, and the chunks of 1.7.0, which hold 64 KiB or more, had not yet been sent to S3 by this part <!-- PROOF-PENDING: transfer. When it passes, move `transfer` to the first row; the fix of the chunks is then confirmed on AWS. --> |
-| `load` | **Not passed in full**: 8 of 10 checks passed, among them 200 tasks at once on DynamoDB for 150 s, 150 calls cut off under way, 5,000 messages through Amazon SQS with none lost, and the order of a FIFO queue. What that run showed AWS does otherwise than checks of this part expected is [below](#found) <!-- PROOF-PENDING: load. When it passes, move `load` to the first row. --> |
-| `services` | **Not passed**, for one call of 377. In its last run 336 calls were refused by the service to a caller that may not, after its signature was taken (`denied`); 15 were served; 13 had no address in the region or no connection; 6 were refused otherwise; 6 came back bare; and one, of Kinesis Video Streams, was put in the class `unreadable` by a mistake of the proof's program, [below](#found) <!-- PROOF-PENDING: services. When it passes, move `services` to the first row and give the counts of the run that passed. --> |
-| `memorydb` | **Not passed**: the role lacked a permission that making the cluster needs, [below](#found). No cluster has been given a token <!-- PROOF-PENDING: memorydb. When it passes, move `memorydb` to the first row. --> |
-| `refresh` | **Not run** <!-- PROOF-PENDING: refresh. It runs only when it is named. --> |
+| `lambda`, `events`, `signing`, `examples`, `telemetry`, `streams`, `cloudfront`, `elasticache`, `rds`, `mrap` | In <a :href="$facts.repository + '/actions/runs/52484656115'" target="_blank" rel="noreferrer">run 52484656115</a>, of every part but `refresh`, at commit `66cef68`. The other six parts failed in it |
+| `app`, `transfer`, `memorydb` | In <a :href="$facts.repository + '/actions/runs/52497813578'" target="_blank" rel="noreferrer">run 52497813578</a>, of the six that had failed, at commit `5de30f0`. `credentials`, `load` and `services` failed in it |
+| `credentials`, `load`, `services`, `refresh` | In <a :href="$facts.repository + '/actions/runs/52510162253'" target="_blank" rel="noreferrer">run 52510162253</a>, of those four, at commit `1fc0161` |
 
-For each part that had not passed, what failed has been changed since, in the library or in the
-proof, and the run with those changes had not ended when this was written.
+Between the runs, what had failed was changed, in the library or in the proof:
+[What the parts found](#found). So the ten parts of the first row passed before those
+changes and have not run since. The changes to the library after `66cef68` are the chunks of
+a streamed upload, the name of a host without an address,
+`baws lambda package --dynamic`, and one of the Lambda runtime (an invocation handed with
+`Connection: close`). The parts `transfer`, `services` and `app` ran with them, and
+`lambda`, `events` and `examples` did not. After `1fc0161`, 1.7.0 changes pages of this site
+and the version number. The last job of each of the three runs found nothing left in the
+account.
+
+What those passes showed, with figures of the run of 29 December 2026 in which each part
+passed:
+
+- **`app`**: four functions that link the CRT started on AWS Lambda, on x86-64, and called
+  AWS as their execution role, packaged as the part packages them:
+  `baws lambda package --dynamic` on a runner of Ubuntu 24.04, with a CRT built in a
+  container of Ubuntu 22.04. Events of Amazon S3, Amazon SQS and DynamoDB Streams reached
+  them. The same on arm64 was `skipped`: such a function is built on the processor it runs
+  on, and the runner is x86-64.
+- **`transfer`**: 314,577,121 bytes went up in 38 parts, four at once, and came back in 38
+  ranges, the same file. The same bytes were written as they came, 1 MiB at a time, with a
+  CRC64NVME behind them, and S3 kept that checksum: the chunks of 64 KiB and more are taken.
+  A streamed body that changed on the way was refused (`BadDigest`). A directory bucket took
+  five calls under one session, and a bucket in `us-west-2` was reached from `us-east-1`
+  through `aws.Call.S3Redirect`.
+- **`memorydb`**: a cluster of one node took the token (`AUTH`, then `PING`), and answered
+  one that was changed with `WRONGPASS`.
+- **`credentials`**: 28 checks passed and three were `skipped`, which name what stands in
+  for them (a person who signs in, the part `app`, the part `refresh`). Among the 28: the
+  container endpoint inside a build of AWS CodeBuild, the metadata service of an EC2
+  instance with a token (IMDSv2), a role three profiles deep, `credential_process`, and a
+  clock half an hour off, ahead and behind, where a call was refused as
+  `RequestTimeTooSkewed` and then taken, signed by the time of the service.
+- **`refresh`**: a program whose credentials are those of a role, by a profile, called STS
+  every twenty seconds or so. After 601 seconds the chain handed out new credentials, before
+  the first ended, and 30 calls had been answered meanwhile. A session of 900 seconds held
+  aside was refused as `ExpiredToken` once it had ended, and the chain still signed 909
+  seconds after its first credentials.
+- **`load`**: 74,799 items were put and 74,799 read back by 200 tasks in 150 s, none failed
+  and none was sent again. On the table DynamoDB throttles, `Simple` made three tries and
+  the standard strategy four in each of six calls, and the quota of 10 tokens ran out: of
+  eight calls, six that were throttled were not sent again. 5,000 messages went through
+  Amazon SQS with none lost and none twice. Kinesis took all 5,000 records, with no partial
+  failure.
+- **`services`**: of the 377 calls, 336 were `denied`, 15 `ok`, 13 `unreachable`, 6
+  `refused`, 6 `bare`, and one `unreadable`: `ListFragments` of Kinesis Video Archived
+  Media, which is [a line of `known.tsv`](#services). Every refusal named its request, in
+  each of the six protocols that had one.
+- **`telemetry`**: the sampler fetched the two sampling rules of the account and decided by
+  the one of the run. After its first report the rule still borrowed; after the second,
+  X-Ray had assigned it a quota, and the sampler took it.
+- **`streams`**: the five checks of Bedrock ran, and passed; none was skipped.
+- **`lambda`**: asked for telemetry over TCP, AWS Lambda took the subscription, and the
+  extension read two reports off the stream.
 
 A part passes when none of its checks failed. A check that is `skipped` fails nothing, and
 says why: the part `streams` passes too where Amazon Bedrock refuses the account, with its
@@ -127,8 +174,8 @@ runs only when it is named: sixteen jobs side by side, up to an hour and a half,
 US dollar by the estimates of `aws-proof/README.md`. Any part runs by its name.
 
 The parts `app`, `credentials`, `streams`, `transfer`, `load`, `services` and `refresh`
-were written after the first runs on AWS. All of them but `refresh` have run there since, and
-`streams` has passed: [What has run on AWS](#ran). What each took
+were written after the first runs on AWS. Each has run and passed there since:
+[What has run on AWS](#ran). What each took
 from documentation alone is under [What the first run may trip over](#assumptions).
 
 | Part | What it makes | What it shows |
@@ -247,7 +294,8 @@ service, after the signature.
 
 A call that ends in a failing class for a reason that is the service's doing is listed in
 `aws-proof/services/known.tsv` with the reason; a line there that no longer holds fails the
-part. The file is empty. The table of a run is kept with its logs, as `services-table.tsv`.
+part. The file has one line: `ListFragments` of Kinesis Video Archived Media, which the
+host of the endpoint rules does not know ([below](#found)). The table of a run is kept with its logs, as `services-table.tsv`.
 For a call in a failing class the log also has what the answer held: the header that names
 an error, the type of the body and its first 300 bytes.
 
@@ -313,7 +361,9 @@ worked around in the program of the part:
   `baws lambda package --dynamic` asks Blood for relocations that are not packed and
   refuses a program that asks for more than Lambda has, with the names
   ([`baws lambda package`](/reference/baws#lambda-glibc)), and the part links a CRT built
-  on Ubuntu 22.04. Nothing can be done in `scripts/build-crt.sh` about the first cause:
+  in a container of Ubuntu 22.04. The part `app` has passed since, with functions packaged
+  so: that is what was shown on AWS Lambda, and not a function linked against a CRT built
+  elsewhere. Nothing can be done in `scripts/build-crt.sh` about the first cause:
   the headers of glibc 2.38 and later have no way to keep `strtol` for a file compiled
   with `_GNU_SOURCE`.
 - A streamed upload that ends with a checksum was refused by Amazon S3, in the first run of the
@@ -321,8 +371,7 @@ worked around in the program of the part:
   a body any chunk of which but the last holds fewer than 8,192 bytes (`InvalidChunkSizeError`).
   Put right in 1.7.0: the chunks hold 64 KiB or more
   ([Uploads](/guide/streams#upload-chunks)). The tests hold the chunks against what botocore
-  sends; that S3 takes them from this part was not yet seen when this was written.
-  <!-- PROOF-PENDING: transfer. When it passes, the last sentence becomes: "The part `transfer` has passed with them since." -->
+  sends. The part `transfer` has passed with them since.
 - A host name that has no address was reported as a connection that failed. The part
   `services` met it with `ListBuckets` under FIPS: the FIPS endpoints of S3 have an address
   only under the name of a bucket. Put right in 1.7.0: the error names the lookup and the host
@@ -375,14 +424,29 @@ had taken from documentation. Each check now asserts what AWS did:
   AWS does not serve at that address in any case: the operations of
   `kinesis-video-archived-media` are
   [to be sent to an endpoint that `GetDataEndpoint` names for a stream](https://docs.aws.amazon.com/kinesisvideostreams/latest/APIReference/API_reader_ListFragments.html),
-  and the part has no stream. What that answer held beside its status and its code is not
-  known from that run: if it holds a code the library did not read, the next run fails for
-  it and shows the answer.
-- **What STS decodes of a refusal of Amazon EC2** did not hold `"allowed":false`, in a
-  document of 1,315 bytes the run did not print. The library reads the element as it is,
-  entities and all, which a test now holds; the check reads the document with blanks or
-  without, with `false` as a value or as a text (AWS's reference shows the text), and
+  and the part has no stream.
+- **What STS decodes of a refusal of Amazon EC2** was not found to say what the check looked
+  for, in a document of 1,315 bytes the run did not print. The library reads the element as
+  it is, entities and all, which a test now holds; the check reads the document with blanks
+  or without, with `false` as a value or as a text (AWS's reference shows the text), and
   prints the first 400 bytes, without account ids, when it still does not say so.
+
+The run after it printed what that one had not, and three checks were changed once more to
+what AWS answered:
+
+- **STS names the action without its service.** The document a refusal of
+  `ec2:CreateVolume` decodes to holds `"action":"CreateVolume"`; the service is in the ARN
+  of the resource. The check looks for the action as the document has it.
+- **Kinesis took every record of a shard sent three times what it takes in a second.** The
+  check had asked for records that fail in a call that succeeds. It now puts again what
+  failed, holds every record against what both shards give back, and says whether a partial
+  failure was seen: none was, in the run in which the part passed.
+- **The host of Kinesis Video Archived Media does not know `ListFragments`.** It answers
+  HTTP 400 with `{"Output":{"__type":"…#UnknownOperationException",…}}`: a code inside
+  `Output`, where no protocol puts one, so the client reads no code and the answer stays in
+  the class `unreadable`. The operation is served at a data endpoint that `GetDataEndpoint`
+  names for a stream. That is the service's doing, and the one line of
+  `aws-proof/services/known.tsv`.
 
 Left out, and why: an Application Load Balancer as a source of events, which bills from
 its first minute and takes minutes to come up; a REST API of API Gateway; the examples that
@@ -430,7 +494,10 @@ AWS_REGION=us-east-1 PROOF_RUN=try1 aws-proof/teardown.sh
 
 ## What the first run may trip over {#assumptions}
 
-Each of these was read in AWS's documentation, or remembered, and not seen:
+Written before the parts ran, and kept as it was written. Each of these was read in AWS's
+documentation, or remembered, and not seen. Every part has passed since ([above](#ran)), in
+one account and one region: where an assumption did not hold, [what the parts found](#found)
+says so, and what no check touches is still unseen.
 
 - **The conditions of the role.** `aws-proof/role.yaml` holds the role to what the proof
   made wherever a service has a condition key for it, and each key was read in the Service
@@ -451,6 +518,7 @@ Each of these was read in AWS's documentation, or remembered, and not seen:
   the schema of the Logs API and on the source of AWS's emulator
   ([Limits](/project/limits)). The part `lambda` asks AWS Lambda for it last, and records
   what it said as `answered`: it is a question, and no check, so a refusal fails nothing.
+  On the run of 29 December 2026 Lambda took the subscription.
 - **The collector.** It runs as a role of its own, `blood-aws-proof-collector`, which may
   send segments to X-Ray and nothing else: that the exporter of the AWS Distro for
   OpenTelemetry Collector needs only `xray:PutTraceSegments` is taken from its

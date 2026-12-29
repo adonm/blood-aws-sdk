@@ -581,7 +581,7 @@ That is what one maintainer can keep.
   with `baws add xray_sampler` like the covered packages, and its declarations are not in
   `api/surface.txt`. It was put outside the promise until it had met AWS X-Ray. In 1.7.0 it
   did, in the proof on AWS: X-Ray gave it the rules of an account and took its statistics, and
-  whether it was seen to take a quota X-Ray assigned depends on the run. The promise was not
+  in one run assigned one rule a quota, which the sampler took. The promise was not
   widened in 1.7.0: [Limits](/project/limits#telemetry). `aws.otel.start_decided`, which
   starts a span by a decision, takes no type of the sampler and is covered with `aws.otel`.
 - **That a function runs on AWS Lambda.** <a id="lambda"></a>The promise for `aws.lambda_runtime`

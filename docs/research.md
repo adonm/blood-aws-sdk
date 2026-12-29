@@ -936,7 +936,7 @@ documentation website, a request that waits on a descriptor, and answers read as
 arrive. What remains, in rough order of value:
 
 1. **A request accepted by AWS.** Done in part in 1.7.0, by a workflow in a real account:
-   [Proof on AWS itself](/project/aws-proof#ran) has which of its parts passed. Until then
+   [Proof on AWS itself](/project/aws-proof#ran) has the run in which each of its parts passed. Until then
    nothing here had been run with real credentials. Every
    protocol has met AWS's own emulator, rpcv2Cbor last and for one service, EventBridgeV2:
    an emulator is not AWS. A read-only call for each protocol would settle it. For 1.0.0 the

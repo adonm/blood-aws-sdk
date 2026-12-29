@@ -17,11 +17,12 @@ passed, ran: a function on x86-64 and on arm64, with a handler that fails, an ev
 read and a function that cannot start; response streaming, through `InvokeWithResponseStream`
 and through a function URL; and an external extension, with one event of the Telemetry API. In
 the part `events`, which passed, real events of ten sources were read. A function that calls
-AWS has not started there yet ([Calling AWS from the function](#calling-aws)), and the rest of
-this page has not run on AWS Lambda: an internal extension, the Logs API, telemetry over TCP,
-the bound on a Runtime API that stalls, and the events of every other source
-([Not verified](/project/limits#not-verified)).
-<!-- PROOF-PENDING: app. When it passes: "A function that calls AWS started there too, in the part `app`, with events of Amazon S3, Amazon SQS and DynamoDB Streams." -->
+AWS started there too, in the part `app`, with events of Amazon S3, Amazon SQS and DynamoDB
+Streams, on x86-64 ([Calling AWS from the function](#calling-aws)). Asked once for telemetry
+over TCP, as a question of the part `lambda`, AWS Lambda took the subscription and the
+extension read two reports. The rest of this page has not run on AWS Lambda: an internal
+extension, the Logs API, the bound on a Runtime API that stalls, and the events of every
+other source ([Not verified](/project/limits#not-verified)).
 
 The function of this page is started in CI by
 `aws-lambda-rie`, the emulator of the Lambda Runtime API that AWS publishes, on x86-64 and, under
@@ -659,7 +660,7 @@ A test gives `TelemetryApi.Scripted` the batches, one for each event, beside
 
 <<< @/../examples/lambda_extension/telemetry_tests.blood#telemetry-test{blood}
 
-::: warning Not delivered by AWS's emulator, and one event read on AWS Lambda
+::: warning Not delivered by AWS's emulator, and one type of event read on AWS Lambda
 `aws-lambda-rie` answers a subscription with 202 and `Telemetry.NotSupported`, and sends no
 telemetry. [`scripts/check-lambda.sh`](/reference/scripts#check-lambda) checks what it can:
 that the extension listens, that its subscription is one the emulator takes, and that it serves
@@ -667,15 +668,18 @@ its events all the same. What the listener reads of a delivery is tested against
 package's tests that plays Lambda, with the examples of AWS's pages; so is what it reads of a
 stream over TCP. On AWS Lambda itself, in the part `lambda` of the
 [proof on AWS](/project/aws-proof#ran), which passed, the extension of the example subscribed
-and was sent `platform.report`, which it read with its metrics. No other type of event, no
-line of a log, nothing of the Logs API and nothing over TCP has been read from Lambda.
+and was sent `platform.report`, which it read with its metrics. Asked once for the same over
+TCP, as a question that fails nothing, AWS Lambda took the subscription, and the extension read
+two reports off the stream. No other type of event, no line of a log and nothing of the Logs
+API has been read from Lambda.
 :::
 
 ## What is not there {#limits}
 
 - **A run on AWS Lambda.** See the top of this page.
 - **Telemetry from the emulator.** The emulator sends no telemetry at all, over HTTP or, from
-  1.7.0, [over TCP](#telemetry), so no delivery of Lambda has been read outside the tests.
+  1.7.0, [over TCP](#telemetry), so on every push no delivery of Lambda is read outside the
+  tests.
 - **An internal extension that does more than wait.** [`RuntimeApi.WithExtension`](#after), new
   in 1.7.0, registers the function as an internal extension so that Lambda waits for what the
   function does after its answer. It hands over no event of the extension, takes no telemetry,

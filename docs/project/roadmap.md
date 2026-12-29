@@ -32,7 +32,7 @@ without a second thought. Nothing to come has a date.
 | 1.4.0 | Telemetry: a hook on every call, trace propagation, OpenTelemetry spans and metrics; more of Lambda: six more typed events and response streaming; the models of AWS of 23 December 2026 | <a :href="$facts.repository + '/issues/12'" target="_blank" rel="noreferrer">#12</a>, but for what moved to 1.5.0. Released. No program on 1.3.0 has anything to change, and an update of the models [changed seven declarations of generated clients](/guide/upgrading#models-1-4-0): [below](#released-1-4-0) |
 | 1.5.0 | What 1.4.0 left: a signer for Amazon CloudFront, tokens for Amazon ElastiCache and Amazon MemoryDB, the Lambda Extensions API and seven more typed events, checks written in Blood, CI on arm64 | Released, but for what moved to 1.6.0. No program on 1.4.0 has anything to change: [below](#released-1-5-0) |
 | 1.6.0 | The Lambda Telemetry and Logs APIs, the events that were left, test layers that script an upload, OpenTelemetry metrics over OTLP, X-Ray's sampling rules | Released, but for what moved to 1.7.0. No program on 1.5.0 has anything to change: [below](#released-1-6-0) |
-| 1.7.0 | Blood 0.0.26; proof on AWS itself, and what its runs found put right; `scripts/add-client.sh` removed. The last feature release that is planned | Released, but for the sampler of X-Ray, which stays experimental, and for the parts of the proof that have not passed. A program moves to Blood 0.0.26 with it: [below](#planned-1-7-0) |
+| 1.7.0 | Blood 0.0.26; proof on AWS itself, and what its runs found put right; `scripts/add-client.sh` removed. The last feature release that is planned | Released, but for the sampler of X-Ray, which stays experimental. Each part of the proof has passed on AWS, over three runs. A program moves to Blood 0.0.26 with it: [below](#planned-1-7-0) |
 
 The plan has fewer releases than it had. The issues were written when this work was planned as more
 versions, and what was left moved up twice: 0.5.0 was released as one version where four were
@@ -52,7 +52,7 @@ the first item is what following it costs. Each item says what came of it.
   and aws-c-http is v1.3.3: [the workflow that watches AWS's releases](/project/contributing)
   proposed both.
 
-- **Proof on AWS itself.** Done in part, and said part by part. Through 1.6.0 no request of
+- **Proof on AWS itself.** Done for what its parts call, and said part by part. Through 1.6.0 no request of
   this library had been accepted by AWS with real credentials, no function or extension
   written with it had run on AWS Lambda, no telemetry of Lambda had reached it, and no token
   or signed URL it makes had been given to the service it is for: the project had no AWS
@@ -60,12 +60,15 @@ the first item is what following it costs. Each item says what came of it.
   For 1.7.0 it was written, grew from ten parts to seventeen, and was run, in an account of
   the maintainer: a workflow that makes what it needs, asks it through the library and
   deletes it, with a CloudFormation template for the one role it assumes.
-  [Proof on AWS itself](/project/aws-proof#ran) says how each part stood when this was
-  written: ten had passed (a function and an extension on AWS Lambda, real events of ten
-  sources, signing and presigned requests, the examples, a trace in AWS X-Ray, streams of
-  events and HTTP/2, signed URLs of Amazon CloudFront, tokens for a cache and a database, a
-  Multi-Region Access Point), six had run and not passed in full, and one had not run.
-  <!-- PROOF-PENDING: app, credentials, transfer, load, services, memorydb, refresh. The counts follow the table of docs/project/aws-proof.md#ran. -->
+  [Proof on AWS itself](/project/aws-proof#ran) says in which run each part passed. Each of
+  the seventeen has, over three runs of 29 December 2026 and not in one: ten in the first of
+  them (a function and an extension on AWS Lambda, real events of ten sources, signing and
+  presigned requests, the examples, a trace in AWS X-Ray, streams of events and HTTP/2,
+  signed URLs of Amazon CloudFront, tokens for a cache and a database, a Multi-Region Access
+  Point), and the other seven once what had failed was changed, in the library or in the
+  proof (an application of functions that call AWS, credentials and their renewal, 300 MiB
+  through Amazon S3, calls under load, one call to each of 377 services, a token for Amazon
+  MemoryDB).
   The runs found faults of the library, which 1.7.0 puts right
   ([what the parts found](/project/aws-proof#found)): a streamed upload with a checksum
   behind it that Amazon S3 refused, a function that calls AWS and could not start on Lambda
@@ -76,7 +79,10 @@ the first item is what following it costs. Each item says what came of it.
   X-Ray has taken the statistics it writes and it has read the quotas X-Ray assigns. Not
   done. The first half happened: in the part `telemetry` of the proof, which passed, the
   sampler fetched the rules of the account and X-Ray took its statistics. The second is
-  X-Ray's to choose, and a run passes without it: X-Ray assigned no quota in the first run.
+  X-Ray's to choose, and a run passes without it: X-Ray assigned no quota in the first run,
+  and on the run of 29 December 2026 in which the part passed it assigned one rule a quota,
+  after which that rule no longer borrowed. That is one quota of one rule, whose size the
+  log does not hold: it does not show that quotas are read as X-Ray means them.
   The package stays experimental,
   [outside the promise](/project/compatibility#xray-sampler).
 - **`scripts/add-client.sh` is removed.** Done. [`baws add`](/reference/baws#add) does what
@@ -245,7 +251,7 @@ or before, but for the token of Amazon MemoryDB and the seven events.
   the service `memorydb`, as the two samples of the MemoryDB Developer Guide make it in
   [Authenticating with IAM](https://docs.aws.amazon.com/memorydb/latest/devguide/auth-iam.html). The tests hold it byte for byte to what the Python sample of
   that page gives with botocore, and to the signature the Java sample gave when it was run. **No cluster
-  has taken one**: the part `memorydb` of [the proof on AWS](/project/aws-proof#ran) had not passed when this was written. <!-- PROOF-PENDING: memorydb. When it passes: "No cluster had been given one in 1.5.0: a cluster took one in 1.7.0, in the proof on AWS." --> It was not planned: it was added beside the tokens of ElastiCache.
+  had been given one** in 1.5.0: a cluster took one in 1.7.0, in [the proof on AWS](/project/aws-proof#ran). It was not planned: it was added beside the tokens of ElastiCache.
 - **`aws.Upload.discarding`.** An
   upload that takes and discards what is written, and answers with the output it was given:
   what a layer that stands in for a client
@@ -798,21 +804,17 @@ when what its first line names comes, or [when a user asks](#after-1-7-0).
 
 *Done in part in 1.7.0.* Through 1.6.0 no signed request of this library had been accepted by
 AWS. The [proof on AWS itself](/project/aws-proof#ran) changed that for what its parts call:
-ten of seventeen had passed when this was written, in one account and one region. In them AWS
-answered in six of the seven protocols by name (awsJson1_0, awsJson1_1, awsQuery, restXml,
-restJson1 and rpcv2Cbor); ec2Query is called only in parts that had not
-passed. See [Limits](/project/limits#not-verified).
-<!-- PROOF-PENDING: services. When it passes: "AWS answered in each of the seven protocols", and one call to each of 377 services. -->
+each of the seventeen has passed, over three runs of 29 December 2026, in one account and one
+region. In them AWS answered in each of the seven protocols, and one call went to each of 377
+services, most of which refused it to a caller that may not, after its signature was taken.
+See [Limits](/project/limits#not-verified).
 
-What remains is what no part calls, and the parts that have not passed. Of what the emulator
-cannot serve, SigV4A, the addressing of a bucket by its host name and the web identity
-provider have met AWS in parts that passed. Bearer tokens, endpoint discovery that is served,
-the endpoints of an account, which no check looks at, and a profile of IAM Identity Center
-have met scripted peers alone. A checksum in a trailer
-that is really checked and the metadata service of an instance
-are in the parts `transfer` and `credentials`, which had not passed in full.
+What remains is what no part calls. Of what the emulator cannot serve, SigV4A, the
+addressing of a bucket by its host name, the web identity provider, a checksum in a trailer
+that is really checked and the metadata service of an instance have met AWS in the proof.
+Bearer tokens, endpoint discovery that is served, the endpoints of an account, which no
+check looks at, and a profile of IAM Identity Center have met scripted peers alone.
 [What is tested](/project/testing#emulator-cannot) has the list.
-<!-- PROOF-PENDING: transfer, credentials. When they pass, move "a checksum in a trailer that is really checked" and "the metadata service of an instance" to the sentence of what has met AWS. -->
 
 ### The other half of streaming {#streaming}
 

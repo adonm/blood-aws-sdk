@@ -17,10 +17,9 @@ Weigh these before you do:
 - **Blood is early pre-alpha** and makes no compatibility promise. A later Blood may refuse this
   code, and a release of blood-aws has to follow it.
 - **It has been run against AWS itself in part, and since 1.7.0 only.** A workflow runs it in a
-  real account: ten of its seventeen parts have passed, in one account and one region, six have
-  run and not passed in full, and one has not run ([What has run on AWS](/project/aws-proof#ran)). On every push AWS's
-  own emulator stands in for AWS.
-  <!-- PROOF-PENDING: app, credentials, transfer, load, services, memorydb, refresh. The counts follow the table of docs/project/aws-proof.md#ran. -->
+  real account: each of its seventeen parts has passed, in one account and one region, over
+  three runs of 29 December 2026 ([What has run on AWS](/project/aws-proof#ran)). A part shows
+  nothing of what it does not call, and on every push AWS's own emulator stands in for AWS.
 - **Of the calls that send a stream of events, over HTTP/2, one has met a service**, Amazon
   Transcribe's. Of what else [the emulator cannot serve](/project/testing#emulator-cannot),
   some has met AWS in that workflow and some has met nothing: [Limits](/project/limits#met).
@@ -106,12 +105,12 @@ Emulator. The others are known to compile and to find their endpoints.
 
 Yes, since 1.7.0, and in part. [Proof on AWS itself](/project/aws-proof) is a workflow that
 makes real things in a real account, asks them through the library and deletes them: a
-function and an extension on AWS Lambda, real events, signing, the examples, a trace in AWS
-X-Ray, streams of events over HTTP/2, signed URLs of CloudFront, tokens for a cache and a
-database. Ten of its seventeen parts have passed, six have run and not passed in full, and one
-has not run: [What has run on AWS](/project/aws-proof#ran) says which, and what the runs found. It was run in one account and one
+function and an extension on AWS Lambda, real events, signing, credentials, the examples, a
+trace in AWS X-Ray, streams of events over HTTP/2, 300 MiB through Amazon S3, signed URLs of
+CloudFront, tokens for two caches and a database. Each of its seventeen parts has passed,
+over three runs of 29 December 2026 and not in one:
+[What has run on AWS](/project/aws-proof#ran) says in which, and what the runs found. It was run in one account and one
 region, and what no part calls was not run against AWS at all: [Limits](/project/limits#not-verified).
-<!-- PROOF-PENDING: app, credentials, transfer, load, services, memorydb, refresh. The counts follow the table of docs/project/aws-proof.md#ran. -->
 
 On every push CI sends one request to the real Amazon SQS, signed with
 credentials AWS does not know, and AWS answers as expected, with `UnrecognizedClientException`: see
