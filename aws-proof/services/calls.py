@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Writes the calls of one shard of the sweep, as a file of Blood.
+"""Writes the calls of one shard of the part `services`, as a file of Blood.
 
-    aws-proof/sweep/calls.py TABLE K N > calls.blood
+    aws-proof/services/calls.py TABLE K N > calls.blood
 
-TABLE is aws-proof/sweep/table.tsv. Shard K of N holds every Nth of its calls, starting at
-the Kth: `calls.py TABLE 1 1` holds them all. The file defines `proof.sweep.calls`, which
-aws-proof/sweep/sweep.blood runs, and one function for each call: the generated client is
+TABLE is aws-proof/services/table.tsv. Shard K of N holds every Nth of its calls, starting at
+the Kth: `calls.py TABLE 1 1` holds them all. The file defines `proof.services.calls`, which
+aws-proof/services/services.blood runs, and one function for each call: the generated client is
 provided for that call alone, and is asked for the operation with an input that says
 nothing.
 
-    aws-proof/sweep/calls.py --packages TABLE K N
+    aws-proof/services/calls.py --packages TABLE K N
 
 prints the packages of the shard instead, one a line: the clients its program depends on.
 """
@@ -32,8 +32,8 @@ def shard(table, k, n):
 
 def blood(calls):
     out = [
-        "// Written by aws-proof/sweep/calls.py from aws-proof/sweep/table.tsv. Do not edit.",
-        "namespace proof.sweep",
+        "// Written by aws-proof/services/calls.py from aws-proof/services/table.tsv. Do not edit.",
+        "namespace proof.services",
         "",
     ]
     for service, package, layer, protocol, operation, function, input_type in calls:

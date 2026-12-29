@@ -1,9 +1,9 @@
-/// One call to every service, for the part `sweep` of the proof on AWS itself.
+/// One call to every service, for the part `services` of the proof on AWS itself.
 ///
-///     proof.sweep.main -- [SERVICE...]
+///     proof.services.main -- [SERVICE...]
 ///
-/// The calls are those of aws-proof/sweep/table.tsv, of which this program holds one shard:
-/// aws-proof/sweep/calls.py writes the file of its calls, `calls.blood`, beside this one,
+/// The calls are those of aws-proof/services/table.tsv, of which this program holds one shard:
+/// aws-proof/services/calls.py writes the file of its calls, `calls.blood`, beside this one,
 /// and aws-proof/generated.sh builds the two against the generated clients. With SERVICEs,
 /// only those are called.
 ///
@@ -12,7 +12,7 @@
 ///     row CLASS SERVICE PROTOCOL OPERATION STATUS CODE REQUEST-ID ADDRESS MESSAGE
 ///
 /// CLASS is one of `proof.answer`, which says what each means. The program ends with the
-/// status 1 when a call ended in a class that fails the sweep, and with 0 otherwise: a call
+/// status 1 when a call ended in a class that fails the part, and with 0 otherwise: a call
 /// that was refused, or that found no service to answer it, is recorded and fails nothing.
 ///
 /// With `PROOF_SEND=no` in the environment nothing is sent: each call is made ready and
@@ -22,7 +22,7 @@
 /// sent only to an address that begins with PREFIX, and any other ends the same way: that
 /// is for a server of the machine, which `AWS_ENDPOINT_URL` alone does not hold every
 /// client to.
-namespace proof.sweep
+namespace proof.services
 
 /// One line of the table: the model the service is generated from, and what is called.
 pub struct Call {
@@ -76,7 +76,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let only = std.os.args()
         let options = aws.crt.Options.from_env()
         // A service that is not in the region has no address to connect to, or none that
-        // answers: the sweep waits for neither as long as a program would.
+        // answers: the part waits for neither as long as a program would.
         options.connect_timeout_ms = 5_000
         options.request_timeout_ms = 20_000
         let tally = Tally {}
@@ -95,15 +95,15 @@ pub fn main() -> u8 needs { std.sys.Host } {
                 // The two services of Timestream are called at an address they are asked
                 // for first.
                 aws.Call.Discovery(config),
-                // One more try for a call that was throttled or cut: the sweep is hundreds
+                // One more try for a call that was throttled or cut: the part is hundreds
                 // of calls in a row.
                 aws.Call.Retry(aws.RetryPolicy { max_attempts: 2 }),
             } {
                 calls(mut tally, only)
             }
         }
-        std.sys.Stdio.eprintln("${tally.calls} calls, of which ${tally.failed} ended in a class that fails the sweep")
-        if tally.calls == 0 { fail proof.usage("proof.sweep.main -- [SERVICE...], with services of this shard") }
+        std.sys.Stdio.eprintln("${tally.calls} calls, of which ${tally.failed} ended in a class that fails the part")
+        if tally.calls == 0 { fail proof.usage("proof.services.main -- [SERVICE...], with services of this shard") }
         if tally.failed > 0 { 1 } else { 0 }
     } catch {
         e => {

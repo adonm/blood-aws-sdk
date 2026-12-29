@@ -1,11 +1,11 @@
 #!/bin/sh
 # shellcheck shell=sh disable=SC2154  # ROOT, OUT, BIN and `say` are those of aws-proof/lib.sh
 # The programs of the proof that call clients which are not checked in: the parts `streams`
-# and `sweep` read this file with `.`, after aws-proof/lib.sh.
+# and `services` read this file with `.`, after aws-proof/lib.sh.
 #
 # Such a program cannot be a file of aws-proof/programs: that package is a member of the
 # workspace, and a file of it that names `aws.kinesis` would not type-check there. So its
-# source is under aws-proof/generated/ and aws-proof/sweep/, which are no members, and it
+# source is under aws-proof/generated/ and aws-proof/services/, which are no members, and it
 # is built in a workspace of its own, away from the checkout:
 #
 #   - the runtime and the clients, as `scripts/generate.sh --all --no-check` writes them
@@ -17,7 +17,7 @@
 #
 # The models are those of PROOF_MODELS, the `models` directory of a checkout of them, or
 # else what scripts/fetch-models.sh fetches into $OUT/models: only the services that are
-# asked for, or all of them for the sweep.
+# asked for, or all of them for the part `services`.
 
 GENERATED=$OUT/generated
 
@@ -134,7 +134,7 @@ build_regions() {
   proof_package "$GENERATED/regions/proof" "$ROOT/aws-proof/generated/regions.blood" -- \
     sts s3 dynamodb iam route53 cloudfront organizations
   workspace_of "$GENERATED/regions" sts s3 dynamodb iam route53 cloudfront organizations
-  # The classes of an answer, which the sweep judges by, have their tests here: the file
+  # The classes of an answer, which the part `services` judges by, have their tests here: the file
   # is no member of the workspace of the checkout, whose tests do not reach it.
   say "test proof.answer"
   cp "$ROOT/aws-proof/generated/answer_tests.blood" "$GENERATED/regions/proof/"
@@ -143,42 +143,42 @@ build_regions() {
   (cd "$GENERATED/regions" && blood build proof.regions.main --release -o "$BIN/proof-regions")
 }
 
-# build_sweep: builds the programs of the sweep, $BIN/proof-sweep-1 to -$SWEEP_SHARDS, once.
-# Each holds every SWEEP_SHARDSth call of aws-proof/sweep/table.tsv and is built against
+# build_services: builds the programs of the part `services`, $BIN/proof-services-1 to -$SERVICES_SHARDS, once.
+# Each holds every SERVICES_SHARDSth call of aws-proof/services/table.tsv and is built against
 # the clients of its calls alone: one program with the clients of every service is more
 # than Blood builds in the memory of a runner. The clients are generated once, all of
 # them, and the table is held against what the models and the generator give today.
-SWEEP_SHARDS=4
-SWEEP_TABLE=$ROOT/aws-proof/sweep/table.tsv
-build_sweep() {
-  sweep_built=yes
-  sweep_k=1
-  while [ "$sweep_k" -le "$SWEEP_SHARDS" ]; do
-    [ -x "$BIN/proof-sweep-$sweep_k" ] || sweep_built=no
-    sweep_k=$((sweep_k + 1))
+SERVICES_SHARDS=4
+SERVICES_TABLE=$ROOT/aws-proof/services/table.tsv
+build_services() {
+  services_built=yes
+  services_k=1
+  while [ "$services_k" -le "$SERVICES_SHARDS" ]; do
+    [ -x "$BIN/proof-services-$services_k" ] || services_built=no
+    services_k=$((services_k + 1))
   done
-  if [ "$sweep_built" = yes ]; then
+  if [ "$services_built" = yes ]; then
     return 0
   fi
   say "generate every client"
-  sweep_models=$(models_of)
-  sh "$ROOT/scripts/generate.sh" --all --no-check "$sweep_models" "$GENERATED/sweep" >"$OUT/logs/sweep-generate.log"
-  tail -n 2 "$OUT/logs/sweep-generate.log"
+  services_models=$(models_of)
+  sh "$ROOT/scripts/generate.sh" --all --no-check "$services_models" "$GENERATED/services" >"$OUT/logs/services-generate.log"
+  tail -n 2 "$OUT/logs/services-generate.log"
   # The table against what these models and this generator give: a table that is behind
   # them stops the part here, before a call is made.
-  python3 "$ROOT/aws-proof/sweep/pick.py" --check "$sweep_models" "$GENERATED/sweep"
-  sweep_k=1
-  while [ "$sweep_k" -le "$SWEEP_SHARDS" ]; do
-    sweep_packages=$(python3 "$ROOT/aws-proof/sweep/calls.py" --packages "$SWEEP_TABLE" "$sweep_k" "$SWEEP_SHARDS")
-    mkdir -p "$GENERATED/sweep-calls"
-    python3 "$ROOT/aws-proof/sweep/calls.py" "$SWEEP_TABLE" "$sweep_k" "$SWEEP_SHARDS" >"$GENERATED/sweep-calls/calls.blood"
-    # $sweep_packages is a list of names, split on purpose.
+  python3 "$ROOT/aws-proof/services/pick.py" --check "$services_models" "$GENERATED/services"
+  services_k=1
+  while [ "$services_k" -le "$SERVICES_SHARDS" ]; do
+    services_packages=$(python3 "$ROOT/aws-proof/services/calls.py" --packages "$SERVICES_TABLE" "$services_k" "$SERVICES_SHARDS")
+    mkdir -p "$GENERATED/services-calls"
+    python3 "$ROOT/aws-proof/services/calls.py" "$SERVICES_TABLE" "$services_k" "$SERVICES_SHARDS" >"$GENERATED/services-calls/calls.blood"
+    # $services_packages is a list of names, split on purpose.
     # shellcheck disable=SC2086
-    proof_package "$GENERATED/sweep/proof" "$ROOT/aws-proof/sweep/sweep.blood" "$GENERATED/sweep-calls/calls.blood" -- $sweep_packages
+    proof_package "$GENERATED/services/proof" "$ROOT/aws-proof/services/services.blood" "$GENERATED/services-calls/calls.blood" -- $services_packages
     # shellcheck disable=SC2086
-    workspace_of "$GENERATED/sweep" $sweep_packages
-    say "build proof.sweep.main, shard $sweep_k of $SWEEP_SHARDS: $(printf '%s\n' "$sweep_packages" | wc -l | tr -d ' ') clients"
-    (cd "$GENERATED/sweep" && blood build proof.sweep.main --release -o "$BIN/proof-sweep-$sweep_k")
-    sweep_k=$((sweep_k + 1))
+    workspace_of "$GENERATED/services" $services_packages
+    say "build proof.services.main, shard $services_k of $SERVICES_SHARDS: $(printf '%s\n' "$services_packages" | wc -l | tr -d ' ') clients"
+    (cd "$GENERATED/services" && blood build proof.services.main --release -o "$BIN/proof-services-$services_k")
+    services_k=$((services_k + 1))
   done
 }

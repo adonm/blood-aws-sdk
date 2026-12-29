@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Picks, for every service of AWS's models, one operation that asks for nothing.
 
-    aws-proof/sweep/pick.py MODELS_DIR CLIENTS_DIR > aws-proof/sweep/table.tsv
+    aws-proof/services/pick.py MODELS_DIR CLIENTS_DIR > aws-proof/services/table.tsv
 
 MODELS_DIR is the `models` directory scripts/fetch-models.sh fetches, and CLIENTS_DIR what
 `scripts/generate.sh --all --no-check MODELS_DIR CLIENTS_DIR` wrote from it. The table is
-what the part `sweep` of the proof on AWS itself calls: aws-proof/parts/sweep.sh, and
-docs/project/aws-proof.md. It is checked in, and `aws-proof/sweep/pick.py --check MODELS_DIR
+what the part `services` of the proof on AWS itself calls: aws-proof/parts/services.sh, and
+docs/project/aws-proof.md. It is checked in, and `aws-proof/services/pick.py --check MODELS_DIR
 CLIENTS_DIR` fails when the table in the repository is not what this script writes.
 
 One line for each model, in the order of their names:
@@ -219,7 +219,7 @@ def main(argv):
     with open(here, encoding="utf-8") as file:
         if file.read() == text:
             return 0
-    sys.stderr.write("pick.py: aws-proof/sweep/table.tsv is not what the models and the generator give: write it again\n")
+    sys.stderr.write("pick.py: aws-proof/services/table.tsv is not what the models and the generator give: write it again\n")
     return 1
 
 

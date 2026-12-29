@@ -1,8 +1,8 @@
 #!/bin/sh
-# Part `sweep` of the proof on AWS itself, read by aws-proof/run.sh: one call to every
+# Part `services` of the proof on AWS itself, read by aws-proof/run.sh: one call to every
 # service that has a call which asks for nothing, and the addresses a call goes to.
 #
-# The calls are those of aws-proof/sweep/table.tsv, which aws-proof/sweep/pick.py writes
+# The calls are those of aws-proof/services/table.tsv, which aws-proof/services/pick.py writes
 # from AWS's models by rule: 377 services of the 457, in seven protocols. Each is made with
 # its generated client, in $AWS_REGION, and its answer is put in a class
 # (aws-proof/generated/answer.blood). The role of the proof may make a dozen of them, and
@@ -13,21 +13,21 @@
 #
 # It makes nothing on AWS, and has nothing to tear down.
 #
-# The table of the run is $OUT/logs/sweep-table.tsv, kept with the logs.
+# The table of the run is $OUT/logs/services-table.tsv, kept with the logs.
 # shellcheck shell=sh disable=SC2154  # the variables of aws-proof/lib.sh
 
 # shellcheck source-path=SCRIPTDIR/.. source=generated.sh
 . "$ROOT/aws-proof/generated.sh"
 
-WORK=$OUT/sweep
+WORK=$OUT/services
 mkdir -p "$WORK"
 build_regions
-build_sweep
+build_services
 
-TABLE=$OUT/logs/sweep-table.tsv
-KNOWN=$ROOT/aws-proof/sweep/known.tsv
+TABLE=$OUT/logs/services-table.tsv
+KNOWN=$ROOT/aws-proof/services/known.tsv
 # The calls the role of the proof may make: at least one of every protocol.
-SERVED=${PROOF_SWEEP_SERVED:-sts sns s3 sqs dynamodb cloudwatch eventbridge kms scheduler lambda ec2 eventbridgev2}
+SERVED=${PROOF_SERVICES_SERVED:-sts sns s3 sqs dynamodb cloudwatch eventbridge kms scheduler lambda ec2 eventbridgev2}
 # A region an account has to ask for.
 OPT_IN=${PROOF_OPT_IN_REGION:-af-south-1}
 
@@ -39,7 +39,7 @@ regions() {
 # is in a class that fails: that is judged below, over the whole table, and not here.
 shard() {
   shard_status=0
-  "$BIN/proof-sweep-$1" >"$WORK/shard-$1.out" 2>"$WORK/shard-$1.err" || shard_status=$?
+  "$BIN/proof-services-$1" >"$WORK/shard-$1.out" 2>"$WORK/shard-$1.err" || shard_status=$?
   grep -c '^row	' "$WORK/shard-$1.out" | sed 's/$/ calls/'
   sed -n '$p' "$WORK/shard-$1.err"
   if [ "$shard_status" -gt 1 ]; then
@@ -55,7 +55,7 @@ table() {
     cat "$WORK"/shard-*.out | sed -n 's/^row	//p' | sort -t '	' -k 2,2
   } >"$TABLE"
   table_calls=$(($(wc -l <"$TABLE") - 1))
-  table_expected=$(grep -c '^call	' "$SWEEP_TABLE")
+  table_expected=$(grep -c '^call	' "$SERVICES_TABLE")
   echo "$table_calls calls of $table_expected"
   [ "$table_calls" -eq "$table_expected" ]
 }
@@ -131,10 +131,10 @@ named() {
     }'
 }
 
-sweep_k=1
-while [ "$sweep_k" -le "$SWEEP_SHARDS" ]; do
-  check "the calls of shard $sweep_k of $SWEEP_SHARDS were made" shard "$sweep_k"
-  sweep_k=$((sweep_k + 1))
+services_k=1
+while [ "$services_k" -le "$SERVICES_SHARDS" ]; do
+  check "the calls of shard $services_k of $SERVICES_SHARDS were made" shard "$services_k"
+  services_k=$((services_k + 1))
 done
 check "a line for every call of the table" table
 question "How do the services answer, by class?" by_class

@@ -1,13 +1,13 @@
 #!/bin/sh
-# Tries the sweep on a machine without an account: aws-proof/sweep/try.sh [OUT]
+# Tries the part `services` on a machine without an account: aws-proof/services/try.sh [OUT]
 #
-# It builds the programs of the part `sweep` as aws-proof/parts/sweep.sh does, into OUT
+# It builds the programs of the part `services` as aws-proof/parts/services.sh does, into OUT
 # (by default a directory under $TMPDIR), and runs them twice over:
 #
 #   - with PROOF_SEND=no, which sends nothing: every call of the table is made ready and
 #     signed, and has to have an address. A call the library cannot make shows here. The
 #     regions, the variants and the global endpoints are held against their addresses.
-#   - against aws-proof/sweep/stand_in.py, a server of this machine that answers every
+#   - against aws-proof/services/stand_in.py, a server of this machine that answers every
 #     request the same way, in the protocol of the request: each way has to put every call
 #     in its class. This is what holds the classes of aws-proof/generated/answer.blood
 #     against the seven protocols.
@@ -18,7 +18,7 @@
 set -eu
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
-PROOF_OUT=${1:-${TMPDIR:-/tmp}/blood-aws-sweep-try}
+PROOF_OUT=${1:-${TMPDIR:-/tmp}/blood-aws-services-try}
 AWS_REGION=us-east-1
 AWS_ACCESS_KEY_ID=AKIDEXAMPLE
 AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY
@@ -33,18 +33,18 @@ PART=build
 . "$ROOT/aws-proof/generated.sh"
 
 build_regions
-build_sweep
+build_services
 TRY=$OUT/try
 mkdir -p "$TRY"
-expected=$(grep -c '^call	' "$SWEEP_TABLE")
+expected=$(grep -c '^call	' "$SERVICES_TABLE")
 bad=0
 
 # rows NAME: runs every shard, with the environment as it is, into $TRY/NAME.tsv.
 rows() {
   : >"$TRY/$1.tsv"
   rows_k=1
-  while [ "$rows_k" -le "$SWEEP_SHARDS" ]; do
-    "$BIN/proof-sweep-$rows_k" 2>/dev/null | sed -n 's/^row	//p' >>"$TRY/$1.tsv" || :
+  while [ "$rows_k" -le "$SERVICES_SHARDS" ]; do
+    "$BIN/proof-services-$rows_k" 2>/dev/null | sed -n 's/^row	//p' >>"$TRY/$1.tsv" || :
     rows_k=$((rows_k + 1))
   done
 }
@@ -105,7 +105,7 @@ no_proxy=127.0.0.1
 export AWS_ENDPOINT_URL PROOF_SEND_TO NO_PROXY no_proxy
 for pair in denied:denied ok:ok signature:signature unknown:no-operation bare:bare nonsense:unreadable fault:fault; do
   mode=${pair%%:*}
-  python3 "$ROOT/aws-proof/sweep/stand_in.py" "$port" "$mode" &
+  python3 "$ROOT/aws-proof/services/stand_in.py" "$port" "$mode" &
   stand_in=$!
   sleep 1
   rows "stand-in-$mode"
@@ -115,6 +115,6 @@ for pair in denied:denied ok:ok signature:signature unknown:no-operation bare:ba
 done
 
 if [ "$bad" -ne 0 ]; then
-  die "the sweep is not as it has to be"
+  die "the part services is not as it has to be"
 fi
-say "the sweep is as it has to be, without AWS"
+say "the part services is as it has to be, without AWS"

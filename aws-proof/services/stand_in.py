@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""A stand-in for every AWS service at once, for trying the sweep without an account.
+"""A stand-in for every AWS service at once, for trying the part `services` without an account.
 
-    aws-proof/sweep/stand_in.py PORT [MODE]
+    aws-proof/services/stand_in.py PORT [MODE]
 
 It listens on 127.0.0.1:PORT, over plain HTTP, and answers every request in the protocol
 the request was made in, which it tells from the request alone: the header
@@ -18,10 +18,10 @@ the rest). What it answers is MODE:
     nonsense   a success whose body is no document of the protocol
     fault      500 with a code
 
-It verifies no signature and knows no operation: it shows that the program of the sweep
+It verifies no signature and knows no operation: it shows that the program of the part `services`
 sends a request for each call of its table, reads each kind of answer in each protocol
 and sorts it into the class it belongs to (`proof.answer`). What AWS itself answers, only
-AWS shows. aws-proof/sweep/try.sh runs the sweep against it.
+AWS shows. aws-proof/services/try.sh runs the part `services` against it.
 """
 import re
 import sys
@@ -33,7 +33,7 @@ REST_XML = ("s3", "cloudfront", "route53")
 
 # mode -> (status, code, message)
 ERRORS = {
-    "denied": (403, "AccessDeniedException", "User: arn:aws:sts::123456789012:assumed-role/blood-aws-proof/sweep is not authorized to perform this action"),
+    "denied": (403, "AccessDeniedException", "User: arn:aws:sts::123456789012:assumed-role/blood-aws-proof/services is not authorized to perform this action"),
     "signature": (403, "InvalidSignatureException", "The request signature we calculated does not match the signature you provided."),
     "unknown": (404, "UnknownOperationException", "The operation is not known."),
     "fault": (500, "InternalFailure", "The stand-in was asked to fail."),
