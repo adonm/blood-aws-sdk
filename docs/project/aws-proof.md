@@ -231,9 +231,11 @@ Each of these was read in AWS's documentation, or remembered, and not seen:
 - **ElastiCache with a public endpoint** needs Valkey 9 and a recent AWS CLI, which the
   workflow updates when the runner's is older; where the cache says its endpoint is, is
   read as `Endpoint.Address`.
-- **X-Ray.** That the Collector's exporter names the segment after `service.name`, so that
-  `service("blood-aws-example")` finds the trace; that a new sampling rule is among the
-  answers of `GetSamplingRules` within a minute. When X-Ray assigns a quota is its own
+- **X-Ray.** That a segment of the trace names `blood-aws-example`: the trace is the one
+  of those minutes whose segments do. Under which name X-Ray files it is the Collector's
+  business, and the check says it without holding it against anything: in the second run
+  the trace was in X-Ray and `service("blood-aws-example")` did not find it. That a new
+  sampling rule is among the answers of `GetSamplingRules` within a minute. When X-Ray assigns a quota is its own
   business: [its page](https://docs.aws.amazon.com/xray/latest/devguide/xray-api-sampling.html)
   says the answer "might not include a quota the first time". The check reports twice and
   says after each whether the rule still borrows from its reservoir; a run in which X-Ray

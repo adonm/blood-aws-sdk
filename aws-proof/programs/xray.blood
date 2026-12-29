@@ -121,10 +121,35 @@ priv fn sample(rule: str, service_name: str) needs { aws.xray_sampler.Sampler, s
     if !quota { proof.say("X-Ray took both reports and assigned no quota in them: what the sampler makes of a quota of AWS was not seen in this run") }
 }
 
+/// The segments of one trace, as BatchGetTraces gives them, and whether one of them names
+/// the service.
+priv fn read_trace(id: str, service_name: str, aloud: bool) -> bool needs { aws.xray.XRay, std.sys.Stdio } fails { aws.Error } {
+    let read = aws.xray.XRay.batch_get_traces(aws.xray.BatchGetTracesRequest { trace_ids: [id.clone()] })?
+    let got = read.traces ?? []
+    if got.len() != 1 { fail proof.unexpected("BatchGetTraces answered with ${got.len()} traces for one id") }
+    let segments = got[0].segments ?? []
+    let names_the_service = false
+    for segment in segments {
+        if std.text.contains(segment.document ?? "", service_name) { names_the_service = true }
+    }
+    if aloud || names_the_service {
+        proof.say("BatchGetTraces: the trace ${id} has ${segments.len()} segments")
+        for segment in segments { proof.say("  segment ${segment.id ?? "?"}: ${segment.document ?? ""}") }
+    }
+    names_the_service
+}
+
 /// A trace of the service from the last ten minutes: found with GetTraceSummaries, which
 /// knows of a trace some seconds after its segments arrived, and read with BatchGetTraces.
+///
+/// X-Ray files a trace under the names of its segments, and which name a collector gives
+/// the segment of a span is the collector's business: in the run of 2026-12-29 the trace
+/// was in X-Ray and `service("blood-aws-example")` did not find it. So where the filter
+/// finds nothing, every trace of those minutes is read, and the one whose segments name
+/// the service is the trace: under which name X-Ray filed it is said, and not held
+/// against anything.
 priv fn traces(service_name: str) needs { aws.xray.XRay, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
-    let found: Option<str> = .None
+    let others = 0
     for attempt in 0..30 {
         let now = aws.epoch_seconds(std.sys.Clock.wall())
         let page = aws.xray.XRay.get_trace_summaries(aws.xray.GetTraceSummariesRequest {
@@ -135,34 +160,29 @@ priv fn traces(service_name: str) needs { aws.xray.XRay, std.sys.Clock, std.sys.
         let summaries = page.trace_summaries ?? []
         proof.say("GetTraceSummaries, try ${attempt + 1}: ${summaries.len()} traces of ${service_name}")
         if summaries.len() > 0 {
-            if summaries[summaries.len() - 1].id is .Some(id) { found = .Some(id.clone()) }
-            break
+            let .Some(id) = summaries[summaries.len() - 1].id else { fail proof.unexpected("a summary of a trace without an id") }
+            if !read_trace(id, service_name, true)? { fail proof.unexpected("no segment of the trace names ${service_name}") }
+            proof.say("X-Ray files the trace under service(\"${service_name}\")")
+            return
         }
-        std.sys.Clock.sleep(std.time.seconds(10))
-    }
-    let .Some(id) = found else {
-        // What X-Ray has at all says whether the trace never arrived or arrived under another name.
-        let now = aws.epoch_seconds(std.sys.Clock.wall())
         let any = aws.xray.XRay.get_trace_summaries(aws.xray.GetTraceSummariesRequest {
             start_time: aws.from_epoch_seconds(now - 600),
             end_time: aws.from_epoch_seconds(now + 60),
         })?
-        fail proof.unexpected("X-Ray shows no trace of ${service_name} five minutes after it was sent, and ${(any.trace_summaries ?? []).len()} traces of any service in those minutes")
+        let all = any.trace_summaries ?? []
+        others = all.len()
+        for summary in all {
+            let .Some(id) = summary.id else { continue }
+            if read_trace(id, service_name, false)? {
+                let filed: Vec<str> = []
+                for service in summary.service_ids ?? [] { filed.push("${service.name ?? "?"} (${service.type ?? "no type"})") }
+                proof.say("X-Ray does not file the trace under service(\"${service_name}\"): its summary names ${std.text.join(filed, ", ")}")
+                return
+            }
+        }
+        std.sys.Clock.sleep(std.time.seconds(10))
     }
-
-    let read = aws.xray.XRay.batch_get_traces(aws.xray.BatchGetTracesRequest { trace_ids: [id.clone()] })?
-    let got = read.traces ?? []
-    if got.len() != 1 { fail proof.unexpected("BatchGetTraces answered with ${got.len()} traces for one id") }
-    let segments = got[0].segments ?? []
-    proof.say("BatchGetTraces: the trace ${id} has ${segments.len()} segments")
-    let names_the_service = false
-    for segment in segments {
-        let document = segment.document ?? ""
-        proof.say("  segment ${segment.id ?? "?"}: ${document}")
-        if std.text.contains(document, service_name) { names_the_service = true }
-    }
-    if segments.is_empty() { fail proof.unexpected("the trace has no segment") }
-    if !names_the_service { fail proof.unexpected("no segment of the trace names ${service_name}") }
+    fail proof.unexpected("X-Ray shows no trace whose segments name ${service_name} five minutes after it was sent, and ${others} traces of any service in those minutes")
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
