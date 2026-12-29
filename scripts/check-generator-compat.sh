@@ -130,6 +130,10 @@ for ref in $refs; do
             *) cp "$file" "$work/gen/$(basename "$(dirname "$file")")/" ;;
         esac
     done
+    # The function `main` of the generator is in a package of its own in the repository, since
+    # Blood 0.0.26 (codegen/program). Here nothing depends on the generator, so it is one more
+    # file of it.
+    if [ -f "$then/codegen/program/main.blood" ]; then cp "$then/codegen/program/main.blood" "$work/gen/codegen/program_main.blood"; fi
     # A Blood refuses a workspace that pins an older one until BLOOD_TOOLCHAIN names that
     # one, and it has to be installed: `blood toolchain install $then_blood`.
     if [ "$then_blood" = "$blood_version" ]; then

@@ -367,20 +367,27 @@ test "a client on a checkout that ends its lines as Windows does is the same cli
     }
 }
 
-test "doctor says of a service.blood that is a link, and of a directory it does not print, that it passed them over" {
-    let pinned = aws.codegen.models_commit()
+test "doctor says of a service.blood that is a link that it passed it over" {
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(all_tools()) } {
         lay_good()?
         std.sys.Fs.make_dir_all("/p/src/linked")?
         std.sys.Fs.symlink("/p/aws/kinesis/service.blood", "/p/src/linked/service.blood")?
+        let r = examined()?
+        assert r.findings == 0
+        assert lines_of(r, "note") == ["`src/linked/service.blood` is a symbolic link: it is not read, and nothing is said of the client it leads to"]
+        ()
+    }
+}
+
+test "doctor says of a directory it does not print that it passed it over" {
+    let pinned = aws.codegen.models_commit()
+    provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Env.Empty, FakeTools(all_tools()) } {
+        lay_good()?
         std.sys.Fs.make_dir_all("/p/src/a\u{1b}[2Jb\nfinding: x")?
         std.sys.Fs.write_atomic("/p/src/a\u{1b}[2Jb\nfinding: x/service.blood", kinesis_client("app.x", recorded("0.9.0", pinned)))?
         let r = examined()?
         assert r.findings == 0
-        assert lines_of(r, "note") == [
-            "`src/linked/service.blood` is a symbolic link: it is not read, and nothing is said of the client it leads to",
-            "1 directory of the project has a control character in the name: not printed, and not looked into",
-        ]
+        assert lines_of(r, "note") == ["1 directory of the project has a control character in the name: not printed, and not looked into"]
         ()
     }
 }

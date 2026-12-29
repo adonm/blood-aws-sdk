@@ -904,6 +904,12 @@ finds nothing. What changed is in Blood, and some of it is for the better here.
   memory bound of the run. On 0.0.26 the compiling happens inside the run, so the script
   no longer makes that first pass. The target that was tried, `json.decode`, passes inside
   the bound.
+- **The `main` of a package that another package depends on is not run.** `blood run
+  aws.codegen.main` was refused with `service_wiring: a non-root package's main cannot
+  carry needs as a binary entry`, because `baws` depends on the generator. `blood check`
+  says nothing of it: the first run in CI did. The function `main` moved into a package of
+  its own, `codegen/program`, in the same namespace, so the command is the one it was, and
+  a project that depends on `aws.codegen` gets what it got.
 - **What the release notes name and this workspace does not use.** `blood daemon` is gone,
   `blood guide` reads its pages from `share/guide` of the toolchain, `std.bytes.Writer` is
   dropped and `wyhash` gives other digests. No file of the workspace names one of them.

@@ -98,6 +98,10 @@ for file in "$root"/codegen/*.blood "$root"/aws/*.blood; do
         *) cp "$file" "$work/ws/$(basename "$(dirname "$file")")/" ;;
     esac
 done
+# The function `main` of the generator is in a package of its own in the repository, since
+# Blood 0.0.26 (codegen/program). Here nothing depends on the generator, so it is one more
+# file of it.
+if [ -f "$root/codegen/program/main.blood" ]; then cp "$root/codegen/program/main.blood" "$work/ws/codegen/program_main.blood"; fi
 (cd "$work/ws" && blood build aws.codegen.main --release -o "$work/aws-codegen" > /dev/null)
 
 # The newest version of the model of SERVICE, a directory of MODELS_DIR; empty if it has none.
