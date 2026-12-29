@@ -1,0 +1,496 @@
+/// Where a program gets its credentials, against AWS itself, for the parts `credentials`
+/// and `refresh` of the proof.
+///
+///     proof.creds.main -- identity                      who the credentials of the default chain are
+///     proof.creds.main -- process ROLE SESSION ID       the JSON a `credential_process` prints
+///     proof.creds.main -- refused ROLE EXTERNAL_ID      AssumeRole with the wrong external id, and with none
+///     proof.creds.main -- tags ROLE EXTERNAL_ID TAGGED  session tags, a duration, a duration that is refused
+///     proof.creds.main -- session-token                 GetSessionToken, as the kind of the caller has it
+///     proof.creds.main -- endpoints                     STS in the region, and at sts.amazonaws.com
+///     proof.creds.main -- decode                        a refusal of Amazon EC2, decoded by STS
+///     proof.creds.main -- skew SECONDS                  a clock that is wrong by that much
+///     proof.creds.main -- presign BUCKET GET PUT DIR    two URLs for a machine that has no credentials
+///     proof.creds.main -- long ROLE                     the chain renews before the end; expired keys are refused
+///
+/// `identity` is run once for every source of credentials: `aws-proof/parts/credentials.sh`
+/// sets the environment so that the default chain can only come to the one that is meant,
+/// and `PROOF_EXPECT_IN_ARN` is what the ARN STS answers with then has to hold. It is the
+/// mode an EC2 instance and a build of AWS CodeBuild run too.
+///
+/// `process` writes the credentials of a session to standard output and nothing else
+/// there: it is what a profile names as its `credential_process`.
+namespace proof.creds
+
+priv const TAG_KEY: str = "blood-aws-proof-stage"
+priv const TAG_VALUE: str = "tagged"
+priv const ENCODED: str = "Encoded authorization failure message: "
+
+priv fn who() -> aws.sts.GetCallerIdentityResponse needs { aws.sts.Sts } fails { aws.Error } {
+    aws.sts.Sts.get_caller_identity(aws.sts.GetCallerIdentityRequest {})?
+}
+
+/// `arn` with the digits of its account taken out: the log of a run is public.
+priv fn scrubbed(arn: str) -> str {
+    let parts = std.text.split(arn, ":")
+    if parts.len() < 6 { return arn.clone() }
+    let out = ""
+    let i: u64 = 0
+    for part in parts {
+        if i > 0 { out.push(":") }
+        if i == 4 { out.push("<account>") } else { out.push(part) }
+        i += 1
+    }
+    out
+}
+
+/// The first four characters of a key id, which say what kind it is: `AKIA` for the key of
+/// a user, `ASIA` for one of a session.
+priv fn kind_of(key_id: str) -> str {
+    if key_id.len() < 4 { return "????" }
+    key_id[0..4].clone()
+}
+
+priv fn identity() needs { aws.CredentialsProvider, aws.sts.Sts, proof.Sent, std.sys.Env, std.sys.Stdio } fails { aws.Error } {
+    let held = aws.CredentialsProvider.credentials()?
+    let token = if held.session_token.is_empty() { "no session token" } else { "a session token of ${held.session_token.len()} bytes" }
+    let named = if held.account_id.is_empty() { "no account named by their source" } else { "an account of ${held.account_id.len()} digits named by their source" }
+    proof.say("the chain resolved a key that begins with ${kind_of(held.access_key_id)}, ${token}, ${named}")
+    let me = who()?
+    let arn = me.arn ?? ""
+    proof.say("STS GetCallerIdentity (${proof.Sent.last()}): ${scrubbed(arn)}, an account id of ${(me.account ?? "").len()} digits")
+    if (me.account ?? "").len() != 12 { fail proof.unexpected("GetCallerIdentity answered without an account of twelve digits") }
+    if !held.account_id.is_empty() && held.account_id != (me.account ?? "") {
+        fail proof.unexpected("the source of the credentials names another account than the one STS answers with")
+    }
+    let expected = std.sys.Env.var("PROOF_EXPECT_IN_ARN") ?? ""
+    if !expected.is_empty() && !std.text.contains(arn, expected) {
+        fail proof.unexpected("the caller is ${scrubbed(arn)}, and its ARN was to hold `${expected}`")
+    }
+    if !expected.is_empty() { proof.say("its ARN holds `${expected}`, as it has to") }
+    let kind = std.sys.Env.var("PROOF_EXPECT_KEY") ?? ""
+    if !kind.is_empty() && kind_of(held.access_key_id) != kind {
+        fail proof.unexpected("the key begins with ${kind_of(held.access_key_id)}, and was to begin with ${kind}")
+    }
+}
+
+/// What to ask AssumeRole for.
+priv struct Asked {
+    role_arn: str
+    session: str
+    external_id: str = ""
+    tagged: bool = false
+    duration_s: i32 = 900
+}
+
+priv fn assume(asked: Asked) -> aws.sts.AssumeRoleResponse needs { aws.sts.Sts } fails { aws.Error } {
+    let tags: Option<Vec<aws.sts.Tag>> = if asked.tagged { .Some([aws.sts.Tag { key: TAG_KEY, value: TAG_VALUE }]) } else { .None }
+    let external_id: Option<str> = if asked.external_id.is_empty() { .None } else { .Some(asked.external_id.clone()) }
+    aws.sts.Sts.assume_role(aws.sts.AssumeRoleRequest {
+        role_arn: asked.role_arn.clone(),
+        role_session_name: asked.session.clone(),
+        duration_seconds: .Some(asked.duration_s),
+        external_id: external_id,
+        tags: tags,
+    })?
+}
+
+/// The credentials of an answer of AssumeRole, which has to hold a session token.
+priv fn temporary(answer: aws.sts.AssumeRoleResponse) -> aws.sts.Credentials fails { aws.Error } {
+    let .Some(got) = answer.credentials else { fail proof.unexpected("AssumeRole answered without credentials") }
+    if got.session_token.is_empty() { fail proof.unexpected("AssumeRole answered without a session token") }
+    got.clone()
+}
+
+priv fn static_of(got: aws.sts.Credentials) -> aws.Credentials {
+    aws.Credentials {
+        access_key_id: got.access_key_id.clone(),
+        secret_access_key: got.secret_access_key.clone(),
+        session_token: got.session_token.clone(),
+    }
+}
+
+/// The ARN of the caller that `held` signs as, asked of STS through a stack of its own:
+/// the signer of this library in Blood, over the transport of the program.
+priv fn caller_as(held: aws.Credentials, config: aws.Config) -> Result<str, aws.Error> needs { aws.Transport, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    try {
+        provide {
+            aws.CredentialsProvider.Static(held),
+            aws.Signer.SigV4,
+            aws.Call.Live(config),
+            proof.Traced,
+            aws.sts.Sts.Live,
+        } {
+            who()?.arn ?? ""
+        }
+    }
+}
+
+/// AssumeRole, asked by the caller that `held` signs as.
+priv fn assume_as(held: aws.Credentials, config: aws.Config, asked: Asked) -> Result<aws.sts.AssumeRoleResponse, aws.Error> needs { aws.Transport, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    try {
+        provide {
+            aws.CredentialsProvider.Static(held),
+            aws.Signer.SigV4,
+            aws.Call.Live(config),
+            proof.Traced,
+            aws.sts.Sts.Live,
+        } {
+            assume(asked)?
+        }
+    }
+}
+
+/// What a `credential_process` writes: the document of
+/// https://docs.aws.amazon.com/sdkref/latest/guide/feature-process-credentials.html
+priv fn process(role_arn: str, session: str, external_id: str) needs { aws.sts.Sts, std.sys.Stdio } fails { aws.Error } {
+    let got = temporary(assume(Asked { role_arn: role_arn.clone(), session: session.clone(), external_id: external_id.clone() })?)?
+    let out = "{\"Version\":1,\"AccessKeyId\":\"${got.access_key_id}\",\"SecretAccessKey\":\"${got.secret_access_key}\","
+    out.push("\"SessionToken\":\"${got.session_token}\",\"Expiration\":\"${std.time.format_rfc3339(got.expiration)}\"}\n")
+    std.sys.Stdio.write_out(out) ?? ()
+}
+
+/// Fails unless `answer` is the refusal `code` with the status `status`.
+priv fn is_refused<T>(what: str, answer: Result<T, aws.Error>, code: str, status: u16) needs { std.sys.Stdio } fails { aws.Error } {
+    match answer {
+        .Ok(_) => fail proof.unexpected("${what}: it was taken, and had to be refused as ${code}"),
+        .Err(e) => {
+            if !e.is(code) || e.status != status { fail proof.unexpected("${what}: it had to be refused as ${code} (HTTP ${status}), and was: ${e.describe()}") }
+            proof.say("${what}: ${e.code} (HTTP ${e.status}), as it has to be")
+        },
+    }
+}
+
+/// A role whose trust policy asks for an external id: the wrong one and none at all are
+/// refused, and the right one is taken, so the refusals are about the id.
+priv fn refused(role_arn: str, external_id: str) needs { aws.sts.Sts, std.sys.Stdio } fails { aws.Error } {
+    let wrong = try assume(Asked { role_arn: role_arn.clone(), session: "blood-aws-proof-wrong-id", external_id: "not-the-external-id" })
+    is_refused("AssumeRole with the wrong external id", wrong, "AccessDenied", 403)?
+    let none = try assume(Asked { role_arn: role_arn.clone(), session: "blood-aws-proof-no-id" })
+    is_refused("AssumeRole without an external id", none, "AccessDenied", 403)?
+    let right = assume(Asked { role_arn: role_arn.clone(), session: "blood-aws-proof-right-id", external_id: external_id.clone() })?
+    let arn = if right.assumed_role_user is .Some(user) { user.arn.clone() } else { "" }
+    if !std.text.contains(arn, "/blood-aws-proof-right-id") { fail proof.unexpected("AssumeRole with the right external id answered with the user `${scrubbed(arn)}`") }
+    proof.say("AssumeRole with the right external id: ${scrubbed(arn)}")
+}
+
+/// Session tags, by what they open: `tagged` is a role whose trust policy takes a caller
+/// only when its session has the tag. And the duration: the 900 seconds asked for are
+/// what the credentials last, and more than the role allows is refused.
+priv fn tags(config: aws.Config, role_arn: str, external_id: str, tagged: str) needs { aws.sts.Sts, aws.Transport, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { aws.Error } {
+    let with_tag = assume(Asked { role_arn: role_arn.clone(), session: "blood-aws-proof-tagged", external_id: external_id.clone(), tagged: true })?
+    let held = temporary(with_tag)?
+    let left_s = std.time.between(std.sys.Clock.wall(), held.expiration).ns / 1_000_000_000
+    proof.say("AssumeRole with a session tag and 900 seconds: credentials that end in ${left_s} seconds, a packed size of ${with_tag.packed_policy_size ?? -1} percent")
+    if left_s < 600 || left_s > 960 { fail proof.unexpected("900 seconds were asked for, and the credentials end in ${left_s}") }
+
+    let opened = assume_as(static_of(held), config, Asked { role_arn: tagged.clone(), session: "blood-aws-proof-by-tag" })
+    match opened {
+        .Ok(answer) => {
+            let arn = if answer.assumed_role_user is .Some(user) { user.arn.clone() } else { "" }
+            proof.say("the session with the tag assumed the role that asks for it: ${scrubbed(arn)}")
+        },
+        .Err(e) => fail proof.unexpected("the session with the tag was not let into the role that asks for it: ${e.describe()}"),
+    }
+
+    let without_tag = temporary(assume(Asked { role_arn: role_arn.clone(), session: "blood-aws-proof-untagged", external_id: external_id.clone() })?)?
+    let closed = assume_as(static_of(without_tag), config, Asked { role_arn: tagged.clone(), session: "blood-aws-proof-by-no-tag" })
+    is_refused("the same role, asked by a session without the tag", closed, "AccessDenied", 403)?
+
+    let too_long = try assume(Asked { role_arn: role_arn.clone(), session: "blood-aws-proof-too-long", external_id: external_id.clone(), duration_s: 7200 })
+    is_refused("AssumeRole for 7200 seconds, of a role that allows 3600", too_long, "ValidationError", 400)?
+}
+
+/// GetSessionToken is for the key of a user. The credentials of a role are refused it, and
+/// the proof runs as a role; where it is run with the key of a user, the session it is
+/// handed has to sign.
+priv fn session_token(config: aws.Config) needs { aws.CredentialsProvider, aws.sts.Sts, aws.Transport, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { aws.Error } {
+    let held = aws.CredentialsProvider.credentials()?
+    let answer = try aws.sts.Sts.get_session_token(aws.sts.GetSessionTokenRequest { duration_seconds: .Some(900) })
+    if !held.session_token.is_empty() {
+        // AWS's reference says who may ask ("must be called by using the long-term AWS
+        // security credentials of an IAM user") and names no code for who may not: so the
+        // refusal has to be one of the service, with the status 403, and its code is said.
+        match answer {
+            .Ok(_) => fail proof.unexpected("GetSessionToken was answered to the credentials of a session"),
+            .Err(e) => {
+                if e.kind != .Service || e.status != 403 { fail e.clone() }
+                proof.say("GetSessionToken, asked with the credentials of a session: ${e.code} (HTTP ${e.status})")
+            },
+        }
+        return
+    }
+    match answer {
+        .Err(e) => fail e.clone(),
+        .Ok(got) => {
+            let .Some(session) = got.credentials else { fail proof.unexpected("GetSessionToken answered without credentials") }
+            let arn = caller_as(static_of(session), config)
+            match arn {
+                .Ok(text) => proof.say("GetSessionToken, asked with the key of a user: a session that signs as ${scrubbed(text)}"),
+                .Err(e) => fail e.clone(),
+            }
+        },
+    }
+}
+
+/// STS where the settings send it: the endpoint of the region, and with
+/// `sts_regional_endpoints: .Legacy` the one endpoint of old, signed for us-east-1.
+priv fn endpoints(config: aws.Config) needs { aws.Signer, aws.Transport, proof.Sent, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { aws.Error } {
+    let regional = config.clone()
+    regional.sts_regional_endpoints = .Regional
+    let here = provide { aws.Call.Live(regional), proof.Traced, aws.sts.Sts.Live } { who()?.arn ?? "" }
+    let here_at = proof.Sent.last()
+    proof.say("regional: ${here_at} answered ${scrubbed(here)}")
+    if !std.text.contains(here_at, "https://sts.${config.region_name}.amazonaws.com") { fail proof.unexpected("the regional call went to ${here_at}") }
+
+    let legacy = config.clone()
+    legacy.sts_regional_endpoints = .Legacy
+    let there = provide { aws.Call.Live(legacy), proof.Traced, aws.sts.Sts.Live } { who()?.arn ?? "" }
+    let there_at = proof.Sent.last()
+    proof.say("legacy: ${there_at} answered ${scrubbed(there)}")
+    if !std.text.contains(there_at, "https://sts.amazonaws.com") { fail proof.unexpected("the call to the endpoint of old went to ${there_at}") }
+    if here != there || here.is_empty() { fail proof.unexpected("the two endpoints name two callers") }
+}
+
+@derive(aws.Query, Default)
+pub struct CreateVolumeInput {
+    @aws.Query(name: "AvailabilityZone")
+    pub availability_zone: Option<str> = .None
+    @aws.Query(name: "Size")
+    pub size: Option<i32> = .None
+    @aws.Query(name: "DryRun")
+    pub dry_run: Option<bool> = .None
+}
+
+@derive(aws.Xml, Default)
+pub struct CreateVolumeOutput {
+    @aws.Xml(name: "volumeId")
+    pub volume_id: Option<str> = .None
+}
+
+/// Amazon EC2, as far as this proof needs it: one call that the role of the proof may not
+/// make, asked as a dry run, so that nothing is made where a role may.
+@derive(aws.Client)
+@aws.api(sdk_id: "EC2", endpoint_prefix: "ec2", signing_name: "ec2", protocol: "ec2Query", version: "2016-11-15")
+pub shareable service Ec2 {
+    @aws.op(name: "CreateVolume")
+    fn create_volume(input: CreateVolumeInput) -> CreateVolumeOutput fails { aws.Error }
+}
+
+/// What follows `ENCODED` in the message of a refusal, up to the next blank; or nothing.
+priv fn encoded_in(message: str) -> str {
+    let found = (try std.text.find(message, ENCODED)).ok()
+    let .Some(at) = found else { return "" }
+    let rest = message[at + ENCODED.len()..message.len()].clone()
+    let parts = std.text.split(rest, " ")
+    if parts.is_empty() { return "" }
+    parts[0].trim()
+}
+
+/// A refusal of Amazon EC2 carries the reason in a form only STS reads. Fails unless STS
+/// refuses a message that is none, and decodes the one of EC2 to a document that says the
+/// call was not allowed.
+priv fn decode(config: aws.Config) needs { Ec2, aws.sts.Sts, std.sys.Stdio } fails { aws.Error } {
+    let garbage = try aws.sts.Sts.decode_authorization_message(aws.sts.DecodeAuthorizationMessageRequest { encoded_message: "bm90IGEgbWVzc2FnZSBvZiBBV1M" })
+    is_refused("DecodeAuthorizationMessage of a message AWS never gave", garbage, aws.sts.error.INVALID_AUTHORIZATION_MESSAGE_EXCEPTION, 400)?
+
+    let made = try Ec2.create_volume(CreateVolumeInput { availability_zone: .Some("${config.region_name}a"), size: .Some(1), dry_run: .Some(true) })
+    let message = match made {
+        .Ok(_) => fail proof.unexpected("a dry run of CreateVolume was answered as a call that made a volume"),
+        .Err(e) => {
+            if e.is("DryRunOperation") { fail proof.unexpected("the role may create volumes: the proof expects a role that may not") }
+            if !e.is("UnauthorizedOperation") || e.status != 403 { fail e.clone() }
+            proof.say("EC2 CreateVolume, as a dry run: ${e.code} (HTTP ${e.status}), a message of ${e.message.len()} bytes")
+            e.message.clone()
+        },
+    }
+    let encoded = encoded_in(message)
+    if encoded.is_empty() {
+        // What AWS's reference says of it: "Only certain AWS operations return an encoded
+        // authorization message". Then there is nothing to decode, and that is said.
+        proof.say("the refusal carries no encoded message: nothing to decode")
+        return
+    }
+    let decoded = aws.sts.Sts.decode_authorization_message(aws.sts.DecodeAuthorizationMessageRequest { encoded_message: encoded.clone() })?
+    let text = decoded.decoded_message ?? ""
+    if !std.text.contains(text, "\"allowed\":false") || !std.text.contains(text, "ec2:CreateVolume") {
+        fail proof.unexpected("the decoded message, ${text.len()} bytes, does not say that ec2:CreateVolume was not allowed")
+    }
+    proof.say("DecodeAuthorizationMessage: ${encoded.len()} bytes decoded to a document of ${text.len()} bytes that says `\"allowed\":false` of ec2:CreateVolume")
+}
+
+priv fn shifted(t: std.time.Timestamp, by_s: i64) -> std.time.Timestamp {
+    std.time.Timestamp { ns: t.ns + by_s * 1_000_000_000 }
+}
+
+/// The clock of the machine, wrong by `by_s` seconds where it says the time of day.
+pub layer Skewed(by_s: i64): std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp {
+        shifted(std.sys.Clock.wall(), by_s)
+    }
+    ..
+}
+
+/// The two calls of `skew`, under the clock that is wrong.
+priv fn skewed_calls(by_s: i64) needs { aws.s3.S3, aws.sts.Sts, std.sys.Stdio } fails { aws.Error } {
+    let listed = try aws.s3.S3.list_buckets(aws.s3.ListBucketsRequest {})
+    is_refused("Amazon S3 ListBuckets, signed ${by_s} seconds from now", listed, "RequestTimeTooSkewed", 403)?
+    let asked = try who()
+    match asked {
+        .Ok(_) => fail proof.unexpected("STS took a request signed ${by_s} seconds from now"),
+        .Err(e) => {
+            if e.kind != .Service || e.status != 403 { fail e.clone() }
+            proof.say("STS GetCallerIdentity, signed ${by_s} seconds from now: ${e.code} (HTTP ${e.status})")
+        },
+    }
+}
+
+/// This library signs with the clock it is given and does not correct it by what a service
+/// answers: a clock that is wrong by more than AWS allows is refused, and the caller is
+/// told so by the code of the service. The credentials are those of the default chain,
+/// which are good: only the time is wrong.
+priv fn skew(config: aws.Config, by_s: i64) needs { aws.CredentialsProvider, aws.Transport, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { aws.Error } {
+    let held = aws.CredentialsProvider.credentials()?
+    provide {
+        Skewed(by_s),
+        aws.CredentialsProvider.Static(held),
+        aws.Signer.SigV4,
+        aws.Call.Live(config),
+        proof.Traced,
+        aws.sts.Sts.Live,
+        aws.s3.S3.Live,
+    } {
+        skewed_calls(by_s)?
+    }
+}
+
+/// What `curl --config` reads to send the presigned request: the address, and the headers
+/// its signature covers.
+priv fn curl_config(signed: aws.Presigned) -> str {
+    let out = "url = \"${signed.url}\"\n"
+    for header in signed.headers {
+        out.push("header = \"${header.name}: ${header.value}\"\n")
+    }
+    out
+}
+
+/// What `presign` is asked for: the object to read, the object to put, and where the two
+/// files go.
+priv struct Urls {
+    bucket: str
+    get_key: str
+    put_key: str
+    dir: str
+}
+
+/// Two URLs for a machine that is given no credentials for Amazon S3: one to read the
+/// object `get_key`, one to put the object `put_key`, each good for a quarter of an hour.
+priv fn presign(urls: Urls) needs { aws.Call, std.sys.Fs, std.sys.Stdio } fails { aws.Error } {
+    let dir = urls.dir.clone()
+    let get = aws.s3.presign.get_object(aws.s3.GetObjectRequest { bucket: urls.bucket.clone(), key: urls.get_key.clone() }, 900)?
+    let put = aws.s3.presign.put_object(aws.s3.PutObjectRequest { bucket: urls.bucket.clone(), key: urls.put_key.clone() }, 900)?
+    proof.write_file("${dir}/get.curl", curl_config(get))?
+    proof.write_file("${dir}/put.curl", curl_config(put))?
+    proof.say("wrote ${dir}/get.curl (${get.method} ${proof.without_query(get.url)}, ${get.headers.len()} headers) and ${dir}/put.curl (${put.method} ${proof.without_query(put.url)}, ${put.headers.len()} headers)")
+}
+
+/// How long `long` waits for the chain to renew: the credentials of a profile's role last
+/// 900 seconds, and have to be replaced before that.
+priv const RENEW_WITHIN_S: u64 = 880
+
+/// Two things that take a quarter of an hour. The default chain, which here is the role
+/// of a profile and so holds credentials of 900 seconds, hands out new ones before the
+/// old end, and every call in between is answered. And credentials that have ended are
+/// refused as `ExpiredToken`.
+priv fn long(config: aws.Config, role_arn: str) needs { aws.CredentialsProvider, aws.sts.Sts, aws.Transport, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { aws.Error } {
+    let first = aws.CredentialsProvider.credentials()?
+    let me = who()?.arn ?? ""
+    proof.say("at 0 s the chain signs as ${scrubbed(me)}, with a key that begins with ${kind_of(first.access_key_id)}")
+    if first.session_token.is_empty() { fail proof.unexpected("the chain resolved the key of a user: there is nothing to renew") }
+
+    // The credentials that are left to end: of a session of their own, of a role the
+    // caller may assume, held by nothing that renews them.
+    let held = temporary(assume(Asked { role_arn: role_arn.clone(), session: "blood-aws-proof-to-expire" })?)?
+    let ends = held.expiration
+    proof.say("a session of 900 seconds is held aside: it ends in ${std.time.between(std.sys.Clock.wall(), ends).ns / 1_000_000_000} seconds")
+
+    let timer = std.time.Timer.start()
+    let renewed_at: u64 = 0
+    let calls: u64 = 0
+    while renewed_at == 0 {
+        let at = timer.elapsed_ms() / 1000
+        if at > RENEW_WITHIN_S { fail proof.unexpected("after ${at} seconds the chain still hands out the credentials it began with, which last 900") }
+        std.time.sleep(std.time.seconds(20))
+        let now = aws.CredentialsProvider.credentials()?
+        let arn = who()?.arn ?? ""
+        calls += 1
+        if arn != me { fail proof.unexpected("the caller changed from ${scrubbed(me)} to ${scrubbed(arn)}") }
+        if now.access_key_id != first.access_key_id { renewed_at = timer.elapsed_ms() / 1000 }
+    }
+    proof.say("after ${renewed_at} seconds the chain hands out new credentials, before the first ended; ${calls} calls were answered meanwhile")
+
+    let wait_s = std.time.between(std.sys.Clock.wall(), ends).ns / 1_000_000_000 + 10
+    if wait_s > 0 {
+        proof.say("waiting ${wait_s} seconds for the session held aside to end")
+        std.time.sleep(std.time.seconds(wait_s))
+    }
+    let late = caller_as(static_of(held), config)
+    is_refused("a call signed with credentials that ended", late, "ExpiredToken", 403)?
+    let still = who()?.arn ?? ""
+    if still != me { fail proof.unexpected("after the wait the chain signs as ${scrubbed(still)}") }
+    proof.say("and the chain still signs as ${scrubbed(still)}, ${timer.elapsed_ms() / 1000} seconds after its first credentials")
+}
+
+priv const USAGE: str = "proof.creds.main -- identity | process ROLE SESSION EXTERNAL_ID | refused ROLE EXTERNAL_ID | tags ROLE EXTERNAL_ID TAGGED_ROLE | session-token | endpoints | decode | skew SECONDS | presign BUCKET GET_KEY PUT_KEY DIR | long ROLE"
+
+// A layer that binds C, as those of `aws.crt` do, is provided in the body of `main`.
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        let args = std.os.args()
+        let mode: str = if args.is_empty() { "" } else { args[0].clone() }
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            proof.Sent.Kept,
+            proof.Watched,
+            aws.Call.Live(config),
+            proof.Traced,
+            aws.Call.Retry(aws.RetryPolicy { max_attempts: 3 }),
+            aws.sts.Sts.Live,
+            aws.s3.S3.Live,
+            Ec2.Live,
+        } {
+            if mode == "identity" && args.len() == 1 {
+                identity()?
+            } else if mode == "process" && args.len() == 4 {
+                process(args[1], args[2], args[3])?
+            } else if mode == "refused" && args.len() == 3 {
+                refused(args[1], args[2])?
+            } else if mode == "tags" && args.len() == 4 {
+                tags(config, args[1], args[2], args[3])?
+            } else if mode == "session-token" && args.len() == 1 {
+                session_token(config)?
+            } else if mode == "endpoints" && args.len() == 1 {
+                endpoints(config)?
+            } else if mode == "decode" && args.len() == 1 {
+                decode(config)?
+            } else if mode == "skew" && args.len() == 2 {
+                let by_s = (try std.num.parse_i64(args[1])).ok() ?? 0
+                if by_s == 0 { fail proof.usage(USAGE) }
+                skew(config, by_s)?
+            } else if mode == "presign" && args.len() == 5 {
+                presign(Urls { bucket: args[1].clone(), get_key: args[2].clone(), put_key: args[3].clone(), dir: args[4].clone() })?
+            } else if mode == "long" && args.len() == 2 {
+                long(config, args[1])?
+            } else {
+                fail proof.usage(USAGE)
+            }
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}
