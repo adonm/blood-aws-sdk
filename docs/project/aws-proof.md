@@ -22,14 +22,16 @@ has passed there, over three runs of 29 December 2026. No run had every part pas
 | `lambda`, `events`, `signing`, `examples`, `telemetry`, `streams`, `cloudfront`, `elasticache`, `rds`, `mrap` | In <a :href="$facts.repository + '/actions/runs/52484656115'" target="_blank" rel="noreferrer">run 52484656115</a>, of every part but `refresh`, at commit `66cef68`. The other six parts failed in it |
 | `app`, `transfer`, `memorydb` | In <a :href="$facts.repository + '/actions/runs/52497813578'" target="_blank" rel="noreferrer">run 52497813578</a>, of the six that had failed, at commit `5de30f0`. `credentials`, `load` and `services` failed in it |
 | `credentials`, `load`, `services`, `refresh` | In <a :href="$facts.repository + '/actions/runs/52510162253'" target="_blank" rel="noreferrer">run 52510162253</a>, of those four, at commit `1fc0161` |
+| `lambda`, `events`, `signing`, `examples`, `telemetry`, once more | In <a :href="$facts.repository + '/actions/runs/52520762159'" target="_blank" rel="noreferrer">run 52520762159</a>, of those five, at commit `e30436c`, which carries the version 1.7.0 |
 
 Between the runs, what had failed was changed, in the library or in the proof:
 [What the parts found](#found). So the ten parts of the first row passed before those
-changes and have not run since. The changes to the library after `66cef68` are the chunks of
+changes. Five of them ran once more after all of them, in the last row, and passed; `streams`,
+`cloudfront`, `elasticache`, `rds` and `mrap` have not run since the first. The changes to the library after `66cef68` are the chunks of
 a streamed upload, the name of a host without an address,
 `baws lambda package --dynamic`, and one of the Lambda runtime (an invocation handed with
-`Connection: close`). The parts `transfer`, `services` and `app` ran with them, and
-`lambda`, `events` and `examples` did not. After `1fc0161`, 1.7.0 changes pages of this site
+`Connection: close`). The parts `transfer`, `services` and `app` ran with them, and so did
+`lambda`, `events` and `examples` in the last row. After `1fc0161`, 1.7.0 changes pages of this site
 and the version number. The last job of each of the three runs found nothing left in the
 account.
 
