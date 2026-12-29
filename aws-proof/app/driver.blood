@@ -1,0 +1,1097 @@
+/// The driver of the part `app` of the proof on AWS itself: it makes the application
+/// through this library, feeds it, and holds what came out against what went in.
+/// `aws-proof/parts/app.sh` runs it once for each check, and each run ends with the status
+/// 1 unless AWS answered as it had to.
+///
+///     proof.app.driver.main -- resources NAME           the table, the queues, the topic, the rule, the log groups, the bucket
+///     proof.app.driver.main -- functions NAME ZIP ARCH  the four functions, and what hands them their events
+///     proof.app.driver.main -- upload NAME              ten objects, five of them at once
+///     proof.app.driver.main -- ingested NAME            the first function recorded each object, once
+///     proof.app.driver.main -- worked NAME              the second function was handed each of them through the queue
+///     proof.app.driver.main -- fanout NAME              the topic and the bus told a second queue of each
+///     proof.app.driver.main -- batch NAME               a batch with one message that fails: partial batch responses
+///     proof.app.driver.main -- retry NAME               an invocation that fails is made again
+///     proof.app.driver.main -- transact NAME            TransactWriteItems, one that holds and one that is cancelled
+///     proof.app.driver.main -- stream NAME              the third function saw each new item in the stream of the table
+///     proof.app.driver.main -- logs NAME                the logs of the functions, by the request ids in the table
+///     proof.app.driver.main -- probe NAME               who a function is to AWS, a cold start and warm invocations
+///     proof.app.driver.main -- session NAME             what Lambda names the session of the execution role (a question)
+///     proof.app.driver.main -- timeout NAME             a function that runs past its time limit
+///
+/// NAME is `blood-aws-proof-RUN`: everything is named `NAME-app...`, and nothing is kept
+/// between two runs of the program but what AWS keeps. It deletes nothing:
+/// `aws-proof/teardown.sh` does, by the prefix.
+namespace proof.app.driver
+
+/// The execution role of every function of the proof (aws-proof/role.yaml).
+priv const FUNCTION_ROLE: str = "blood-aws-proof-function"
+
+/// The time limit of the function `probe`, in seconds, and how long it is asked to sleep.
+priv const PROBE_TIMEOUT_S: i32 = 5
+priv const PROBE_SLEEP_S: u64 = 15
+
+/// The visibility timeout of the work queue, in seconds: how long after a failure SQS
+/// hands a message over again. Lambda asks that it be no shorter than the time limit of
+/// the function behind the queue.
+priv const WORK_VISIBILITY_S: u64 = 20
+priv const WORKER_TIMEOUT_S: i32 = 15
+
+/// How often a message of the work queue is received before SQS moves it to the
+/// dead-letter queue.
+priv const MAX_RECEIVES: u64 = 2
+
+/// The messages of the check `batch`: four that are done and one that fails every time.
+priv const BATCH_GOOD: u64 = 4
+priv const POISON_KEY: str = "direct/poison"
+priv const CRASH_KEY: str = "direct/crash"
+
+priv fn pause(seconds: i64) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.seconds(seconds))
+}
+
+/// Says on standard error what every try of every call was and how it ended: the log of a
+/// check that failed then names the request that did it.
+priv layer Traced: aws.Call needs { aws.Call, std.sys.Stdio } {
+    fn send(req: aws.Request) -> aws.HttpResponse fails { aws.Error } {
+        let what = "${req.api.sdk_id} ${req.operation}"
+        let result = try aws.Call.send(req)
+        match result {
+            .Ok(resp) => {
+                std.sys.Stdio.eprintln("  ${what} -> HTTP ${resp.status}")
+                resp
+            },
+            .Err(e) => {
+                std.sys.Stdio.eprintln("  ${what} -> ${e.describe()}")
+                fail e
+            },
+        }
+    }
+    ..
+}
+
+/// What a run makes, by name, and where.
+priv struct Names {
+    priv partition: str = "aws"
+    priv aws_region: str = ""
+    priv account: str = ""
+    /// The bucket, the table, the topic, the rule and the detail type of its events.
+    priv app: str = ""
+    priv work: str = ""
+    priv dead: str = ""
+    priv side: str = ""
+    priv ingest: str = ""
+    priv worker: str = ""
+    priv stream: str = ""
+    priv probe: str = ""
+}
+
+priv fn names(name: str, aws_region: str) -> Names needs { aws.sts.Sts } fails { aws.Error } {
+    let who = aws.sts.Sts.get_caller_identity(aws.sts.GetCallerIdentityRequest {})?
+    // arn:PARTITION:sts::ACCOUNT:assumed-role/...
+    let parts = (who.arn ?? "").split(":")
+    let partition = if parts.len() > 1 { parts[1].clone() } else { "aws" }
+    Names {
+        partition,
+        aws_region: aws_region.clone(),
+        account: who.account ?? "",
+        app: "${name}-app",
+        work: "${name}-app-work",
+        dead: "${name}-app-dead",
+        side: "${name}-app-side",
+        ingest: "${name}-app-ingest",
+        worker: "${name}-app-worker",
+        stream: "${name}-app-stream",
+        probe: "${name}-app-probe",
+    }
+}
+
+priv fn Names.arn(n: Names, service: str, resource: str) -> str {
+    "arn:${n.partition}:${service}:${n.aws_region}:${n.account}:${resource}"
+}
+
+priv fn Names.topic_arn(n: Names) -> str {
+    n.arn("sns", n.app)
+}
+
+priv fn Names.role_arn(n: Names) -> str {
+    "arn:${n.partition}:iam::${n.account}:role/${FUNCTION_ROLE}"
+}
+
+priv fn queue_url(queue: str) -> str needs { aws.sqs.Sqs } fails { aws.Error } {
+    let found = aws.sqs.Sqs.get_queue_url(aws.sqs.GetQueueUrlRequest { queue_name: queue.clone() })?
+    found.queue_url ?? fail proof.app.unexpected("GetQueueUrl answered without the URL of ${queue}")
+}
+
+/// One attribute of a queue, as SQS says it.
+priv fn queue_says(url: str, name: aws.sqs.QueueAttributeName) -> str needs { aws.sqs.Sqs } fails { aws.Error } {
+    let got = aws.sqs.Sqs.get_queue_attributes(aws.sqs.GetQueueAttributesRequest { queue_url: url.clone(), attribute_names: .Some([name.clone()]) })?
+    (got.attributes ?? Map.new()).lookup(name.value) ?? ""
+}
+
+// ---- What is uploaded
+
+priv struct Thing {
+    priv key: str = ""
+    priv bytes: Vec<u8> = []
+}
+
+/// How many objects are put one after the other; the rest are put at once.
+priv const IN_TURN: u64 = 5
+
+/// The objects of a run, the same at every start of the program: keys S3 has to encode in
+/// its events (a blank, a plus sign, letters that are not ASCII), an object of no bytes and
+/// one of 300 000, then five small ones.
+priv fn things() -> Vec<Thing> {
+    let big: Vec<u8> = Vec.with_capacity(300_000)
+    for i in 0..300_000u64 {
+        big.push((i % 251).to_u8())
+    }
+    let all: Vec<Thing> = [
+        Thing { key: "inbox/plain.txt", bytes: std.bytes.of_str("Hello from Blood\n") },
+        Thing { key: "inbox/hello world+plus.txt", bytes: std.bytes.of_str("a blank and a plus sign in the key\n") },
+        Thing { key: "inbox/été/snow ☃ (1).txt", bytes: std.bytes.of_str("letters that are not ASCII in the key: é, ☃\n") },
+        Thing { key: "inbox/empty.bin", bytes: [] },
+        Thing { key: "inbox/big.bin", bytes: big },
+    ]
+    for i in 0..5u64 {
+        all.push(Thing { key: "inbox/at-once-${i}.txt", bytes: std.bytes.of_str("object ${i} of the five that are put at once\n") })
+    }
+    all
+}
+
+// ---- The table
+
+/// Every item of one partition, read in pages of `limit` items at most with a strongly
+/// consistent Query, and how many pages there were.
+priv fn items_of(table: str, pk: str, limit: i32) -> (Vec<Map<str, aws.dynamodb.AttributeValue>>, u64) needs { aws.dynamodb.DynamoDb } fails { aws.Error } {
+    let values: Map<str, aws.dynamodb.AttributeValue> = Map.new()
+    values.insert(":pk", proof.app.text(pk))
+    let pages = aws.Pages.new(aws.dynamodb.QueryInput {
+        table_name: table.clone(),
+        key_condition_expression: .Some("pk = :pk"),
+        expression_attribute_values: .Some(values),
+        consistent_read: .Some(true),
+        limit: .Some(limit),
+    })
+    let items: Vec<Map<str, aws.dynamodb.AttributeValue>> = []
+    let count: u64 = 0
+    while aws.dynamodb.pages.query(mut pages)? is .Some(page) {
+        count += 1
+        for item in page.items ?? [] {
+            items.push(item.clone())
+        }
+    }
+    (items, count)
+}
+
+/// The item of `items` whose sort key is `sk`.
+priv fn item_with(items: Vec<Map<str, aws.dynamodb.AttributeValue>>, sk: str) -> Option<Map<str, aws.dynamodb.AttributeValue>> {
+    for item in items {
+        if (proof.app.attr(item, "sk") ?? "") == sk { return .Some(item.clone()) }
+    }
+    .None
+}
+
+priv fn item_at(table: str, pk: str, sk: str) -> Option<Map<str, aws.dynamodb.AttributeValue>> needs { aws.dynamodb.DynamoDb } fails { aws.Error } {
+    let got = aws.dynamodb.DynamoDb.get_item(aws.dynamodb.GetItemInput {
+        table_name: table.clone(),
+        key: proof.app.key_of(pk, sk),
+        consistent_read: .Some(true),
+    })?
+    got.item
+}
+
+/// Which of `keys` have no item in the partition `pk`.
+priv fn missing(table: str, pk: str, keys: Vec<str>) -> (Vec<str>, Vec<Map<str, aws.dynamodb.AttributeValue>>) needs { aws.dynamodb.DynamoDb } fails { aws.Error } {
+    let (items, _) = items_of(table, pk, 100)?
+    let absent: Vec<str> = []
+    for key in keys {
+        if item_with(items, key) is .None { absent.push(key.clone()) }
+    }
+    (absent, items)
+}
+
+/// Waits until every key of `keys` has an item in the partition `pk`, and gives the items
+/// of the partition.
+priv fn wait_for_items(table: str, pk: str, keys: Vec<str>, seconds: i64) -> Vec<Map<str, aws.dynamodb.AttributeValue>> needs { aws.dynamodb.DynamoDb, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    loop (waited: i64 = 0) {
+        let (absent, items) = missing(table, pk, keys)?
+        if absent.is_empty() {
+            proof.app.say("all ${keys.len()} items of `${pk}` are there after ${waited} s")
+            return items
+        }
+        if waited >= seconds {
+            fail proof.app.unexpected("after ${waited} s the partition `${pk}` has no item for: ${std.text.join(absent, ", ")}")
+        }
+        pause(3)
+        continue(waited + 3)
+    }
+}
+
+// ---- resources
+
+priv fn make_queue(queue: str, attributes: Map<str, str>) -> str needs { aws.sqs.Sqs } fails { aws.Error } {
+    let made = aws.sqs.Sqs.create_queue(aws.sqs.CreateQueueRequest { queue_name: queue.clone(), attributes: .Some(attributes.clone()) })?
+    made.queue_url ?? fail proof.app.unexpected("CreateQueue answered without the URL of ${queue}")
+}
+
+/// The policy of the second queue: the topic and the rule of this run may send to it, and
+/// nothing else of Amazon SNS or Amazon EventBridge.
+priv fn side_policy(n: Names) -> str {
+    let queue = n.arn("sqs", n.side)
+    let rule = n.arn("events", "rule/${n.app}")
+    "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Sid\":\"topic\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"sns.amazonaws.com\"},\"Action\":\"sqs:SendMessage\",\"Resource\":\"${queue}\",\"Condition\":{\"ArnEquals\":{\"aws:SourceArn\":\"${n.topic_arn()}\"}}},{\"Sid\":\"rule\",\"Effect\":\"Allow\",\"Principal\":{\"Service\":\"events.amazonaws.com\"},\"Action\":\"sqs:SendMessage\",\"Resource\":\"${queue}\",\"Condition\":{\"ArnEquals\":{\"aws:SourceArn\":\"${rule}\"}}}]}"
+}
+
+priv fn resources(n: Names) needs { aws.s3.S3, aws.dynamodb.DynamoDb, aws.sqs.Sqs, aws.sns.Sns, proof.app.Events, proof.app.Logs, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    // The table first: it takes the longest, and is waited for at the end.
+    let made = aws.dynamodb.DynamoDb.create_table(aws.dynamodb.CreateTableInput {
+        table_name: n.app.clone(),
+        attribute_definitions: .Some([
+            aws.dynamodb.AttributeDefinition { attribute_name: "pk", attribute_type: aws.dynamodb.ScalarAttributeType.S },
+            aws.dynamodb.AttributeDefinition { attribute_name: "sk", attribute_type: aws.dynamodb.ScalarAttributeType.S },
+        ]),
+        key_schema: .Some([
+            aws.dynamodb.KeySchemaElement { attribute_name: "pk", key_type: aws.dynamodb.KeyType.HASH },
+            aws.dynamodb.KeySchemaElement { attribute_name: "sk", key_type: aws.dynamodb.KeyType.RANGE },
+        ]),
+        billing_mode: .Some(aws.dynamodb.BillingMode.PAY_PER_REQUEST),
+        stream_specification: .Some(aws.dynamodb.StreamSpecification { stream_enabled: true, stream_view_type: .Some(aws.dynamodb.StreamViewType.KEYS_ONLY) }),
+    })?
+    let stream = (made.table_description ?? aws.dynamodb.TableDescription {}).latest_stream_arn ?? ""
+    if stream.is_empty() { fail proof.app.unexpected("CreateTable with a stream answered without the ARN of the stream") }
+    proof.app.say("CreateTable: ${n.app}, with a stream")
+
+    let kept: Map<str, str> = Map.new()
+    kept.insert("MessageRetentionPeriod", "3600")
+    let dead_url = make_queue(n.dead, kept)?
+    let dead_arn = queue_says(dead_url, aws.sqs.QueueAttributeName.QUEUE_ARN)?
+    if dead_arn != n.arn("sqs", n.dead) { fail proof.app.unexpected("the dead-letter queue has the ARN ${dead_arn}, and ${n.arn("sqs", n.dead)} was expected") }
+
+    let work: Map<str, str> = Map.new()
+    work.insert("MessageRetentionPeriod", "3600")
+    work.insert("VisibilityTimeout", "${WORK_VISIBILITY_S}")
+    work.insert("RedrivePolicy", "{\"deadLetterTargetArn\":\"${dead_arn}\",\"maxReceiveCount\":\"${MAX_RECEIVES}\"}")
+    let work_url = make_queue(n.work, work)?
+    let redrive = queue_says(work_url, aws.sqs.QueueAttributeName.REDRIVE_POLICY)?
+    if !std.text.contains(redrive, dead_arn) { fail proof.app.unexpected("the work queue says its redrive policy is `${redrive}`, which does not name the dead-letter queue") }
+
+    let side: Map<str, str> = Map.new()
+    side.insert("MessageRetentionPeriod", "3600")
+    side.insert("Policy", side_policy(n))
+    let _ = make_queue(n.side, side)?
+    proof.app.say("CreateQueue: ${n.work}, with ${n.dead} behind it after ${MAX_RECEIVES} receives, and ${n.side}")
+
+    let topic = aws.sns.Sns.create_topic(aws.sns.CreateTopicInput { name: n.app.clone() })?
+    if (topic.topic_arn ?? "") != n.topic_arn() { fail proof.app.unexpected("CreateTopic answered the ARN ${topic.topic_arn ?? ""}, and ${n.topic_arn()} was expected") }
+    let subscribed = aws.sns.Sns.subscribe(aws.sns.SubscribeInput {
+        topic_arn: n.topic_arn(),
+        protocol: "sqs",
+        endpoint: .Some(n.arn("sqs", n.side)),
+        return_subscription_arn: .Some(true),
+    })?
+    proof.app.say("CreateTopic and Subscribe: ${n.app} tells ${n.side} (${subscribed.subscription_arn ?? "?"})")
+
+    // On the bus `default`, as the rule of the part `events` is: the role may put one kind
+    // of event there, and a rule there is what aws-proof/teardown.sh finds by its name.
+    let rule = proof.app.Events.put_rule(proof.app.PutRuleRequest {
+        name: n.app.clone(),
+        event_pattern: .Some("{\"source\":[\"${proof.app.EVENT_SOURCE}\"],\"detail-type\":[\"${n.app}\"]}"),
+        state: .Some("ENABLED"),
+        description: .Some("The events of the part app of the blood-aws proof, sent on to a queue."),
+    })?
+    let targets = proof.app.Events.put_targets(proof.app.PutTargetsRequest {
+        rule: n.app.clone(),
+        targets: [proof.app.Target { id: "side", arn: n.arn("sqs", n.side) }],
+    })?
+    if (targets.failed_entry_count ?? 0) != 0 {
+        let first = (targets.failed_entries ?? []).get_cloned(0) ?? proof.app.PutTargetsResultEntry {}
+        fail proof.app.unexpected("PutTargets refused the queue: ${first.error_code ?? "?"}: ${first.error_message ?? ""}")
+    }
+    proof.app.say("PutRule and PutTargets: ${rule.rule_arn ?? "?"} sends to ${n.side}")
+
+    // A log group for each function, kept for a day: Lambda would make one that is kept
+    // for ever.
+    for function in [n.ingest.clone(), n.worker.clone(), n.stream.clone(), n.probe.clone()] {
+        let group = "/aws/lambda/${function}"
+        proof.app.Logs.create_log_group(proof.app.CreateLogGroupRequest { log_group_name: group.clone() })?
+        proof.app.Logs.put_retention_policy(proof.app.PutRetentionPolicyRequest { log_group_name: group, retention_in_days: 1 })?
+    }
+    proof.app.say("CreateLogGroup and PutRetentionPolicy: four log groups, kept for a day")
+
+    // us-east-1 is the one region that is not named when a bucket is made in it.
+    let place: Option<aws.s3.CreateBucketConfiguration> = if n.aws_region == "us-east-1" {
+        .None
+    } else {
+        .Some(aws.s3.CreateBucketConfiguration { location_constraint: .Some(aws.s3.BucketLocationConstraint { value: n.aws_region.clone() }) })
+    }
+    let _ = aws.s3.S3.create_bucket(aws.s3.CreateBucketRequest { bucket: n.app.clone(), create_bucket_configuration: place })?
+    aws.s3.waiters.bucket_exists(aws.s3.HeadBucketRequest { bucket: n.app.clone() }, aws.WaitOptions { max_wait_s: 60 })?
+    proof.app.say("CreateBucket: ${n.app}, and the waiter BucketExists saw it")
+
+    aws.dynamodb.waiters.table_exists(aws.dynamodb.DescribeTableInput { table_name: n.app.clone() }, aws.WaitOptions { max_wait_s: 180, min_delay_s: .Some(2), max_delay_s: .Some(5) })?
+    proof.app.say("the waiter TableExists saw the table ACTIVE")
+}
+
+// ---- functions
+
+/// What a function is made with, besides its code.
+priv struct Shape {
+    priv name: str = ""
+    priv mode: str = ""
+    priv timeout_s: i32 = 30
+}
+
+priv fn make_function(n: Names, shape: Shape, zip: Vec<u8>, arch: str, work_url: str) needs { aws.lambda.Lambda, std.sys.Stdio } fails { aws.Error } {
+    let variables: Map<str, str> = Map.new()
+    variables.insert("APP_MODE", shape.mode.clone())
+    variables.insert("APP_TABLE", n.app.clone())
+    variables.insert("APP_QUEUE_URL", work_url.clone())
+    variables.insert("APP_TOPIC_ARN", n.topic_arn())
+    variables.insert("APP_DETAIL_TYPE", n.app.clone())
+    let made = aws.lambda.Lambda.create_function(aws.lambda.CreateFunctionRequest {
+        function_name: shape.name.clone(),
+        runtime: .Some(aws.lambda.Runtime.PROVIDEDAL2023),
+        handler: .Some("bootstrap"),
+        role: n.role_arn(),
+        architectures: .Some([aws.lambda.Architecture { value: arch.clone() }]),
+        code: aws.lambda.FunctionCode { zip_file: .Some(aws.Blob.from_bytes(zip)) },
+        timeout: .Some(shape.timeout_s),
+        memory_size: .Some(256),
+        environment: .Some(aws.lambda.Environment { variables: .Some(variables) }),
+        description: .Some("The function ${shape.mode} of the part app of the blood-aws proof."),
+    })?
+    proof.app.say("CreateFunction: ${made.function_name ?? "?"} for ${arch}, ${made.code_size ?? 0} bytes of code, state ${(made.state ?? aws.lambda.State { value: "?" }).value}")
+}
+
+/// An event source mapping, and its id.
+priv fn map_source(request: aws.lambda.CreateEventSourceMappingRequest) -> str needs { aws.lambda.Lambda } fails { aws.Error } {
+    let made = aws.lambda.Lambda.create_event_source_mapping(request)?
+    made.uuid ?? fail proof.app.unexpected("CreateEventSourceMapping answered without an id")
+}
+
+priv fn wait_until_mapped(uuid: str, what: str) needs { aws.lambda.Lambda, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    loop (waited: i64 = 0) {
+        let got = aws.lambda.Lambda.get_event_source_mapping(aws.lambda.GetEventSourceMappingRequest { uuid: uuid.clone() })?
+        let state = got.state ?? ""
+        if state == "Enabled" {
+            proof.app.say("the event source mapping of ${what} is Enabled after ${waited} s")
+            return
+        }
+        if waited >= 180 { fail proof.app.unexpected("the event source mapping of ${what} is still `${state}` after ${waited} s: ${got.state_transition_reason ?? ""}") }
+        pause(5)
+        continue(waited + 5)
+    }
+}
+
+priv fn functions(n: Names, zip_path: str, arch: str) needs { aws.s3.S3, aws.dynamodb.DynamoDb, aws.sqs.Sqs, aws.lambda.Lambda, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { aws.Error } {
+    let zip = try { std.sys.Fs.read(zip_path)? } catch {
+        std.sys.IoError { kind, .. } => fail aws.Error { kind: .Config, code: "CannotRead", message: "cannot read ${zip_path}: ${kind.message()}" },
+    }
+    let work_url = queue_url(n.work)?
+    let described = aws.dynamodb.DynamoDb.describe_table(aws.dynamodb.DescribeTableInput { table_name: n.app.clone() })?
+    let stream_arn = (described.table ?? aws.dynamodb.TableDescription {}).latest_stream_arn ?? ""
+    if stream_arn.is_empty() { fail proof.app.unexpected("DescribeTable answered without the ARN of the stream of ${n.app}") }
+
+    let shapes: Vec<Shape> = [
+        Shape { name: n.ingest.clone(), mode: "ingest", timeout_s: 30 },
+        Shape { name: n.worker.clone(), mode: "worker", timeout_s: WORKER_TIMEOUT_S },
+        Shape { name: n.stream.clone(), mode: "stream", timeout_s: 15 },
+        Shape { name: n.probe.clone(), mode: "probe", timeout_s: PROBE_TIMEOUT_S },
+    ]
+    // The archive goes in the request itself, as Base64 in its JSON: some megabytes.
+    for shape in shapes {
+        make_function(n, shape, zip, arch, work_url)?
+    }
+    for shape in shapes {
+        aws.lambda.waiters.function_active_v2(
+            aws.lambda.GetFunctionRequest { function_name: shape.name.clone() },
+            aws.WaitOptions { max_wait_s: 120, min_delay_s: .Some(1), max_delay_s: .Some(3) },
+        )?
+    }
+    proof.app.say("the waiter FunctionActiveV2 saw the four functions Active")
+
+    // The bucket may invoke the first function, for its own events and this account's.
+    let _ = aws.lambda.Lambda.add_permission(aws.lambda.AddPermissionRequest {
+        function_name: n.ingest.clone(),
+        statement_id: "bucket",
+        action: "lambda:InvokeFunction",
+        principal: "s3.amazonaws.com",
+        source_arn: .Some("arn:${n.partition}:s3:::${n.app}"),
+        source_account: .Some(n.account.clone()),
+    })?
+    // S3 checks that it may invoke the function when the notification is set, and the
+    // permission above takes a moment to hold.
+    let notification = aws.s3.PutBucketNotificationConfigurationRequest {
+        bucket: n.app.clone(),
+        notification_configuration: aws.s3.NotificationConfiguration {
+            lambda_function_configurations: .Some([aws.s3.LambdaFunctionConfiguration {
+                id: .Some("ingest"),
+                lambda_function_arn: n.arn("lambda", "function:${n.ingest}"),
+                events: [aws.s3.Event.S3_OBJECT_CREATED],
+            }]),
+        },
+    }
+    loop (tries: u64 = 1) {
+        let set = try aws.s3.S3.put_bucket_notification_configuration(notification)
+        match set {
+            .Ok(_) => break,
+            .Err(e) => {
+                if tries >= 6 { fail e }
+                proof.app.say("PutBucketNotificationConfiguration, try ${tries}: ${e.code}: ${e.message}")
+                pause(5)
+            },
+        }
+        continue(tries + 1)
+    }
+    proof.app.say("AddPermission and PutBucketNotificationConfiguration: s3:ObjectCreated:* of ${n.app} invokes ${n.ingest}")
+
+    let from_queue = map_source(aws.lambda.CreateEventSourceMappingRequest {
+        function_name: n.worker.clone(),
+        event_source_arn: .Some(n.arn("sqs", n.work)),
+        batch_size: .Some(10),
+        // Lambda gathers messages for this long before it invokes: the five of the check
+        // `batch` are sent in one request, and are to come in one batch.
+        maximum_batching_window_in_seconds: .Some(3),
+        function_response_types: .Some([aws.lambda.FunctionResponseType.REPORT_BATCH_ITEM_FAILURES]),
+    })?
+    let from_stream = map_source(aws.lambda.CreateEventSourceMappingRequest {
+        function_name: n.stream.clone(),
+        event_source_arn: .Some(stream_arn),
+        starting_position: .Some(aws.lambda.EventSourcePosition.TRIM_HORIZON),
+        batch_size: .Some(10),
+        maximum_retry_attempts: .Some(2),
+    })?
+    wait_until_mapped(from_queue, "the work queue")?
+    wait_until_mapped(from_stream, "the stream of the table")?
+}
+
+// ---- upload
+
+priv fn put(bucket: str, thing: Thing) -> str needs { aws.s3.S3 } fails { aws.Error } {
+    let done = aws.s3.S3.put_object(aws.s3.PutObjectRequest {
+        bucket: bucket.clone(),
+        key: thing.key.clone(),
+        body: .Some(aws.Blob.from_bytes(thing.bytes)),
+        content_type: .Some("application/octet-stream"),
+    })?
+    done.etag ?? ""
+}
+
+priv fn upload(n: Names) needs { aws.s3.S3, std.tasks.Tasks, std.sys.Stdio } fails { aws.Error } {
+    let all = things()
+    let bucket = n.app.clone()
+    for i in 0..IN_TURN {
+        let etag = put(bucket, all[i])?
+        proof.app.say("PutObject: `${all[i].key}`, ${all[i].bytes.len()} bytes, ETag ${etag}")
+    }
+    let rest = all.len() - IN_TURN
+    let outcomes = std.tasks.for_n_bounded(rest, rest, |i: u64| -> Result<str, aws.Error> {
+        try put(bucket, all[IN_TURN + i])
+    })
+    for outcome in outcomes {
+        if outcome is .Err(e) { fail e.clone() }
+    }
+    proof.app.say("PutObject: ${rest} more objects, put at once")
+}
+
+// ---- ingested
+
+priv fn keys_of(all: Vec<Thing>) -> Vec<str> {
+    let keys: Vec<str> = []
+    for thing in all {
+        keys.push(thing.key.clone())
+    }
+    keys
+}
+
+priv fn ingested(n: Names) needs { aws.dynamodb.DynamoDb, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let all = things()
+    let table = n.app.clone()
+    let _ = wait_for_items(table, proof.app.PK_OBJECT, keys_of(all), 150)?
+
+    // Query, in pages of four.
+    let (items, pages) = items_of(table, proof.app.PK_OBJECT, 4)?
+    proof.app.say("Query: ${items.len()} items of `${proof.app.PK_OBJECT}` in ${pages} pages of four at most")
+    if items.len() != all.len() { fail proof.app.unexpected("${all.len()} objects were put, and the table has ${items.len()} items of objects") }
+    if pages < 3 { fail proof.app.unexpected("${items.len()} items came in ${pages} pages of four at most: the Query was not cut, or not gone on with") }
+    let cold: u64 = 0
+    for thing in all {
+        let item = item_with(items, thing.key) ?? fail proof.app.unexpected("no item for `${thing.key}`")
+        let size = proof.app.count_of(item, "size")
+        let sha = proof.app.attr(item, "sha256") ?? ""
+        let request = proof.app.attr(item, "request_id") ?? ""
+        if (proof.app.attr(item, "cold") ?? "") == "true" { cold += 1 }
+        proof.app.say("  `${thing.key}`: ${size} bytes, SHA-256 ${sha}, request ${request}")
+        if size != thing.bytes.len() { fail proof.app.unexpected("`${thing.key}` was put with ${thing.bytes.len()} bytes, and the function read ${size}") }
+        if sha != proof.app.sha256_hex(thing.bytes) { fail proof.app.unexpected("the function read other bytes of `${thing.key}` than were put: SHA-256 ${sha}, and ${proof.app.sha256_hex(thing.bytes)} was put") }
+        if request.is_empty() { fail proof.app.unexpected("the item of `${thing.key}` names no request") }
+    }
+    proof.app.say("${cold} of them were read by an invocation that started its environment")
+
+    // The counter: one ADD for each item the condition let through. The function writes
+    // the item first and counts it after, so the last ADD may still be on its way.
+    loop (waited: i64 = 0) {
+        let counter = item_at(table, proof.app.PK_COUNTER, proof.app.SK_OBJECTS)? ?? Map.new()
+        let counted = proof.app.count_of(counter, "n")
+        if counted == all.len() {
+            proof.app.say("GetItem: the counter says ${counted}")
+            break
+        }
+        if counted > all.len() || waited >= 30 { fail proof.app.unexpected("${all.len()} objects were put, and the counter says ${counted} after ${waited} s") }
+        pause(2)
+        continue(waited + 2)
+    }
+
+    // Scan, in pages of five items read, with a filter: the table holds other items too.
+    let values: Map<str, aws.dynamodb.AttributeValue> = Map.new()
+    values.insert(":pk", proof.app.text(proof.app.PK_OBJECT))
+    let scan = aws.Pages.new(aws.dynamodb.ScanInput {
+        table_name: table.clone(),
+        filter_expression: .Some("pk = :pk"),
+        expression_attribute_values: .Some(values),
+        consistent_read: .Some(true),
+        limit: .Some(5),
+    })
+    let found: u64 = 0
+    let read: u64 = 0
+    let scans: u64 = 0
+    while aws.dynamodb.pages.scan(mut scan)? is .Some(page) {
+        scans += 1
+        found += (page.items ?? []).len()
+        read += (page.scanned_count ?? 0).to_u64()
+    }
+    proof.app.say("Scan: ${found} items of objects among ${read} read, in ${scans} pages of five at most")
+    if found != all.len() { fail proof.app.unexpected("the Scan found ${found} items of objects, and ${all.len()} were put") }
+    if scans < 3 { fail proof.app.unexpected("${read} items were read in ${scans} pages of five at most: the Scan was not cut, or not gone on with") }
+
+    // BatchGetItem: every object and one key that is not there, and again for whatever
+    // DynamoDB says it did not get to.
+    let keys: Vec<Map<str, aws.dynamodb.AttributeValue>> = []
+    for thing in all {
+        keys.push(proof.app.key_of(proof.app.PK_OBJECT, thing.key))
+    }
+    keys.push(proof.app.key_of(proof.app.PK_OBJECT, "inbox/never put"))
+    let asked: Map<str, aws.dynamodb.KeysAndAttributes> = Map.new()
+    asked.insert(table.clone(), aws.dynamodb.KeysAndAttributes { keys, consistent_read: .Some(true) })
+    let got: u64 = 0
+    let rounds: u64 = 0
+    loop {
+        rounds += 1
+        let answer = aws.dynamodb.DynamoDb.batch_get_item(aws.dynamodb.BatchGetItemInput { request_items: asked.clone() })?
+        got += ((answer.responses ?? Map.new()).lookup(table) ?? []).len()
+        let left = answer.unprocessed_keys ?? Map.new()
+        if left.is_empty() { break }
+        if rounds >= 5 { fail proof.app.unexpected("BatchGetItem still has unprocessed keys after ${rounds} requests") }
+        asked = left
+    }
+    proof.app.say("BatchGetItem: ${got} items for ${all.len() + 1} keys, in ${rounds} requests")
+    if got != all.len() { fail proof.app.unexpected("BatchGetItem answered ${got} items for the ${all.len()} objects and one key that is not there") }
+}
+
+// ---- worked
+
+priv fn worked(n: Names) needs { aws.dynamodb.DynamoDb, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let all = things()
+    let items = wait_for_items(n.app, proof.app.PK_DONE, keys_of(all), 150)?
+    for thing in all {
+        let item = item_with(items, thing.key) ?? fail proof.app.unexpected("no item for `${thing.key}`")
+        proof.app.say("  `${thing.key}`: seen ${proof.app.count_of(item, "seen")} times, in a batch of ${proof.app.count_of(item, "batch_size")}, request ${proof.app.attr(item, "request_id") ?? ""}")
+        if proof.app.count_of(item, "receives") == 0 { fail proof.app.unexpected("the message of `${thing.key}` came without its ApproximateReceiveCount") }
+    }
+}
+
+// ---- fanout
+
+/// What the second queue is sent: a notification of Amazon SNS, whose `Message` is the key
+/// of the object, or an event of Amazon EventBridge, whose `detail` is the work.
+@derive(std.Json, Default)
+priv struct Told {
+    @std.Json(rename: "Type", default: true)
+    priv kind: str
+    @std.Json(rename: "Message", default: true)
+    priv message: str
+    @std.Json(rename: "TopicArn", default: true)
+    priv topic_arn: str
+    @std.Json(default: true)
+    priv source: str
+    @std.Json(rename: "detail-type", default: true)
+    priv detail_type: str
+    @std.Json(omit_empty: true)
+    priv detail: Option<proof.app.Work> = .None
+}
+
+priv fn all_in(keys: Vec<str>, seen: Set<str>) -> bool {
+    for key in keys {
+        if !seen.contains(key) { return false }
+    }
+    true
+}
+
+priv fn fanout(n: Names) needs { aws.sqs.Sqs, std.sys.Stdio } fails { aws.Error } {
+    let keys = keys_of(things())
+    let url = queue_url(n.side)?
+    let by_topic: Set<str> = Set.new()
+    let by_bus: Set<str> = Set.new()
+    let received: u64 = 0
+    // Each request waits up to ten seconds for a message: two minutes at most.
+    for _ in 0..12u64 {
+        if all_in(keys, by_topic) && all_in(keys, by_bus) { break }
+        let got = aws.sqs.Sqs.receive_message(aws.sqs.ReceiveMessageRequest {
+            queue_url: url.clone(),
+            max_number_of_messages: .Some(10),
+            wait_time_seconds: .Some(10),
+        })?
+        let handles: Vec<aws.sqs.DeleteMessageBatchRequestEntry> = []
+        for message in got.messages ?? [] {
+            received += 1
+            let body = message.body ?? ""
+            let told: Told = try { std.json.decode(body)? } catch {
+                std.json.Bad { .. } => fail proof.app.unexpected("a message of ${n.side} is no JSON object: ${body}"),
+            }
+            if told.kind == "Notification" && told.topic_arn == n.topic_arn() {
+                let _ = by_topic.insert(told.message.clone())
+            } else if told.source == proof.app.EVENT_SOURCE && told.detail_type == n.app {
+                let _ = by_bus.insert((told.detail ?? proof.app.Work { key: "", mode: "" }).key.clone())
+            } else {
+                fail proof.app.unexpected("a message of ${n.side} is neither of the topic nor of the rule: ${body}")
+            }
+            handles.push(aws.sqs.DeleteMessageBatchRequestEntry { id: "m${handles.len()}", receipt_handle: (message.receipt_handle ?? "").clone() })
+        }
+        if !handles.is_empty() {
+            let deleted = aws.sqs.Sqs.delete_message_batch(aws.sqs.DeleteMessageBatchRequest { queue_url: url.clone(), entries: handles })?
+            if !deleted.failed.is_empty() { fail proof.app.unexpected("DeleteMessageBatch could not delete ${deleted.failed.len()} messages: ${deleted.failed[0].code}") }
+        }
+    }
+    proof.app.say("ReceiveMessage and DeleteMessageBatch: ${received} messages of ${n.side}; the topic told of ${by_topic.len()} objects and the rule of ${by_bus.len()}")
+    for key in keys {
+        if !by_topic.contains(key) { fail proof.app.unexpected("the notification of Amazon SNS for `${key}` did not reach ${n.side}") }
+        if !by_bus.contains(key) { fail proof.app.unexpected("the event of Amazon EventBridge for `${key}` did not reach ${n.side}") }
+    }
+}
+
+// ---- batch
+
+priv fn good_keys() -> Vec<str> {
+    let keys: Vec<str> = []
+    for i in 0..BATCH_GOOD {
+        keys.push("direct/good-${i}")
+    }
+    keys
+}
+
+/// Waits until the work queue says it holds nothing, in sight or out of it.
+priv fn wait_until_empty(url: str) needs { aws.sqs.Sqs, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    loop (waited: i64 = 0) {
+        let got = aws.sqs.Sqs.get_queue_attributes(aws.sqs.GetQueueAttributesRequest {
+            queue_url: url.clone(),
+            attribute_names: .Some([aws.sqs.QueueAttributeName.APPROXIMATE_NUMBER_OF_MESSAGES, aws.sqs.QueueAttributeName.APPROXIMATE_NUMBER_OF_MESSAGES_NOT_VISIBLE]),
+        })?
+        let says = got.attributes ?? Map.new()
+        let visible = says.lookup("ApproximateNumberOfMessages") ?? "?"
+        let hidden = says.lookup("ApproximateNumberOfMessagesNotVisible") ?? "?"
+        if visible == "0" && hidden == "0" {
+            proof.app.say("GetQueueAttributes: the work queue holds no message, ${waited} s later")
+            return
+        }
+        if waited >= 90 { fail proof.app.unexpected("the work queue still says it holds ${visible} messages and ${hidden} out of sight after ${waited} s") }
+        pause(5)
+        continue(waited + 5)
+    }
+}
+
+priv fn batch(n: Names) needs { aws.dynamodb.DynamoDb, aws.sqs.Sqs, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let work_url = queue_url(n.work)?
+    let dead_url = queue_url(n.dead)?
+    let goods = good_keys()
+    let entries: Vec<aws.sqs.SendMessageBatchRequestEntry> = []
+    for key in goods {
+        entries.push(aws.sqs.SendMessageBatchRequestEntry { id: "good-${entries.len()}", message_body: std.json.encode(proof.app.Work { key: key.clone(), mode: "ok" }) })
+    }
+    entries.push(aws.sqs.SendMessageBatchRequestEntry { id: "poison", message_body: std.json.encode(proof.app.Work { key: POISON_KEY, mode: "poison" }) })
+    let sent = aws.sqs.Sqs.send_message_batch(aws.sqs.SendMessageBatchRequest { queue_url: work_url.clone(), entries })?
+    proof.app.say("SendMessageBatch: ${sent.successful.len()} messages sent, ${sent.failed.len()} refused")
+    if !sent.failed.is_empty() || sent.successful.len() != BATCH_GOOD + 1 { fail proof.app.unexpected("SendMessageBatch did not take the five messages") }
+
+    let done = wait_for_items(n.app, proof.app.PK_DONE, goods, 90)?
+
+    // The message that fails comes back after the visibility timeout, fails again, and at
+    // the receive after that SQS moves it: a minute, about.
+    let dead: Vec<str> = []
+    let dead_receives = ""
+    for _ in 0..15u64 {
+        let got = aws.sqs.Sqs.receive_message(aws.sqs.ReceiveMessageRequest {
+            queue_url: dead_url.clone(),
+            max_number_of_messages: .Some(10),
+            wait_time_seconds: .Some(10),
+            message_system_attribute_names: .Some([aws.sqs.MessageSystemAttributeName.ALL]),
+        })?
+        for message in got.messages ?? [] {
+            let body = message.body ?? ""
+            let work: proof.app.Work = try { std.json.decode(body)? } catch {
+                std.json.Bad { .. } => fail proof.app.unexpected("a message of the dead-letter queue is no work: ${body}"),
+            }
+            dead.push(work.key.clone())
+            dead_receives = (message.attributes ?? Map.new()).lookup("ApproximateReceiveCount") ?? "?"
+            aws.sqs.Sqs.delete_message(aws.sqs.DeleteMessageRequest { queue_url: dead_url.clone(), receipt_handle: (message.receipt_handle ?? "").clone() })?
+        }
+        if !dead.is_empty() { break }
+    }
+    if dead.is_empty() { fail proof.app.unexpected("no message reached the dead-letter queue in two and a half minutes") }
+    // Once more, for a message that should not be there: one of the four that were done.
+    let more = aws.sqs.Sqs.receive_message(aws.sqs.ReceiveMessageRequest { queue_url: dead_url.clone(), max_number_of_messages: .Some(10), wait_time_seconds: .Some(5) })?
+    for message in more.messages ?? [] {
+        dead.push((message.body ?? "").clone())
+    }
+    proof.app.say("the dead-letter queue holds: ${std.text.join(dead, ", ")} (ApproximateReceiveCount ${dead_receives})")
+    if dead.len() != 1 || dead[0] != POISON_KEY {
+        fail proof.app.unexpected("the dead-letter queue was to hold the one message `${POISON_KEY}`, and holds: ${std.text.join(dead, ", ")}")
+    }
+
+    let poison = item_at(n.app, proof.app.PK_POISON, POISON_KEY)? ?? fail proof.app.unexpected("the function recorded no message `${POISON_KEY}`")
+    let poison_seen = proof.app.count_of(poison, "seen")
+    proof.app.say("the function was handed `${POISON_KEY}` ${poison_seen} times, last as receive ${proof.app.count_of(poison, "receives")} in a batch of ${proof.app.count_of(poison, "batch_size")}")
+    // What a partial batch response is for: a message that came in a batch beside the one
+    // that failed, and was not reported, is not handed over again.
+    let beside: u64 = 0
+    for key in goods {
+        let item = item_with(done, key) ?? fail proof.app.unexpected("no item for `${key}`")
+        // Read again: the items were read as soon as they were all there.
+        let now = item_at(n.app, proof.app.PK_DONE, key)? ?? item
+        let seen = proof.app.count_of(now, "seen")
+        let with_poison = proof.app.count_of(now, "beside_poison")
+        proof.app.say("  `${key}`: seen ${seen} times, ${with_poison} of them in a batch beside the message that fails")
+        if with_poison > 0 {
+            beside += 1
+            if seen != 1 { fail proof.app.unexpected("`${key}` came in a batch beside the message that fails, was not reported as failed, and was handed over ${seen} times") }
+        }
+    }
+    if beside == 0 {
+        fail proof.app.unexpected("Lambda handed the message that fails over alone, every time: this run shows nothing of a partial batch response. The five were sent in one request and the mapping gathers for three seconds, so run the part again")
+    }
+    proof.app.say("${beside} of the four came in a batch beside the message that fails, and none of those was handed over again")
+    wait_until_empty(work_url)?
+}
+
+// ---- retry
+
+priv fn retry(n: Names) needs { aws.dynamodb.DynamoDb, aws.sqs.Sqs, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let work_url = queue_url(n.work)?
+    let sent = aws.sqs.Sqs.send_message(aws.sqs.SendMessageRequest {
+        queue_url: work_url.clone(),
+        message_body: std.json.encode(proof.app.Work { key: CRASH_KEY, mode: "crash" }),
+    })?
+    proof.app.say("SendMessage: ${sent.message_id ?? "?"}, which fails the invocation it is first handed to")
+    let keys: Vec<str> = [CRASH_KEY]
+    let items = wait_for_items(n.app, proof.app.PK_DONE, keys, 120)?
+    let item = item_with(items, CRASH_KEY) ?? fail proof.app.unexpected("no item for `${CRASH_KEY}`")
+    let receives = proof.app.count_of(item, "receives")
+    proof.app.say("`${CRASH_KEY}` was recorded at receive ${receives}, by the request ${proof.app.attr(item, "request_id") ?? ""}")
+    if receives < 2 { fail proof.app.unexpected("`${CRASH_KEY}` was recorded at its receive ${receives}: the invocation that was to fail did not") }
+    wait_until_empty(work_url)?
+}
+
+// ---- transact
+
+priv fn transact(n: Names) needs { aws.dynamodb.DynamoDb, std.sys.Stdio } fails { aws.Error } {
+    let all = things()
+    let table = n.app.clone()
+    let counter = proof.app.key_of(proof.app.PK_COUNTER, proof.app.SK_OBJECTS)
+
+    // Three items, all or none: the counter is held to what it has to say, a summary is
+    // put unless there is one, and one object is marked.
+    let holds: Map<str, aws.dynamodb.AttributeValue> = Map.new()
+    holds.insert(":n", proof.app.number(all.len()))
+    let summary = proof.app.key_of(proof.app.PK_SUMMARY, "run")
+    summary.insert("objects", proof.app.number(all.len()))
+    let marked: Map<str, aws.dynamodb.AttributeValue> = Map.new()
+    marked.insert(":yes", aws.dynamodb.AttributeValue.BOOL(true))
+    let _ = aws.dynamodb.DynamoDb.transact_write_items(aws.dynamodb.TransactWriteItemsInput {
+        transact_items: [
+            aws.dynamodb.TransactWriteItem { condition_check: .Some(aws.dynamodb.ConditionCheck {
+                table_name: table.clone(),
+                key: counter.clone(),
+                condition_expression: "n = :n",
+                expression_attribute_values: .Some(holds),
+            }) },
+            aws.dynamodb.TransactWriteItem { put: .Some(aws.dynamodb.Put {
+                table_name: table.clone(),
+                item: summary,
+                condition_expression: .Some("attribute_not_exists(pk)"),
+            }) },
+            aws.dynamodb.TransactWriteItem { update: .Some(aws.dynamodb.Update {
+                table_name: table.clone(),
+                key: proof.app.key_of(proof.app.PK_OBJECT, all[0].key),
+                update_expression: "SET summarized = :yes",
+                condition_expression: .Some("attribute_exists(pk)"),
+                expression_attribute_values: .Some(marked),
+            }) },
+        ],
+    })?
+    let written = item_at(table, proof.app.PK_SUMMARY, "run")? ?? fail proof.app.unexpected("the transaction was answered, and its summary is not there")
+    let object = item_at(table, proof.app.PK_OBJECT, all[0].key)? ?? fail proof.app.unexpected("the item of `${all[0].key}` is gone")
+    proof.app.say("TransactWriteItems: a check, a put and an update; the summary says ${proof.app.count_of(written, "objects")} objects and `${all[0].key}` is marked: ${proof.app.attr(object, "summarized") ?? "no"}")
+    if (proof.app.attr(object, "summarized") ?? "") != "true" { fail proof.app.unexpected("the update of the transaction is not in the item of `${all[0].key}`") }
+
+    // The same with a counter that does not say so: nothing is written, and the failure
+    // says which of the two it was.
+    let wrong: Map<str, aws.dynamodb.AttributeValue> = Map.new()
+    wrong.insert(":n", proof.app.number(all.len() + 1))
+    let refused = try aws.dynamodb.DynamoDb.transact_write_items(aws.dynamodb.TransactWriteItemsInput {
+        transact_items: [
+            aws.dynamodb.TransactWriteItem { condition_check: .Some(aws.dynamodb.ConditionCheck {
+                table_name: table.clone(),
+                key: counter.clone(),
+                condition_expression: "n = :n",
+                expression_attribute_values: .Some(wrong),
+            }) },
+            aws.dynamodb.TransactWriteItem { put: .Some(aws.dynamodb.Put { table_name: table.clone(), item: proof.app.key_of(proof.app.PK_SUMMARY, "never") }) },
+        ],
+    })
+    match refused {
+        .Ok(_) => fail proof.app.unexpected("a transaction whose condition does not hold went through"),
+        .Err(e) => match aws.dynamodb.error.of(e) {
+            .TransactionCanceledException(cancelled) => {
+                let reasons = cancelled.cancellation_reasons ?? []
+                let codes: Vec<str> = []
+                for reason in reasons {
+                    codes.push((reason.code ?? "?").clone())
+                }
+                proof.app.say("a transaction whose condition does not hold: ${e.code} (HTTP ${e.status}), reasons: ${std.text.join(codes, ", ")}")
+                // One reason for each item, in their order: "None" for the one that was not at fault.
+                // https://docs.aws.amazon.com/amazondynamodb/latest/APIReference/API_TransactWriteItems.html
+                if codes.len() != 2 || codes[0] != "ConditionalCheckFailed" || codes[1] != "None" {
+                    fail proof.app.unexpected("the reasons were to be ConditionalCheckFailed, None: one for each item, in their order")
+                }
+            },
+            _ => fail e,
+        },
+    }
+    if item_at(table, proof.app.PK_SUMMARY, "never")? is .Some(_) { fail proof.app.unexpected("the put of a transaction that was cancelled is in the table") }
+}
+
+// ---- stream
+
+priv fn stream(n: Names) needs { aws.dynamodb.DynamoDb, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let keys = keys_of(things())
+    loop (waited: i64 = 0) {
+        let (items, _) = items_of(n.app, proof.app.PK_STREAM, 100)?
+        let inserted: Set<str> = Set.new()
+        for item in items {
+            if (proof.app.attr(item, "event_name") ?? "") == "INSERT" {
+                let _ = inserted.insert(proof.app.attr(item, "object") ?? "")
+            }
+        }
+        if all_in(keys, inserted) {
+            proof.app.say("the function behind the stream recorded ${items.len()} changes of objects, an INSERT for each of the ${keys.len()}, after ${waited} s")
+            return
+        }
+        if waited >= 150 { fail proof.app.unexpected("after ${waited} s the function behind the stream has recorded the INSERT of ${inserted.len()} of ${keys.len()} objects") }
+        pause(5)
+        continue(waited + 5)
+    }
+}
+
+// ---- logs
+
+/// The messages of a log group that match `pattern`, through every page.
+priv fn log_lines(group: str, pattern: str, limit: i32) -> (Vec<str>, u64) needs { proof.app.Logs } fails { aws.Error } {
+    let lines: Vec<str> = []
+    let token: Option<str> = .None
+    let pages: u64 = 0
+    // A page may come empty and with a token: the bound is on the pages.
+    for _ in 0..200u64 {
+        let page = proof.app.Logs.filter_log_events(proof.app.FilterLogEventsRequest {
+            log_group_name: group.clone(),
+            filter_pattern: .Some(pattern.clone()),
+            next_token: token.clone(),
+            limit: .Some(limit),
+        })?
+        pages += 1
+        for event in page.events ?? [] {
+            lines.push(std.text.trim(event.message ?? "").clone())
+        }
+        let .Some(next) = page.next_token else { return (lines, pages) }
+        if next.is_empty() { return (lines, pages) }
+        token = .Some(next)
+    }
+    fail proof.app.unexpected("more than 200 pages of FilterLogEvents for `${pattern}` in ${group}")
+}
+
+/// The request ids the items of one partition name.
+priv fn requests_of(table: str, pk: str) -> Vec<str> needs { aws.dynamodb.DynamoDb } fails { aws.Error } {
+    let (items, _) = items_of(table, pk, 100)?
+    let seen: Set<str> = Set.new()
+    let ids: Vec<str> = []
+    for item in items {
+        let id = proof.app.attr(item, "request_id") ?? ""
+        if !id.is_empty() && seen.insert(id.clone()) { ids.push(id) }
+    }
+    ids
+}
+
+/// The log of one function, held against the requests its items name: for each, the line
+/// the function wrote and the line `REPORT` Lambda ends an invocation with.
+priv fn logs_of(function: str, word: str, ids: Vec<str>) needs { proof.app.Logs, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let group = "/aws/lambda/${function}"
+    if ids.is_empty() { fail proof.app.unexpected("the table names no request of ${function}") }
+    loop (waited: i64 = 0) {
+        // The lines of the function, three a page: the pages are gone through by their token.
+        let (own, pages) = log_lines(group, "\"PROOF-APP ${word} request=\"", 3)?
+        let missing: Vec<str> = []
+        let reports: Vec<str> = []
+        for id in ids {
+            let mine = false
+            for line in own {
+                if std.text.contains(line, "request=${id} ") { mine = true }
+            }
+            let (report, _) = log_lines(group, "\"REPORT RequestId: ${id}\"", 50)?
+            if !mine || report.is_empty() {
+                missing.push(id.clone())
+            } else {
+                reports.push(report[0].clone())
+            }
+        }
+        if missing.is_empty() {
+            proof.app.say("FilterLogEvents: ${own.len()} lines of ${function} in ${pages} pages, and the REPORT line of each of its ${ids.len()} requests, after ${waited} s")
+            for report in reports {
+                // An invocation that started its environment says how long that took.
+                if std.text.contains(report, "Init Duration") { proof.app.say("  ${report.replace("\t", " ")}") }
+            }
+            return
+        }
+        // CloudWatch Logs shows a line some seconds after it was written.
+        if waited >= 120 { fail proof.app.unexpected("after ${waited} s the log of ${function} lacks the line of the function or the REPORT line of the requests: ${std.text.join(missing, ", ")}") }
+        pause(10)
+        continue(waited + 10)
+    }
+}
+
+priv fn logs(n: Names) needs { aws.dynamodb.DynamoDb, proof.app.Logs, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    logs_of(n.ingest, "ingest", requests_of(n.app, proof.app.PK_OBJECT)?)?
+    logs_of(n.worker, "worker", requests_of(n.app, proof.app.PK_DONE)?)?
+    logs_of(n.stream, "stream", requests_of(n.app, proof.app.PK_STREAM)?)?
+}
+
+// ---- probe and timeout
+
+priv fn said(payload: Option<aws.Blob>) -> str {
+    let .Some(blob) = payload else { return "" }
+    std.text.from_utf8_lossy(blob.bytes)
+}
+
+priv fn ask(function: str, what: proof.app.Ask) -> aws.lambda.InvocationResponse needs { aws.lambda.Lambda } fails { aws.Error } {
+    aws.lambda.Lambda.invoke(aws.lambda.InvocationRequest { function_name: function.clone(), payload: .Some(aws.Blob.from_text(std.json.encode(what))) })?
+}
+
+priv fn whoami(function: str) -> proof.app.Probed needs { aws.lambda.Lambda } fails { aws.Error } {
+    let answer = ask(function, proof.app.Ask { what: "whoami", seconds: 0 })?
+    let text = said(answer.payload)
+    if answer.function_error is .Some(error) { fail proof.app.unexpected("the function failed: ${error}: ${text}") }
+    try { std.json.decode(text)? } catch {
+        std.json.Bad { .. } => fail proof.app.unexpected("the function answered what is not its answer: ${text}"),
+    }
+}
+
+priv fn probe(n: Names) needs { aws.lambda.Lambda, std.sys.Stdio } fails { aws.Error } {
+    // A session of the execution role: what it is named is the question `session`.
+    let wanted = "arn:${n.partition}:sts::${n.account}:assumed-role/${FUNCTION_ROLE}/"
+    let first = whoami(n.probe)?
+    proof.app.say("to AWS STS the function is ${first.arn}, in ${first.aws_region}; invocation ${first.served} of its environment (${first.initialization_type}), session token: ${first.session_token}")
+    if !first.arn.starts_with(wanted) || first.arn.len() == wanted.len() { fail proof.app.unexpected("the function was to be a session of its execution role, ${wanted}...") }
+    if first.account != n.account { fail proof.app.unexpected("the function says it is of another account than the one that made it") }
+    if !first.session_token { fail proof.app.unexpected("the environment of the function has no AWS_SESSION_TOKEN: the credentials of a role come with one") }
+    if first.aws_region != n.aws_region { fail proof.app.unexpected("the function says its region is ${first.aws_region}") }
+    // Nothing invoked this function before: its first invocation starts an environment.
+    if first.served != 1 { fail proof.app.unexpected("the first invocation of the function was invocation ${first.served} of its environment") }
+
+    // Lambda keeps an environment for the next invocation, and does not promise to: five
+    // more, one after the other, and one of them at least has to be served by the
+    // environment of the one before it, with the same credentials still good.
+    let last = first.clone()
+    let warm: u64 = 0
+    for _ in 0..5u64 {
+        let next = whoami(n.probe)?
+        if next.arn != first.arn { fail proof.app.unexpected("a later invocation was ${next.arn}") }
+        if next.log_stream == last.log_stream && next.served == last.served + 1 { warm += 1 }
+        proof.app.say("  invocation ${next.served} of the environment ${next.log_stream}")
+        last = next
+    }
+    if warm == 0 { fail proof.app.unexpected("none of five invocations, one after the other, was served by the environment of the one before it") }
+    proof.app.say("${warm} of five more invocations were served by the environment of the one before, and each asked AWS STS again")
+}
+
+/// Not a check: what Lambda names the session of an execution role is not held against
+/// anything. The last line is what AWS STS said.
+priv fn session(n: Names) needs { aws.lambda.Lambda, std.sys.Stdio } fails { aws.Error } {
+    let who = whoami(n.probe)?
+    let named = if who.arn.ends_with("/${n.probe}") { "the name of the function" } else { "not the name of the function, ${n.probe}" }
+    proof.app.say("the session of the execution role is ${who.arn}: its name is ${named}")
+}
+
+priv fn timeout(n: Names) needs { aws.lambda.Lambda, std.sys.Stdio } fails { aws.Error } {
+    let answer = ask(n.probe, proof.app.Ask { what: "sleep", seconds: PROBE_SLEEP_S })?
+    let text = said(answer.payload)
+    proof.app.say("Invoke of a function that sleeps ${PROBE_SLEEP_S} s with a time limit of ${PROBE_TIMEOUT_S} s: HTTP ${answer.status_code ?? 0}, X-Amz-Function-Error ${answer.function_error ?? "none"}: ${text}")
+    if answer.function_error is .None { fail proof.app.unexpected("the function was answered as if it had not run out of time: ${text}") }
+    // https://docs.aws.amazon.com/lambda/latest/dg/troubleshooting-invocation.html
+    if !std.text.contains(text, "Task timed out after") { fail proof.app.unexpected("the failure is not Lambda's `Task timed out after ... seconds`: ${text}") }
+    // The function is asked again, and answers: Lambda has an environment for it.
+    let after = whoami(n.probe)?
+    proof.app.say("asked again, it answers: invocation ${after.served} of the environment ${after.log_stream}")
+}
+
+priv const USAGE: str = "proof.app.driver.main -- resources|upload|ingested|worked|fanout|batch|retry|transact|stream|logs|probe|session|timeout NAME, or functions NAME ZIP x86_64|arm64"
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        let args = std.os.args()
+        if args.len() < 2 { fail aws.Error { kind: .Config, code: "Usage", message: "run it as: ${USAGE}" } }
+        let mode = args[0].clone()
+        provide {
+            std.tasks.PoolTasks,
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            aws.Call.Live(config),
+            Traced,
+            aws.Call.Retry(aws.RetryPolicy { max_attempts: 3 }),
+            aws.sts.Sts.Live,
+            aws.s3.S3.Live,
+            aws.dynamodb.DynamoDb.Live,
+            aws.sqs.Sqs.Live,
+            aws.sns.Sns.Live,
+            aws.lambda.Lambda.Live,
+            proof.app.Events.Live,
+            proof.app.Logs.Live,
+        } {
+            let n = names(args[1], config.region_name)?
+            match mode {
+                "resources" => resources(n)?,
+                "functions" => {
+                    if args.len() != 4 { fail aws.Error { kind: .Config, code: "Usage", message: "run it as: ${USAGE}" } }
+                    functions(n, args[2], args[3])?
+                },
+                "upload" => upload(n)?,
+                "ingested" => ingested(n)?,
+                "worked" => worked(n)?,
+                "fanout" => fanout(n)?,
+                "batch" => batch(n)?,
+                "retry" => retry(n)?,
+                "transact" => transact(n)?,
+                "stream" => stream(n)?,
+                "logs" => logs(n)?,
+                "probe" => probe(n)?,
+                "session" => session(n)?,
+                "timeout" => timeout(n)?,
+                _ => fail aws.Error { kind: .Config, code: "Usage", message: "run it as: ${USAGE}" },
+            }
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

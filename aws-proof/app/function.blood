@@ -1,0 +1,329 @@
+/// The functions of the part `app` of the proof on AWS itself, one program: `APP_MODE` in
+/// its environment says which of the four it is deployed as.
+///
+///     ingest   behind the notifications of a bucket (an `S3Event`): reads each new object
+///              with the S3 client, records it in the table (PutItem with a condition, then
+///              UpdateItem on a counter), sends the second function a message through the
+///              work queue, publishes to the topic and puts an event on the bus `default`
+///     worker   behind the work queue (an `SqsEvent`, answered with an `SqsBatchResponse`):
+///              records each message as done, reports the ones marked `poison` as failed,
+///              and fails as a whole the first time it is handed one marked `crash`
+///     stream   behind the stream of the table (a `DynamoDbEvent`): records each change of
+///              an item of an object
+///     probe    invoked directly: says who it is to AWS STS (`whoami`), or sleeps past the
+///              time limit of the function (`sleep`)
+///
+/// Each calls AWS with the credentials of its execution role, which Lambda puts in the
+/// environment and the default chain of `aws.crt` reads. A line `PROOF-APP ...` of the log
+/// names the request it was written for.
+namespace proof.app.function
+
+/// How many invocations this environment has served: the first is the one that started it.
+priv shareable service Served {
+    /// Counts one more invocation, and says how many there are.
+    fn next() -> u64
+}
+
+priv fn none_served() -> std.sync.Mutex<u64> {
+    std.sync.Mutex.new(0)
+}
+
+priv layer Served.Counted: Served {
+    let served: std.sync.Mutex<u64> = none_served()
+
+    fn next() -> u64 {
+        served.with { mut n =>
+            n += 1
+            n
+        }
+    }
+}
+
+/// What a function answers a source that reads no answer.
+@derive(std.Json, Default)
+priv struct Done {
+    priv handled: u64 = 0
+}
+
+/// The key of an object as S3 writes it in an event, decoded: S3 sends it as the value of
+/// a form, a blank as `+` and what is no letter or digit as `%XX`.
+/// https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-content-structure.html
+priv fn decoded(key: str) -> str fails { aws.Error } {
+    let bytes = try { std.enc.percent_decode_form_bytes(std.bytes.of_str(key))? } catch {
+        std.Malformed { .. } => fail proof.app.unexpected("the key `${key}` of an event of S3 is not URL-encoded"),
+    }
+    std.text.from_utf8_lossy(bytes)
+}
+
+priv struct Places {
+    priv table: str = ""
+    priv queue_url: str = ""
+    priv topic_arn: str = ""
+    priv detail_type: str = ""
+}
+
+/// One record of an event of S3, and the invocation it came in.
+priv struct Arrival {
+    priv bucket: str = ""
+    /// Decoded.
+    priv key: str = ""
+    priv event_name: str = ""
+    priv request_id: str = ""
+    priv cold: bool = false
+}
+
+/// One new object: read, recorded once, counted once, and told to the three that listen.
+priv fn ingest_one(places: Places, arrival: Arrival) -> bool needs { aws.s3.S3, aws.dynamodb.DynamoDb, aws.sqs.Sqs, aws.sns.Sns, proof.app.Events } fails { aws.Error } {
+    let key = arrival.key.clone()
+    let request_id = arrival.request_id.clone()
+    let object = aws.s3.S3.get_object(aws.s3.GetObjectRequest { bucket: arrival.bucket.clone(), key: key.clone() })?
+    let bytes = (object.body ?? aws.Blob { bytes: [] }).bytes
+
+    let item = proof.app.key_of(proof.app.PK_OBJECT, key)
+    item.insert("size", proof.app.number(bytes.len()))
+    item.insert("sha256", proof.app.text(proof.app.sha256_hex(bytes)))
+    item.insert("etag", proof.app.text(object.etag ?? ""))
+    item.insert("event_name", proof.app.text(arrival.event_name))
+    item.insert("request_id", proof.app.text(request_id))
+    item.insert("cold", aws.dynamodb.AttributeValue.BOOL(arrival.cold))
+    // S3 may send the event of one object more than once: the item is written by the first.
+    let put = try aws.dynamodb.DynamoDb.put_item(aws.dynamodb.PutItemInput {
+        table_name: places.table.clone(),
+        item,
+        condition_expression: .Some("attribute_not_exists(pk)"),
+    })
+    let fresh = match put {
+        .Ok(_) => true,
+        .Err(e) => {
+            if !e.is(aws.dynamodb.error.CONDITIONAL_CHECK_FAILED_EXCEPTION) { fail e }
+            false
+        },
+    }
+    if fresh {
+        // An atomic counter: ADD on a number that is made when it is not there.
+        let one: Map<str, aws.dynamodb.AttributeValue> = Map.new()
+        one.insert(":one", proof.app.number(1))
+        let _ = aws.dynamodb.DynamoDb.update_item(aws.dynamodb.UpdateItemInput {
+            table_name: places.table.clone(),
+            key: proof.app.key_of(proof.app.PK_COUNTER, proof.app.SK_OBJECTS),
+            update_expression: .Some("ADD n :one"),
+            expression_attribute_values: .Some(one),
+        })?
+    }
+
+    let attributes: Map<str, aws.sqs.MessageAttributeValue> = Map.new()
+    attributes.insert("request", aws.sqs.MessageAttributeValue { data_type: "String", string_value: .Some(request_id.clone()) })
+    let _ = aws.sqs.Sqs.send_message(aws.sqs.SendMessageRequest {
+        queue_url: places.queue_url.clone(),
+        message_body: std.json.encode(proof.app.Work { key: key.clone(), mode: "ok" }),
+        message_attributes: .Some(attributes),
+    })?
+    let _ = aws.sns.Sns.publish(aws.sns.PublishInput {
+        topic_arn: .Some(places.topic_arn.clone()),
+        subject: .Some("a new object"),
+        message: key.clone(),
+    })?
+    let put_events = proof.app.Events.put_events(proof.app.PutEventsRequest {
+        entries: [proof.app.PutEventsRequestEntry {
+            source: proof.app.EVENT_SOURCE,
+            detail_type: places.detail_type.clone(),
+            detail: std.json.encode(proof.app.Work { key: key.clone(), mode: "event" }),
+        }],
+    })?
+    // PutEvents answers 200 for an entry it refuses, and says so in the answer.
+    if (put_events.failed_entry_count ?? 0) != 0 {
+        let first = (put_events.entries ?? []).get_cloned(0) ?? proof.app.PutEventsResultEntry {}
+        fail proof.app.unexpected("PutEvents refused the event of `${key}`: ${first.error_code ?? "?"}: ${first.error_message ?? ""}")
+    }
+    fresh
+}
+
+priv fn serve_ingest(places: Places) needs { aws.lambda_runtime.RuntimeApi, Served, aws.s3.S3, aws.dynamodb.DynamoDb, aws.sqs.Sqs, aws.sns.Sns, proof.app.Events, std.sys.Stdio } fails { aws.Error } {
+    aws.lambda_runtime.run<aws.lambda_runtime.events.S3Event, Done>({ event, ctx =>
+        let cold = Served.next() == 1
+        try {
+            let handled: u64 = 0
+            for record in event.records {
+                let key = decoded(record.s3.object.key)?
+                let fresh = ingest_one(places, Arrival {
+                    bucket: record.s3.bucket.name.clone(),
+                    key: key.clone(),
+                    event_name: record.event_name.clone(),
+                    request_id: ctx.request_id.clone(),
+                    cold,
+                })?
+                proof.app.say("PROOF-APP ingest request=${ctx.request_id} key=${key} fresh=${fresh} cold=${cold}")
+                handled += 1
+            }
+            Done { handled }
+        }
+    })?
+}
+
+/// How many times SQS has handed the message over, this time included.
+priv fn receives(message: aws.lambda_runtime.events.SqsMessage) -> u64 {
+    let said = message.attributes.lookup("ApproximateReceiveCount") ?? ""
+    (try std.num.parse_u64(said)).ok() ?? 0
+}
+
+/// One message of a batch, recorded under `pk`: how often it was seen, how often it was
+/// received when it was last seen, the size of that batch, and how often it came in a
+/// batch that held a message that was reported as failed.
+priv fn record_message(table: str, pk: str, work: proof.app.Work, received: u64, batch: u64, beside_poison: bool, request_id: str) needs { aws.dynamodb.DynamoDb } fails { aws.Error } {
+    let values: Map<str, aws.dynamodb.AttributeValue> = Map.new()
+    values.insert(":one", proof.app.number(1))
+    values.insert(":beside", proof.app.number(if beside_poison { 1 } else { 0 }))
+    values.insert(":received", proof.app.number(received))
+    values.insert(":batch", proof.app.number(batch))
+    values.insert(":request", proof.app.text(request_id))
+    let _ = aws.dynamodb.DynamoDb.update_item(aws.dynamodb.UpdateItemInput {
+        table_name: table.clone(),
+        key: proof.app.key_of(pk, work.key),
+        update_expression: .Some("ADD seen :one, beside_poison :beside SET receives = :received, batch_size = :batch, request_id = :request"),
+        expression_attribute_values: .Some(values),
+    })?
+}
+
+priv fn work_batch(table: str, event: aws.lambda_runtime.events.SqsEvent, request_id: str) -> aws.lambda_runtime.events.SqsBatchResponse needs { aws.dynamodb.DynamoDb, std.sys.Stdio } fails { aws.Error } {
+    let works: Vec<proof.app.Work> = []
+    let poisoned = false
+    for message in event.records {
+        let work: proof.app.Work = try { std.json.decode(message.body)? } catch {
+            std.json.Bad { .. } => fail proof.app.unexpected("the body of the message ${message.message_id} is no work: ${message.body}"),
+        }
+        // Before anything is recorded: the whole invocation fails, and Lambda leaves every
+        // message of the batch in the queue, to be handed over again.
+        if work.mode == "crash" && receives(message) <= 1 {
+            proof.app.say("PROOF-APP worker request=${request_id} crash key=${work.key} batch=${event.records.len()}")
+            fail aws.Error { kind: .Service, code: "AskedToCrash", message: "the message `${work.key}` fails its first invocation" }
+        }
+        if work.mode == "poison" { poisoned = true }
+        works.push(work)
+    }
+    let failed: Vec<aws.lambda_runtime.events.BatchItemFailure> = []
+    let batch = event.records.len()
+    for i in 0..batch {
+        let work = works[i].clone()
+        let received = receives(event.records[i])
+        if work.mode == "poison" {
+            record_message(table, proof.app.PK_POISON, work, received, batch, false, request_id)?
+            failed.push(aws.lambda_runtime.events.BatchItemFailure { item_identifier: event.records[i].message_id.clone() })
+        } else {
+            record_message(table, proof.app.PK_DONE, work, received, batch, poisoned, request_id)?
+        }
+        proof.app.say("PROOF-APP worker request=${request_id} key=${work.key} mode=${work.mode} receives=${received} batch=${batch}")
+    }
+    aws.lambda_runtime.events.SqsBatchResponse { batch_item_failures: failed }
+}
+
+priv fn serve_worker(places: Places) needs { aws.lambda_runtime.RuntimeApi, aws.dynamodb.DynamoDb, std.sys.Stdio } fails { aws.Error } {
+    aws.lambda_runtime.run<aws.lambda_runtime.events.SqsEvent, aws.lambda_runtime.events.SqsBatchResponse>({ event, ctx =>
+        try work_batch(places.table, event, ctx.request_id)
+    })?
+}
+
+/// The string attribute `name` of the keys of a stream record: `{"name": {"S": "..."}}`.
+priv fn key_text(keys: Map<str, std.json.Value>, name: str) -> str {
+    let .Some(value) = keys.get_view(name) else { return "" }
+    let inner = (try value.get("S")).ok() ?? std.json.Value.Null
+    inner.as_str() ?? ""
+}
+
+priv fn serve_stream(places: Places) needs { aws.lambda_runtime.RuntimeApi, aws.dynamodb.DynamoDb, std.sys.Stdio } fails { aws.Error } {
+    aws.lambda_runtime.run<aws.lambda_runtime.events.DynamoDbEvent, Done>({ event, ctx =>
+        try {
+            let handled: u64 = 0
+            for record in event.records {
+                // The items this function writes come down the same stream: only the
+                // changes of an object are recorded, so that the writing ends.
+                if key_text(record.dynamodb.keys, "pk") != proof.app.PK_OBJECT { continue }
+                let object = key_text(record.dynamodb.keys, "sk")
+                // The id of a record is its own: a batch Lambda hands over twice writes
+                // the same items.
+                let item = proof.app.key_of(proof.app.PK_STREAM, record.event_id)
+                item.insert("event_name", proof.app.text(record.event_name))
+                item.insert("object", proof.app.text(object))
+                item.insert("request_id", proof.app.text(ctx.request_id))
+                let _ = aws.dynamodb.DynamoDb.put_item(aws.dynamodb.PutItemInput { table_name: places.table.clone(), item })?
+                proof.app.say("PROOF-APP stream request=${ctx.request_id} ${record.event_name} key=${object}")
+                handled += 1
+            }
+            Done { handled }
+        }
+    })?
+}
+
+priv fn serve_probe() needs { aws.lambda_runtime.RuntimeApi, Served, aws.sts.Sts, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { aws.Error } {
+    let function = aws.lambda_runtime.Function.from_env()
+    let session_token = std.sys.Env.var_non_empty("AWS_SESSION_TOKEN") is .Some(_)
+    aws.lambda_runtime.run<proof.app.Ask, proof.app.Probed>({ ask, ctx =>
+        let served = Served.next()
+        try {
+            proof.app.say("PROOF-APP probe request=${ctx.request_id} do=${ask.what} served=${served}")
+            if ask.what == "sleep" {
+                std.sys.Clock.sleep(std.time.seconds(ask.seconds.to_i64()))
+            }
+            let who = aws.sts.Sts.get_caller_identity(aws.sts.GetCallerIdentityRequest {})?
+            proof.app.Probed {
+                arn: who.arn ?? "",
+                account: who.account ?? "",
+                served,
+                log_stream: function.log_stream.clone(),
+                initialization_type: function.initialization_type.clone(),
+                aws_region: function.aws_region.clone(),
+                session_token,
+                request_id: ctx.request_id.clone(),
+            }
+        }
+    })?
+}
+
+/// What the function sets up once, then its invocations. A failure here (no region, a
+/// variable that is not set) is told to Lambda as a failure to start.
+priv fn serve() needs { aws.lambda_runtime.RuntimeApi, aws.Transport, aws.Signer, std.sys.Host } fails { aws.Error } {
+    let config = aws.Config.from_env()?
+    let mode = proof.app.setting("APP_MODE")?
+    provide {
+        Served.Counted,
+        aws.Call.Live(config),
+        aws.Call.Retry(aws.RetryPolicy { max_attempts: 3 }),
+        aws.s3.S3.Live,
+        aws.dynamodb.DynamoDb.Live,
+        aws.sqs.Sqs.Live,
+        aws.sns.Sns.Live,
+        aws.sts.Sts.Live,
+        proof.app.Events.Live,
+    } {
+        match mode {
+            "ingest" => serve_ingest(Places {
+                table: proof.app.setting("APP_TABLE")?,
+                queue_url: proof.app.setting("APP_QUEUE_URL")?,
+                topic_arn: proof.app.setting("APP_TOPIC_ARN")?,
+                detail_type: proof.app.setting("APP_DETAIL_TYPE")?,
+            })?,
+            "worker" => serve_worker(Places { table: proof.app.setting("APP_TABLE")? })?,
+            "stream" => serve_stream(Places { table: proof.app.setting("APP_TABLE")? })?,
+            "probe" => serve_probe()?,
+            _ => fail aws.Error { kind: .Config, code: "NoMode", message: "APP_MODE is `${mode}`, and has to be ingest, worker, stream or probe" },
+        }
+    }
+}
+
+/// The CRT is provided here: only `main` can provide a layer that calls C.
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        provide {
+            aws.lambda_runtime.RuntimeApi.Graceful(aws.lambda_runtime.endpoint()?),
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+        } {
+            aws.lambda_runtime.start({ => try serve() })?
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

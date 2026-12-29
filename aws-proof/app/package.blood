@@ -1,0 +1,27 @@
+/// The application of the part `app` of the proof on AWS itself (docs/project/aws-proof.md):
+/// a bucket whose new objects a function reads and records, a queue between that function
+/// and a second one, a dead-letter queue behind it, and the program that makes all of it,
+/// feeds it and holds what came out against what went in. Everything it asks of AWS it asks
+/// through this library: nothing here is made with the AWS CLI.
+///
+///     proof.app.function.main   the four functions, one program: APP_MODE says which
+///     proof.app.driver.main     what `aws-proof/parts/app.sh` runs on the machine of the run
+///
+/// The functions call AWS, so they link the CRT and are packaged with
+/// `baws lambda package proof.app.function.main --dynamic`, on Linux with the processor of
+/// the function.
+Package {
+    name: "proof.app"
+    version: "1.6.0"
+    deps: [
+        Dep { name: "aws", caps: [.Clock, .Env, .Random] }
+        Dep { name: "aws.crt", allow_ffi: true, caps: [.Clock, .Env, .Random] }
+        Dep { name: "aws.lambda_runtime", caps: [.Clock, .Env, .Random, .Net, .Process] }
+        Dep { name: "aws.sts", caps: [.Clock, .Env, .Random] }
+        Dep { name: "aws.s3", caps: [.Clock, .Env, .Random] }
+        Dep { name: "aws.dynamodb", caps: [.Clock, .Env, .Random] }
+        Dep { name: "aws.sqs", caps: [.Clock, .Env, .Random] }
+        Dep { name: "aws.sns", caps: [.Clock, .Env, .Random] }
+        Dep { name: "aws.lambda", caps: [.Clock, .Env, .Random] }
+    ]
+}

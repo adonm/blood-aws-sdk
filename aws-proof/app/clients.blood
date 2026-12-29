@@ -1,0 +1,297 @@
+/// What the functions and the driver of the part `app` share: the names of what a run
+/// makes, the items of its table, and two clients written by hand, as
+/// `examples/handwritten.blood` writes one, for the two services the application needs a
+/// few operations of and this repository keeps no generated client for: Amazon EventBridge
+/// and Amazon CloudWatch Logs (both awsJson1_1).
+namespace proof.app
+
+/// Writes one line to standard output: in a function, a line of its log.
+pub fn say(line: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("${line}\n") ?? ()
+}
+
+/// What a program of the proof fails with when AWS answered, and not as it had to.
+pub fn unexpected(what: str) -> aws.Error {
+    aws.Error { kind: .Service, code: "Unexpected", message: what.clone() }
+}
+
+/// The variable `name` of the environment, which has to be set.
+pub fn setting(name: str) -> str needs { std.sys.Env } fails { aws.Error } {
+    let .Some(value) = std.sys.Env.var_non_empty(name) else {
+        fail aws.Error { kind: .Config, code: "NotSet", message: "the variable ${name} is not set" }
+    }
+    value
+}
+
+/// The source of the events the application puts on the bus `default`: the one source the
+/// roles of aws-proof/role.yaml may put there.
+pub const EVENT_SOURCE: str = "blood-aws.proof"
+
+/// The partition keys of the one table. An item is `pk`, `sk` and what its kind holds.
+pub const PK_OBJECT: str = "object"
+pub const PK_COUNTER: str = "counter"
+pub const PK_DONE: str = "done"
+pub const PK_POISON: str = "poison"
+pub const PK_STREAM: str = "stream"
+pub const PK_SUMMARY: str = "summary"
+
+/// The sort key of the one counter: how many objects were recorded.
+pub const SK_OBJECTS: str = "objects"
+
+pub fn text(value: str) -> aws.dynamodb.AttributeValue {
+    .S(value.clone())
+}
+
+pub fn number(value: u64) -> aws.dynamodb.AttributeValue {
+    .N("${value}")
+}
+
+/// The key of an item.
+pub fn key_of(pk: str, sk: str) -> Map<str, aws.dynamodb.AttributeValue> {
+    let key: Map<str, aws.dynamodb.AttributeValue> = Map.new()
+    key.insert("pk", text(pk))
+    key.insert("sk", text(sk))
+    key
+}
+
+/// The attribute `name` of `item` as text: a string as it is, a number as its digits, a
+/// boolean as `true` or `false`, and nothing for what is not there or is of another type.
+pub fn attr(item: Map<str, aws.dynamodb.AttributeValue>, name: str) -> Option<str> {
+    let .Some(value) = item.get_view(name) else { return .None }
+    match value {
+        .S(s) => .Some(s.clone()),
+        .N(n) => .Some(n.clone()),
+        .BOOL(b) => .Some(if b { "true" } else { "false" }),
+        _ => .None,
+    }
+}
+
+/// The attribute `name` of `item` as a number; 0 for what is not there or is none.
+pub fn count_of(item: Map<str, aws.dynamodb.AttributeValue>, name: str) -> u64 {
+    (try std.num.parse_u64(attr(item, name) ?? "")).ok() ?? 0
+}
+
+/// The SHA-256 of `bytes`, as 64 hexadecimal digits.
+pub fn sha256_hex(bytes: [u8]) -> str {
+    std.enc.hex_32(std.crypto.sha256(bytes))
+}
+
+/// What the first function sends the second, and the driver sends it directly: the body of
+/// a message of the work queue.
+@derive(std.Json, Default)
+pub struct Work {
+    @std.Json(default: true)
+    pub key: str
+    /// `ok`: recorded as done. `poison`: reported as failed, every time. `crash`: the whole
+    /// invocation fails the first time the message is received, and it is recorded after.
+    @std.Json(default: true)
+    pub mode: str
+}
+
+/// What the function `probe` is asked.
+@derive(std.Json, Default)
+pub struct Ask {
+    /// `whoami`, or `sleep`: the same after `seconds` of sleep.
+    @std.Json(rename: "do", default: true)
+    pub what: str
+    @std.Json(default: true)
+    pub seconds: u64
+}
+
+/// What it answers.
+@derive(std.Json, Default)
+pub struct Probed {
+    /// Who AWS STS says the function is: the ARN of the session of its execution role.
+    @std.Json(default: true)
+    pub arn: str
+    @std.Json(default: true)
+    pub account: str
+    /// How many invocations this environment has served, this one included.
+    @std.Json(default: true)
+    pub served: u64
+    /// The log stream of this environment: Lambda gives each environment one of its own.
+    @std.Json(default: true)
+    pub log_stream: str
+    @std.Json(default: true)
+    pub initialization_type: str
+    @std.Json(default: true)
+    pub aws_region: str
+    /// Whether the credentials of the environment come with a session token.
+    @std.Json(default: true)
+    pub session_token: bool
+    @std.Json(default: true)
+    pub request_id: str
+}
+
+// ---- Amazon EventBridge
+
+@derive(std.Json, Default)
+pub struct PutRuleRequest {
+    @std.Json(rename: "Name")
+    pub name: str
+    @std.Json(rename: "EventPattern", omit_empty: true)
+    pub event_pattern: Option<str> = .None
+    @std.Json(rename: "State", omit_empty: true)
+    pub state: Option<str> = .None
+    @std.Json(rename: "Description", omit_empty: true)
+    pub description: Option<str> = .None
+}
+
+@derive(std.Json, Default)
+pub struct PutRuleResponse {
+    @std.Json(rename: "RuleArn", omit_empty: true)
+    pub rule_arn: Option<str> = .None
+}
+
+@derive(std.Json, Default)
+pub struct Target {
+    @std.Json(rename: "Id")
+    pub id: str
+    @std.Json(rename: "Arn")
+    pub arn: str
+}
+
+@derive(std.Json, Default)
+pub struct PutTargetsRequest {
+    @std.Json(rename: "Rule")
+    pub rule: str
+    @std.Json(rename: "Targets")
+    pub targets: Vec<Target>
+}
+
+@derive(std.Json, Default)
+pub struct PutTargetsResultEntry {
+    @std.Json(rename: "TargetId", omit_empty: true)
+    pub target_id: Option<str> = .None
+    @std.Json(rename: "ErrorCode", omit_empty: true)
+    pub error_code: Option<str> = .None
+    @std.Json(rename: "ErrorMessage", omit_empty: true)
+    pub error_message: Option<str> = .None
+}
+
+@derive(std.Json, Default)
+pub struct PutTargetsResponse {
+    @std.Json(rename: "FailedEntryCount", omit_empty: true)
+    pub failed_entry_count: Option<i32> = .None
+    @std.Json(rename: "FailedEntries", omit_empty: true)
+    pub failed_entries: Option<Vec<PutTargetsResultEntry>> = .None
+}
+
+@derive(std.Json, Default)
+pub struct PutEventsRequestEntry {
+    @std.Json(rename: "Source")
+    pub source: str
+    @std.Json(rename: "DetailType")
+    pub detail_type: str
+    /// A JSON object, as text.
+    @std.Json(rename: "Detail")
+    pub detail: str
+    @std.Json(rename: "Resources", omit_empty: true)
+    pub resources: Option<Vec<str>> = .None
+}
+
+@derive(std.Json, Default)
+pub struct PutEventsRequest {
+    @std.Json(rename: "Entries")
+    pub entries: Vec<PutEventsRequestEntry>
+}
+
+@derive(std.Json, Default)
+pub struct PutEventsResultEntry {
+    @std.Json(rename: "EventId", omit_empty: true)
+    pub event_id: Option<str> = .None
+    @std.Json(rename: "ErrorCode", omit_empty: true)
+    pub error_code: Option<str> = .None
+    @std.Json(rename: "ErrorMessage", omit_empty: true)
+    pub error_message: Option<str> = .None
+}
+
+@derive(std.Json, Default)
+pub struct PutEventsResponse {
+    @std.Json(rename: "FailedEntryCount", omit_empty: true)
+    pub failed_entry_count: Option<i32> = .None
+    @std.Json(rename: "Entries", omit_empty: true)
+    pub entries: Option<Vec<PutEventsResultEntry>> = .None
+}
+
+/// Amazon EventBridge, as far as the application needs it.
+/// https://docs.aws.amazon.com/eventbridge/latest/APIReference/API_Operations.html
+@derive(aws.Client)
+@aws.api(sdk_id: "EventBridge", endpoint_prefix: "events", signing_name: "events", protocol: "awsJson1_1", target_prefix: "AWSEvents", version: "2015-10-07")
+pub shareable service Events {
+    @aws.op(name: "PutRule")
+    fn put_rule(input: PutRuleRequest) -> PutRuleResponse fails { aws.Error }
+
+    @aws.op(name: "PutTargets")
+    fn put_targets(input: PutTargetsRequest) -> PutTargetsResponse fails { aws.Error }
+
+    @aws.op(name: "PutEvents")
+    fn put_events(input: PutEventsRequest) -> PutEventsResponse fails { aws.Error }
+}
+
+// ---- Amazon CloudWatch Logs
+
+@derive(std.Json, Default)
+pub struct CreateLogGroupRequest {
+    @std.Json(rename: "logGroupName")
+    pub log_group_name: str
+}
+
+@derive(std.Json, Default)
+pub struct PutRetentionPolicyRequest {
+    @std.Json(rename: "logGroupName")
+    pub log_group_name: str
+    @std.Json(rename: "retentionInDays")
+    pub retention_in_days: i32
+}
+
+@derive(std.Json, Default)
+pub struct FilterLogEventsRequest {
+    @std.Json(rename: "logGroupName")
+    pub log_group_name: str
+    /// https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/FilterAndPatternSyntax.html
+    @std.Json(rename: "filterPattern", omit_empty: true)
+    pub filter_pattern: Option<str> = .None
+    /// Milliseconds since 1970.
+    @std.Json(rename: "startTime", omit_empty: true)
+    pub start_time: Option<i64> = .None
+    @std.Json(rename: "nextToken", omit_empty: true)
+    pub next_token: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub limit: Option<i32> = .None
+}
+
+@derive(std.Json, Default)
+pub struct FilteredLogEvent {
+    @std.Json(rename: "logStreamName", omit_empty: true)
+    pub log_stream_name: Option<str> = .None
+    @std.Json(omit_empty: true)
+    pub timestamp: Option<i64> = .None
+    @std.Json(omit_empty: true)
+    pub message: Option<str> = .None
+    @std.Json(rename: "eventId", omit_empty: true)
+    pub event_id: Option<str> = .None
+}
+
+@derive(std.Json, Default)
+pub struct FilterLogEventsResponse {
+    @std.Json(omit_empty: true)
+    pub events: Option<Vec<FilteredLogEvent>> = .None
+    @std.Json(rename: "nextToken", omit_empty: true)
+    pub next_token: Option<str> = .None
+}
+
+/// Amazon CloudWatch Logs, as far as the application needs it.
+/// https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_Operations.html
+@derive(aws.Client)
+@aws.api(sdk_id: "CloudWatch Logs", endpoint_prefix: "logs", signing_name: "logs", protocol: "awsJson1_1", target_prefix: "Logs_20140328", version: "2014-03-28")
+pub shareable service Logs {
+    @aws.op(name: "CreateLogGroup")
+    fn create_log_group(input: CreateLogGroupRequest) fails { aws.Error }
+
+    @aws.op(name: "PutRetentionPolicy")
+    fn put_retention_policy(input: PutRetentionPolicyRequest) fails { aws.Error }
+
+    @aws.op(name: "FilterLogEvents")
+    fn filter_log_events(input: FilterLogEventsRequest) -> FilterLogEventsResponse fails { aws.Error }
+}
