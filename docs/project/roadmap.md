@@ -1,6 +1,6 @@
 ---
 title: Roadmap
-description: What 1.0.0 is and what it is not, what 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0 and 1.6.0 add, what 1.7.0 is to bring, what follows the last planned feature release, what each release before held, and what remains - a request accepted by AWS itself, HTTP/2 against a service, and what waits on Blood and on aws-c-http.
+description: What 1.0.0 is and what it is not, what 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0 and 1.6.0 add, what 1.7.0 brings, the last planned feature release, with the proof on AWS itself, what follows it, what each release before held, and what remains - what no run on AWS has covered, and what waits on Blood and on aws-c-http.
 ---
 
 # Roadmap
@@ -12,7 +12,8 @@ runtime for AWS Lambda and a test layer for each client, 1.4.0 adds telemetry, m
 Lambda and newer models of AWS, 1.5.0 adds what 1.4.0 left: signing for Amazon CloudFront,
 tokens for Amazon ElastiCache and Amazon MemoryDB, and the Lambda Extensions API, and 1.6.0 adds
 the Lambda Telemetry API, metrics over OTLP, a sampler by the rules of AWS X-Ray and test
-layers that script an upload. [1.7.0](#planned-1-7-0) is planned, and it is the last feature release that is:
+layers that script an upload. [1.7.0](#planned-1-7-0) follows Blood to 0.0.26 and is the release in
+which the library was run against AWS itself. It is the last feature release that is planned:
 [after it](#after-1-7-0) the library is kept up, not grown.
 [What remains](#what-remains) says what separates blood-aws from an SDK you would run in production
 without a second thought. Nothing to come has a date.
@@ -31,53 +32,61 @@ without a second thought. Nothing to come has a date.
 | 1.4.0 | Telemetry: a hook on every call, trace propagation, OpenTelemetry spans and metrics; more of Lambda: six more typed events and response streaming; the models of AWS of 23 December 2026 | <a :href="$facts.repository + '/issues/12'" target="_blank" rel="noreferrer">#12</a>, but for what moved to 1.5.0. Released. No program on 1.3.0 has anything to change, and an update of the models [changed seven declarations of generated clients](/guide/upgrading#models-1-4-0): [below](#released-1-4-0) |
 | 1.5.0 | What 1.4.0 left: a signer for Amazon CloudFront, tokens for Amazon ElastiCache and Amazon MemoryDB, the Lambda Extensions API and seven more typed events, checks written in Blood, CI on arm64 | Released, but for what moved to 1.6.0. No program on 1.4.0 has anything to change: [below](#released-1-5-0) |
 | 1.6.0 | The Lambda Telemetry and Logs APIs, the events that were left, test layers that script an upload, OpenTelemetry metrics over OTLP, X-Ray's sampling rules | Released, but for what moved to 1.7.0. No program on 1.5.0 has anything to change: [below](#released-1-6-0) |
-| 1.7.0 | Blood 0.0.26; proof on AWS itself; the sampler of X-Ray under the promise, once it has met X-Ray; `scripts/add-client.sh` removed. The last feature release that is planned | Planned: [below](#planned-1-7-0) |
+| 1.7.0 | Blood 0.0.26; proof on AWS itself, and what its runs found put right; `scripts/add-client.sh` removed. The last feature release that is planned | Released, but for the sampler of X-Ray, which stays experimental, and for the parts of the proof that have not passed. A program moves to Blood 0.0.26 with it: [below](#planned-1-7-0) |
 
 The plan has fewer releases than it had. The issues were written when this work was planned as more
 versions, and what was left moved up twice: 0.5.0 was released as one version where four were
 planned, and 0.6.0 holds what issues #6 and #7 list, where each had a version of its own. An issue
 may still carry an older number in its title. This page is the plan.
 
-## Planned: 1.7.0 {#planned-1-7-0}
+## 1.7.0 {#planned-1-7-0}
 
 1.7.0 is the last feature release that is planned: [After 1.7.0](#after-1-7-0) says what
 follows it. Nothing in it was to change a program on 1.6.0, and then Blood 0.0.26 arrived:
-the first item is what following it costs. Nothing has a date. Each item says whether it is
-written.
+the first item is what following it costs. Each item says what came of it.
 
-- **Blood 0.0.26, and a newer CRT.** Written. A program moves to Blood 0.0.26 with 1.7.0.
+- **Blood 0.0.26, and a newer CRT.** Done. A program moves to Blood 0.0.26 with 1.7.0.
   Blood moved its OTLP exporters into a package of their own, so ten declarations of
   `aws.otlp` changed type, a project with telemetry changes its grants, and nothing else of
   the library changed: [From 1.6.0 to 1.7.0](/guide/upgrading#to-1-7-0). s2n-tls is v1.7.17
   and aws-c-http is v1.3.3: [the workflow that watches AWS's releases](/project/contributing)
   proposed both.
 
-- **Proof on AWS itself.** No request of this library has been accepted by AWS with real
-  credentials, no function or extension written with it has run on AWS Lambda, no telemetry of
-  Lambda has reached it, and no token or signed URL it makes has been given to the service it
-  is for. One read-only call to a handful of services, a function and an extension deployed
-  once, with a subscription to the Telemetry API, a token given to a cache and a URL to a
-  distribution would say whether AWS agrees with the emulators and the documentation this
-  library was held against. **This needs an AWS account, which the project does not have**:
-  it is first in the plan, and the one item that does not depend on the work alone. It was
-  planned for 1.5.0, as "a run on AWS Lambda itself", and then for 1.6.0.
-  **Written, and not run**: a workflow that is started by hand makes what it needs in an
-  account, asks it through the library and deletes it, in ten parts, with a CloudFormation
-  template for the one role it assumes: [Proof on AWS itself](/project/aws-proof) says what
-  each part shows and what the first run may trip over. Nothing of it has met AWS, so
-  nothing on these pages is verified by it yet, and no result is claimed. What is left is
-  the account, a run, and whatever the run finds.
+- **Proof on AWS itself.** Done in part, and said part by part. Through 1.6.0 no request of
+  this library had been accepted by AWS with real credentials, no function or extension
+  written with it had run on AWS Lambda, no telemetry of Lambda had reached it, and no token
+  or signed URL it makes had been given to the service it is for: the project had no AWS
+  account. It was planned for 1.5.0, as "a run on AWS Lambda itself", and then for 1.6.0.
+  For 1.7.0 it was written, grew from ten parts to seventeen, and was run, in an account of
+  the maintainer: a workflow that makes what it needs, asks it through the library and
+  deletes it, with a CloudFormation template for the one role it assumes.
+  [Proof on AWS itself](/project/aws-proof#ran) says how each part stood when this was
+  written: ten had passed (a function and an extension on AWS Lambda, real events of ten
+  sources, signing and presigned requests, the examples, a trace in AWS X-Ray, streams of
+  events and HTTP/2, signed URLs of Amazon CloudFront, tokens for a cache and a database, a
+  Multi-Region Access Point), six had run and not passed in full, and one had not run.
+  <!-- PROOF-PENDING: app, credentials, transfer, load, services, memorydb, refresh. The counts follow the table of docs/project/aws-proof.md#ran. -->
+  The runs found faults of the library, which 1.7.0 puts right
+  ([what the parts found](/project/aws-proof#found)): a streamed upload with a checksum
+  behind it that Amazon S3 refused, a function that calls AWS and could not start on Lambda
+  when it was packaged on Ubuntu 24.04, a host name without an address reported as a
+  connection that failed, and three things of credentials. What no part covers is still
+  held against emulators and documentation alone: [Limits](/project/limits#not-verified).
 - **`aws.xray_sampler` under the compatibility promise**, once it has met AWS X-Ray: once
-  X-Ray has taken the statistics it writes and it has read the quotas X-Ray assigns. That is
-  part of the first item. Until then the package stays experimental,
+  X-Ray has taken the statistics it writes and it has read the quotas X-Ray assigns. Not
+  done. The first half happened: in the part `telemetry` of the proof, which passed, the
+  sampler fetched the rules of the account and X-Ray took its statistics. The second is
+  X-Ray's to choose, and a run passes without it: X-Ray assigned no quota in the first run.
+  The package stays experimental,
   [outside the promise](/project/compatibility#xray-sampler).
-- **`scripts/add-client.sh` is removed.** Written. [`baws add`](/reference/baws#add) does what
+- **`scripts/add-client.sh` is removed.** Done. [`baws add`](/reference/baws#add) does what
   the script did, and the project keeps one way to generate a client into a project without a
   clone, not two. The script was covered by the compatibility promise, so this is a removal
   the promise did not allow in a minor release:
   [Removals](/project/compatibility#deprecation) says so, and what to run instead.
 - **Three things 1.6.0 named as not done, written for 1.7.0**, each small, and none of which
-  has met AWS:
+  has met AWS (no part of the proof runs the first two, and the third is asked of AWS Lambda
+  as a question whose answer fails nothing):
   - **Metrics over OTLP as deltas.** `aws.otlp.Settings.from_env` reads
     `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` as the specification has it,
     `cumulative`, `delta` or `lowmemory`, and `Exporter.export_as` sends the one or the other:
@@ -188,8 +197,8 @@ the two commands of `baws`.
   the sampling rules and the targets of X-Ray with the generated client, which is checked in as
   `aws.xray`, the thirteenth, and decides by them; `aws.otel.start_decided` starts a span by
   its decision: [Sampling by the rules of AWS X-Ray](/guide/telemetry#xray-sampling). It is
-  held against the OpenTelemetry sampler for X-Ray, test by test, and **has not met X-Ray**:
-  that needs the account of the first item of [1.7.0](#planned-1-7-0). Until then the package
+  held against the OpenTelemetry sampler for X-Ray, test by test, and **had not met X-Ray**
+  when 1.6.0 was released: it did in [1.7.0](#planned-1-7-0), in part. The package
   is experimental, [outside the compatibility promise](/project/compatibility#xray-sampler).
   No sampling boost.
 - **`baws add otlp` and `baws add xray_sampler`** add the two packages to a project, as
@@ -221,7 +230,7 @@ or before, but for the token of Amazon MemoryDB and the seven events.
   URLs are byte for byte those of botocore's `CloudFrontSigner`; a signature of ECDSA is
   another each time, and is verified. A URL with a query parameter named as one of
   CloudFront's is refused, and so is a wildcard in the URL of a canned policy: two rules of
-  the Developer Guide. **None has met CloudFront**: the project has no AWS account. Not in
+  the Developer Guide. **None had met CloudFront** in 1.5.0: a distribution took them in 1.7.0, in [the proof on AWS](/project/aws-proof#ran). Not in
   it: a key behind a passphrase, and [a policy without a resource](/guide/cloudfront#documented-not-made).
   It was planned for 1.3.0, and then for 1.4.0.
 - **Tokens for Amazon ElastiCache.**
@@ -229,14 +238,14 @@ or before, but for the token of Amazon MemoryDB and the seven events.
   made as those for a database are. They are the tokens the ElastiCache User Guide describes in
   [Authenticating with IAM](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth-iam.html),
   `ResourceType=ServerlessCache` for a serverless cache included, and the tests hold them byte
-  for byte to what the Python sample of that page gives with botocore. **No cache has been
-  given one.** It was planned for 1.3.0, and then for 1.4.0.
+  for byte to what the Python sample of that page gives with botocore. **No cache had been
+  given one** in 1.5.0: a serverless cache took one in 1.7.0, in [the proof on AWS](/project/aws-proof#ran). It was planned for 1.3.0, and then for 1.4.0.
 - **A token for Amazon MemoryDB.**
   [`aws.tokens.memorydb`](/guide/credentials#memorydb-tokens): the token of ElastiCache for
   the service `memorydb`, as the two samples of the MemoryDB Developer Guide make it in
   [Authenticating with IAM](https://docs.aws.amazon.com/memorydb/latest/devguide/auth-iam.html). The tests hold it byte for byte to what the Python sample of
   that page gives with botocore, and to the signature the Java sample gave when it was run. **No cluster
-  has been given one.** It was not planned: it was added beside the tokens of ElastiCache.
+  has taken one**: the part `memorydb` of [the proof on AWS](/project/aws-proof#ran) had not passed when this was written. <!-- PROOF-PENDING: memorydb. When it passes: "No cluster had been given one in 1.5.0: a cluster took one in 1.7.0, in the proof on AWS." --> It was not planned: it was added beside the tokens of ElastiCache.
 - **`aws.Upload.discarding`.** An
   upload that takes and discards what is written, and answers with the output it was given:
   what a layer that stands in for a client
@@ -352,8 +361,7 @@ the whole move. It is written for Blood 0.0.25, as 1.2.0 is.
   named `bootstrap`, in a zip: a program without a C library for a function that calls no service
   of AWS, and one linked to the machine's glibc for a function that links the CRT, which cannot
   be the former. An example function is run in CI under the emulator of the Runtime API that AWS
-  publishes, on x86-64 and under QEMU on arm64. **It has not run on AWS Lambda itself**: the
-  project has no AWS account. Not in it: a REST API (payload format 1.0) and the other sources,
+  publishes, on x86-64 and under QEMU on arm64. **It had not run on AWS Lambda itself** in 1.3.0: it did in 1.7.0, in [the proof on AWS](/project/aws-proof#ran). Not in it: a REST API (payload format 1.0) and the other sources,
   response streaming, and the Extensions API.
 - **A generated test layer for each client.** A second layer, where a test scripts the answers
   and reads what was asked: `Sqs.Test` beside `Sqs.Live`, over `aws.Script`.
@@ -479,15 +487,15 @@ Code written for 0.7.0 needs changes: [Upgrading from 0.7 to 1.0](/guide/upgradi
 Three things the plan for 1.0.0 named are not in it. Each is said plainly on
 [Limits](/project/limits).
 
-- **A signed request accepted by AWS itself.** It has never happened: the project has no
-  credentials. The decision for 1.0.0 is that the emulator stands in. An emulator is not AWS:
-  see [below](#real-aws).
+- **A signed request accepted by AWS itself.** At 1.0.0 it had never happened: the project had no
+  credentials. The decision for 1.0.0 was that the emulator stands in. An emulator is not AWS:
+  see [below](#real-aws), which says what 1.7.0 changed.
 - **A program that has run on it for a while.** None is known to. What the repository has is
   [a run under load](/project/testing#load), in CI: 64 tasks at once for some minutes against the
   emulator, every answer checked, with memory and descriptors watched. That is minutes on one
   machine beside an emulator, not weeks against AWS.
 - **A call that goes both ways, answered by a service.** The emulator has no HTTP/2: see
-  [the other half of streaming](#streaming).
+  [the other half of streaming](#streaming). Amazon Transcribe answered one in 1.7.0.
 
 And two that were planned for 0.7.0 still wait on others: [Windows](#windows) and
 [aws-c-http](#aws-c-http).
@@ -508,7 +516,7 @@ call that goes both ways of SageMaker Runtime HTTP/2, came after 0.7.0, with
 ## Released in 0.5.0 {#released-0-5-0}
 
 0.5.0 holds what was planned for four versions. Each part is done, and each leaves something, which
-[Limits](/project/limits) has in full. None of it has met AWS. The names are those of today: 1.0.0
+[Limits](/project/limits) has in full. None of it had met AWS then: [Limits](/project/limits#not-verified) says what has since. The names are those of today: 1.0.0
 [renamed some](/guide/upgrading).
 
 ### Typed errors, unions and defaults {#typed-errors-unions-and-defaults}
@@ -640,8 +648,8 @@ was fixed. Among it:
 
 0.6.0 holds what issues #6 and #7 list: the rest of Amazon S3 and of signing, and the rest of
 credentials and of endpoints. Every item of the two lists is in it but two, which are named at the
-end of this section. None of it has met AWS, and
-[Limits](/project/limits#met) says what has met AWS Emulator and what has met nothing.
+end of this section. None of it had met AWS then, and
+[Limits](/project/limits#met) says what has met AWS Emulator, what has met AWS since, and what has met nothing.
 
 ### Amazon S3 and signing {#s3-and-signing-0-6-0}
 
@@ -786,18 +794,25 @@ Two things that were planned for it are not in it, and neither is in this projec
 Most important first. None has a version, and after 1.7.0 none is planned: each is taken up
 when what its first line names comes, or [when a user asks](#after-1-7-0).
 
-### A request accepted by AWS itself {#real-aws}
+### What no run on AWS has covered {#real-aws}
 
-*When the project has credentials.* No signed request of this library has been accepted by AWS.
-That holds for every protocol, and rpcv2Cbor has the least behind it: no answer of the real
-service in this protocol has been read, not even a recorded one in a test. One read-only call to
-each of a handful of services with real credentials would say whether AWS and the client agree as
-the emulator and the client do. See [Limits](/project/limits#not-verified).
+*Done in part in 1.7.0.* Through 1.6.0 no signed request of this library had been accepted by
+AWS. The [proof on AWS itself](/project/aws-proof#ran) changed that for what its parts call:
+ten of seventeen had passed when this was written, in one account and one region. In them AWS
+answered in six of the seven protocols by name (awsJson1_0, awsJson1_1, awsQuery, restXml,
+restJson1 and rpcv2Cbor); ec2Query is called only in parts that had not
+passed. See [Limits](/project/limits#not-verified).
+<!-- PROOF-PENDING: services. When it passes: "AWS answered in each of the seven protocols", and one call to each of 377 services. -->
 
-What the emulator cannot serve has met scripted peers alone, and waits on the same thing: bearer
-tokens, SigV4A, the addressing of a bucket by its host name, a checksum in a trailer that is
-really checked, endpoint discovery, the endpoints of an account, and the providers of credentials
-that reach AWS's own hosts. [What is tested](/project/testing#emulator-cannot) has the list.
+What remains is what no part calls, and the parts that have not passed. Of what the emulator
+cannot serve, SigV4A, the addressing of a bucket by its host name and the web identity
+provider have met AWS in parts that passed. Bearer tokens, endpoint discovery that is served,
+the endpoints of an account, which no check looks at, and a profile of IAM Identity Center
+have met scripted peers alone. A checksum in a trailer
+that is really checked and the metadata service of an instance
+are in the parts `transfer` and `credentials`, which had not passed in full.
+[What is tested](/project/testing#emulator-cannot) has the list.
+<!-- PROOF-PENDING: transfer, credentials. When they pass, move "a checksum in a trailer that is really checked" and "the metadata service of an instance" to the sentence of what has met AWS. -->
 
 ### The other half of streaming {#streaming}
 
@@ -808,10 +823,13 @@ events while it is answered with one: [calls that go both ways](/guide/streams#d
 {{ $n($t.duplex_operations) }} operations whose input and output are both streams of events, and
 Kinesis `SubscribeToShard`, which only receives, over HTTP/2.
 
-What is left of it before it can be said to work is one such call against a service or an
-emulator: none has been answered, and over TLS, where HTTP/2 is asked for in the handshake, the
-transport has not been run at all. AWS Emulator cannot be that peer, since its port offers
-HTTP/1.1 alone. All of the operations are generated.
+Through 1.6.0 no such call had been answered by a service or an emulator, and over TLS, where
+HTTP/2 is asked for in the handshake, the transport had not been run at all: AWS Emulator cannot
+be that peer, since its port offers HTTP/1.1 alone. In 1.7.0 the part `streams` of the
+[proof on AWS](/project/aws-proof#streams) passed: Amazon Transcribe answered
+`StartStreamTranscription`, a call that goes both ways, over HTTP/2 and TLS, and Kinesis served
+`SubscribeToShard`. The other operations that go both ways have been answered by nothing. All
+of the operations are generated.
 
 [Limits](/project/limits#streaming) has the whole list. What the reviews of 0.3.0 found and left
 is still open too: a limit on

@@ -683,7 +683,7 @@ scripts/check-real-aws.sh BINARY    # runs one that is already built
 
 Sends one `ListQueues` to the real Amazon SQS in `us-east-1`, signed with the example credentials of
 AWS's documentation, and expects AWS's own refusal: `UnrecognizedClientException`, with status 403.
-That is as far as a machine without an AWS account gets, and it is a real exchange all the same: the
+That is as far as a machine without credentials of AWS gets, and it is a real exchange all the same: the
 name is resolved, TLS is negotiated and the certificate verified against the trust store of the
 machine, the request is in a form the service reads, and its error is decoded. No other check sends
 a request of the library off the machine, or verifies a certificate against the system's trust

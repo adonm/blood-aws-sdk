@@ -495,7 +495,8 @@ scripts/check-lambda.sh                              # packages it and runs it u
 ```
 
 It creates nothing, and calls no service of AWS. CI runs it under the emulator of the Lambda
-Runtime API that AWS publishes; it has not run on AWS Lambda.
+Runtime API that AWS publishes. It ran on AWS Lambda, on x86-64 and on arm64, in the part
+`lambda` of the [proof on AWS](/project/aws-proof#ran), which passed.
 [A Lambda function](/guide/lambda) goes through its source.
 
 ::: details Source

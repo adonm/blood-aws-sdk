@@ -498,8 +498,12 @@ in such a call, since it takes a body whole: fake the client, or play a transpor
 
 ### What has run, and what has not {#duplex-tested}
 
-- **Against no AWS service, and no emulator.** No call that goes both ways has met a real service
-  or AWS Emulator, and no request over HTTP/2 has been answered by either. No example program
+- **Against two AWS services, in the proof, and no emulator.** In the part `streams` of the
+  [proof on AWS](/project/aws-proof#streams), which passed, Amazon Transcribe answered `StartStreamTranscription`, a call that
+  goes both ways: speech was sent as signed events over HTTP/2 and TLS, and its transcript
+  read. Kinesis served `SubscribeToShard` over HTTP/2, read at once, read slowly and read
+  while records were put. No other operation that goes both ways has met a service, and none
+  has met AWS Emulator. No example program
   makes a call that goes both ways. The emulator has no HTTP/2: the Kinesis program that CI runs
   there asks for `SubscribeToShard`, says what came of it, and
   [proves nothing by it](/project/testing#emulator-cannot).
@@ -508,9 +512,9 @@ in such a call, since it takes a body whole: fake the client, or play a transpor
   [shim's own checks](/reference/shim#http2) and by the tests of `aws.crt`: an exchange read while
   it is written, by one task and by two, and an `aws.Duplex` whose signed events come back as the
   events of its answer. Over TLS, HTTP/2 is asked for in the handshake, and no test has made that
-  handshake.
-- **The signatures of events** are checked against the vector of aws-c-auth, and no service has
-  verified one.
+  handshake: the part `streams` of the proof has, with the two services above.
+- **The signatures of events** are checked against the vector of aws-c-auth, and Amazon
+  Transcribe took those of that part. No other service has verified one.
 - **The generated operations** are covered by the generator's tests of a model written for them
   and by a derived client against a scripted transport. Of the generated clients, Bedrock Runtime
   is the one that is checked in: a test writes an event of its
@@ -593,8 +597,9 @@ A call that goes both ways is the exception: a fake of the client answers it wit
 
 ## What is not there {#not-there}
 
-- **A call that has met a service.** Calls that go both ways, and HTTP/2, have run against
-  [scripted peers only](#duplex-tested).
+- **A call that has met a service, for all but one operation.** Of the calls that go both ways,
+  `StartStreamTranscription` of Amazon Transcribe has been answered by its service; the others
+  have run against [scripted peers only](#duplex-tested).
 - **An error with a member in the headers of its message.** An error that ends a stream is not read
   from headers. No model has such an error. [Events with header members](#event-headers) says what
   is read and written.

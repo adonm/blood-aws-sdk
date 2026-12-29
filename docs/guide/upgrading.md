@@ -899,8 +899,8 @@ Four things changed beside the library, for who uses them:
 - **Sampling by the rules of AWS X-Ray, experimental.** A new package,
   [`aws.xray_sampler`](/guide/telemetry#xray-sampling), fetches the sampling rules and the
   targets of X-Ray through the client `aws.xray` and decides by them, and
-  `aws.otel.start_decided` starts a span by its decision. **It has never met X-Ray**, and
-  until it has it is [outside the compatibility promise](/project/compatibility#xray-sampler):
+  `aws.otel.start_decided` starts a span by its decision. **It had never met X-Ray** in 1.6.0, and
+  it is [outside the compatibility promise](/project/compatibility#xray-sampler):
   its declarations and what it decides may change in a minor release.
 - **`baws add otlp` and `baws add xray_sampler`** add the two packages to a project, with the
   packages and the grants they need, in order: [the command](/reference/baws#add-telemetry).

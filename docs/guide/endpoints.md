@@ -228,7 +228,8 @@ The rules:
 
 `Ledger` is a service declared for the test, whose rules offer `sigv4a` alone for one operation. The
 signature of the CRT is checked in the tests of `aws.crt` with the public key of the SigV4A suite
-of aws-c-auth. No request signed with SigV4A has met AWS.
+of aws-c-auth. On AWS, a Multi-Region Access Point of Amazon S3 has taken requests signed with
+SigV4A, in the part `mrap` of the [proof on AWS](/project/aws-proof#ran), which passed; no other service has.
 
 ## Members of the request {#request}
 
@@ -336,7 +337,7 @@ Four things to know before you rely on it:
   where `aws.Call.Live` finds the account. They are for a URL to show.
 - **A presigned request goes where the call would**: `aws.Call.presign` asks for the account the
   same way.
-- **None of it has met AWS.** No call has been sent to an endpoint of an account, and the emulator is
+- **None of it has met AWS in a check.** No part of the [proof on AWS](/project/aws-proof#ran) looks at where a call of DynamoDB went, and the emulator is
   reached through `endpoint_url`, where the mode has no effect. The tests are the ones above and the
   endpoint tests of the four models: [How it is checked](#checked).
 

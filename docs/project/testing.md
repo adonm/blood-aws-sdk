@@ -38,7 +38,11 @@ seven more sources, of `baws add otel` and `baws lambda package --extension`, an
 --self-test` ran in Python up to 1.4.0 is among them. 1.6.0 has 1,697. What it adds is the tests
 of the Telemetry API and the Logs API, of the events of four more sources, of `aws.UploadScript`
 and of the generated test layers that script an upload, of the sampler by the rules of AWS X-Ray,
-and of `baws add otlp` and `baws add xray_sampler`.
+and of `baws add otlp` and `baws add xray_sampler`. 1.7.0 has 1,740: the tests of what the
+runs on AWS found (the chunks of an upload, a clock that is wrong, a profile the program names
+and its region, a host name without an address, what `baws lambda package --dynamic` refuses,
+an invocation handed over with `Connection: close`), and those of an internal extension, of
+telemetry over TCP and of the programs of the proof on AWS.
 
 With the other checks:
 
@@ -74,8 +78,9 @@ waiter of a service written by hand, on a clock that sleeps for no time, and the
 on expressions of the waiters of the models. `blood test codegen` reads the marks of a model, and
 calls the pages of seven operations and ten waiters of the generated DynamoDB, S3, IAM and EC2
 clients against a fake `aws.Call`. No other generated page or waiter is called by a test. The
-examples call pages and waiters of every protocol [against the emulator](#emulator). Nothing of
-either has met AWS.
+examples call pages and waiters of every protocol [against the emulator](#emulator). On AWS, a
+waiter of DynamoDB and pages and waiters of Amazon S3 ran in parts of the proof that passed
+([What has run on AWS](/project/aws-proof#ran)), and no other.
 
 CI runs all of it on every push: see [Contributing and CI](/project/contributing#ci).
 
@@ -87,9 +92,11 @@ emulator. They reach it the way they reach AWS: over TLS, trusting the certifica
 shared credentials file.
 
 **The emulator stands in for AWS.** That is a decision of the project, and the pages of this site
-say so wherever it matters. The project has no AWS credentials, and no request of this library has
-ever been accepted by AWS itself: see [Not verified](#not-verified). What the emulator answers is
-an emulator's answer. Where this page says a call was answered, it was answered there.
+say so wherever it matters. Nothing that runs on a push has credentials of AWS; what does is
+the proof on AWS itself, new in 1.7.0, which runs when it is started: see
+[Not verified](#not-verified). What the emulator answers is
+an emulator's answer. Where this page says a call was answered, it was answered there, unless it
+names a part of the proof.
 
 ### What CI proves there {#matrix}
 
@@ -226,7 +233,7 @@ named, and none of it is a service:
 
 | The emulator has no | So this is not proven there | What stands in |
 |---|---|---|
-| HTTP/2. Its port offers HTTP/1.1 alone, and `curl --http2` is answered in HTTP/1.1 | A call that [goes both ways](/guide/streams#duplex), Kinesis `SubscribeToShard`, HTTP/2 over TLS | The transport against peers the tests play, on the loopback address and without TLS, the shim under sanitizers against a peer it plays, and the clients against scripted transports. HTTP/2 over TLS, which is asked for in the handshake, has not been run |
+| HTTP/2. Its port offers HTTP/1.1 alone, and `curl --http2` is answered in HTTP/1.1 | A call that [goes both ways](/guide/streams#duplex), Kinesis `SubscribeToShard`, HTTP/2 over TLS | The transport against peers the tests play, on the loopback address and without TLS, the shim under sanitizers against a peer it plays, and the clients against scripted transports. HTTP/2 over TLS, which is asked for in the handshake, runs in no check of a push: on AWS, the part `streams` of the proof passed with it, against Amazon Transcribe and Kinesis |
 | Bearer tokens | A call signed with a token, as Bedrock's API keys | Tests against scripted transports |
 | SigV4A, and multi-region access points | A call signed for several regions | The CRT's signer against AWS's published vectors, and the tests of the clients for what they sign for |
 | A certificate for other names than `127.0.0.1` and `localhost` | S3 virtual-host addressing: the examples reach buckets by path | The endpoint tests of the models, which give the virtual-host URL |
@@ -400,20 +407,29 @@ client: [Contributing and CI](/project/contributing#ci).
 
 ## Not verified {#not-verified}
 
-One thing is still **not** verified: a signed request accepted by AWS itself. No request of this
-library has ever been.
+Through 1.6.0 one thing was not verified at all: a signed request accepted by AWS itself. Since
+1.7.0 it is verified for what the [proof on AWS itself](/project/aws-proof) calls, and for
+nothing else: a workflow that makes real things in a real account, asks them through the
+library and deletes them. It is started by hand, and once a week for five of its parts where a
+repository names a role; no push runs it. Of its seventeen parts, ten had passed when this was
+written, six had run and not passed in full, and one had not run: [What has run on AWS](/project/aws-proof#ran).
+<!-- PROOF-PENDING: app, credentials, transfer, load, services, memorydb, refresh. The counts follow the table of docs/project/aws-proof.md#ran. -->
 
-The project has no AWS credentials, and 1.0.0 is cut on what [the emulator proves](#emulator). What CI does on every push, on each platform, is send one request
+Nothing that runs on a push has credentials of AWS, and 1.0.0 was cut on what [the emulator proves](#emulator). What CI does on every push, on each platform, is send one request
 to the real Amazon SQS with credentials AWS does not know: [`check-real-aws.sh`](/reference/scripts#check-real-aws).
 AWS answers `UnrecognizedClientException`, which exercises TLS, the request format and error decoding
 against the real service. That the signatures are right rests on the published test vectors, and on
 AWS Emulator verifying the requests that are actually sent, and refusing the
 [fourteen requests it has to refuse](/guide/examples#signatures), beside seven it has to answer.
 
-What follows from it: wherever a service and the emulator differ, this library has met the
-emulator's side alone. [What the emulator cannot serve](#emulator-cannot) has met nothing.
+What follows from it: wherever a service and the emulator differ, and no part of the proof
+calls the service, this library has met the
+emulator's side alone. Of [what the emulator cannot serve](#emulator-cannot), HTTP/2, SigV4A,
+a bucket in the host name and the web identity provider have met AWS in parts that passed;
+bearer tokens and a profile of IAM Identity Center have met nothing.
 
-Running `examples.list.main` with real credentials would close that gap. It only reads:
+`examples.list.main` is the smallest thing to run with real credentials, as the part `examples`
+of the proof does. It only reads:
 
 ```sh
 AWS_REGION=eu-west-1 blood run examples.list.main

@@ -32,12 +32,16 @@
 </div>
 
 > [!WARNING]
-> **On a pre-alpha language, and never yet against AWS itself.** Blood makes no compatibility
-> promise, and this is written against 0.0.26. No request has been accepted by AWS itself: the
-> project has no AWS credentials, so AWS Emulator, AWS's own local emulator, stands in for AWS,
-> and the signatures rest on AWS's published test vectors and on the emulator checking every
-> request. Linux and macOS, and Windows inside a clone only. [Limits](#limits) has the rest, and
+> **On a pre-alpha language, and run against AWS itself in part.** Blood makes no compatibility
+> promise, and this is written against 0.0.26. Since 1.7.0 the library has been run against AWS
+> itself, by [a workflow that makes real things in a real account][site-aws-proof]: ten of its
+> seventeen parts have passed there, six have run and not passed in full, and one has not run.
+> What no part covers has met AWS Emulator, AWS's own local emulator, or scripted peers alone,
+> and the emulator still stands in for AWS on every push.
+> Linux and macOS, and Windows inside a clone only. [Limits](#limits) has the rest, and
 > [Compatibility][site-compatibility] says what 1.0.0 promises and what it cannot.
+
+<!-- PROOF-PENDING: app, credentials, transfer, load, services, memorydb, refresh. "ten of its seventeen parts have passed, six not in full, one has not run" follows the table of docs/project/aws-proof.md#ran; the same counts are under "Tested", in the paragraph after the table of checks and in the first item of Limits. -->
 
 **1.7.0 is the last feature release that is planned.** After it the library is kept up, not
 grown: a minor release when a new Blood breaks source or when AWS's models bring something
@@ -250,17 +254,19 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   `telemetry/`; no span has reached a tracing backend or AWS X-Ray. The Lambda runtime has typed
   events for a REST API of API Gateway, an Application Load Balancer, Amazon SNS, DynamoDB
   Streams, Kinesis and S3 Batch Operations, reads an event whose members are `null`, and sends
-  an answer as a stream (`run_streaming`); still never on AWS Lambda. Nothing changes for a
+  an answer as a stream (`run_streaming`); on AWS Lambda itself since 1.7.0. Nothing changes for a
   program on 1.3.0. AWS's models took out two services and made three members of Amazon Cognito
   optional, which a client generated again shows: [From 1.3.0 to 1.4.0][site-upgrading-1-4-0].
 - **New in 1.5.0: signing for Amazon CloudFront, tokens for ElastiCache and MemoryDB, and Lambda
   extensions.** `aws.cloudfront_signer` makes signed URLs and signed cookies, with a canned or
   a custom policy, under an RSA key of 2048 to 4096 bits or an ECDSA key on P-256, over SHA-1
   or SHA-256. `aws.tokens` makes the tokens Amazon ElastiCache and Amazon MemoryDB take for a
-  password. None has met the service it is for. A Blood program can be an external extension
+  password. Since 1.7.0 a distribution of CloudFront and a serverless cache of ElastiCache
+  have taken what is made for them, in the proof on AWS; no cluster of MemoryDB has. A Blood program can be an external extension
   of AWS Lambda (`ExtensionsApi`, `run_extension`, `baws lambda package --extension`), and the
   Lambda runtime has typed events for seven more sources, the triggers of a Cognito user pool,
-  Kafka and Data Firehose among them; run under AWS's emulator, still never on AWS Lambda.
+  Kafka and Data Firehose among them; run under AWS's emulator, and the extension, since
+  1.7.0, on AWS Lambda.
   `baws add otel` and `baws add metrics` add the telemetry packages with their grants, and the
   OpenTelemetry Collector itself takes the spans in CI. `aws.Upload.discarding` answers an
   upload in a test. Four of the repository's checks are written in Blood. Nothing changes for
@@ -268,21 +274,38 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
 - **New in 1.6.0: the Lambda Telemetry API, metrics over OTLP, and test layers that script an
   upload.** An extension subscribes to the Lambda Telemetry API or the Logs API and is handed
   what Lambda sends it (`TelemetryApi`, `run_telemetry_extension`); AWS's emulator does not
-  serve either API, so a delivery has been read from a server of the tests alone, and never
-  from AWS Lambda. The Lambda runtime has typed events for the seven triggers of a Cognito user
+  serve either API, so on every push a delivery is read from a server of the tests alone;
+  since 1.7.0 one event of the Telemetry API, `platform.report`, has been read from AWS
+  Lambda. The Lambda runtime has typed events for the seven triggers of a Cognito user
   pool that were left, Amazon MQ, a change stream of Amazon DocumentDB and AWS IoT Core.
   `aws.otlp` sends the metrics of a program to a collector over OTLP/HTTP, as protobuf or as
   JSON, and the OpenTelemetry Collector itself takes them in CI. `aws.xray_sampler` decides
   which traces are recorded by the sampling rules of AWS X-Ray, through a thirteenth checked-in
-  client, `aws.xray`: it has never met X-Ray, and is experimental, outside the compatibility
-  promise, until it has. `baws add otlp` and `baws add xray_sampler` add the two. A generated
+  client, `aws.xray`: it is experimental, outside the compatibility
+  promise; since 1.7.0 it has fetched its rules from X-Ray and reported to it, in the proof on
+  AWS. `baws add otlp` and `baws add xray_sampler` add the two. A generated
   test layer scripts an operation whose request body is streamed (`aws.UploadScript`) and
   keeps what the upload was written. Nothing changes for a program on 1.5.0, and AWS's models
   are those of 1.5.0: [From 1.5.0 to 1.6.0][site-upgrading-1-6-0].
-- **Tested.** 1,697 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,869 endpoint
+- **New in 1.7.0: run against AWS itself, on Blood 0.0.26.** [A workflow][site-aws-proof]
+  runs the library against a real AWS account, in seventeen parts: a function and an
+  extension on AWS Lambda, real events of ten sources, signing and presigned requests, the
+  examples, a trace in AWS X-Ray, streams of events and HTTP/2, signed URLs of CloudFront,
+  tokens for a cache and a database, and a Multi-Region Access Point have passed there; six
+  parts have run and not passed in full, and one has not run. What the runs found is put
+  right: a streamed upload with a checksum behind it goes to Amazon S3 in chunks of 64 KiB or
+  more, `baws lambda package --dynamic` writes only a function AWS Lambda can start, a call
+  refused because the clock of the machine is wrong is signed again by the service's time,
+  and a profile can be named by the program and its region read. Metrics over OTLP can be
+  sent as deltas, a function can work after its answer as an internal extension of itself,
+  and the Telemetry API can be read over TCP. `scripts/add-client.sh` is gone: `baws add`
+  does what it did. A program moves to Blood 0.0.26 with it, and one that uses `aws.otlp` has
+  lines to change: [From 1.6.0 to 1.7.0][site-upgrading-1-7-0].
+- **Tested.** 1,740 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,869 endpoint
   tests of AWS's models, 28 fuzz targets for everything that reads what a service sends, the C
   code under sanitizers, and seventeen example programs against AWS Emulator on every push, one of
-  them a run under load.
+  them a run under load. And, since 1.7.0, against AWS itself: ten of the seventeen parts of
+  [the proof][site-aws-proof] have passed.
 
 ## Quick start
 
@@ -620,10 +643,10 @@ writes every one. A fake in a test writes those it needs.
 | `aws/` | `aws` | The runtime, in pure Blood: the protocols, the endpoint rules engine, retries, pagination and waiters, checksums, idempotency tokens, a SigV4 signer that also presigns, bearer tokens, answers read as they arrive, request bodies written piece by piece, the event-stream codec, errors, configuration, and the derivers |
 | `aws/crt/` | `aws.crt` | The binding to the CRT: `shim.c`, and the layers that provide transport, signing and credentials |
 | `aws/s3transfer/` | `aws.s3transfer` | A transfer manager for Amazon S3, written by hand over the generated client. |
-| `aws/lambda_runtime/` | `aws.lambda_runtime` | A runtime for AWS Lambda, written by hand: a Blood program as a Lambda function. Run under AWS's emulator of the Lambda Runtime API, never on AWS Lambda. New in 1.3.0 |
+| `aws/lambda_runtime/` | `aws.lambda_runtime` | A runtime for AWS Lambda, written by hand: a Blood program as a Lambda function. Run under AWS's emulator of the Lambda Runtime API on every push, and on AWS Lambda in the proof on AWS. New in 1.3.0 |
 | `telemetry/otel/` | `aws.otel` | The calls as OpenTelemetry spans, written by hand on Blood's `otel` package: one CLIENT span for each call, by the semantic conventions for AWS SDKs, and its context on the requests. The runtime has the hook, `aws.Telemetry`, and does not depend on `otel`. Tested offline and against a stand-in, sent to no collector. `telemetry/` is a workspace of its own, since its packages depend on packages of Blood's that are fetched, and the workspace at the root depends on nothing that is. New in 1.4.0 |
 | `telemetry/metrics/` | `aws.metrics` | The calls as metrics, written by hand on Blood's `metrics` package: a histogram of durations and counters of tries and of errors, as Prometheus text. New in 1.4.0 |
-| `aws/xray_sampler/` | `aws.xray_sampler` | A sampler by the sampling rules of AWS X-Ray, written by hand over the generated client of X-Ray: it fetches the rules and the targets, and says which traces are recorded. Held against the OpenTelemetry sampler for X-Ray test by test, and never run against X-Ray. **Experimental**: outside the compatibility promise until it has met X-Ray, so it may change in a minor release. New in 1.6.0 |
+| `aws/xray_sampler/` | `aws.xray_sampler` | A sampler by the sampling rules of AWS X-Ray, written by hand over the generated client of X-Ray: it fetches the rules and the targets, and says which traces are recorded. Held against the OpenTelemetry sampler for X-Ray test by test, and run against X-Ray in the proof on AWS, where it fetched the rules of an account and X-Ray took its statistics. **Experimental**: outside the compatibility promise, so it may change in a minor release. New in 1.6.0 |
 | `telemetry/otlp/` | `aws.otlp` | The metrics of a registry of Blood's `metrics`, those of `aws.metrics` among them, sent to a collector as OpenTelemetry metrics over OTLP/HTTP, in protobuf or JSON. The OpenTelemetry Collector takes them, in CI. New in 1.6.0 |
 | `aws/s3/`, `aws/sqs/`, ... | `aws.s3`, `aws.sqs`, ... | The thirteen checked-in clients; the thirteenth, `aws.xray`, from 1.6.0, for the sampler. Generated: do not edit |
 | `aws/s3test/`, `aws/sqstest/`, ... | `aws.s3test`, `aws.sqstest`, ... | The test layer of each checked-in client but Amazon EC2's, `aws.sqs.Sqs.Test`: the client for a test, which answers what the test scripted. Generated: do not edit. New in 1.3.0 |
@@ -708,31 +731,37 @@ is over after about ten minutes.
 [What is tested][site-testing] and
 [Contributing and CI][site-contributing] have the details.
 
-One thing is **not** verified: a signed request accepted by AWS itself. The project has no AWS
-credentials, and AWS Emulator stands in for AWS: what it cannot serve, HTTP/2 and bearer tokens
-among it, has met scripted peers alone. The request CI sends to the real Amazon SQS is answered by AWS with
+None of that holds credentials of AWS. On every push AWS Emulator stands in for AWS, and the
+request CI sends to the real Amazon SQS is answered by AWS with
 `UnrecognizedClientException`, which exercises TLS, the request format and error decoding
-against the real service. That the signatures are right rests on the published test vectors
-and on AWS Emulator verifying the requests actually sent. Running `examples.list.main`, which
-only reads, with real credentials would close that gap.
+against the real service. What runs with real credentials is [the proof on AWS
+itself][site-aws-proof], new in 1.7.0: a workflow started by hand, and once a week for five of
+its parts where a repository names a role. It makes real things in an account, asks them
+through the library and deletes them. Ten of its seventeen parts have passed, in one account
+and one region; six have run and not passed in full, and one has not run. That page has each
+part, what it shows, and what the runs found. What no part calls, bearer tokens and endpoint
+discovery among it, has met the emulator or scripted peers alone.
 
 ## Limits
 
-- **Not verified against AWS itself**, as said above.
+- **Run against AWS itself in part**, as said above: ten of the seventeen parts of the proof
+  have passed. Whatever the items below do not say was run on AWS, was not.
 - **Blood is early pre-alpha** and makes no compatibility promise. A later Blood may not
   compile this. When Blood breaks source, a minor version of blood-aws follows it and lists
   what a program has to change: [Compatibility][site-compatibility].
-- **Calls that go both ways, and HTTP/2, have met no service.** The 10 operations that send
-  events while they are answered, and Kinesis `SubscribeToShard`, go over HTTP/2. No such call
-  has been answered by AWS or by AWS Emulator, which has no HTTP/2. HTTP/2 has run against scripted peers on the
-  loopback address, without TLS; over TLS it is asked for in the handshake (ALPN `h2`), and
-  that has not been run. A connection of HTTP/2 carries one exchange at a time: nothing is
+- **Calls that go both ways, and HTTP/2, have met two services.** The 10 operations that send
+  events while they are answered, and Kinesis `SubscribeToShard`, go over HTTP/2. On AWS, in
+  the proof, Amazon Transcribe answered `StartStreamTranscription`, one of the 10, and Kinesis
+  served `SubscribeToShard`, over HTTP/2 and TLS (ALPN `h2`). The other nine have been
+  answered by nothing: AWS Emulator has no HTTP/2, and on every push HTTP/2 runs against
+  scripted peers on the loopback address, without TLS. A connection of HTTP/2 carries one exchange at a time: nothing is
   multiplexed. The events are signed in Blood, not by the CRT, and checked against the CRT's
   test vector. A member of an event that travels as a header of its message is written and read,
   and nothing has run against SageMaker, the one service that has such members. Such a call is
   never retried.
 - **Events that are only read** have met AWS Emulator for two services, Amazon Bedrock
-  Runtime and AWS Lambda; for the others they have met scripted servers. A message of an event
+  Runtime and AWS Lambda, and on AWS, in the proof, AWS Lambda, Kinesis and CloudWatch Logs;
+  for the others they have met scripted servers. A message of an event
   stream is at most 25,296,912 bytes.
 - **A body written piece by piece gets a checksum from the client in one case**: in a
   trailer, for S3 over HTTPS. It is never retried. Amazon S3 wants its length first; a service that signs the
@@ -745,7 +774,7 @@ only reads, with real credentials would close that gap.
   each of 114 operations, and `aws.Call.presign` takes a request written by hand. The
   signatures are those of the example in the Amazon S3 API reference, of eleven vectors of
   aws-c-auth and of URLs signed by botocore. A presigned `PUT` and `GET` have met AWS Emulator,
-  sent by the client and by curl; none has met AWS. Ten operations of EC2, RDS, Neptune and DocumentDB that take a presigned URL of
+  sent by the client and by curl, and Amazon S3 in the proof on AWS, as has a presigned POST. Ten operations of EC2, RDS, Neptune and DocumentDB that take a presigned URL of
   themselves, EC2 `CopySnapshot` among them, are given one.
 - **S3 has layers you add.** Directory buckets need the layer `aws.Call.S3Express`. A
   redirect to the region of a bucket is followed with the layer `aws.Call.S3Redirect` and
@@ -762,18 +791,27 @@ only reads, with real credentials would close that gap.
 - **Pagination and waiters are generated, and mostly only type-checked.** 4,056 page
   functions and 433 waiters on today's models. Ten waiters and the pages of seven operations
   are called by tests, against a fake. Fourteen waiters and the pages of ten operations are
-  called by the examples against AWS Emulator, at least one in each protocol. None has met AWS.
-- **The retry strategies have met no AWS service.** They run against scripted answers. Against
-  AWS Emulator one throttled call of Lambda is sent three times, and nothing more. The
+  called by the examples against AWS Emulator, at least one in each protocol. On AWS, in the
+  proof, a waiter of DynamoDB and pages and waiters of Amazon S3 ran, and no more than a few.
+- **The retry strategies have met little of AWS.** They run against scripted answers. Against
+  AWS Emulator one throttled call of Lambda is sent three times, and on AWS Lambda, in the
+  proof, the same. The part of the proof that counts the tries and the pauses of each
+  strategy on a table DynamoDB throttles has run and not passed in full.
+  <!-- PROOF-PENDING: load. When it passes: "The part `load` of the proof held each strategy to its tries and its pauses on a table DynamoDB throttles." -->
+  The
   constants of the adaptive rate limiter were written from memory of how the SDKs behave. A
   default that follows the AWS SDKs may change in a minor version.
-- **The endpoints of an account and endpoint discovery have met no service**, AWS or
-  emulator. Timestream needs the layer `aws.Call.Discovery`, and without it its 32 discovered
+- **The endpoints of an account and endpoint discovery have met no service in a check**, AWS or
+  emulator: no part of the proof on AWS looks at either. Timestream needs the layer `aws.Call.Discovery`, and without it its 32 discovered
   operations are refused. There is discovery for the 46 operations of DynamoDB that
   allow it, off unless `endpoint_discovery` is `.Enabled`. It needs the permission
   `dynamodb:DescribeEndpoints`.
 - **Much has met nothing but scripted peers.** The checksum in a trailer and the transfer manager have met AWS Emulator,
-  through the S3 example in CI. SigV4A, directory buckets, the SSO and login profiles where
+  through the S3 example in CI, and Amazon S3 in the proof on AWS, where the part for them has
+  not passed in full: S3 refused the streamed uploads of 1.6.0, whose chunks were too small,
+  and those of 1.7.0 had not been taken by that part when this was written.
+  <!-- PROOF-PENDING: transfer. When it passes: "... and Amazon S3 in the proof on AWS, whose part `transfer` passed." Directory buckets and the redirect then move out of the next sentence. -->
+  SigV4A has met a Multi-Region Access Point of S3, in the proof. Directory buckets, the SSO and login profiles where
   they are answered with credentials, the presigned URL of a copy, the redirect to the
   region of a bucket, optional endpoint discovery and `aws.s3control` have met nothing but
   scripted peers.
@@ -790,14 +828,14 @@ only reads, with real credentials would close that gap.
   the error, with its members.
 - **No futures.** A call returns when AWS has answered. The wait keeps no worker of Blood's
   pool, but signing and resolving credentials do.
-- **rpcv2Cbor has met AWS Emulator, and not AWS**: EventBridgeV2 answers two examples there. No request of this protocol has been sent to AWS itself.
+- **rpcv2Cbor has met AWS Emulator, and two services of AWS**: EventBridgeV2 answers two examples on the emulator, and in the proof on AWS it answered one of them, and Amazon CloudWatch one call.
 - **Windows only inside a clone**: the workspace builds there and its tests pass, but a program
   of your own cannot depend on the packages yet: Blood 0.0.25 refuses the directory the CRT is
   installed in. The CRT is built from source by a script, or taken from the archive
   of a release. No install from an archive has been run on macOS or Windows outside CI.
 
 [Limits][site-limits] has every one of them in detail, and the [roadmap][site-roadmap] says
-what 1.7.0 is to bring and [what follows it][site-roadmap-after].
+what 1.7.0 brought and [what follows it][site-roadmap-after].
 
 ## Documentation
 
@@ -882,4 +920,6 @@ Made with 🩸 by <a href="https://github.com/guizmaii">Jules Ivanic</a>
 [site-upgrading-1-4-0]: https://guizmaii-opensource.github.io/blood-aws/guide/upgrading#to-1-4-0
 [site-upgrading-1-5-0]: https://guizmaii-opensource.github.io/blood-aws/guide/upgrading#to-1-5-0
 [site-upgrading-1-6-0]: https://guizmaii-opensource.github.io/blood-aws/guide/upgrading#to-1-6-0
+[site-upgrading-1-7-0]: https://guizmaii-opensource.github.io/blood-aws/guide/upgrading#to-1-7-0
+[site-aws-proof]: https://guizmaii-opensource.github.io/blood-aws/project/aws-proof
 [site-baws]: https://guizmaii-opensource.github.io/blood-aws/reference/baws

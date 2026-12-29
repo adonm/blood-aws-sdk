@@ -345,7 +345,7 @@ const mapping = [
         <div class="honest">
           <div>
             <p class="kicker">Read this first</p>
-            <h2>On a pre-alpha language, and never yet against AWS itself.</h2>
+            <h2>On a pre-alpha language, and run against AWS itself in part.</h2>
           </div>
           <ul>
             <li>
@@ -354,23 +354,28 @@ const mapping = [
               within a major version, for the Blood a release names: a minor version follows Blood when it moves.
             </li>
             <li>
-              <b>Calls that go both ways have met no service.</b> The {{ n(twoWay) }} operations that are sent events while
-              they answer are generated, and go over HTTP/2. That has run against peers the tests play, without TLS, and
-              against no AWS service and no emulator.
+              <b>Calls that go both ways have met one service.</b> The {{ n(twoWay) }} operations that are sent events while
+              they answer are generated, and go over HTTP/2. On every push that runs against peers the tests play, without
+              TLS, and against no emulator. On AWS, Amazon Transcribe has answered one of them, over TLS; the others have
+              been answered by nothing.
             </li>
             <li v-if="missing.length > 0">
               <b>{{ n(totals.refused_services) }} services have no client yet</b>{{ onlyMissing ? ': the ones that speak' : ', among them the ones that speak' }}
               {{ missing.map((p: any) => p.name).join(', ') }}.
             </li>
             <li>
-              <b>No request accepted by AWS itself has been verified</b> with real credentials. AWS Emulator stands in for
-              AWS: the signatures rest on AWS's published test vectors and on the emulator checking every request.
+              <!-- PROOF-PENDING: app, credentials, transfer, load, services, memorydb, refresh. The counts follow the table of docs/project/aws-proof.md#ran. -->
+              <b>Run against AWS itself since 1.7.0, in part.</b> A workflow makes real things in a real account and asks
+              them through the library: ten of its seventeen parts have passed, six have run and not passed in full, and one
+              has not run. What no part calls has met AWS Emulator or scripted peers alone, and on every push it is still
+              the emulator that stands in for AWS.
             </li>
             <li><b>Only the latest release gets fixes.</b></li>
             <li><b>Linux and macOS.</b> On Windows it builds inside a clone of the repository only. The AWS Common Runtime is taken from the archive of a release by one command, or built from source by a script.</li>
           </ul>
           <p class="honest-links">
             <a class="text-link" :href="withBase('/project/limits')">Every limit <span aria-hidden="true">→</span></a>
+            <a class="text-link" :href="withBase('/project/aws-proof')">What ran on AWS <span aria-hidden="true">→</span></a>
             <a class="text-link" :href="withBase('/project/compatibility')">What a release may change <span aria-hidden="true">→</span></a>
             <a class="text-link" :href="withBase('/project/roadmap')">What comes next <span aria-hidden="true">→</span></a>
           </p>

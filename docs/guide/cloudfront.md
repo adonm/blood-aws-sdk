@@ -1,6 +1,6 @@
 ---
 title: "Amazon CloudFront: signed URLs and signed cookies"
-description: Signed URLs and signed cookies for a CloudFront distribution that restricts viewer access, with a canned or a custom policy, signed with a private key of RSA or of ECDSA over SHA-1 or SHA-256. What is refused, how it is tested, and what has not met CloudFront.
+description: Signed URLs and signed cookies for a CloudFront distribution that restricts viewer access, with a canned or a custom policy, signed with a private key of RSA or of ECDSA over SHA-1 or SHA-256. What is refused, how it is tested, and what a distribution of CloudFront took.
 ---
 
 # Amazon CloudFront: signed URLs and signed cookies
@@ -14,8 +14,9 @@ policy under the private key of a key pair whose public key CloudFront holds.
 What this library writes is held to botocore, byte for byte, and that is checked. What
 CloudFront does with it is from the CloudFront Developer Guide, as it read on 2026-12-28, and
 each statement links the page it is from. Where this library does something else than the
-guide documents, this page says both. Nothing made here has been shown to CloudFront: the
-project has no AWS account.
+guide documents, this page says both. One distribution has been shown what is made here, in
+the part `cloudfront` of the [proof on AWS](/project/aws-proof#ran), which passed: [How it is checked](#checked) says what it
+took and what it refused.
 :::
 
 This has nothing to do with the credentials of an account, and nothing to do with
@@ -349,8 +350,11 @@ its own, with no key and no C library:
   system.
 - **The cookies have no such reference.** botocore signs no cookies. Their values are the
   `Expires`, `Policy` and `Signature` of those URLs under CloudFront's names for them.
-- **Nothing has met CloudFront.** The project has no AWS account, so no distribution has been
-  shown a URL or a cookie made here: not with RSA, not with ECDSA, with neither hash.
+- **One distribution has taken them.** In the part `cloudfront` of the [proof on AWS](/project/aws-proof#ran), which
+  passed, `curl` got a file from a distribution with each of sixteen: a signed URL and signed
+  cookies, with a canned and a custom policy, over SHA-1 and over SHA-256, under a key of RSA
+  and one of ECDSA. It was answered 403 with what was past its time, signed for another file
+  or another site, or not signed. A policy with an address or a start time was not tried.
 - **The signature is made by aws-c-cal**: with AWS-LC on Linux, with the Security framework on
   macOS and with BCrypt on Windows. The tests have run on Linux x86-64; on the other systems
   they run in CI. That matters most for ECDSA, which is new: that the two other libraries

@@ -16,10 +16,14 @@ Weigh these before you do:
 
 - **Blood is early pre-alpha** and makes no compatibility promise. A later Blood may refuse this
   code, and a release of blood-aws has to follow it.
-- **No signed request has been accepted by AWS itself.** The project has no credentials. AWS's
-  own emulator stands in for AWS in its tests.
-- **The calls that send a stream of events, over HTTP/2, have met no service at all**, and
-  neither has anything else [the emulator cannot serve](/project/testing#emulator-cannot).
+- **It has been run against AWS itself in part, and since 1.7.0 only.** A workflow runs it in a
+  real account: ten of its seventeen parts have passed, in one account and one region, six have
+  run and not passed in full, and one has not run ([What has run on AWS](/project/aws-proof#ran)). On every push AWS's
+  own emulator stands in for AWS.
+  <!-- PROOF-PENDING: app, credentials, transfer, load, services, memorydb, refresh. The counts follow the table of docs/project/aws-proof.md#ran. -->
+- **Of the calls that send a stream of events, over HTTP/2, one has met a service**, Amazon
+  Transcribe's. Of what else [the emulator cannot serve](/project/testing#emulator-cannot),
+  some has met AWS in that workflow and some has met nothing: [Limits](/project/limits#met).
 - **No program is known to have run on it for long.** CI runs it
   [under load](/project/testing#load) for some minutes, 64 tasks at once against the emulator with
   every answer checked. That is the longest and the widest it is known to have run.
@@ -100,11 +104,18 @@ Emulator. The others are known to compile and to find their endpoints.
 
 ## Has it been run against real AWS?
 
-Not with an account. On every push CI sends one request to the real Amazon SQS, signed with
+Yes, since 1.7.0, and in part. [Proof on AWS itself](/project/aws-proof) is a workflow that
+makes real things in a real account, asks them through the library and deletes them: a
+function and an extension on AWS Lambda, real events, signing, the examples, a trace in AWS
+X-Ray, streams of events over HTTP/2, signed URLs of CloudFront, tokens for a cache and a
+database. Ten of its seventeen parts have passed, six have run and not passed in full, and one
+has not run: [What has run on AWS](/project/aws-proof#ran) says which, and what the runs found. It was run in one account and one
+region, and what no part calls was not run against AWS at all: [Limits](/project/limits#not-verified).
+<!-- PROOF-PENDING: app, credentials, transfer, load, services, memorydb, refresh. The counts follow the table of docs/project/aws-proof.md#ran. -->
+
+On every push CI sends one request to the real Amazon SQS, signed with
 credentials AWS does not know, and AWS answers as expected, with `UnrecognizedClientException`: see
-[What is tested](/project/testing#not-verified). A signed request accepted by AWS itself is the one
-thing not verified, and with it everything AWS's emulator cannot stand in for. If you run `examples.list.main`, which only reads, with real credentials, you
-close that gap.
+[What is tested](/project/testing#not-verified). Everything else of a push is answered by AWS's emulator.
 
 ## Does it work on macOS or Windows?
 

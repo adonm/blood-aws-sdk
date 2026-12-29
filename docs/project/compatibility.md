@@ -375,7 +375,8 @@ Nothing else that is covered was removed.
 **Supported** means that the checks of the table pass for a release before it is cut, and that a
 failure on that platform is a bug of the release. It does not mean that the examples ran against
 the emulator there, or that the shim ran under sanitizers there: both run on Linux x86-64 alone.
-And on no platform does it mean that AWS itself accepted a request:
+And on no platform does it mean that AWS itself accepted a request: the proof on AWS runs on
+Linux x86-64, for what its parts call, and is no check of a release:
 [Limits](/project/limits#not-verified).
 
 **Experimental** means that it is built and tested as the table says, and that nothing is promised
@@ -574,16 +575,20 @@ That is what one maintainer can keep.
   [covered](#covered) as before, and stays through 1.x. `add-client.sh` was
   [removed in 1.7.0](#deprecation).
 - **The sampler of AWS X-Ray, package `aws.xray_sampler`.** <a id="xray-sampler"></a>*New in
-  1.6.0, and experimental.* Nothing is promised for it until it has met AWS X-Ray: its
+  1.6.0, and experimental.* Nothing is promised for it: its
   declarations, the values of its constants and which requests a set of rules records may all
   change in a minor release, and the release notes say so. It is documented, tested and added
   with `baws add xray_sampler` like the covered packages, and its declarations are not in
-  `api/surface.txt`. Why: [Limits](/project/limits#telemetry). `aws.otel.start_decided`, which
+  `api/surface.txt`. It was put outside the promise until it had met AWS X-Ray. In 1.7.0 it
+  did, in the proof on AWS: X-Ray gave it the rules of an account and took its statistics, and
+  whether it was seen to take a quota X-Ray assigned depends on the run. The promise was not
+  widened in 1.7.0: [Limits](/project/limits#telemetry). `aws.otel.start_decided`, which
   starts a span by a decision, takes no type of the sampler and is covered with `aws.otel`.
 - **That a function runs on AWS Lambda.** <a id="lambda"></a>The promise for `aws.lambda_runtime`
   is the one for any package: a program that uses it keeps compiling, and what its reference says
-  a declaration does, it still does. It has been run under the emulator of the Lambda Runtime API
-  that AWS publishes, and never on AWS Lambda: [A Lambda function](/guide/lambda). The promise
+  a declaration does, it still does. It is run under the emulator of the Lambda Runtime API
+  that AWS publishes on every push, and ran on AWS Lambda in the proof of 1.7.0, on the day of
+  a run: [A Lambda function](/guide/lambda). The promise
   does not say that Lambda takes the archive, starts the program or reads its answers as the
   emulator does. The event structures follow the events AWS documents: a member AWS adds is
   added in a minor release, with a default, and one AWS stops sending stays, and is read as empty.
@@ -595,8 +600,8 @@ That is what one maintainer can keep.
 - **The behaviours listed as [not specified](#unspecified).**
 - **What Blood decides**: [When Blood moves](#blood).
 - **What AWS does.** A promise that a program keeps compiling is not a promise that a service
-  keeps answering as it did, and no request of this library has been accepted by AWS itself:
-  [Limits](/project/limits#not-verified).
+  keeps answering as it did, and what AWS answered in the proof of 1.7.0 it answered on the day
+  of a run: [Limits](/project/limits#not-verified).
 
 ## How the promise is checked {#checked}
 

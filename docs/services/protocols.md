@@ -200,7 +200,8 @@ A structure derives `aws.Cbor`, and each member carries its key. An enum is the 
 The CBOR reader and writer are the runtime's own, in pure Blood (<SourceLink path="aws/cbor.blood" />).
 They are tested with the examples of RFC 8949 and the cases of Smithy's protocol test suite, and
 [the EventBridgeV2 example](/guide/examples#eventbridgev2) speaks the protocol to AWS Emulator on
-every push. No request of it has been sent to AWS itself: see [Limits](/project/limits#protocols).
+every push. On AWS itself the same example, and one call to Amazon CloudWatch, were answered in
+it, in the proof of 1.7.0: see [Limits](/project/limits#protocols).
 
 ::: details One exchange, from the generator's tests
 <<< @/.vitepress/excerpts/wire-cbor.blood
@@ -239,7 +240,8 @@ The models also name protocols the runtime does not speak:
 - **Events sent while the service answers.** An operation of a restJson1 service whose input and
   output are both streams of events is [a call that goes both ways](/guide/streams#duplex), over
   HTTP/2. No other protocol has such an operation in AWS's models, and none is generated for one.
-  These calls have met no service yet: [Limits](/project/limits#streaming).
+  One of these calls has met its service, `StartStreamTranscription` of Amazon Transcribe, in
+  the proof on AWS; the others have met none: [Limits](/project/limits#streaming).
 
 The tests of each protocol include Smithy's own protocol test cases for awsQuery, ec2Query and
 rpcv2Cbor, and answers recorded in botocore's test suite: see [What is tested](/project/testing).

@@ -11,8 +11,10 @@ its sources declare it (<SourceLink path="aws/lambda_runtime" />). Everything on
 [the compatibility promise](/project/compatibility#covered), and is in
 <SourceLink path="api/surface.txt" />.
 
-It has been run under the emulator of the Lambda Runtime API that AWS publishes, and never on
-AWS Lambda: see [the guide](/guide/lambda).
+It is run under the emulator of the Lambda Runtime API that AWS publishes on every push. On AWS
+Lambda itself a function, response streaming, an external extension and one event of the
+Telemetry API ran in the proof of 1.7.0, and the rest of this page did not: see
+[the guide](/guide/lambda).
 
 ```blood
 Dep { name: "aws.lambda_runtime", caps: [.Clock, .Env, .Random, .Net, .Process] }

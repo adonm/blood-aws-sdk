@@ -527,7 +527,7 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
 
 [What is tested](/project/testing) lists the commands. In summary:
 
-- 1,697 unit tests in 1.6.0, where 1.5.0 had 1,614, 1.4.0 had 1,490, 1.3.0 had 1,427, 1.2.0 and 1.1.0 had 1,344, 1.0.0 had 1,220, 0.7.0 had 1,133, 0.6.0 had 1,062 and 0.5.0 had 856: the runtime against a scripted transport, the binding against an in-test
+- 1,740 unit tests in 1.7.0, where 1.6.0 had 1,697, 1.5.0 had 1,614, 1.4.0 had 1,490, 1.3.0 had 1,427, 1.2.0 and 1.1.0 had 1,344, 1.0.0 had 1,220, 0.7.0 had 1,133, 0.6.0 had 1,062 and 0.5.0 had 856: the runtime against a scripted transport, the binding against an in-test
   server, the transfer manager against a fake of the S3 client, the generator, the snippets of the website, and the twelve generated clients against a
   fake `aws.Call` with the requests and responses of the API references, with answers of STS,
   SNS and EC2 recorded in botocore's test suite, and for EventBridgeV2 with answers written
@@ -599,7 +599,8 @@ AWS's own emulator checks the same thing, and more.
 
 ### What is not verified
 
-A signed request accepted by AWS itself. The sandbox this was built in has no AWS credentials.
+A signed request accepted by AWS itself, until 1.7.0: [Proof on AWS itself](/project/aws-proof#ran)
+says what has run there since, and what follows is how it stood before. The sandbox this was built in has no AWS credentials.
 The real endpoints answered `UnrecognizedClientException`, which shows that TLS, the proxy
 path, the request format and error decoding work against the real services. That the
 signatures are right rests on the published test vectors, on AWS Emulator verifying the
@@ -934,7 +935,9 @@ without a signature, wide JSON structures, CI, the runs against AWS's own emulat
 documentation website, a request that waits on a descriptor, and answers read as they
 arrive. What remains, in rough order of value:
 
-1. **A request accepted by AWS.** Nothing here has been run with real credentials. Every
+1. **A request accepted by AWS.** Done in part in 1.7.0, by a workflow in a real account:
+   [Proof on AWS itself](/project/aws-proof#ran) has which of its parts passed. Until then
+   nothing here had been run with real credentials. Every
    protocol has met AWS's own emulator, rpcv2Cbor last and for one service, EventBridgeV2:
    an emulator is not AWS. A read-only call for each protocol would settle it. For 1.0.0 the
    emulator stands in for AWS, and CI calls it in every protocol:

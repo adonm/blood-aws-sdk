@@ -1,6 +1,6 @@
 ---
 title: "Telemetry: traces and metrics"
-description: Observing the calls of a program - the aws.Telemetry hook of the runtime, W3C trace context and X-Ray headers on the requests, OpenTelemetry spans with aws.otel, Prometheus metrics with aws.metrics, the same metrics over OTLP with aws.otlp, sampling by the rules of AWS X-Ray with aws.xray_sampler, adding them with baws add, the trace of a Lambda invocation, and what none of it has met.
+description: Observing the calls of a program - the aws.Telemetry hook of the runtime, W3C trace context and X-Ray headers on the requests, OpenTelemetry spans with aws.otel, Prometheus metrics with aws.metrics, the same metrics over OTLP with aws.otlp, sampling by the rules of AWS X-Ray with aws.xray_sampler, adding them with baws add, the trace of a Lambda invocation, and what of it has met AWS X-Ray and what has not.
 ---
 
 # Telemetry: traces and metrics
@@ -24,10 +24,13 @@ is recorded and nothing is added to a request. No generated client changes, and 
 by the generator of 1.0.0 is observed like one of today: the layers stand around `aws.Call`, which
 every client sends through.
 
-::: warning A Collector, but no backend, no X-Ray, no AWS
-The spans of this page have been shown by no tracing backend, and no AWS service has read a
-header this page puts on a request: the project has no AWS account
-([Not verified](/project/limits#telemetry)). What is run, on every push: the tests, which are
+::: warning A Collector on every push, and AWS X-Ray once
+On AWS, in the part `telemetry` of the [proof on AWS](/project/aws-proof#ran), which passed,
+[the program of this page](#example) was sampled by a rule of AWS X-Ray, sent its trace
+through the AWS Distro for OpenTelemetry Collector to X-Ray, and the trace was read back from
+X-Ray. That is one trace in one backend. No other backend has shown the spans, no backend has
+stored the metrics, and what an AWS service does with a header this page puts on a request was
+not looked at ([Not verified](/project/limits#telemetry)). What is run, on every push: the tests, which are
 offline; and [the program of this page](#example) against a local stand-in that answers as SQS,
 with its spans sent to a stand-in that takes what is posted to `/v1/traces` and, from 1.5.0, to
 the OpenTelemetry Collector itself, a pinned release of `otelcol` that takes them as protobuf
@@ -38,9 +41,9 @@ semantic conventions was compared by reading: no tool checks it.
 
 From 1.6.0 the same program sends its metrics over OTLP, to the stand-in and to the Collector,
 which takes them in both encodings and writes out the sum and the histogram this page says they
-are. And it asks for the sampling rules of AWS X-Ray, which a stand-in answers: **the sampler
-has never met AWS X-Ray.** Its matching and its reservoirs are held, test by test, against the
-OpenTelemetry sampler for X-Ray, and that is reading and tests, not a run against the service
+are. And it asks for the sampling rules of AWS X-Ray, which a stand-in answers on a push: **the
+sampler has met AWS X-Ray in the proof alone.** Its matching and its reservoirs are held, test by
+test, against the OpenTelemetry sampler for X-Ray
 ([Sampling by X-Ray's rules](#xray-sampling)).
 :::
 
@@ -586,15 +589,18 @@ client of X-Ray, `aws.xray`, and depends on nothing of Blood's own and on no tra
 it answers with a decision, and [`aws.otel.start_decided`](#xray-sampling-span) starts a span
 by one.
 
-::: warning Experimental: it has never met AWS X-Ray
-The project has no AWS account. The sampler is tested with the test layer of the generated
+::: warning Experimental
+The sampler is tested with the test layer of the generated
 client, which scripts X-Ray's answers; and [the program of this page](#example) fetches its
-rules from a stand-in on every push, over HTTP, signed. No request of it has reached X-Ray:
-that the service takes the report as this sampler writes it is not shown
+rules from a stand-in on every push, over HTTP, signed. On AWS, in the part `telemetry` of the
+[proof on AWS](/project/aws-proof#ran), which passed, it fetched the rules of an account from
+X-Ray, decided by one of them, and X-Ray took its report twice. X-Ray assigns a quota when it
+chooses to, and assigned none in the first run: whether the sampler has been seen to take a
+quota of X-Ray is in the log of a run, and not claimed here
 ([Not verified](/project/limits#telemetry)).
 
-So `aws.xray_sampler` ships as **experimental**, [outside the compatibility
-promise](/project/compatibility#xray-sampler), until it has met X-Ray: its declarations and
+`aws.xray_sampler` ships as **experimental**, [outside the compatibility
+promise](/project/compatibility#xray-sampler): its declarations and
 what it decides may change in a minor release, and the release notes say when they do.
 :::
 

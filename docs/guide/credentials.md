@@ -507,8 +507,11 @@ the reference of the tests is the guide's botocore sample.
   renewal, and keep none, as [above](#database-tokens). The guide adds that `AUTH` and `HELLO`
   are not supported inside `MULTI`/`EXEC` or a Lua script.
 
-**What is not checked.** The project has no AWS account, and this library has no client for
-Valkey or Redis: no token made here has been given to a cache. A user name with characters
+**What is checked on AWS, and what is not.** In the part `elasticache` of the [proof on AWS](/project/aws-proof#ran), which
+passed, a serverless cache of Valkey took a token of `elasticache_serverless` (`AUTH`, then
+`PING`, sent by a few lines of Python: this library has no client for Valkey or Redis), and
+refused one that was changed. No replication group has been given a token of
+`aws.tokens.elasticache`. A user name with characters
 that have to be percent-encoded is written as botocore writes it (`%20` for a space), which
 the tests hold; the guide does not say which characters a user id may have.
 
@@ -554,8 +557,11 @@ parameters in another order, and `X-Amz-Expires=899`, one second fewer than it a
   renewal, and keep none, as [above](#database-tokens). IAM authentication "is not supported
   in `MULTI EXEC` commands".
 
-**What is not checked.** The project has no AWS account, and this library has no client for
-Valkey or Redis: no cluster has been given a token made here.
+**What is not checked.** This library has no client for
+Valkey or Redis, and no cluster has taken a token made here: the part `memorydb` of the
+[proof on AWS](/project/aws-proof#ran) had not passed when this was written, because its role lacked a permission to make
+the cluster.
+<!-- PROOF-PENDING: memorydb. When it passes: "**What is checked on AWS.** In the part `memorydb` of the proof on AWS, which passed, a cluster of one node took a token made here, tried by a function inside its VPC, and refused one that was changed." -->
 
 ## Against an emulator
 

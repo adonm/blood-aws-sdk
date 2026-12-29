@@ -78,7 +78,7 @@ and closed with `defer`: the bytes of a body, or the events of a stream. A reque
 stream of bytes is a linear value too, an `aws.Upload` with a `write(piece)`, where zio-aws takes a
 `ZStream` of bytes. An operation that sends events while it is answered returns an `aws.Duplex`,
 with a `send(event)` and an `answer()` that gives the events of the service, where zio-aws takes one
-`ZStream` and returns another; such calls have met no service yet. A paginated operation is called
+`ZStream` and returns another; of such calls, one has met its service, Amazon Transcribe's, in the [proof on AWS](/project/aws-proof#streams). A paginated operation is called
 in a loop:
 a generated function [gives the next page](/guide/pagination-concurrency#pages) at each call of
 the loop, where zio-aws gives a `ZStream` of the items: the pages are not flattened into their

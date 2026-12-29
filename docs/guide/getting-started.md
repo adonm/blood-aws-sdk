@@ -198,9 +198,12 @@ AWS_REGION=eu-west-1 blood run app.main
 The program only reads: it lists queues. [Credentials](/guide/credentials) has the details. The
 chain reads [IAM Identity Center (SSO) and `aws login` profiles](/guide/credentials#sso).
 
-::: tip If this works for you
-A signed request accepted by AWS itself is the one thing this project has not been able to verify: it
-was built without AWS credentials. See [What is tested](/project/testing#not-verified).
+::: tip What has run against AWS
+A program like this one has: `examples.list.main`, which lists the queues of Amazon SQS and the
+tables of DynamoDB, is one of the examples the [proof on AWS itself](/project/aws-proof#ran)
+runs in a real account, in a part that passed. Through 1.6.0 the project had no AWS credentials,
+and what no part of that proof calls has still met an emulator alone. See
+[What is tested](/project/testing#not-verified).
 :::
 
 **Against AWS Emulator.** [AWS Emulator](https://github.com/aws/aws-emulator) is AWS's own local

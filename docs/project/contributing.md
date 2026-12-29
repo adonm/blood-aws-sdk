@@ -95,7 +95,8 @@ An example runs against a real account as well, with a region and credentials wh
 AWS_REGION=eu-west-1 blood run examples.list.main
 ```
 
-No request has been accepted by AWS itself yet: [What is tested](/project/testing#not-verified).
+None of these holds credentials of AWS. What does is [the proof on AWS itself](/project/aws-proof),
+which no push starts: [What is tested](/project/testing#not-verified).
 
 ### A package of your own in the workspace {#in-a-package-of-your-own}
 

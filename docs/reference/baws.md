@@ -675,9 +675,16 @@ which of Lambda's limits, as AWS documents them, each is beyond.
 
 The archive has been unpacked by `unzip` and its program started by the emulator of the Lambda
 Runtime API that AWS publishes, for both processors
-([`scripts/check-lambda.sh`](/reference/scripts#check-lambda)). It has never been given to AWS
-Lambda. The archive of an extension has been unpacked the same way and its program started by the
-same emulator, for the processor of the machine; it has never been published as a layer.
+([`scripts/check-lambda.sh`](/reference/scripts#check-lambda)). AWS Lambda took it, for both
+processors, and started its program, in the part `lambda` of the
+[proof on AWS](/project/aws-proof#ran), which passed; that was a static program. An archive of
+`--dynamic`, of a function that links the CRT, has not started on AWS Lambda: those of 1.6.0
+could not when they were built on Ubuntu 24.04, and what 1.7.0 writes started in AWS's image of
+the runtime on a machine of the project.
+<!-- PROOF-PENDING: app. When it passes: "An archive of the option dynamic, of a function that links the CRT, started on AWS Lambda in the part `app`, on x86-64." -->
+The archive of an extension has been unpacked the same way and its program started by the
+same emulator, for the processor of the machine; published as a layer, AWS Lambda started it
+beside a function in the same part `lambda`.
 
 ## `baws version` and `baws help` {#version}
 

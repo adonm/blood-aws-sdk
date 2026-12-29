@@ -77,12 +77,15 @@ It is young, and the language under it is early pre-alpha:
 - Streaming is not proven. An answer can be [read as it arrives](/guide/streams), and a request
   body that is a stream of bytes [written piece by piece](/guide/streams#uploads): both have met
   AWS Emulator. An operation that sends a stream of events while it is answered is generated, and
-  goes over HTTP/2: [such calls](/guide/streams#duplex) have met scripted peers only, without TLS,
-  and no service.
-- No request accepted by AWS itself has been verified with real credentials. AWS Emulator stands in
-  for AWS: the signatures rest on AWS's published test vectors and on the emulator, which verifies
-  every request it is sent, and what it [cannot serve](/project/testing#emulator-cannot) has met
-  scripted peers alone.
+  goes over HTTP/2: [such calls](/guide/streams#duplex) meet scripted peers, without TLS, on every
+  push, and one of them has met a service, Amazon Transcribe, over TLS.
+- It has been run against AWS itself since 1.7.0, and in part: a [workflow](/project/aws-proof)
+  makes real things in a real account and asks them through the library. Ten of its seventeen
+  parts have passed, six have run and not passed in full, and one has not run. On every push
+  AWS Emulator stands in for AWS: the signatures rest on AWS's published test vectors and on the
+  emulator, which verifies every request it is sent. What neither the emulator serves nor a
+  part of that workflow calls has met scripted peers alone: [Limits](/project/limits#not-verified).
+  <!-- PROOF-PENDING: app, credentials, transfer, load, services, memorydb, refresh. The counts follow the table of docs/project/aws-proof.md#ran. -->
 - Only the latest release gets fixes.
 - It runs on Linux and macOS. On Windows it builds and passes its tests inside a clone of this
   repository, and a program of your own cannot depend on it yet. The CRT is built from source by a

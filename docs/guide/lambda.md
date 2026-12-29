@@ -11,9 +11,19 @@ handler of yours, and tells Lambda the answer or the failure. [`baws lambda
 package`](/reference/baws#lambda) builds the program and writes the archive Lambda takes.
 [The reference](/reference/lambda-runtime) lists every declaration.
 
-::: warning Run under AWS's emulator, never on AWS Lambda
-Nothing on this page has run on AWS Lambda itself: the project has no AWS account
-([Not verified](/project/limits#not-verified)). The function of this page is started in CI by
+::: warning Run under AWS's emulator on every push, and on AWS Lambda in part
+On AWS Lambda itself, in the part `lambda` of the [proof on AWS](/project/aws-proof#ran), which
+passed, ran: a function on x86-64 and on arm64, with a handler that fails, an event that is not
+read and a function that cannot start; response streaming, through `InvokeWithResponseStream`
+and through a function URL; and an external extension, with one event of the Telemetry API. In
+the part `events`, which passed, real events of ten sources were read. A function that calls
+AWS has not started there yet ([Calling AWS from the function](#calling-aws)), and the rest of
+this page has not run on AWS Lambda: an internal extension, the Logs API, telemetry over TCP,
+the bound on a Runtime API that stalls, and the events of every other source
+([Not verified](/project/limits#not-verified)).
+<!-- PROOF-PENDING: app. When it passes: "A function that calls AWS started there too, in the part `app`, with events of Amazon S3, Amazon SQS and DynamoDB Streams." -->
+
+The function of this page is started in CI by
 `aws-lambda-rie`, the emulator of the Lambda Runtime API that AWS publishes, on x86-64 and, under
 QEMU, on arm64 ([`scripts/check-lambda.sh`](/reference/scripts#check-lambda)). The emulator has
 no sandbox, freezes nothing between invocations, sends no SIGTERM and has none of the limits of
@@ -175,6 +185,7 @@ provide { aws.lambda_runtime.RuntimeApi.Graceful.With(at, aws.lambda_runtime.Liv
   the environment.
 
 ::: warning Run under AWS's emulator, never on AWS Lambda
+No part of the [proof on AWS](/project/aws-proof#ran) runs an internal extension.
 [`scripts/check-lambda.sh`](/reference/scripts#check-lambda) starts the function of this page
 with `GREETING_MODE=after`. The emulator says it registered `greeter-after` as an internal
 extension for `INVOKE`, answers two events, and ends each invocation only after the line the
@@ -420,8 +431,10 @@ The function of this page, streaming (`GREETING_MODE=stream`):
   Lambda ends an invocation at its deadline.
 
 [The reference](/reference/lambda-runtime#streaming) has the declarations and what goes over the
-wire. It has run under the emulator, which takes a streamed answer and hands it over whole, and
-never on AWS Lambda.
+wire. It runs under the emulator, which takes a streamed answer and hands it over whole, on
+every push, and it ran on AWS Lambda in the part `lambda` of the [proof on AWS](/project/aws-proof#ran), which passed:
+through `InvokeWithResponseStream` and through a function URL, as it arrived, and with a
+stream that is cut.
 
 ## Calling AWS from the function {#calling-aws}
 
@@ -571,14 +584,15 @@ A test gives `ExtensionsApi.Scripted` the events, and reads what the extension t
 
 <<< @/../examples/lambda_extension/extension_tests.blood#test{blood}
 
-::: warning Run under AWS's emulator, never on AWS Lambda
+::: warning Run under AWS's emulator on every push, and once on AWS Lambda
 [`scripts/check-lambda.sh`](/reference/scripts#check-lambda) packages this extension and has
 `aws-lambda-rie` start it beside the function of this page: it registers, is told of two
 invocations and of the shutdown, and, set not to start, tells the emulator so. The emulator
 reads `/opt/extensions` and nothing else, so the script runs it in a mount namespace of its own;
 where none can be made, that part is left out and said. That is x86-64, or arm64 on a machine of
-arm64: the extension is not run under QEMU. On AWS Lambda itself no extension written with this
-package has run.
+arm64: the extension is not run under QEMU. On AWS Lambda itself, in the part `lambda` of the
+[proof on AWS](/project/aws-proof#ran), which passed, this extension was started from a layer beside a function, registered,
+and was told of the shutdown.
 :::
 
 ### Telemetry {#telemetry}
@@ -645,14 +659,16 @@ A test gives `TelemetryApi.Scripted` the batches, one for each event, beside
 
 <<< @/../examples/lambda_extension/telemetry_tests.blood#telemetry-test{blood}
 
-::: warning Not delivered by AWS's emulator, never run on AWS Lambda
+::: warning Not delivered by AWS's emulator, and one event read on AWS Lambda
 `aws-lambda-rie` answers a subscription with 202 and `Telemetry.NotSupported`, and sends no
 telemetry. [`scripts/check-lambda.sh`](/reference/scripts#check-lambda) checks what it can:
 that the extension listens, that its subscription is one the emulator takes, and that it serves
 its events all the same. What the listener reads of a delivery is tested against a server of the
 package's tests that plays Lambda, with the examples of AWS's pages; so is what it reads of a
-stream over TCP. No delivery of Lambda itself has reached an extension written with this
-package.
+stream over TCP. On AWS Lambda itself, in the part `lambda` of the
+[proof on AWS](/project/aws-proof#ran), which passed, the extension of the example subscribed
+and was sent `platform.report`, which it read with its metrics. No other type of event, no
+line of a log, nothing of the Logs API and nothing over TCP has been read from Lambda.
 :::
 
 ## What is not there {#limits}
