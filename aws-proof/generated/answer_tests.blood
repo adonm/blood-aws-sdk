@@ -1,0 +1,73 @@
+namespace proof.answer
+
+priv fn service(status: u16, code: str, message: str) -> aws.Error {
+    aws.Error { kind: .Service, code: code.clone(), message: message.clone(), status, request_id: "r-1" }
+}
+
+test "a refusal of the caller is one the sweep counts as proof" {
+    assert class_of(service(403, "AccessDeniedException", "User: arn:aws:sts::123456789012:assumed-role/x/y is not authorized to perform: a:B")) == DENIED
+    assert class_of(service(400, "AccessDenied", "no")) == DENIED
+    assert class_of(service(403, "UnauthorizedOperation", "You are not authorized to perform this operation.")) == DENIED
+    assert class_of(service(403, "AuthorizationError", "no")) == DENIED
+    assert class_of(service(403, "OptInRequired", "You are not subscribed to this service.")) == DENIED
+    assert class_of(service(400, "SubscriptionRequiredException", "The AWS Access Key Id needs a subscription for the service")) == DENIED
+    assert !fails(DENIED)
+}
+
+test "an answer that does not take the signature fails the sweep" {
+    for code in ["InvalidSignatureException", "SignatureDoesNotMatch", "IncompleteSignature", "InvalidClientTokenId", "UnrecognizedClientException", "AuthFailure", "MissingAuthenticationToken", "InvalidAccessKeyId", "ExpiredToken"] {
+        assert class_of(service(403, code, "no")) == SIGNATURE
+    }
+    assert fails(SIGNATURE)
+}
+
+test "a request signed for another region or service fails, whatever the code beside it" {
+    assert class_of(service(403, "AccessDeniedException", "Credential should be scoped to a valid region.")) == SIGNATURE
+    assert class_of(service(400, "ValidationException", "Credential should be scoped to correct service: 'x'.")) == SIGNATURE
+    assert class_of(service(403, "Whatever", "The request signature we calculated does not match the signature you provided.")) == SIGNATURE
+}
+
+test "an operation the service does not know fails the sweep" {
+    assert class_of(service(404, "UnknownOperationException", "")) == NO_OPERATION
+    assert class_of(service(400, "InvalidAction", "Could not find operation X for version Y")) == NO_OPERATION
+    assert fails(NO_OPERATION)
+}
+
+test "another error of the service is recorded and fails nothing" {
+    assert class_of(service(400, "ValidationException", "1 validation error detected")) == REFUSED
+    assert class_of(service(404, "ResourceNotFoundException", "none")) == REFUSED
+    assert class_of(service(500, "InternalFailure", "")) == FAULT
+    assert class_of(service(503, "ServiceUnavailableException", "")) == FAULT
+    assert !fails(REFUSED)
+    assert !fails(FAULT)
+}
+
+test "an answer without a code is bare, unless the code was there to be read" {
+    assert class_of(service(403, "Forbidden", "")) == BARE
+    let html = service(404, "NotFound", "")
+    html.body = std.slice.to_vec(std.bytes.of_str("<html><body>Not Found</body></html>"))
+    assert class_of(html) == BARE
+    assert !fails(BARE)
+
+    let json = service(400, "BadRequest", "")
+    json.body = std.slice.to_vec(std.bytes.of_str("{\"__type\":\"com.amazon#ThrottlingException\",\"message\":\"slow\"}"))
+    assert class_of(json) == UNREADABLE
+    let xml = service(403, "Forbidden", "")
+    xml.body = std.slice.to_vec(std.bytes.of_str("<Error><Code>AccessDenied</Code></Error>"))
+    assert class_of(xml) == UNREADABLE
+    let header = service(403, "Forbidden", "")
+    header.headers = [aws.Header { name: "X-Amzn-ErrorType", value: "AccessDeniedException" }]
+    assert class_of(header) == UNREADABLE
+    assert class_of(service(400, "", "")) == UNREADABLE
+    assert fails(UNREADABLE)
+}
+
+test "no answer is recorded, and a failure of this side fails" {
+    assert class_of(aws.Error { kind: .Transport, code: "ConnectionError", message: "the host name is not known" }) == UNREACHABLE
+    assert !fails(UNREACHABLE)
+    assert class_of(aws.Error { kind: .Serialization, code: "MalformedResponse", message: "not JSON", status: 200 }) == UNREADABLE
+    assert class_of(aws.Error { kind: .Signing, code: "SigningFailed", message: "" }) == CLIENT
+    assert class_of(aws.Error { kind: .Config, code: "NoEndpoint", message: "" }) == CLIENT
+    assert class_of(aws.Error { kind: .Credentials, code: "NoCredentials", message: "" }) == CLIENT
+    assert fails(CLIENT)
+}

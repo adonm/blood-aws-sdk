@@ -1,0 +1,193 @@
+/// What an answer of AWS shows about the request it answers, for the part `sweep` of the
+/// proof: one call to every service, by a role that is allowed almost nothing.
+///
+/// A call that is refused proves as much as one that is served, when the refusal is of the
+/// right kind. AWS checks the signature of a request before it asks whether the caller may
+/// make it: `AccessDenied` means that the request reached the service the library meant it
+/// for, in the region it signed it for, with a signature that service took. The answers
+/// that say the opposite are few, and `class_of` names them.
+namespace proof.answer
+
+/// The call was served, and its answer was read into the output of the operation.
+pub const OK: str = "ok"
+/// The service took the signature and refused the caller: no permission, no subscription.
+pub const DENIED: str = "denied"
+/// The service answered with another error of its own, between 400 and 499: it read the
+/// request, and the library read the code of its answer.
+pub const REFUSED: str = "refused"
+/// The service answered with an error of its own, 500 or above.
+pub const FAULT: str = "fault"
+/// An error answer without a code, and with nothing in it a code could be read from: an
+/// empty body, or the page of something in front of the service.
+pub const BARE: str = "bare"
+/// No answer: the name of the endpoint is not known, or nothing took the connection. A
+/// service that is not in the region, or no longer anywhere.
+pub const UNREACHABLE: str = "unreachable"
+/// The service did not take the signature, or the credentials it was made with.
+pub const SIGNATURE: str = "signature"
+/// The service does not know the operation it was asked for.
+pub const NO_OPERATION: str = "no-operation"
+/// An answer the library could not read: a success that does not decode, or an error
+/// whose code is in the answer and was not found.
+pub const UNREADABLE: str = "unreadable"
+/// The call failed on this side before it was sent, or for no reason of the service.
+pub const CLIENT: str = "client"
+
+/// Whether a call that ended in `class` fails the sweep: the classes that say the library
+/// signed, addressed or read something wrongly.
+pub fn fails(class: str) -> bool {
+    class == SIGNATURE || class == NO_OPERATION || class == UNREADABLE || class == CLIENT
+}
+
+/// The codes with which a service says that the signature, or the key or the token it was
+/// made with, is not one it takes. `AuthFailure` is Amazon EC2's.
+priv const NOT_SIGNED: [str; 20] = [
+    "InvalidSignatureException",
+    "InvalidSignature",
+    "SignatureDoesNotMatch",
+    "IncompleteSignature",
+    "IncompleteSignatureException",
+    "InvalidClientTokenId",
+    "UnrecognizedClientException",
+    "UnrecognizedClient",
+    "InvalidAccessKeyId",
+    "AuthFailure",
+    "MissingAuthenticationToken",
+    "MissingAuthenticationTokenException",
+    "InvalidToken",
+    "InvalidTokenException",
+    "ExpiredToken",
+    "ExpiredTokenException",
+    "RequestExpired",
+    "RequestTimeTooSkewed",
+    "AuthorizationHeaderMalformed",
+    "InvalidSecurity",
+]
+
+/// The codes with which a service says that it has no such operation.
+priv const NOT_KNOWN: [str; 3] = [
+    "UnknownOperationException",
+    "UnknownOperation",
+    "InvalidAction",
+]
+
+/// What a code holds when the service took the signature and refused the caller.
+priv const NOT_ALLOWED: [str; 9] = [
+    "AccessDenied",
+    "Unauthorized",
+    "NotAuthorized",
+    "Forbidden",
+    "AuthorizationError",
+    "OptInRequired",
+    "SubscriptionRequired",
+    "NotSubscribed",
+    "AccountNotRegistered",
+]
+
+/// What a message says when the request was signed for another region or another service
+/// than the one that got it: the code that comes with it differs from service to service.
+priv const SIGNED_FOR_ANOTHER: [str; 4] = [
+    "Credential should be scoped to",
+    "The request signature we calculated does not match",
+    "not signed with",
+    "Authorization header requires",
+]
+
+/// What the body of an error answer holds when its code is in it.
+priv const CODE_MARKS: [str; 6] = ["\"__type\"", "\"code\"", "\"Code\"", "<Code>", "<code>", "\"errorCode\""]
+
+/// The names the library gives an error answer that carries no code, from its status.
+priv const STATUS_NAMES: [str; 17] = [
+    "MovedPermanently", "NotModified", "BadRequest", "Unauthorized", "Forbidden", "NotFound",
+    "MethodNotAllowed", "Conflict", "PreconditionFailed", "RequestedRangeNotSatisfiable",
+    "TooManyRequests", "InternalServerError", "NotImplemented", "BadGateway",
+    "ServiceUnavailable", "GatewayTimeout", "UnknownError",
+]
+
+priv fn any_in(text: str, parts: [str]) -> bool {
+    for part in parts {
+        if std.text.contains(text, part) { return true }
+    }
+    false
+}
+
+priv fn one_of(text: str, all: [str]) -> bool {
+    for one in all {
+        if text == one { return true }
+    }
+    false
+}
+
+/// Whether the error answer `e` has a code somewhere that the library did not read: its
+/// `code` is then the name of its status, and its body or its headers hold one.
+priv fn code_was_missed(e: aws.Error) -> bool {
+    if !one_of(e.code, STATUS_NAMES) { return false }
+    for header in e.headers {
+        if std.text.lower(header.name) == "x-amzn-errortype" && !header.value.is_empty() { return true }
+    }
+    any_in(std.text.from_utf8_lossy(e.body), CODE_MARKS)
+}
+
+/// The class of a call that failed with `e`.
+pub fn class_of(e: aws.Error) -> str {
+    match e.kind {
+        .Transport => return UNREACHABLE,
+        .Serialization => return UNREADABLE,
+        .Service => (),
+        _ => return CLIENT,
+    }
+    if one_of(e.code, NOT_SIGNED) || any_in(e.message, SIGNED_FOR_ANOTHER) { return SIGNATURE }
+    if e.code.is_empty() || code_was_missed(e) { return UNREADABLE }
+    if one_of(e.code, STATUS_NAMES) {
+        // No code, and none to be found. `Forbidden` and `Unauthorized` are among the
+        // names: an answer of that status without a code says too little to count as a
+        // refusal of the caller.
+        return BARE
+    }
+    if one_of(e.code, NOT_KNOWN) { return NO_OPERATION }
+    if e.status >= 500 { return FAULT }
+    if any_in(e.code, NOT_ALLOWED) { return DENIED }
+    REFUSED
+}
+
+/// The code of the failure `Unsent` answers every request with.
+pub const NOT_SENT: str = "NotSent"
+
+/// A transport that sends nothing: it tells `proof.Sent` where the request would have gone
+/// and fails. With it a program of the proof says, on a machine without an account, the
+/// address the endpoint rules of each service give for each of its calls, signed and all,
+/// and no byte leaves the machine. The programs provide it when `PROOF_SEND` is `no`.
+pub layer Unsent: aws.Transport needs { aws.Transport, proof.Sent } {
+    fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
+        proof.Sent.to("${req.method} ${proof.without_query(req.url)}")
+        fail aws.Error { kind: .Transport, code: NOT_SENT, message: "PROOF_SEND is `no`: nothing is sent" }
+    }
+    ..
+}
+
+/// Whether the programs are to send nothing: `PROOF_SEND` is `no`.
+pub fn dry() -> bool needs { std.sys.Env } {
+    (std.sys.Env.var("PROOF_SEND") ?? "") == "no"
+}
+
+/// A transport that sends a request only to an address that begins with `prefix`, and
+/// fails every other as `Unsent` does. A program that is tried against a server of the
+/// machine provides it, with `PROOF_SEND_TO`: an endpoint that is set for every service
+/// does not hold a client whose endpoint rules do not read it for an operation (those of
+/// AWS Sign-In do not, for the operations of its control plane), and that call would
+/// otherwise go to AWS.
+pub layer OnlyTo(prefix: str): aws.Transport needs { aws.Transport } {
+    fn send(req: aws.HttpRequest) -> aws.HttpResponse fails { aws.Error } {
+        if !req.url.starts_with(prefix) {
+            fail aws.Error { kind: .Transport, code: NOT_SENT, message: "PROOF_SEND_TO is `${prefix}`: nothing is sent to another address" }
+        }
+        aws.Transport.send(req)?
+    }
+    ..
+}
+
+/// The value of `PROOF_SEND_TO`: the beginning of the only addresses a request may go to,
+/// or the empty text for any.
+pub fn only_to() -> str needs { std.sys.Env } {
+    std.sys.Env.var("PROOF_SEND_TO") ?? ""
+}

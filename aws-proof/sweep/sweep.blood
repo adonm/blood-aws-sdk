@@ -1,0 +1,114 @@
+/// One call to every service, for the part `sweep` of the proof on AWS itself.
+///
+///     proof.sweep.main -- [SERVICE...]
+///
+/// The calls are those of aws-proof/sweep/table.tsv, of which this program holds one shard:
+/// aws-proof/sweep/calls.py writes the file of its calls, `calls.blood`, beside this one,
+/// and aws-proof/generated.sh builds the two against the generated clients. With SERVICEs,
+/// only those are called.
+///
+/// Each call is one line of standard output, its fields separated by tabs:
+///
+///     row CLASS SERVICE PROTOCOL OPERATION STATUS CODE REQUEST-ID ADDRESS MESSAGE
+///
+/// CLASS is one of `proof.answer`, which says what each means. The program ends with the
+/// status 1 when a call ended in a class that fails the sweep, and with 0 otherwise: a call
+/// that was refused, or that found no service to answer it, is recorded and fails nothing.
+///
+/// With `PROOF_SEND=no` in the environment nothing is sent: each call is made ready and
+/// signed, and its line has the address it would have gone to, under the class
+/// `unreachable` and the code `NotSent`. A call the library cannot make ready shows there
+/// as `client`, on a machine without an account. With `PROOF_SEND_TO=PREFIX` a request is
+/// sent only to an address that begins with PREFIX, and any other ends the same way: that
+/// is for a server of the machine, which `AWS_ENDPOINT_URL` alone does not hold every
+/// client to.
+namespace proof.sweep
+
+/// One line of the table: the model the service is generated from, and what is called.
+pub struct Call {
+    pub service: str
+    pub protocol: str
+    pub operation: str
+}
+
+/// What the calls of a program came to.
+pub struct Tally {
+    pub calls: u64 = 0
+    pub failed: u64 = 0
+}
+
+/// Text for one field of a line: no tab and no line break, and not longer than `most`.
+priv fn field(text: str, most: u64) -> str {
+    let flat = std.text.replace(std.text.replace(std.text.replace(text, "\t", " "), "\n", " "), "\r", " ")
+    if flat.len() <= most { return flat }
+    let cut = flat.floor_char_boundary(most)
+    "${flat[0..cut]}..."
+}
+
+priv fn or_dash(text: str) -> str {
+    if text.is_empty() { "-" } else { text.clone() }
+}
+
+/// Whether the call is one of those that were asked for: all of them, when none was named.
+pub fn wanted(only: Vec<str>, service: str) -> bool {
+    only.is_empty() || only.contains(service)
+}
+
+/// Writes the line of one call, and counts it. `before` is how many requests the stack had
+/// sent before the call: a call that sent none has no address to name.
+pub fn told(mut tally: Tally, call: Call, before: u64, outcome: Result<(), aws.Error>) needs { proof.Sent, std.sys.Stdio } {
+    let address = if proof.Sent.count() > before { proof.Sent.last() } else { "-" }
+    tally.calls += 1
+    match outcome {
+        .Ok(_) => proof.say("row\t${proof.answer.OK}\t${call.service}\t${call.protocol}\t${call.operation}\t200\t-\t-\t${address}\t-"),
+        .Err(e) => {
+            let class = proof.answer.class_of(e)
+            if proof.answer.fails(class) { tally.failed += 1 }
+            proof.say("row\t${class}\t${call.service}\t${call.protocol}\t${call.operation}\t${e.status}\t${or_dash(field(e.code, 80))}\t${or_dash(field(e.request_id, 80))}\t${address}\t${or_dash(field(e.message, 300))}")
+        },
+    }
+}
+
+// A layer that binds C, as those of `aws.crt` do, is provided in the body of `main`.
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        let only = std.os.args()
+        let options = aws.crt.Options.from_env()
+        // A service that is not in the region has no address to connect to, or none that
+        // answers: the sweep waits for neither as long as a program would.
+        options.connect_timeout_ms = 5_000
+        options.request_timeout_ms = 20_000
+        let tally = Tally {}
+        if proof.answer.dry() {
+            provide { aws.crt.Native, aws.crt.Live(options), proof.Sent.Kept, proof.answer.Unsent, aws.Call.Live(config), aws.Call.Discovery(config) } {
+                calls(mut tally, only)
+            }
+        } else {
+            provide {
+                aws.crt.Native,
+                aws.crt.Live(options),
+                proof.answer.OnlyTo(proof.answer.only_to()),
+                proof.Sent.Kept,
+                proof.Watched,
+                aws.Call.Live(config),
+                // The two services of Timestream are called at an address they are asked
+                // for first.
+                aws.Call.Discovery(config),
+                // One more try for a call that was throttled or cut: the sweep is hundreds
+                // of calls in a row.
+                aws.Call.Retry(aws.RetryPolicy { max_attempts: 2 }),
+            } {
+                calls(mut tally, only)
+            }
+        }
+        std.sys.Stdio.eprintln("${tally.calls} calls, of which ${tally.failed} ended in a class that fails the sweep")
+        if tally.calls == 0 { fail proof.usage("proof.sweep.main -- [SERVICE...], with services of this shard") }
+        if tally.failed > 0 { 1 } else { 0 }
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            2
+        },
+    }
+}

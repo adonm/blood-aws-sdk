@@ -1,0 +1,800 @@
+/// Streams of events against AWS itself, for the part `streams` of the proof: the answers
+/// that come an event at a time, and the calls that send events while they are answered,
+/// over HTTP/2.
+///
+///     proof.streams.main -- probe MODEL           whether the account may call the model
+///     proof.streams.main -- converse MODEL        Bedrock Converse, answered whole
+///     proof.streams.main -- converse-stream MODEL Bedrock ConverseStream, its events in order
+///     proof.streams.main -- invoke-stream MODEL   Bedrock InvokeModelWithResponseStream
+///     proof.streams.main -- refused MODEL         a request Bedrock refuses before it streams
+///     proof.streams.main -- stop MODEL            a stream closed in the middle, and a call after it
+///     proof.streams.main -- transcribe            speech of Amazon Polly, sent to Amazon Transcribe
+///     proof.streams.main -- transcribe-refused    a call that goes both ways, refused
+///     proof.streams.main -- transcribe-quiet      what Transcribe says to a call that stops sending
+///     proof.streams.main -- kinesis STREAM NAME   SubscribeToShard, read fast and read slowly
+///     proof.streams.main -- kinesis-gone STREAM NAME   what a subscription says when its consumer goes
+///     proof.streams.main -- tail GROUP_ARN GROUP  CloudWatch Logs StartLiveTail
+///     proof.streams.main -- select BUCKET KEY     Amazon S3 SelectObjectContent
+///
+/// It is no file of a package of the workspace: its clients of Amazon Kinesis, Amazon
+/// Transcribe, CloudWatch Logs and Amazon Polly are not checked in. aws-proof/generated.sh
+/// generates them and builds this file with them, away from the checkout.
+///
+/// `probe` ends with the status 3, and its reason as the last line, when the account may
+/// not call the model: the part then leaves the checks of Bedrock out. A mode that asks a
+/// question says its answer in its last line.
+namespace proof.streams
+
+priv const QUESTION: str = "Count from one to five, in words."
+priv const MOST_TOKENS: i32 = 60
+priv const SPOKEN: str = "One, two, three, four, five. This is a test of streaming."
+priv const SAMPLE_RATE: i32 = 16000
+/// A tenth of a second of 16-bit samples at 16 kHz.
+priv const AUDIO_CHUNK: u64 = 3200
+/// The records of the slow read: more together than the transport holds of an answer
+/// that nobody reads, which is 256 KiB.
+priv const BIG_RECORDS: u64 = 8
+priv const BIG_RECORD: u64 = 262144
+priv const SMALL_RECORDS: u64 = 3
+/// The status of a program that could not ask its question of the model.
+priv const NOT_ACCESSIBLE: u8 = 3
+priv const TAIL_STREAM: str = "live-tail"
+
+priv fn question() -> Vec<aws.bedrockruntime.Message> {
+    [aws.bedrockruntime.Message {
+        role: aws.bedrockruntime.ConversationRole.USER,
+        content: [aws.bedrockruntime.ContentBlock.Text(QUESTION)],
+    }]
+}
+
+priv fn few_tokens() -> Option<aws.bedrockruntime.InferenceConfiguration> {
+    .Some(aws.bedrockruntime.InferenceConfiguration { max_tokens: .Some(MOST_TOKENS) })
+}
+
+/// Fails unless the usage of an answer adds up.
+priv fn usage_adds_up(usage: aws.bedrockruntime.TokenUsage) fails { aws.Error } {
+    if usage.input_tokens <= 0 || usage.output_tokens <= 0 {
+        fail proof.unexpected("the usage says ${usage.input_tokens} tokens in and ${usage.output_tokens} out")
+    }
+    if usage.output_tokens > MOST_TOKENS {
+        fail proof.unexpected("${usage.output_tokens} tokens came out, and ${MOST_TOKENS} were allowed")
+    }
+    if usage.total_tokens != usage.input_tokens + usage.output_tokens {
+        fail proof.unexpected("the usage says ${usage.total_tokens} tokens in all, for ${usage.input_tokens} in and ${usage.output_tokens} out")
+    }
+}
+
+/// Whether `e` says that the account, and not the request, is what Bedrock refuses: no
+/// access to the model, or no quota for it. A refusal of IAM is none of these: it means
+/// the role of the proof lacks a permission, and is a failure.
+priv fn not_accessible(e: aws.Error) -> bool {
+    if e.kind != .Service { return false }
+    if e.is("AccessDeniedException") { return !std.text.contains(e.message, "is not authorized to perform") }
+    e.is("ResourceNotFoundException") || e.is("ThrottlingException") || e.is("ServiceQuotaExceededException") || e.is("ModelNotReadyException")
+}
+
+/// One short call of the model. Says whether the account may call it.
+priv fn probe(model: str) -> u8 needs { aws.bedrockruntime.BedrockRuntime, std.sys.Stdio } fails { aws.Error } {
+    let asked = try aws.bedrockruntime.BedrockRuntime.converse(aws.bedrockruntime.ConverseRequest {
+        model_id: model.clone(),
+        messages: .Some(question()),
+        inference_config: few_tokens(),
+    })
+    match asked {
+        .Ok(_) => {
+            proof.say("the account may call ${model}")
+            0
+        },
+        .Err(e) => {
+            if !not_accessible(e) { fail e }
+            proof.say("the account may not call ${model} in this region: ${e.code} (HTTP ${e.status}): ${e.message}")
+            NOT_ACCESSIBLE
+        },
+    }
+}
+
+priv fn converse(model: str) needs { aws.bedrockruntime.BedrockRuntime, std.sys.Stdio } fails { aws.Error } {
+    let answer = aws.bedrockruntime.BedrockRuntime.converse(aws.bedrockruntime.ConverseRequest {
+        model_id: model.clone(),
+        messages: .Some(question()),
+        inference_config: few_tokens(),
+    })?
+    let text = ""
+    if answer.output is .Message(message) {
+        for block in message.content {
+            if block is .Text(piece) { text.push(piece) }
+        }
+    }
+    proof.say("Converse: `${text}`, stopped for ${answer.stop_reason.value}, ${answer.usage.input_tokens} tokens in and ${answer.usage.output_tokens} out, ${answer.metrics.latency_ms} ms")
+    if text.is_empty() { fail proof.unexpected("Converse answered with no text") }
+    if answer.stop_reason.value.is_empty() { fail proof.unexpected("Converse did not say why the answer stopped") }
+    usage_adds_up(answer.usage)?
+}
+
+/// `ConverseStream`, and the order of its events: the message starts, its text comes in
+/// deltas of one block, the block stops, the message stops, and what it cost comes last.
+priv fn converse_stream(model: str) needs { aws.bedrockruntime.BedrockRuntime, aws.Call, std.sys.Stdio } fails { aws.Error } {
+    let answer = aws.bedrockruntime.BedrockRuntime.converse_stream(aws.bedrockruntime.ConverseStreamRequest {
+        model_id: model.clone(),
+        messages: .Some(question()),
+        inference_config: few_tokens(),
+    })?
+    defer answer.close()
+
+    // What came, one letter an event: S the start of the message, b the start of a block,
+    // d a delta, e the end of a block, E the end of the message, M the metadata.
+    let order = ""
+    let text = ""
+    let stopped = ""
+    let metadata: u64 = 0
+    loop {
+        let .Some(event) = answer.next()? else { break }
+        match event {
+            .MessageStart(start) => {
+                order.push("S")
+                if start.role != aws.bedrockruntime.ConversationRole.ASSISTANT { fail proof.unexpected("the message that starts is of the role `${start.role.value}`") }
+            },
+            .ContentBlockStart(_) => order.push("b"),
+            .ContentBlockDelta(block) => {
+                order.push("d")
+                if block.delta is .Text(piece) { text.push(piece) }
+            },
+            .ContentBlockStop(_) => order.push("e"),
+            .MessageStop(stop) => {
+                order.push("E")
+                stopped = stop.stop_reason.value.clone()
+            },
+            .Metadata(told) => {
+                order.push("M")
+                metadata += 1
+                usage_adds_up(told.usage)?
+                if told.metrics.latency_ms <= 0 { fail proof.unexpected("the metadata says the answer took ${told.metrics.latency_ms} ms") }
+                proof.say("the metadata: ${told.usage.input_tokens} tokens in, ${told.usage.output_tokens} out, ${told.metrics.latency_ms} ms")
+            },
+            _ => order.push("?"),
+        }
+    }
+    proof.say("ConverseStream: `${text}`, stopped for ${stopped}; its events, in order: ${order}")
+    if text.is_empty() { fail proof.unexpected("ConverseStream answered with no text") }
+    if !order.starts_with("S") { fail proof.unexpected("the stream did not begin with the start of the message: ${order}") }
+    if !order.ends_with("EM") { fail proof.unexpected("the stream did not end with the end of the message and then the metadata: ${order}") }
+    if metadata != 1 { fail proof.unexpected("the metadata came ${metadata} times") }
+    if !order.contains("d") || !order.contains("e") { fail proof.unexpected("no block of text was sent and ended: ${order}") }
+    if order.contains("?") { fail proof.unexpected("an event came that is none of the model's: ${order}") }
+    // Every delta is before the end of its block, and that before the end of the message.
+    let last_delta = last_of(order, 'd')
+    let last_block_end = last_of(order, 'e')
+    let message_end = last_of(order, 'E')
+    if last_delta > last_block_end || last_block_end > message_end {
+        fail proof.unexpected("the events are out of order: ${order}")
+    }
+    if stopped.is_empty() { fail proof.unexpected("ConverseStream never said why the answer stopped") }
+}
+
+/// Where the byte `c` is last in `text`, which holds it.
+priv fn last_of(text: str, c: u8) -> u64 {
+    let at: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == c { at = i }
+    }
+    at
+}
+
+/// `InvokeModelWithResponseStream`, with the request Amazon Nova takes: each event is a
+/// chunk of bytes, and each chunk here a JSON document of the model.
+priv fn invoke_stream(model: str) needs { aws.bedrockruntime.BedrockRuntime, aws.Call, std.sys.Stdio } fails { aws.Error } {
+    let body = "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"${QUESTION}\"}]}],\"inferenceConfig\":{\"maxTokens\":${MOST_TOKENS}}}"
+    let answer = aws.bedrockruntime.BedrockRuntime.invoke_model_with_response_stream(aws.bedrockruntime.InvokeModelWithResponseStreamRequest {
+        model_id: model.clone(),
+        body: .Some(aws.Blob.from_text(body)),
+        content_type: .Some("application/json"),
+        accept: .Some("application/json"),
+    })?
+    defer answer.close()
+    let kind = answer.output.content_type.clone()
+    let chunks: u64 = 0
+    let bytes: u64 = 0
+    let last = ""
+    loop {
+        let .Some(event) = answer.next()? else { break }
+        if event is .Chunk(part) {
+            chunks += 1
+            if part.bytes is .Some(blob) {
+                bytes += blob.bytes.len()
+                last = std.text.from_utf8_lossy(blob.bytes)
+                if !last.starts_with("{") || !last.ends_with("}") { fail proof.unexpected("a chunk is no JSON document: ${last}") }
+            }
+        }
+    }
+    proof.say("InvokeModelWithResponseStream: ${chunks} chunks of ${kind}, ${bytes} bytes; the last: ${last}")
+    if chunks < 2 || bytes == 0 { fail proof.unexpected("InvokeModelWithResponseStream answered with ${chunks} chunks") }
+    if kind != "application/json" { fail proof.unexpected("the header of the answer says its chunks are `${kind}`") }
+}
+
+/// A request that Bedrock refuses for what it says, before any stream: it fails as any
+/// call does, with the error of the model, and leaves nothing to close.
+priv fn refused(model: str) needs { aws.bedrockruntime.BedrockRuntime, aws.Call, std.sys.Stdio } fails { aws.Error } {
+    // No message at all: a conversation has to have one.
+    let asked = try aws.bedrockruntime.BedrockRuntime.converse_stream(aws.bedrockruntime.ConverseStreamRequest {
+        model_id: model.clone(),
+        messages: .Some([]),
+        inference_config: few_tokens(),
+    })
+    match asked {
+        .Ok(answer) => {
+            answer.close()
+            fail proof.unexpected("a conversation without a message was answered")
+        },
+        .Err(e) => {
+            if !e.is(aws.bedrockruntime.error.VALIDATION_EXCEPTION) || e.status != 400 { fail e }
+            if e.message.is_empty() || e.request_id.is_empty() { fail proof.unexpected("the refusal has no message or no request id: ${e.describe()}") }
+            proof.say("a conversation without a message is refused: ${e.describe()}")
+        },
+    }
+}
+
+/// A stream that is closed after its first piece of text, which is how a reader stops:
+/// nothing is left behind, and the next call is answered.
+priv fn stop(model: str) needs { aws.bedrockruntime.BedrockRuntime, aws.Call, std.sys.Stdio } fails { aws.Error } {
+    for round in 0..3 {
+        let answer = aws.bedrockruntime.BedrockRuntime.converse_stream(aws.bedrockruntime.ConverseStreamRequest {
+            model_id: model.clone(),
+            messages: .Some(question()),
+            inference_config: few_tokens(),
+        })?
+        defer answer.close()
+        let events: u64 = 0
+        loop {
+            let .Some(event) = answer.next()? else { fail proof.unexpected("the stream ended before a piece of text came") }
+            events += 1
+            if event is .ContentBlockDelta(_) { break }
+        }
+        proof.say("round ${round}: closed the stream after ${events} events, at its first piece of text")
+    }
+    converse(model)?
+}
+
+// ---------------------------------------------------------------------------------------
+// Amazon Transcribe: a call that goes both ways
+// ---------------------------------------------------------------------------------------
+
+/// Speech as Amazon Transcribe takes it: 16-bit samples at 16 kHz, from Amazon Polly.
+priv fn speech() -> Vec<u8> needs { aws.polly.Polly, std.sys.Stdio } fails { aws.Error } {
+    let spoken = aws.polly.Polly.synthesize_speech(aws.polly.SynthesizeSpeechInput {
+        output_format: aws.polly.OutputFormat.PCM,
+        sample_rate: .Some("${SAMPLE_RATE}"),
+        text: SPOKEN,
+        voice_id: aws.polly.VoiceId.JOANNA,
+    })?
+    let .Some(audio) = spoken.audio_stream else { fail proof.unexpected("SynthesizeSpeech answered without audio") }
+    proof.say("Amazon Polly: ${audio.bytes.len()} bytes of ${spoken.content_type ?? "?"} for ${spoken.request_characters ?? 0} characters")
+    // A second of speech is 32,000 bytes.
+    if audio.bytes.len() < 32000 { fail proof.unexpected("the speech is ${audio.bytes.len()} bytes, which is less than a second") }
+    std.slice.to_vec(audio.bytes)
+}
+
+priv fn transcription() -> aws.transcribestreaming.StartStreamTranscriptionRequest {
+    aws.transcribestreaming.StartStreamTranscriptionRequest {
+        language_code: .Some(aws.transcribestreaming.LanguageCode.EN_US),
+        media_sample_rate_hertz: SAMPLE_RATE,
+        media_encoding: aws.transcribestreaming.MediaEncoding.PCM,
+    }
+}
+
+priv fn audio_event(bytes: [u8]) -> aws.transcribestreaming.AudioStream {
+    aws.transcribestreaming.AudioStream.AudioEvent(aws.transcribestreaming.AudioEvent { audio_chunk: .Some(aws.Blob.from_bytes(bytes)) })
+}
+
+/// The whole seconds since `began`, a reading of the clock.
+priv fn seconds_since(began: u64) -> u64 needs { std.sys.Clock } {
+    (std.sys.Clock.now() - began) / 1_000_000_000
+}
+
+/// What the events of a transcription came to.
+priv struct Heard {
+    events: u64 = 0
+    partial: u64 = 0
+    whole: u64 = 0
+    text: str = ""
+}
+
+/// Reads the answer of a transcription to its end.
+priv fn hear(mut answer: aws.Events<aws.transcribestreaming.StartStreamTranscriptionResponse, aws.transcribestreaming.TranscriptResultStream>) -> Heard needs { aws.Call } fails { aws.Error } {
+    let heard = Heard {}
+    loop {
+        let .Some(event) = answer.next()? else { break }
+        heard.events += 1
+        let .TranscriptEvent(said) = event else { continue }
+        let .Some(transcript) = said.transcript else { continue }
+        for result in transcript.results ?? [] {
+            let partial = result.is_partial ?? false
+            if partial { heard.partial += 1 } else { heard.whole += 1 }
+            for alternative in result.alternatives ?? [] {
+                if !partial {
+                    if !heard.text.is_empty() { heard.text.push(" ") }
+                    heard.text.push(alternative.transcript ?? "")
+                }
+            }
+        }
+    }
+    heard
+}
+
+/// The speech goes up as signed events, a tenth of a second each and no faster than it
+/// was spoken, the end is said, and the transcript is read to the end of the answer.
+priv fn transcribe() needs { aws.polly.Polly, aws.transcribestreaming.TranscribeStreaming, aws.Call, proof.Sent, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let audio = speech()?
+    let call = aws.transcribestreaming.TranscribeStreaming.start_stream_transcription(transcription())?
+    defer call.close()
+    let at: u64 = 0
+    while at < audio.len() {
+        let end = std.num.min(at + AUDIO_CHUNK, audio.len())
+        call.send(audio_event(audio[at..end]))?
+        at = end
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    // Half a second of silence, so that the last word is not cut.
+    let silence: Vec<u8> = Vec.filled(AUDIO_CHUNK, 0)
+    for _ in 0..5 {
+        call.send(audio_event(silence))?
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    call.end()?
+    proof.say("sent ${call.sent()} events of audio over HTTP/2, each signed after the one before it, and the end")
+
+    let answer = call.answer()?
+    defer answer.close()
+    let session = answer.output.session_id ?? ""
+    let rate = answer.output.media_sample_rate_hertz ?? 0
+    proof.say("the head of the answer: a session id of ${session.len()} characters, ${rate} Hz, ${(answer.output.media_encoding ?? aws.transcribestreaming.MediaEncoding { value: "?" }).value}")
+    if session.is_empty() || rate != SAMPLE_RATE { fail proof.unexpected("the head of the answer names no session, or another sample rate than the request") }
+    let heard = hear(mut answer)?
+    proof.say("the answer: ${heard.events} events, ${heard.partial} partial results and ${heard.whole} whole ones: `${heard.text}`")
+    if heard.whole == 0 || heard.text.is_empty() { fail proof.unexpected("no whole result with a transcript came for ${audio.len()} bytes of speech") }
+    // What a model hears is its own business: one word of the ten is asked for.
+    let lower = std.text.lower(heard.text)
+    if !lower.contains("test") && !lower.contains("three") && !lower.contains("five") && !lower.contains("3") && !lower.contains("5") {
+        fail proof.unexpected("the transcript holds none of the words that were spoken: ${heard.text}")
+    }
+    proof.say("the stream ended as it should, after the request to ${proof.Sent.last()}")
+}
+
+/// A call that goes both ways and that the service refuses from its head: a sample rate
+/// that no audio has. The refusal is the failure of `answer`.
+priv fn transcribe_refused() needs { aws.transcribestreaming.TranscribeStreaming, aws.Call, std.sys.Stdio } fails { aws.Error } {
+    let request = transcription()
+    request.media_sample_rate_hertz = 1
+    let call = aws.transcribestreaming.TranscribeStreaming.start_stream_transcription(request)?
+    defer call.close()
+    let silence: Vec<u8> = Vec.filled(AUDIO_CHUNK, 0)
+    // The service may have answered already: a send that finds the exchange over fails
+    // with the answer too, or as `StreamEnded`.
+    let sent = try call.send(audio_event(silence))
+    let ended = try call.end()
+    let asked = try call.answer()
+    match asked {
+        .Ok(answer) => {
+            defer answer.close()
+            // An answer whose head is a success: the refusal then comes as the first event.
+            let first = try answer.next()
+            match first {
+                .Ok(_) => fail proof.unexpected("a transcription of audio at 1 Hz was begun"),
+                .Err(e) => {
+                    if e.kind != .Service || e.code.is_empty() { fail e }
+                    proof.say("refused in the stream of the answer: ${e.describe()}")
+                },
+            }
+        },
+        .Err(e) => {
+            if e.kind != .Service || e.code.is_empty() || e.status < 400 || e.status > 499 { fail e }
+            proof.say("refused from the head of the answer: ${e.describe()}")
+        },
+    }
+    if sent is .Err(e) { proof.say("the event that was sent meanwhile: ${e.describe()}") }
+    if ended is .Err(e) { proof.say("the end that was said meanwhile: ${e.describe()}") }
+}
+
+/// A question: what Transcribe does with a call that sends a second of silence and then
+/// nothing, neither audio nor its end. Its documentation says an error of a stream comes
+/// as a message of the stream; this is where one would.
+priv fn transcribe_quiet() needs { aws.transcribestreaming.TranscribeStreaming, aws.Call, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let call = aws.transcribestreaming.TranscribeStreaming.start_stream_transcription(transcription())?
+    defer call.close()
+    let silence: Vec<u8> = Vec.filled(AUDIO_CHUNK, 0)
+    for _ in 0..10 {
+        call.send(audio_event(silence))?
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    let began = std.sys.Clock.now()
+    let asked = try call.answer()
+    match asked {
+        .Ok(answer) => quiet_answer(move answer, began),
+        .Err(e) => proof.say("after ${seconds_since(began)} s the call was refused from its head: ${e.describe()}"),
+    }
+}
+
+/// Reads the answer of a call that stopped sending until it ends, and says how it did.
+priv fn quiet_answer(move answer: aws.Events<aws.transcribestreaming.StartStreamTranscriptionResponse, aws.transcribestreaming.TranscriptResultStream>, began: u64) needs { aws.Call, std.sys.Clock, std.sys.Stdio } {
+    defer answer.close()
+    let events: u64 = 0
+    loop {
+        let next = try answer.next()
+        match next {
+            .Ok(.Some(_)) => events += 1,
+            .Ok(.None) => {
+                proof.say("after ${events} events and ${seconds_since(began)} s the answer ended without an error")
+                return
+            },
+            .Err(e) => {
+                // A wait of this side that ran out is no answer of the service: the
+                // question is asked for two minutes.
+                if e.failed_as(aws.error.TIMEOUT) && seconds_since(began) < 120 { continue }
+                proof.say("after ${events} events and ${seconds_since(began)} s the stream of the answer failed: ${e.describe()}")
+                return
+            },
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Amazon Kinesis: SubscribeToShard, over HTTP/2
+// ---------------------------------------------------------------------------------------
+
+/// The text of record `n` of a run: `size` bytes that name the record in every line, so
+/// that a byte out of place shows.
+priv fn record_text(n: u64, size: u64) -> str {
+    let line = "record ${n} of the proof of blood-aws, read from a stream of events\n"
+    let out = ""
+    while out.len() + line.len() <= size {
+        out.push(line)
+    }
+    if out.is_empty() { out.push(line) }
+    out
+}
+
+priv fn put(stream: str, n: u64, size: u64) -> str needs { aws.kinesis.Kinesis } fails { aws.Error } {
+    let put = aws.kinesis.Kinesis.put_record(aws.kinesis.PutRecordInput {
+        stream_name: .Some(stream.clone()),
+        data: aws.Blob.from_text(record_text(n, size)),
+        partition_key: .Some("proof"),
+    })?
+    put.shard_id.clone()
+}
+
+/// Registers the consumer and waits until it can be subscribed with. Gives its ARN.
+priv fn consumer(stream_arn: str, name: str) -> str needs { aws.kinesis.Kinesis, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let made = aws.kinesis.Kinesis.register_stream_consumer(aws.kinesis.RegisterStreamConsumerInput { stream_arn: stream_arn.clone(), consumer_name: name.clone() })?.consumer
+    let arn = made.consumer_arn.clone()
+    for _ in 0..60 {
+        let now = aws.kinesis.Kinesis.describe_stream_consumer(aws.kinesis.DescribeStreamConsumerInput { consumer_arn: .Some(arn.clone()) })?.consumer_description
+        if now.consumer_status == aws.kinesis.ConsumerStatus.ACTIVE {
+            proof.say("the consumer ${name} is ACTIVE")
+            return arn
+        }
+        std.sys.Clock.sleep(std.time.seconds(1))
+    }
+    fail proof.unexpected("the consumer ${name} is not ACTIVE after a minute")
+}
+
+priv fn subscribe(consumer_arn: str, shard_id: str) -> aws.Events<aws.kinesis.SubscribeToShardOutput, aws.kinesis.SubscribeToShardEventStream> needs { aws.kinesis.Kinesis } fails { aws.Error } {
+    aws.kinesis.Kinesis.subscribe_to_shard(aws.kinesis.SubscribeToShardInput {
+        consumer_arn: consumer_arn.clone(),
+        shard_id: shard_id.clone(),
+        starting_position: aws.kinesis.StartingPosition { r#type: aws.kinesis.ShardIteratorType.TRIM_HORIZON },
+    })?
+}
+
+/// What was read of a subscription.
+priv struct Read {
+    events: u64 = 0
+    records: u64 = 0
+    bytes: u64 = 0
+    last_sequence: str = ""
+}
+
+/// Reads events until record number `until - 1` came, each record held against what was
+/// put: record `n` is the text of `record_text(n, size_of(n))`. `pause_ms` is waited
+/// before each event is asked for.
+priv fn read_until(mut events: aws.Events<aws.kinesis.SubscribeToShardOutput, aws.kinesis.SubscribeToShardEventStream>, mut read: Read, until: u64, pause_ms: u64) needs { aws.Call, std.sys.Clock } fails { aws.Error } {
+    let began = std.sys.Clock.now()
+    while read.records < until {
+        // A subscription sends an event every few seconds also when it has no record.
+        if seconds_since(began) > 180 { fail proof.unexpected("record ${until - 1} did not come in three minutes: ${read.records} records in ${read.events} events so far") }
+        if pause_ms > 0 { std.sys.Clock.sleep(std.time.millis(pause_ms.to_i64())) }
+        let .Some(event) = events.next()? else { fail proof.unexpected("the subscription ended after ${read.records} records, before record ${until - 1}") }
+        read.events += 1
+        let .SubscribeToShardEvent(batch) = event else { continue }
+        if batch.continuation_sequence_number.is_empty() { fail proof.unexpected("an event came without the sequence number to go on from") }
+        if batch.millis_behind_latest < 0 { fail proof.unexpected("an event says it is ${batch.millis_behind_latest} ms behind") }
+        for record in batch.records {
+            let n = read.records
+            let expected = record_text(n, size_of(n))
+            let got = std.text.from_utf8_lossy(record.data.bytes)
+            if got != expected { fail proof.unexpected("record ${n} came as ${got.len()} bytes that are not the ${expected.len()} that were put") }
+            // The sequence numbers of a shard are decimal numbers that only grow: a later
+            // one is longer, or as long and later in the alphabet.
+            let sequence = record.sequence_number.clone()
+            if !read.last_sequence.is_empty() && !(sequence.len() > read.last_sequence.len() || (sequence.len() == read.last_sequence.len() && sequence > read.last_sequence)) {
+                fail proof.unexpected("record ${n} has the sequence number ${sequence}, after ${read.last_sequence}")
+            }
+            read.last_sequence = sequence
+            read.records += 1
+            read.bytes += record.data.bytes.len()
+        }
+    }
+}
+
+/// The size of record `n`: the first three are a line, the next eight 256 KiB, and the
+/// last three a line again.
+priv fn size_of(n: u64) -> u64 {
+    if n >= SMALL_RECORDS && n < SMALL_RECORDS + BIG_RECORDS { BIG_RECORD } else { 1 }
+}
+
+/// `SubscribeToShard` on a stream of one shard that the part made: three records that
+/// were put before, read at once; eight large ones, read slowly, so that more waits than
+/// the transport holds; and three that are put while the subscription is open.
+priv fn kinesis(stream: str, name: str) needs { aws.kinesis.Kinesis, aws.Call, proof.Sent, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let summary = aws.kinesis.Kinesis.describe_stream_summary(aws.kinesis.DescribeStreamSummaryInput { stream_name: .Some(stream.clone()) })?.stream_description_summary
+    let shard_id = ""
+    for n in 0..SMALL_RECORDS {
+        shard_id = put(stream, n, size_of(n))?
+    }
+    let consumer_arn = consumer(summary.stream_arn, name)?
+
+    let events = subscribe(consumer_arn, shard_id)?
+    defer events.close()
+    let subscribed_at = proof.Sent.last()
+    proof.say("subscribed: ${subscribed_at}")
+    let read = Read {}
+    read_until(mut events, mut read, SMALL_RECORDS, 0)?
+    proof.say("the ${SMALL_RECORDS} records that were put before came in ${read.events} events")
+
+    // Eight records of 256 KiB, put while the subscription is open and nobody reads it. A
+    // shard takes 1 MiB a second: the retry layer sends again what is throttled.
+    for n in SMALL_RECORDS..(SMALL_RECORDS + BIG_RECORDS) {
+        let _ = put(stream, n, size_of(n))?
+        std.sys.Clock.sleep(std.time.millis(300))
+    }
+    proof.say("put ${BIG_RECORDS} records of ${BIG_RECORD} bytes while subscribed, and waits five seconds before reading on")
+    std.sys.Clock.sleep(std.time.seconds(5))
+    let before = read.bytes
+    read_until(mut events, mut read, SMALL_RECORDS + BIG_RECORDS, 500)?
+    proof.say("read them slowly, half a second before each event: ${read.bytes - before} bytes, every one as it was put")
+
+    for n in (SMALL_RECORDS + BIG_RECORDS)..(SMALL_RECORDS + BIG_RECORDS + SMALL_RECORDS) {
+        let _ = put(stream, n, size_of(n))?
+    }
+    read_until(mut events, mut read, SMALL_RECORDS + BIG_RECORDS + SMALL_RECORDS, 0)?
+    proof.say("and the ${SMALL_RECORDS} that were put after them: ${read.records} records in ${read.events} events in all, in the order of their sequence numbers")
+
+    // A second subscription of the same consumer to the same shard, at once: Kinesis
+    // refuses it, and over HTTP/2 that refusal has to be read as any other.
+    let twice = try subscribe(consumer_arn, shard_id)
+    match twice {
+        .Ok(second) => {
+            second.close()
+            proof.say("a second subscription of the same consumer was taken: Kinesis ends the first then")
+        },
+        .Err(e) => {
+            if e.kind != .Service || e.code.is_empty() || e.request_id.is_empty() { fail e }
+            proof.say("a second subscription of the same consumer is refused: ${e.describe()}")
+        },
+    }
+}
+
+/// A question: what an open subscription says when its consumer is deregistered.
+priv fn kinesis_gone(stream: str, name: str) needs { aws.kinesis.Kinesis, aws.Call, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    let summary = aws.kinesis.Kinesis.describe_stream_summary(aws.kinesis.DescribeStreamSummaryInput { stream_name: .Some(stream.clone()) })?.stream_description_summary
+    let shard_id = put(stream, 0, 1)?
+    let consumer_arn = consumer(summary.stream_arn, name)?
+    let events = subscribe(consumer_arn, shard_id)?
+    defer events.close()
+    let _ = events.next()?
+    let _ = aws.kinesis.Kinesis.deregister_stream_consumer(aws.kinesis.DeregisterStreamConsumerInput { consumer_arn: .Some(consumer_arn.clone()) })?
+    let began = std.sys.Clock.now()
+    let count: u64 = 0
+    loop {
+        let next = try events.next()
+        match next {
+            .Ok(.Some(_)) => count += 1,
+            .Ok(.None) => {
+                proof.say("${seconds_since(began)} s after its consumer was deregistered, and ${count} events later, the subscription ended without an error")
+                return
+            },
+            .Err(e) => {
+                proof.say("${seconds_since(began)} s after its consumer was deregistered, and ${count} events later, the subscription failed: ${e.describe()}")
+                return
+            },
+        }
+        if seconds_since(began) > 90 {
+            proof.say("90 s after its consumer was deregistered the subscription still sends events: ${count} so far")
+            return
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// CloudWatch Logs: StartLiveTail
+// ---------------------------------------------------------------------------------------
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1_000_000
+}
+
+/// A live tail of a log group the part made: the session starts with the first message of
+/// the stream, and a line that is written while it is open comes down it.
+priv fn tail(group_arn: str, group: str) needs { aws.cloudwatchlogs.CloudWatchLogs, aws.Call, proof.Sent, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
+    aws.cloudwatchlogs.CloudWatchLogs.create_log_stream(aws.cloudwatchlogs.CreateLogStreamRequest { log_group_name: group.clone(), log_stream_name: TAIL_STREAM })?
+    let answer = aws.cloudwatchlogs.CloudWatchLogs.start_live_tail(aws.cloudwatchlogs.StartLiveTailRequest { log_group_identifiers: [group_arn.clone()] })?
+    defer answer.close()
+    proof.say("the live tail is open: ${proof.Sent.last()}")
+
+    let started = false
+    let found = false
+    let updates: u64 = 0
+    let written: u64 = 0
+    let began = std.sys.Clock.now()
+    while !found {
+        if seconds_since(began) > 90 { fail proof.unexpected("no line came down the live tail in 90 seconds: ${updates} updates, ${written} lines written") }
+        // A line every round: a session samples what is written from when it is ready.
+        written += 1
+        let _ = aws.cloudwatchlogs.CloudWatchLogs.put_log_events(aws.cloudwatchlogs.PutLogEventsRequest {
+            log_group_name: group.clone(),
+            log_stream_name: TAIL_STREAM,
+            log_events: [aws.cloudwatchlogs.InputLogEvent { timestamp: now_ms(), message: "line ${written} of the proof of blood-aws" }],
+        })?
+        let next = try answer.next()
+        let event = match next {
+            .Ok(.Some(event)) => event,
+            .Ok(.None) => fail proof.unexpected("the live tail ended after ${updates} updates"),
+            .Err(e) => {
+                // A tail is quiet while nothing is written: a wait that ran out is no end.
+                if e.failed_as(aws.error.TIMEOUT) { continue }
+                fail e
+            },
+        }
+        match event {
+            .SessionStart(start) => {
+                started = true
+                let session = start.session_id ?? ""
+                proof.say("the session started: an id of ${session.len()} characters, ${(start.log_group_identifiers ?? []).len()} log group")
+                if session.is_empty() { fail proof.unexpected("the start of the session names no session") }
+            },
+            .SessionUpdate(update) => {
+                updates += 1
+                for line in update.session_results ?? [] {
+                    let message = line.message ?? ""
+                    if message.starts_with("line ") && message.ends_with(" of the proof of blood-aws") {
+                        if (line.timestamp ?? 0) <= 0 || (line.log_stream_name ?? "") != TAIL_STREAM { fail proof.unexpected("a line came without its time or its stream") }
+                        proof.say("a line that was written while the tail was open came down it: `${message}`")
+                        found = true
+                    }
+                }
+            },
+            _ => (),
+        }
+    }
+    if !started { fail proof.unexpected("a line came before the session said that it started") }
+    proof.say("${updates} updates in ${seconds_since(began)} s")
+}
+
+// ---------------------------------------------------------------------------------------
+// Amazon S3: SelectObjectContent
+// ---------------------------------------------------------------------------------------
+
+/// `SelectObjectContent` on an object the part put: three lines of CSV, of which the query
+/// picks one. AWS no longer offers S3 Select to an account that never used it, so a
+/// refusal of S3 is an answer, said in the last line; an answer that streams has to hold
+/// the record, the statistics and the end.
+priv fn select(bucket: str, key: str) needs { aws.s3.S3, aws.Call, std.sys.Stdio } fails { aws.Error } {
+    let asked = try aws.s3.S3.select_object_content(aws.s3.SelectObjectContentRequest {
+        bucket: bucket.clone(),
+        key: key.clone(),
+        expression: "SELECT s.name FROM S3Object s WHERE s.id = '2'",
+        expression_type: aws.s3.ExpressionType.SQL,
+        input_serialization: aws.s3.InputSerialization { csv: .Some(aws.s3.CSVInput { file_header_info: .Some(aws.s3.FileHeaderInfo.USE) }) },
+        output_serialization: aws.s3.OutputSerialization { csv: .Some(aws.s3.CSVOutput {}) },
+    })
+    match asked {
+        .Ok(answer) => selected(move answer)?,
+        .Err(e) => {
+            if e.kind != .Service || e.code.is_empty() || e.status < 400 || e.status > 499 { fail e }
+            proof.say("Amazon S3 does not run the query for this account: ${e.describe()}")
+        },
+    }
+}
+
+/// Reads the answer of the query to its end.
+priv fn selected(move answer: aws.Events<aws.s3.SelectObjectContentOutput, aws.s3.SelectObjectContentEventStream>) needs { aws.Call, std.sys.Stdio } fails { aws.Error } {
+    defer answer.close()
+    let records = ""
+    let stats = false
+    let ended = false
+    loop {
+        let .Some(event) = answer.next()? else { break }
+        match event {
+            .Records(some) => {
+                if some.payload is .Some(blob) { records.push(std.text.from_utf8_lossy(blob.bytes)) }
+            },
+            .Stats(told) => {
+                stats = true
+                if told.details is .Some(details) {
+                    if (details.bytes_scanned ?? 0) <= 0 || (details.bytes_returned ?? 0) <= 0 { fail proof.unexpected("the statistics say nothing was scanned or returned") }
+                }
+            },
+            .End(_) => ended = true,
+            _ => (),
+        }
+    }
+    if records != "two\n" || !stats || !ended {
+        fail proof.unexpected("the query answered `${records}`, with statistics: ${stats}, with an end: ${ended}")
+    }
+    proof.say("Amazon S3 ran the query: the record, the statistics and the end came as events")
+}
+
+priv fn argument(args: Vec<str>, at: u64) -> str {
+    if at < args.len() { args[at].clone() } else { "" }
+}
+
+// A layer that binds C, as those of `aws.crt` do, is provided in the body of `main`.
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        let args = std.os.args()
+        let mode = argument(args, 0)
+        let first = argument(args, 1)
+        let second = argument(args, 2)
+        provide {
+            aws.crt.Native,
+            aws.crt.Live(aws.crt.Options.from_env()),
+            proof.Sent.Kept,
+            proof.Watched,
+            aws.Call.Live(config),
+            proof.Traced,
+            // A call is sent again until its answer has begun, and not after.
+            aws.Call.Retry(aws.RetryPolicy { max_attempts: 4 }),
+            aws.bedrockruntime.BedrockRuntime.Live,
+            aws.transcribestreaming.TranscribeStreaming.Live,
+            aws.polly.Polly.Live,
+            aws.kinesis.Kinesis.Live,
+            aws.cloudwatchlogs.CloudWatchLogs.Live,
+            aws.s3.S3.Live,
+        } {
+            if mode == "probe" && args.len() == 2 {
+                return probe(first)?
+            } else if mode == "converse" && args.len() == 2 {
+                converse(first)?
+            } else if mode == "converse-stream" && args.len() == 2 {
+                converse_stream(first)?
+            } else if mode == "invoke-stream" && args.len() == 2 {
+                invoke_stream(first)?
+            } else if mode == "refused" && args.len() == 2 {
+                refused(first)?
+            } else if mode == "stop" && args.len() == 2 {
+                stop(first)?
+            } else if mode == "transcribe" && args.len() == 1 {
+                transcribe()?
+            } else if mode == "transcribe-refused" && args.len() == 1 {
+                transcribe_refused()?
+            } else if mode == "transcribe-quiet" && args.len() == 1 {
+                transcribe_quiet()?
+            } else if mode == "kinesis" && args.len() == 3 {
+                kinesis(first, second)?
+            } else if mode == "kinesis-gone" && args.len() == 3 {
+                kinesis_gone(first, second)?
+            } else if mode == "tail" && args.len() == 3 {
+                tail(first, second)?
+            } else if mode == "select" && args.len() == 3 {
+                select(first, second)?
+            } else {
+                fail proof.usage("proof.streams.main -- probe|converse|converse-stream|invoke-stream|refused|stop MODEL | transcribe | transcribe-refused | transcribe-quiet | kinesis STREAM NAME | kinesis-gone STREAM NAME | tail GROUP_ARN GROUP | select BUCKET KEY")
+            }
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}

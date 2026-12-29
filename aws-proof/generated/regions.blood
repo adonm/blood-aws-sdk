@@ -1,0 +1,199 @@
+/// Where a call goes, against AWS itself, for the part `sweep` of the proof: every region
+/// an account has from its first day, the FIPS and dual-stack endpoints, and the services
+/// that have one endpoint for the world.
+///
+///     proof.regions.main -- default          STS GetCallerIdentity in each default region
+///     proof.regions.main -- opt-in REGION    the same in a region the account has to ask for
+///     proof.regions.main -- variants         FIPS, dual-stack and both, of STS, S3 and DynamoDB
+///     proof.regions.main -- global           IAM, Route 53, CloudFront and Organizations from eu-west-1
+///
+/// Every call says the address it was sent to, and fails unless that address is the one
+/// the endpoint rules of the service give for the region and the variant: the rules are
+/// held against AWS's own test cases elsewhere (`aws.conformance`), and here against the
+/// service that answers at the address. `opt-in` asks a question, and says its answer in
+/// its last line.
+///
+/// With `PROOF_SEND=no` in the environment nothing is sent: each call is signed, its
+/// address is held against the one expected, and the program says `not sent`. That is how
+/// the addresses are checked on a machine without an account.
+///
+/// It is no file of a package of the workspace: aws-proof/generated.sh builds it with the
+/// clients it names, three of which are not checked in.
+namespace proof.regions
+
+/// The regions every account has enabled, which cannot be disabled:
+/// https://docs.aws.amazon.com/accounts/latest/reference/manage-acct-regions.html
+priv const DEFAULT_REGIONS: [str; 17] = [
+    "us-east-1", "us-east-2", "us-west-1", "us-west-2",
+    "ca-central-1", "sa-east-1",
+    "eu-west-1", "eu-west-2", "eu-west-3", "eu-central-1", "eu-north-1",
+    "ap-south-1", "ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-southeast-1", "ap-southeast-2",
+]
+
+/// Fails unless the last request of the stack went to an address that holds `host`.
+priv fn went_to(what: str, host: str) -> str needs { proof.Sent } fails { aws.Error } {
+    let at = proof.Sent.last()
+    if !std.text.contains(at, host) { fail proof.unexpected("${what} went to `${at}`, and was to go to ${host}") }
+    at
+}
+
+/// The account of the caller, as STS of the region of `config` says it.
+priv fn caller(config: aws.Config) -> str needs { aws.Transport, aws.Signer, aws.CredentialsProvider, proof.Sent, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { aws.Error } {
+    provide { aws.Call.Live(config), proof.Traced, aws.sts.Sts.Live } {
+        let me = aws.sts.Sts.get_caller_identity(aws.sts.GetCallerIdentityRequest {})?
+        me.account ?? ""
+    }
+}
+
+priv fn default_regions(config: aws.Config) needs { aws.Transport, aws.Signer, aws.CredentialsProvider, proof.Sent, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { aws.Error } {
+    let failed: u64 = 0
+    for name in DEFAULT_REGIONS {
+        let there = config.clone()
+        there.region_name = name.clone()
+        let outcome: Result<str, aws.Error> = try {
+            let account = caller(there)?
+            if account.len() != 12 { fail proof.unexpected("STS of ${name} answered without an account of twelve digits") }
+            went_to("the call for ${name}", "https://sts.${name}.amazonaws.com/")?
+        }
+        match outcome {
+            .Ok(at) => proof.say("${name}: ${at} knows the caller"),
+            .Err(e) => {
+                let at = proof.Sent.last()
+                if e.failed_as(proof.answer.NOT_SENT) && std.text.contains(at, "https://sts.${name}.amazonaws.com/") {
+                    proof.say("${name}: ${at}: not sent")
+                } else {
+                    failed += 1
+                    proof.say("${name}: FAILED: ${e.describe()}")
+                }
+            },
+        }
+    }
+    if failed > 0 { fail proof.unexpected("STS did not answer as it had to in ${failed} of the ${DEFAULT_REGIONS.len()} regions an account has by default") }
+    proof.say("STS of each of the ${DEFAULT_REGIONS.len()} default regions took a signature made for that region")
+}
+
+/// A question: what a region the account has to ask for says to credentials of an account
+/// that may or may not have asked.
+priv fn opt_in(config: aws.Config, name: str) needs { aws.Transport, aws.Signer, aws.CredentialsProvider, proof.Sent, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { aws.Error } {
+    let there = config.clone()
+    there.region_name = name.clone()
+    let before = proof.Sent.count()
+    let asked = try caller(there)
+    let at = if proof.Sent.count() > before { proof.Sent.last() } else { "no request was sent" }
+    match asked {
+        .Ok(account) => proof.say("${at}: the region ${name} is enabled for the account: it answered with an account of ${account.len()} digits"),
+        .Err(e) => proof.say("${at}: ${e.describe()}"),
+    }
+}
+
+/// One call that only lists, of each of the three services, with the stack of `config`.
+/// A call the role may not make is as good as one it may: the refusal comes from the
+/// service at that address, after it took the signature.
+priv fn three(config: aws.Config, how: str, sts: str, s3: str, dynamodb: str) needs { aws.Transport, aws.Signer, aws.CredentialsProvider, proof.Sent, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { aws.Error } {
+    provide { aws.Call.Live(config), proof.Traced, aws.sts.Sts.Live, aws.s3.S3.Live, aws.dynamodb.DynamoDb.Live } {
+        let me = try aws.sts.Sts.get_caller_identity(aws.sts.GetCallerIdentityRequest {})
+        served("STS, ${how}", sts, if me is .Err(e) { .Some(e.clone()) } else { .None })?
+        let buckets = try aws.s3.S3.list_buckets(aws.s3.ListBucketsRequest {})
+        served("Amazon S3, ${how}", s3, if buckets is .Err(e) { .Some(e.clone()) } else { .None })?
+        let tables = try aws.dynamodb.DynamoDb.list_tables(aws.dynamodb.ListTablesInput {})
+        served("DynamoDB, ${how}", dynamodb, if tables is .Err(e) { .Some(e.clone()) } else { .None })?
+    }
+}
+
+/// Fails unless the call that just ended went to `host`, and was served or was refused as
+/// a caller without permission is.
+priv fn served(what: str, host: str, failure: Option<aws.Error>) needs { proof.Sent, std.sys.Stdio } fails { aws.Error } {
+    match failure {
+        .None => proof.say("${what}: ${went_to(what, host)?}: served"),
+        .Some(e) => {
+            // A failure of this side first: it is why the address is not the one expected.
+            let class = proof.answer.class_of(e)
+            let unsent = e.failed_as(proof.answer.NOT_SENT)
+            if class != proof.answer.DENIED && class != proof.answer.REFUSED && !unsent { fail e.clone() }
+            let at = went_to(what, host)?
+            if unsent {
+                proof.say("${what}: ${at}: not sent")
+            } else {
+                proof.say("${what}: ${at}: ${class}: ${e.code} (HTTP ${e.status})")
+            }
+        },
+    }
+}
+
+/// The endpoints of us-east-1 that are validated to FIPS 140, those that have an IPv6
+/// address beside the IPv4 one, and those that are both.
+priv fn variants(config: aws.Config) needs { aws.Transport, aws.Signer, aws.CredentialsProvider, proof.Sent, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { aws.Error } {
+    let fips = config.clone()
+    fips.region_name = "us-east-1"
+    fips.use_fips = true
+    three(fips, "FIPS", "https://sts-fips.us-east-1.amazonaws.com/", "https://s3-fips.us-east-1.amazonaws.com/", "https://dynamodb-fips.us-east-1.amazonaws.com/")?
+
+    let dual = config.clone()
+    dual.region_name = "us-east-1"
+    dual.use_dual_stack = true
+    // DynamoDB has an address for each account, which the client prefers when the
+    // credentials name the account: either way it ends in the dual-stack domain.
+    three(dual, "dual-stack", "https://sts.us-east-1.api.aws/", "https://s3.dualstack.us-east-1.amazonaws.com/", ".us-east-1.api.aws/")?
+
+    let both = config.clone()
+    both.region_name = "us-east-1"
+    both.use_fips = true
+    both.use_dual_stack = true
+    three(both, "FIPS and dual-stack", "https://sts-fips.us-east-1.api.aws/", "https://s3-fips.dualstack.us-east-1.amazonaws.com/", "https://dynamodb-fips.us-east-1.api.aws/")?
+}
+
+/// The services with one endpoint for the world, from a client set up for eu-west-1: the
+/// call goes to that endpoint, and is signed for us-east-1, which is the only region its
+/// service takes a signature for.
+priv fn global(config: aws.Config) needs { aws.Transport, aws.Signer, aws.CredentialsProvider, proof.Sent, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { aws.Error } {
+    let far = config.clone()
+    far.region_name = "eu-west-1"
+    provide { aws.Call.Live(far), proof.Traced, aws.iam.Iam.Live, aws.route53.Route53.Live, aws.cloudfront.CloudFront.Live, aws.organizations.Organizations.Live } {
+        let roles = try aws.iam.Iam.list_roles(aws.iam.ListRolesRequest {})
+        served("IAM from eu-west-1", "https://iam.amazonaws.com/", if roles is .Err(e) { .Some(e.clone()) } else { .None })?
+        let zones = try aws.route53.Route53.list_hosted_zones(aws.route53.ListHostedZonesRequest {})
+        served("Route 53 from eu-west-1", "https://route53.amazonaws.com/", if zones is .Err(e) { .Some(e.clone()) } else { .None })?
+        let distributions = try aws.cloudfront.CloudFront.list_distributions(aws.cloudfront.ListDistributionsRequest {})
+        served("CloudFront from eu-west-1", "https://cloudfront.amazonaws.com/", if distributions is .Err(e) { .Some(e.clone()) } else { .None })?
+        let organization = try aws.organizations.Organizations.describe_organization()
+        served("Organizations from eu-west-1", "https://organizations.us-east-1.amazonaws.com/", if organization is .Err(e) { .Some(e.clone()) } else { .None })?
+    }
+}
+
+priv fn run(config: aws.Config, args: Vec<str>) needs { aws.Transport, aws.Signer, aws.CredentialsProvider, proof.Sent, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { aws.Error } {
+    let mode: str = if args.is_empty() { "" } else { args[0].clone() }
+    if mode == "default" && args.len() == 1 {
+        default_regions(config)?
+    } else if mode == "opt-in" && args.len() == 2 {
+        opt_in(config, args[1])?
+    } else if mode == "variants" && args.len() == 1 {
+        variants(config)?
+    } else if mode == "global" && args.len() == 1 {
+        global(config)?
+    } else {
+        fail proof.usage("proof.regions.main -- default | opt-in REGION | variants | global")
+    }
+}
+
+// A layer that binds C, as those of `aws.crt` do, is provided in the body of `main`.
+pub fn main() -> u8 needs { std.sys.Host } {
+    try {
+        let config = aws.Config.from_env()?
+        let args = std.os.args()
+        if proof.answer.dry() {
+            provide { aws.crt.Native, aws.crt.Live(aws.crt.Options.from_env()), proof.Sent.Kept, proof.answer.Unsent } {
+                run(config, args)?
+            }
+        } else {
+            provide { aws.crt.Native, aws.crt.Live(aws.crt.Options.from_env()), proof.Sent.Kept, proof.Watched } {
+                run(config, args)?
+            }
+        }
+        0
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln(e.describe())
+            1
+        },
+    }
+}
