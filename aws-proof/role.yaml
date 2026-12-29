@@ -1221,7 +1221,16 @@ Resources:
               - !Sub "arn:${AWS::Partition}:memorydb:*:${AWS::AccountId}:user/blood-aws-proof-*"
               - !Sub "arn:${AWS::Partition}:memorydb:*:${AWS::AccountId}:acl/blood-aws-proof-*"
               - !Sub "arn:${AWS::Partition}:memorydb:*:${AWS::AccountId}:subnetgroup/blood-aws-proof-*"
-              - !Sub "arn:${AWS::Partition}:memorydb:*:${AWS::AccountId}:parametergroup/default.*"
+          # A cluster made without a parameter group gets the default one of its engine,
+          # and MemoryDB then authorizes CreateCluster on every parameter group: the
+          # fourth run was refused "on resource: ...:parametergroup/*" while the role named
+          # parametergroup/default.*. This allows that one action on parameter groups; the
+          # cluster, its ACL and its subnet group stay held by name above, and CreateCluster
+          # needs each of them.
+          - Sid: ClusterParameterGroup
+            Effect: Allow
+            Action: memorydb:CreateCluster
+            Resource: !Sub "arn:${AWS::Partition}:memorydb:*:${AWS::AccountId}:parametergroup/*"
           # The one instance class and the one engine the part asks for: the role cannot
           # make a database that costs more by the hour than a db.t4g.micro. The statement
           # is the one AWS gives as its example, with the same four resources:
