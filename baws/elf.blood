@@ -40,6 +40,16 @@ priv const ABI_DT_RELR: str = "GLIBC_ABI_DT_RELR"
 /// The most entries of one table that are read: a program has a few hundred.
 priv const ELF_ENTRIES_MOST: u64 = 1_000_000
 
+/// The most entries of the version needs that are read in all, libraries and the versions
+/// asked of them together, whatever each says of how many follow it and where: an entry
+/// can say the next one starts a byte later, so that the counts of a made-up program
+/// multiply. A program has a few dozen.
+priv const ELF_NEEDS_MOST: u64 = 65_536
+
+/// The most versions of glibc a program is taken to ask for, each by the index its symbols
+/// carry: every symbol is held against each of them. glibc has fewer than a hundred.
+priv const ELF_VERSIONS_MOST: u64 = 256
+
 priv fn elf_u16(b: [u8], at: u64) -> Option<u64> {
     if at > b.len() || b.len() - at < 2 { return .None }
     .Some(std.bytes.load_u16_le(b, at).to_u64())
@@ -124,10 +134,14 @@ priv fn glibc_number(name: str) -> str {
 
 /// What the program `b` asks of the C library, or none when `b` cannot be read as a
 /// program for Linux on a 64-bit little-endian processor. A program that asks for no
-/// shared library at all, as one built for musl, asks for no version.
+/// shared library at all, as one built for musl, asks for no version. One whose version
+/// needs are more than a program has (`ELF_NEEDS_MOST`, `ELF_VERSIONS_MOST`) is not read:
+/// the work is bounded by that, not by what the program says of itself.
 priv fn elf_asks(b: [u8]) -> Option<ElfAsks> {
     let sections = elf_sections(b)?
     let asks = ElfAsks {}
+    // The entries of the version needs read so far, of every section that has some.
+    let read: u64 = 0
     // The index a symbol carries in `.gnu.version`, for each version of glibc named.
     let indexes: Vec<u64> = []
     let at_version: Vec<u64> = []
@@ -152,10 +166,14 @@ priv fn elf_asks(b: [u8]) -> Option<ElfAsks> {
             let need = s.offset
             let n: u64 = 0
             while n < s.info && n < ELF_ENTRIES_MOST {
+                read += 1
+                if read > ELF_NEEDS_MOST { return .None }
                 let count = elf_u16(b, need + 2)?
                 let aux = need + elf_u32(b, need + 8)?
                 let k: u64 = 0
                 while k < count && k < ELF_ENTRIES_MOST {
+                    read += 1
+                    if read > ELF_NEEDS_MOST { return .None }
                     let index = elf_u16(b, aux + 6)?
                     let name = elf_name(b, names, elf_u32(b, aux + 8)?)?
                     if name == ABI_DT_RELR { asks.relr = true }
@@ -169,6 +187,7 @@ priv fn elf_asks(b: [u8]) -> Option<ElfAsks> {
                         }
                         let place = known ?? asks.versions.len()
                         if known is .None { asks.versions.push(GlibcAsk { version: number }) }
+                        if indexes.len() >= ELF_VERSIONS_MOST { return .None }
                         indexes.push(index)
                         at_version.push(place)
                     }

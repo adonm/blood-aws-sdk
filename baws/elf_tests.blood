@@ -188,3 +188,84 @@ test "what is no program for Linux, or is cut short, is not read and stops nothi
     astray.put_u32_le(needs_at + 8, 0xFFFF_FFF0)
     assert elf_asks(astray.view_of()) is .None
 }
+
+/// A program of which only the version needs are there: the bytes `needs` as its
+/// `.gnu.version_r`, which says it has `libraries` entries, and no name but the empty one.
+priv fn test_needs_program(needs: Vec<u8>, libraries: u32) -> Vec<u8> {
+    let out: Vec<u8> = [0x7F, 'E', 'L', 'F', 2, 1, 1, 0]
+    while out.len() < 64 {
+        out.push(0)
+    }
+    let names_at = out.len()
+    out.push(0)
+    let needs_at = out.len()
+    out.push_bytes(needs.view_of())
+    let table = out.len()
+    test_section(mut out, 0, 0, 0, 0, 0)
+    test_section(mut out, 3, names_at, 1, 0, 0)
+    test_section(mut out, 0x6FFF_FFFE, needs_at, needs.len(), 1, libraries)
+    out.put_u64_le(0x28, table)
+    out.put_u16_le(0x3A, 64)
+    out.put_u16_le(0x3C, 3)
+    out
+}
+
+/// Version needs of `libraries` libraries that all say their versions start at the same
+/// place: `versions` of them, one behind the other.
+priv fn shared_needs(libraries: u64, versions: u64) -> Vec<u8> {
+    let needs: Vec<u8> = Vec.with_capacity((libraries + versions) * 16)
+    let n: u64 = 0
+    while n < libraries {
+        needs.push_u16_le(1)
+        needs.push_u16_le(0xFFFF)
+        needs.push_u32_le(0)
+        needs.push_u32_le(((libraries - n) * 16).to_u32())
+        needs.push_u32_le(if n + 1 < libraries { 16 } else { 0 })
+        n += 1
+    }
+    let k: u64 = 0
+    while k < versions {
+        needs.push_u32_le(0)
+        needs.push_u16_le(0)
+        needs.push_u16_le(2)
+        needs.push_u32_le(0)
+        needs.push_u32_le(if k + 1 < versions { 16 } else { 0 })
+        k += 1
+    }
+    needs
+}
+
+test "a program made up to have more version needs than any program has is not read: the work has a bound of its own" {
+    // One library with as many versions as an entry can say, 65,535: that is read, to the
+    // last of them, and asks for nothing of glibc.
+    let most = read_asks(test_needs_program(shared_needs(1, 65_535), 1))
+    assert asks_text(most) == "; relr=false"
+    // Two libraries that say the same 65,535 versions are theirs: the counts of each are
+    // what a program may have, and together they are past what is read. A third, a
+    // thousandth, a millionth would each be read again otherwise.
+    assert elf_asks(test_needs_program(shared_needs(2, 65_535), 2).view_of()) is .None
+    assert elf_asks(test_needs_program(shared_needs(1000, 65_535), 1_000_000).view_of()) is .None
+    // Short of the bound, two libraries are read.
+    assert elf_asks(test_needs_program(shared_needs(2, 30_000), 2).view_of()) is .Some(_)
+
+    // And the versions of glibc that every symbol is held against: 256 of them are read,
+    // one more is none a program asks for.
+    let many: Vec<TestVersion> = []
+    let i: u64 = 0
+    while i < 256 {
+        many.push(TestVersion { name: "GLIBC_2.${i}", index: (i + 2).to_u16(), symbols: ["f"] })
+        i += 1
+    }
+    let read = read_asks(test_program(many, false))
+    assert read.versions.len() == 256 && latest_glibc(read) == "2.255" && read.versions[255].symbols == ["f"]
+    many.push(TestVersion { name: "GLIBC_2.256", index: 258, symbols: ["g"] })
+    assert elf_asks(test_program(many, false).view_of()) is .None
+    // The same version named again and again is as many indexes to hold a symbol against.
+    let same: Vec<TestVersion> = []
+    let j: u64 = 0
+    while j < 257 {
+        same.push(TestVersion { name: "GLIBC_2.34", index: 2 })
+        j += 1
+    }
+    assert elf_asks(test_program(same, false).view_of()) is .None
+}
