@@ -432,6 +432,44 @@ test "an error without a document is named by its status" {
     assert aws.internal.error_of("restXml", HttpResponse { status: 409, body: std.bytes.of_str("<Error><Message>busy</Message></Error>") }).is("Conflict")
 }
 
+test "the message of an error whose body is not XML holds the first 4096 bytes of it, and says so" {
+    // As long as it may be: whole.
+    let whole = std.text.repeat("a", 4096)
+    for protocol in ["restXml", "awsQuery", "ec2Query"] {
+        assert aws.internal.error_of(protocol, HttpResponse { status: 502, body: std.bytes.of_str(whole) }).message == whole
+    }
+    // One byte more: cut, with what was cut from what.
+    let long = std.text.repeat("a", 4097)
+    for protocol in ["restXml", "awsQuery", "ec2Query"] {
+        let e = aws.internal.error_of(protocol, HttpResponse { status: 502, body: std.bytes.of_str(long) })
+        assert e.is("BadGateway") && e.retryable
+        assert e.message == "${whole}... (cut: the first 4096 of 4097 bytes)"
+        // The body is kept as it came.
+        assert e.body.len() == 4097
+    }
+    // A megabyte and more, which the error keeps no body of.
+    let huge = aws.internal.error_of("restXml", HttpResponse { status: 500, body: std.bytes.of_str(std.text.repeat("page ", 400_000)) })
+    assert huge.message.len() < 4200 && huge.message.ends_with("... (cut: the first 4096 of 2000000 bytes)")
+    assert huge.body.is_empty()
+    // Not inside a character: `é` is two bytes, and the 4096th byte is the first of one.
+    let accented = "${std.text.repeat("a", 4095)}${std.text.repeat("é", 10)}"
+    let cut = aws.internal.error_of("restXml", HttpResponse { status: 502, body: std.bytes.of_str(accented) })
+    assert cut.message == "${std.text.repeat("a", 4095)}... (cut: the first 4095 of 4115 bytes)"
+    let even = "${std.text.repeat("a", 4094)}${std.text.repeat("é", 10)}"
+    let kept = aws.internal.error_of("restXml", HttpResponse { status: 502, body: std.bytes.of_str(even) })
+    assert kept.message == "${std.text.repeat("a", 4094)}é... (cut: the first 4096 of 4114 bytes)"
+    // A character of four bytes that begins three before the end.
+    let wide = "${std.text.repeat("a", 4093)}${std.text.repeat("😀", 4)}"
+    assert aws.internal.error_of("restXml", HttpResponse { status: 502, body: std.bytes.of_str(wide) }).message == "${std.text.repeat("a", 4093)}... (cut: the first 4093 of 4109 bytes)"
+    // Bytes that are no text are cut where the limit is.
+    let raw: Vec<u8> = std.Vec.zeroed_u8(5000)
+    for i in 0..5000 { raw[i] = 0x80 }
+    assert aws.internal.error_of("restXml", HttpResponse { status: 502, body: raw }).message.ends_with("... (cut: the first 4093 of 5000 bytes)")
+    // An error document is read as it was, however long its message.
+    let said = std.text.repeat("m", 10_000)
+    assert aws.internal.error_of("restXml", HttpResponse { status: 400, body: std.bytes.of_str("<Error><Code>TooLong</Code><Message>${said}</Message></Error>") }).message == said
+}
+
 // An error Amazon S3 sends after answering 200, under a retry layer. `RtScripted` and its
 // helpers are in retry_tests.blood.
 

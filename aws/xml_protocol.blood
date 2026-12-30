@@ -57,6 +57,22 @@ priv fn xml_error_in(move resp: aws.HttpResponse, root: aws.xml.Node) -> aws.Err
     service_error(code, error_text(root, "Message"), id, move resp)
 }
 
+/// How much of a body that is no error document goes into the message of its error, in
+/// bytes. Such a body is a page of a proxy or a load balancer, a line or two; the transport
+/// takes up to a gibibyte, and `aws.Error.body` keeps the whole of what is worth keeping.
+priv const SHOWN_BODY_MAX: u64 = 4096
+
+/// A body that is no error document, as the message of its error: its text, or the first
+/// `SHOWN_BODY_MAX` bytes of it, cut before a character and not inside one, with a note
+/// that says so and how long the body was.
+priv fn shown_body(body: [u8]) -> str {
+    if body.len() <= SHOWN_BODY_MAX { return std.text.from_utf8_lossy(body) }
+    let end = SHOWN_BODY_MAX
+    // The bytes after the first of a character of UTF-8 are 10xxxxxx, three of them at most.
+    while end > SHOWN_BODY_MAX - 3 && (body[end] & 0xC0) == 0x80 { end -= 1 }
+    "${std.text.from_utf8_lossy(body[0..end])}... (cut: the first ${end} of ${body.len()} bytes)"
+}
+
 /// The error a restXml, awsQuery or ec2Query response carries: the code and the message of
 /// its error document, or for a response without one a code that names its status.
 priv fn xml_error(move resp: aws.HttpResponse) -> aws.Error {
@@ -64,7 +80,7 @@ priv fn xml_error(move resp: aws.HttpResponse) -> aws.Error {
     match parsed {
         .Ok(root) => xml_error_in(move resp, root),
         .Err(_) => {
-            let message = if blank(resp.body) { "" } else { std.text.from_utf8_lossy(resp.body) }
+            let message = if blank(resp.body) { "" } else { shown_body(resp.body) }
             service_error(status_code_name(resp.status), message, request_id(resp), move resp)
         },
     }
