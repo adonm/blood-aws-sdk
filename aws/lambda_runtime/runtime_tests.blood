@@ -720,13 +720,13 @@ test "an event that is not read once its null members were left out fails with w
     let said = unread_as<aws.lambda_runtime.events.ApiGatewayV2HttpRequest>(event)
     // The member that is wrong, by its name; the byte is one of the copy that was read,
     // `{"version":"2.0","rawPath":"/p","requestContext":{"accountId":7}}`, and is said to be.
-    assert said == "the event is not what this function reads: expected str in the member `accountId`, at byte 62 of the event as it is without the `null` members that were left out to read it (the bytes of the event as it came count otherwise)"
+    assert said == "the event is not what this function reads: expected str in the member `accountId`, at byte 62 of the event as it was read again (without the `null` members, and with the whole numbers written plainly, that stopped a reading before): that is not the byte of the event as it came"
     // The same through the loop: it is what Lambda is told.
     provide { RuntimeApi.Scripted([Invocation.of("r1", event)]) } {
         run<aws.lambda_runtime.events.ApiGatewayV2HttpRequest, Said>({ request, _ctx => .Ok(path_of_request(request)) })?
         let told = Recorded.told()
         assert told.len() == 1 && told[0].what == "error" && std.text.contains(told[0].body, "\"errorType\":\"InvalidEvent\"")
-        assert std.text.contains(told[0].body, "expected str in the member `accountId`, at byte 62 of the event as it is without")
+        assert std.text.contains(told[0].body, "expected str in the member `accountId`, at byte 62 of the event as it was read again (")
         ()
     }
     // What stops the first reading, and is no `null` to leave out, fails as it always did:
@@ -734,7 +734,7 @@ test "an event that is not read once its null members were left out fails with w
     assert unread_as<aws.lambda_runtime.events.ApiGatewayV2HttpRequest>("{\"version\":\"2.0\",\"requestContext\":{\"accountId\":7}}") == "the event is not what this function reads: expected str at byte 47"
     // A `null` in a list is none to leave out: after the member before it was, the failure is
     // that one, in the copy.
-    assert unread_as<Loose>("{\"headers\":null,\"payload\":1,\"attrs\":{},\"list\":[],\"records\":[null]}") == "the event is not what this function reads: expected LooseRecord in the member `records`, at byte 45 of the event as it is without the `null` members that were left out to read it (the bytes of the event as it came count otherwise)"
+    assert unread_as<Loose>("{\"headers\":null,\"payload\":1,\"attrs\":{},\"list\":[],\"records\":[null]}") == "the event is not what this function reads: expected LooseRecord in the member `records`, at byte 45 of the event as it was read again (without the `null` members, and with the whole numbers written plainly, that stopped a reading before): that is not the byte of the event as it came"
     assert unread_as<Loose>("{\"headers\":null,\"payload\":1,\"attrs\":{},\"list\":[]}") == "-"
 }
 
@@ -819,6 +819,123 @@ test "a null is taken from the member that reads none, and stays where a member 
         return
     }
     assert listed.expected == "LooseRecord"
+}
+
+priv fn whole(token: str) -> str {
+    whole_of(std.bytes.of_str(token)) ?? "-"
+}
+
+/// A structure as a program derives one, with integers as plain members, in a list of
+/// structures and in a list of their own.
+@derive(std.Json, Default)
+priv struct Sized {
+    size: i64
+    @std.Json(default: true)
+    count: u32
+    @std.Json(omit_empty: true)
+    more: Option<i64> = .None
+    @std.Json(default: true)
+    ratio: f64
+    @std.Json(default: true)
+    parts: Vec<Sized>
+    @std.Json(default: true)
+    sizes: Vec<i64>
+    @std.Json(omit_empty: true)
+    any: Option<std.json.Value> = .None
+}
+
+priv fn written_whole(text: str, before: str) -> str {
+    let target = (try text.find(before)).ok() ?? 0
+    match with_whole_at(std.bytes.of_str(text), target + before.len()) {
+        .Some(out) => std.text.from_utf8_lossy(out),
+        .None => "-",
+    }
+}
+
+// New in 1.7.1.
+test "a whole number written with a fraction or an exponent is written plainly, digit for digit, and no other number is" {
+    assert whole("1.0") == "1" && whole("1.58E12") == "1580000000000" && whole("1e3") == "1000" && whole("-2.50e+1") == "-25"
+    assert whole("1200e-2") == "12" && whole("0.0") == "0" && whole("-0.0") == "0" && whole("0e5") == "0" && whole("0.000e-7") == "0"
+    assert whole("12.3400E2") == "1234" && whole("0.5e1") == "5" && whole("100E-2") == "1" && whole("000.0") == "0"
+    // The greatest `i64`, which a number with a fraction of its own would not hold.
+    assert whole("9.223372036854775807e18") == "9223372036854775807" && whole("-9223372036854775808.0") == "-9223372036854775808"
+    // Not whole, plain already, or no number.
+    assert whole("1.5") == "-" && whole("25e-1") == "-" && whole("1e-1") == "-" && whole("0.0001e3") == "-" && whole("1.0000000000000000001") == "-"
+    assert whole("12") == "-" && whole("-7") == "-" && whole("0") == "-"
+    assert whole("") == "-" && whole("-") == "-" && whole("1.") == "-" && whole("1e") == "-" && whole("1e+") == "-" && whole(".5") == "-" && whole("1.0x") == "-" && whole("true") == "-"
+    // A number no integer holds is written while it is short, and refused by the reading; a
+    // longer one is not written at all.
+    assert whole("1e30") == "1000000000000000000000000000000" && whole("1e400") == "-" && whole("1e99999999999999999999") == "-" && whole("1e-99999999999999999999") == "-"
+    assert whole("0e99999999999999999999") == "0"
+
+    // The number the reading stopped at, and those at the same place in the other items of
+    // the list: no other number, in a text, under another key or at another depth.
+    let text = "{\"size\":1.0,\"ratio\":2.0,\"parts\":[{\"size\" : 3.0E2 , \"note\":\"size 4.0\",\"any\":{\"size\":5.0}},{\"size\":6.5},{\"size\":7e0,\"more\":8.0}]}"
+    assert written_whole(text, "{\"size\":") == "{\"size\":1,\"ratio\":2.0,\"parts\":[{\"size\" : 3.0E2 , \"note\":\"size 4.0\",\"any\":{\"size\":5.0}},{\"size\":6.5},{\"size\":7e0,\"more\":8.0}]}"
+    assert written_whole(text, "[{\"size\" : ") == "{\"size\":1.0,\"ratio\":2.0,\"parts\":[{\"size\":300,\"note\":\"size 4.0\",\"any\":{\"size\":5.0}},{\"size\":6.5},{\"size\":7,\"more\":8.0}]}"
+    // The numbers of a list that is the member, each of them.
+    assert written_whole("{\"sizes\":[1,2.0,[3e1],\"4.0\",5.5]}", "[1,") == "{\"sizes\":[1,2,[30],\"4.0\",5.5]}"
+    // One that is not whole, one that is plain, a byte that starts no number, what is no JSON.
+    assert written_whole(text, "},{\"size\":") == "-" && written_whole("{\"size\":12}", "\"size\":") == "-" && written_whole(text, "{\"size") == "-"
+    assert written_whole("{\"size\":1.0", "\"size\":") == "-" && written_whole("{\"size\":1.0} x", "\"size\":") == "-"
+}
+
+// New in 1.7.1.
+test "an event with a whole number written as 1.0 or 1.58E12 where its structure has an integer is read, and one that is not whole is not" {
+    let text = "{\"size\":1.58E12,\"count\":3.0,\"more\":null,\"ratio\":2.50,\"parts\":[{\"size\":1.0,\"more\":2e2},{\"size\":2},{\"size\":3.00}],\"sizes\":[1,2.0,3e1],\"any\":{\"size\":4.0}}"
+    let read: Result<Sized, Unread> = try read_event<Sized>(std.bytes.of_str(text))
+    let .Ok(sized) = read else {
+        assert false
+        return
+    }
+    assert sized.size == 1_580_000_000_000 && sized.count == 3 && sized.more is .None && sized.ratio == 2.5
+    assert sized.parts.len() == 3 && sized.parts[0].size == 1 && sized.parts[0].more == .Some(200) && sized.parts[1].size == 2 && sized.parts[2].size == 3
+    assert sized.sizes == [1, 2, 30]
+    // What no integer was read from is as it came.
+    assert std.json.encode(sized.any) == "{\"size\":4.0}"
+    // Not whole, a text, and more than the integer holds: what stops the reading still does.
+    assert unread_as<Sized>("{\"size\":1.5}") == "the event is not what this function reads: expected i64 at byte 8"
+    assert unread_as<Sized>("{\"size\":\"1.0\"}") == "the event is not what this function reads: expected i64 at byte 8"
+    assert unread_as<Sized>("{\"size\":1.0,\"count\":2.5}").starts_with("the event is not what this function reads: expected u32 in the member `count`, at byte 18 of the event as it was read again (")
+    assert unread_as<Sized>("{\"size\":1e30}").starts_with("the event is not what this function reads: expected i64 in the member `size`, at byte 8 of the event as it was read again (")
+    assert unread_as<Sized>("{\"size\":1,\"count\":-1.0}").starts_with("the event is not what this function reads: expected u32 in the member `count`, at byte 18 of the event as it was read again (")
+}
+
+priv fn time_of_request(request: aws.lambda_runtime.events.ApiGatewayV2HttpRequest) -> Said {
+    Said { greeting: "${request.raw_path} ${request.request_context.time_epoch} ${request.request_context.http.method}" }
+}
+
+priv fn size_of(event: aws.lambda_runtime.events.S3Event) -> Said {
+    let sizes = ""
+    for r in event.records { sizes.push("${r.s3.object.size ?? -1} ") }
+    Said { greeting: sizes }
+}
+
+// New in 1.7.1: the two members of the events of 1.3.0 that are derived integers. Before
+// it each of these events failed as `InvalidEvent`, "expected i64".
+test "the time of an HTTP API request and the size of an S3 object are read from a whole number written with an exponent or a fraction" {
+    let events: Vec<Invocation> = [
+        Invocation.of("r1", "{\"version\":\"2.0\",\"rawPath\":\"/p\",\"headers\":null,\"requestContext\":{\"http\":{\"method\":\"GET\"},\"timeEpoch\":1.58E12}}"),
+        Invocation.of("r2", "{\"rawPath\":\"/q\",\"requestContext\":{\"http\":{\"method\":\"PUT\"},\"timeEpoch\":1583348638390.0}}"),
+        // Half a millisecond is no whole number: as before.
+        Invocation.of("r3", "{\"rawPath\":\"/q\",\"requestContext\":{\"timeEpoch\":1583348638390.5}}"),
+    ]
+    provide { RuntimeApi.Scripted(events) } {
+        run<aws.lambda_runtime.events.ApiGatewayV2HttpRequest, Said>({ request, _ctx => .Ok(time_of_request(request)) })?
+        let told = Recorded.told()
+        assert told.len() == 3 && told[0].what == "response" && told[0].body == "{\"greeting\":\"/p 1580000000000 GET\"}"
+        assert told[1].what == "response" && told[1].body == "{\"greeting\":\"/q 1583348638390 PUT\"}"
+        assert told[2].what == "error" && std.text.contains(told[2].body, "expected i64 at byte 46")
+        ()
+    }
+    // In each record of the batch, with the record that removes an object and has no size.
+    let batch = "{\"Records\":[{\"eventName\":\"ObjectCreated:Put\",\"s3\":{\"object\":{\"key\":\"a\",\"size\":1.024E3}}},{\"eventName\":\"ObjectRemoved:Delete\",\"s3\":{\"object\":{\"key\":\"b\"}}},{\"eventName\":\"ObjectCreated:Put\",\"s3\":{\"object\":{\"key\":\"c\",\"size\":2048.0}}}]}"
+    provide { RuntimeApi.Scripted([Invocation.of("r1", batch)]) } {
+        run<aws.lambda_runtime.events.S3Event, Said>({ event, _ctx => .Ok(size_of(event)) })?
+        let told = Recorded.told()
+        assert told.len() == 1 && told[0].what == "response" && told[0].body == "{\"greeting\":\"1024 -1 2048 \"}"
+        ()
+    }
 }
 
 priv fn loose_by_name(count: u64) -> str {

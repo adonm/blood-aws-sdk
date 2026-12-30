@@ -21,11 +21,20 @@
 /// An object that names the member twice is not read at all: taking the `null` one away
 /// would hide a key that stands twice, which no reading takes.
 ///
+/// New in 1.7.1, the same second reading takes a whole number that is written with a
+/// fraction or an exponent (`1.0`, `1.58E12`) where the structure has an integer, which
+/// `std.json` does not read as one: the number is written plainly (`1`, `1580000000000`),
+/// and with it the numbers at the same place in the other items of a list, and the event
+/// is read again. Only a number whose value is whole: `1.5` is no integer, and stays what
+/// stops the reading. The events of 1.3.0 that are derived have such members
+/// (`HttpRequestContext.time_epoch`, `S3Object.size`), where the events added later read
+/// them member by member and take more (`events_read.blood`).
+///
 /// An event that is read as it stands is not touched.
 namespace aws.lambda_runtime
 
 /// How many times an event is read again, each time without one more place of `null`
-/// members, before it is given up as what the first reading said. An event of AWS has a few
+/// members or with the whole numbers of one more place written plainly, before it is given up as what the first reading said. An event of AWS has a few
 /// places that are `null`; this bounds the work for one that has them without end.
 priv const NULL_ROUNDS_MOST: u64 = 64
 
@@ -34,11 +43,12 @@ priv fn null_at(bytes: [u8], at: u64) -> bool {
     at + 4 <= bytes.len() && bytes[at] == 'n' && bytes[at + 1] == 'u' && bytes[at + 2] == 'l' && bytes[at + 3] == 'l'
 }
 
-/// Looks in the JSON value at `at` for the member of an object whose value is the `null`
-/// that starts at the byte `target`. True when there is one: `path` then holds the keys
-/// that lead to it, from the outermost object in, the member's own last. The items of a
-/// list add no key. `at` is moved past the value where there is none.
-priv fn null_member_path(bytes: [u8], mut at: u64, depth: u64, target: u64, mut path: Vec<str>) -> bool fails { std.json.Bad } {
+/// Looks in the JSON value at `at` for the value that starts at the byte `target`: the
+/// value of a member of an object, or an item of a list. True when there is one: `path`
+/// then holds the keys that lead to it, from the outermost object in, the member's own
+/// last, and `listed` says that it is an item of a list and no member itself. The items of
+/// a list add no key. `at` is moved past the value where there is none.
+priv fn value_path(bytes: [u8], mut at: u64, depth: u64, target: u64, mut path: Vec<str>, mut listed: bool) -> bool fails { std.json.Bad } {
     let start = std.json.skip_ws(bytes, at)
     // A value the target is not in is passed over whole.
     let end = start
@@ -54,9 +64,11 @@ priv fn null_member_path(bytes: [u8], mut at: u64, depth: u64, target: u64, mut 
         loop {
             let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
             path.push(key)
-            let value = std.json.skip_ws(bytes, at)
-            if value == target && null_at(bytes, value) { return true }
-            if null_member_path(bytes, mut at, depth + 1, target, mut path)? { return true }
+            if std.json.skip_ws(bytes, at) == target {
+                listed = false
+                return true
+            }
+            if value_path(bytes, mut at, depth + 1, target, mut path, mut listed)? { return true }
             path.truncate(path.len() - 1)
         }
         return false
@@ -66,18 +78,22 @@ priv fn null_member_path(bytes: [u8], mut at: u64, depth: u64, target: u64, mut 
         let first = true
         while aws.internal.json_item(bytes, mut at, first)? {
             first = false
-            if null_member_path(bytes, mut at, depth + 1, target, mut path)? { return true }
+            if std.json.skip_ws(bytes, at) == target {
+                listed = true
+                return true
+            }
+            if value_path(bytes, mut at, depth + 1, target, mut path, mut listed)? { return true }
         }
         return false
     }
-    // The target is inside a text or a number: no member is a `null` there.
+    // The target is inside a text or a number: no value starts there.
     at = end
     false
 }
 
 /// What `copy_without` found as it copied.
 priv struct NullCut {
-    /// The keys that lead to the members to leave out: `null_member_path`.
+    /// The keys that lead to the members to leave out: `value_path`.
     priv path: Vec<str>
     /// How many members were left out.
     priv left_out: u64 = 0
@@ -150,10 +166,13 @@ priv fn copy_without(bytes: [u8], mut at: u64, depth: u64, on: bool, level: u64,
 /// byte of anything else), when `payload` is no JSON, and when an object names a member
 /// that would be left out more than once.
 priv fn without_null_at(payload: [u8], target: u64) -> Option<Vec<u8>> {
+    if !null_at(payload, target) { return .None }
     let path: Vec<str> = []
     let at: u64 = 0
-    let found = (try null_member_path(payload, mut at, 0, target, mut path)).ok() ?? false
-    if !found { return .None }
+    let listed = false
+    let found = (try value_path(payload, mut at, 0, target, mut path, mut listed)).ok() ?? false
+    // A `null` in a list is no member: its place counts.
+    if !found || listed { return .None }
     let cut = NullCut { path }
     let out: Vec<u8> = []
     at = 0
@@ -165,40 +184,221 @@ priv fn without_null_at(payload: [u8], target: u64) -> Option<Vec<u8>> {
     .Some(out)
 }
 
+/// The most bytes a whole number is written with (`whole_of`): more than an `i64` has
+/// digits, so that a number no integer holds is still written, and refused by the reading
+/// for what it is.
+priv const WHOLE_DIGITS_MOST: u64 = 40
+
+/// The JSON number `token` written as a whole number, plain digits, when it is written with
+/// a fraction or an exponent and its value is whole: `1.0` is `1`, `1.58E12` is
+/// `1580000000000`, `25e-1` is none, and so is `12`, which is plain already. The value is
+/// the same, digit for digit: nothing is rounded.
+priv fn whole_of(token: [u8]) -> Option<str> {
+    let n = token.len()
+    let i: u64 = 0
+    let negative = n > 0 && token[0] == '-'
+    if negative { i = 1 }
+    // The digits before and after the point, as one row, and how many stand after it.
+    let digits: Vec<u8> = []
+    let after: u64 = 0
+    let marked = false
+    while i < n && token[i] >= '0' && token[i] <= '9' {
+        digits.push(token[i])
+        i += 1
+    }
+    if digits.is_empty() { return .None }
+    if i < n && token[i] == '.' {
+        marked = true
+        i += 1
+        while i < n && token[i] >= '0' && token[i] <= '9' {
+            digits.push(token[i])
+            after += 1
+            i += 1
+        }
+        if after == 0 { return .None }
+    }
+    let exponent: u64 = 0
+    let down = false
+    if i < n && (token[i] == 'e' || token[i] == 'E') {
+        marked = true
+        i += 1
+        if i < n && (token[i] == '+' || token[i] == '-') {
+            down = token[i] == '-'
+            i += 1
+        }
+        let from = i
+        while i < n && token[i] >= '0' && token[i] <= '9' {
+            // Beyond this no number is written out: the count stays there.
+            if exponent < 1000 { exponent = exponent * 10 + (token[i] - '0').to_u64() }
+            i += 1
+        }
+        if i == from { return .None }
+    }
+    if !marked || i != n { return .None }
+    // Zero is zero wherever its point stands.
+    let zero = true
+    for d in digits {
+        if d != '0' { zero = false }
+    }
+    if zero { return .Some("0") }
+    // The point moves right by the exponent and left by the digits after it.
+    let right: u64 = if down { 0 } else { exponent }
+    let left: u64 = if down { exponent + after } else { after }
+    if right >= left {
+        if digits.len() + (right - left) > WHOLE_DIGITS_MOST { return .None }
+        for _ in 0..(right - left) { digits.push('0') }
+    } else {
+        // What falls behind the point has to be zeros, or the number is not whole.
+        let behind = left - right
+        let keep: u64 = if behind >= digits.len() { 0 } else { digits.len() - behind }
+        for k in keep..digits.len() {
+            if digits[k] != '0' { return .None }
+        }
+        digits.truncate(keep)
+    }
+    let first: u64 = 0
+    while first < digits.len() && digits[first] == '0' { first += 1 }
+    if first == digits.len() { return .Some("0") }
+    if digits.len() - first > WHOLE_DIGITS_MOST { return .None }
+    let out = if negative { "-" } else { "" }
+    out.push(std.text.from_utf8_lossy(digits[first..digits.len()]))
+    .Some(out)
+}
+
+/// True when the bytes at `at` start a JSON number.
+priv fn number_at(bytes: [u8], at: u64) -> bool {
+    at < bytes.len() && (bytes[at] == '-' || (bytes[at] >= '0' && bytes[at] <= '9'))
+}
+
+/// Copies the JSON value at `at` to `out` with the numbers at the place `path` names
+/// written as whole numbers, where they are whole (`whole_of`); `changed` counts them.
+/// `level` and `on` are what they are to `copy_without`. The place is a member, in every
+/// item of the lists around it, and where the member is a list, each number in it.
+priv fn copy_whole(bytes: [u8], mut at: u64, depth: u64, on: bool, level: u64, path: Vec<str>, mut changed: u64, mut out: Vec<u8>) fails { std.json.Bad } {
+    let start = std.json.skip_ws(bytes, at)
+    if on && start < bytes.len() && bytes[start] == '[' {
+        aws.internal.json_open_list(bytes, mut at, depth)?
+        out.push('[')
+        let first = true
+        while aws.internal.json_item(bytes, mut at, first)? {
+            if !first { out.push(',') }
+            first = false
+            copy_whole(bytes, mut at, depth + 1, true, level, path, mut changed, mut out)?
+        }
+        out.push(']')
+        return
+    }
+    if on && level < path.len() && start < bytes.len() && bytes[start] == '{' {
+        aws.internal.json_open(bytes, mut at, depth)?
+        out.push('{')
+        let first = true
+        let wrote = false
+        let found: u64 = 0
+        loop {
+            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            if wrote { out.push(',') }
+            wrote = true
+            // The key as it was written, between its quotes.
+            let end = found
+            let _ = std.json.get_str(bytes, mut end)?
+            out.push_bytes(bytes[found..end])
+            out.push(':')
+            copy_whole(bytes, mut at, depth + 1, key == path[level], level + 1, path, mut changed, mut out)?
+        }
+        out.push('}')
+        return
+    }
+    at = start
+    std.json.skip_value_at(bytes, mut at, depth)?
+    if on && level == path.len() && number_at(bytes, start) {
+        if whole_of(bytes[start..at]) is .Some(plain) {
+            out.push_bytes(std.bytes.of_str(plain))
+            changed += 1
+            return
+        }
+    }
+    out.push_bytes(bytes[start..at])
+}
+
+/// `payload` with the number at the byte `target` written as a whole number, and with it
+/// the numbers at the same place in the other items of the lists around it. Nothing when
+/// `target` is no number that is whole and written with a fraction or an exponent, and
+/// when `payload` is no JSON.
+priv fn with_whole_at(payload: [u8], target: u64) -> Option<Vec<u8>> {
+    if !number_at(payload, target) { return .None }
+    let path: Vec<str> = []
+    let at: u64 = 0
+    let listed = false
+    let found = (try value_path(payload, mut at, 0, target, mut path, mut listed)).ok() ?? false
+    if !found { return .None }
+    let end = target
+    if (try std.json.skip_value_at(payload, mut end, 0)) is .Err(_) { return .None }
+    // Not whole, or plain already: there is nothing to write otherwise.
+    if whole_of(payload[target..end]) is .None { return .None }
+    let out: Vec<u8> = []
+    let changed: u64 = 0
+    at = 0
+    let copied = try copy_whole(payload, mut at, 0, true, 0, path, mut changed, mut out)
+    if copied is .Err(_) { return .None }
+    if std.json.skip_ws(payload, at) != payload.len() { return .None }
+    if changed == 0 { return .None }
+    .Some(out)
+}
+
+/// True when `expected`, what a reading says it stopped for (`std.json.Bad.expected`),
+/// is a whole number.
+priv fn integer_expected(expected: str) -> bool {
+    let names: Vec<str> = ["i64", "u64", "i32", "u32", "i16", "u16", "i8", "u8", "isize", "usize"]
+    for name in names {
+        if expected == name { return true }
+    }
+    false
+}
+
+/// `payload` written so that the reading which stopped as `bad` says can go on: without
+/// the `null` member it stopped at, or with the whole number it stopped at written plainly.
+/// Nothing when it stopped at neither.
+priv fn written_again(payload: [u8], bad: std.json.Bad) -> Option<Vec<u8>> {
+    if without_null_at(payload, bad.at) is .Some(bare) { return .Some(bare) }
+    if integer_expected(bad.expected) { return with_whole_at(payload, bad.at) }
+    .None
+}
+
 /// Why an event was not read: `read_event`.
 priv struct Unread {
     /// What the reading that gave up said.
     priv bad: std.json.Bad
-    /// That reading was of the event without some of its `null` members: `bad.at` counts
-    /// the bytes of that copy, and not those of the event.
-    priv bare: bool = false
+    /// That reading was of the event written again (`written_again`): `bad.at` counts the
+    /// bytes of that copy, and not those of the event.
+    priv again: bool = false
 }
 
-/// The event `payload` as an `E`: as it stands, or else without the `null` members that
-/// stop the reading, one place of them at a time.
+/// The event `payload` as an `E`: as it stands, or else written again without what stops
+/// the reading, one place at a time: a `null` member, or (new in 1.7.1) a whole number
+/// that is written with a fraction or an exponent where the structure has an integer.
 ///
-/// What is no `E` as it stands, and stops at no `null` member that can be left out, fails
-/// with what that reading said. What stops, once such members were left out, at something
-/// else fails with what that later reading said (new in 1.7.1: before it the failure was
+/// What is no `E` as it stands, and stops at nothing that can be written again, fails
+/// with what that reading said. What stops, once it was written again, at something else
+/// fails with what that later reading said (new in 1.7.1: before it the failure was
 /// always the first one, which named a `null` that had been dealt with and said nothing
-/// of what was wrong). The place of a later failure is one in the copy without those
-/// members, which `Unread.bare` says.
+/// of what was wrong). The place of a later failure is one in the copy, which
+/// `Unread.again` says.
 priv fn read_event<E: std.Json>(payload: [u8]) -> E fails { Unread } {
     let read: Result<E, std.json.Bad> = try std.json.decode_bytes<E>(payload)
     let bad = match read {
         .Ok(event) => return event,
         .Err(b) => b,
     }
-    let .Some(bare) = without_null_at(payload, bad.at) else { fail Unread { bad } }
+    let .Some(copy) = written_again(payload, bad) else { fail Unread { bad } }
     for _ in 0..NULL_ROUNDS_MOST {
-        let again: Result<E, std.json.Bad> = try std.json.decode_bytes<E>(bare)
+        let again: Result<E, std.json.Bad> = try std.json.decode_bytes<E>(copy)
         let stopped = match again {
             .Ok(event) => return event,
             .Err(b) => b,
         }
-        let .Some(next) = without_null_at(bare, stopped.at) else { fail Unread { bad: stopped, bare: true } }
-        bare = next
+        let .Some(next) = written_again(copy, stopped) else { fail Unread { bad: stopped, again: true } }
+        copy = next
     }
-    // More places of `null` than are followed: what the event as it stands stopped at.
+    // More places than are followed: what the event as it stands stopped at.
     fail Unread { bad }
 }
