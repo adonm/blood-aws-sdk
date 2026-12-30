@@ -16,6 +16,10 @@ name: AWS proof
 # No key of AWS is stored anywhere: each job asks GitHub for a token of its own (OpenID
 # Connect) and exchanges it for credentials of the role that last an hour.
 #
+# The role is the one the stack makes, and no other: its name has to be `blood-aws-proof`,
+# for a run started by hand as for a scheduled one, so that a token of this repository is
+# never offered to a role someone named in an input or a variable.
+#
 # The schedule. Every Monday the parts of `quick` run in us-east-1 (minutes, under 0.10 USD
 # a run: aws-proof/README.md), on the default branch, which is the only branch a schedule
 # runs on. A schedule has no inputs, so the role is read from a variable of the repository,
@@ -89,7 +93,8 @@ jobs:
       # Empty when a scheduled run found no role to assume: no other job runs then.
       parts: ${{ steps.plan.outputs.parts }}
       region: ${{ steps.plan.outputs.region }}
-      # The role, once it is known to be the ARN of a role and nothing else.
+      # The role, once it is known to be the ARN of the role `blood-aws-proof` of an
+      # account and nothing else.
       role-arn: ${{ steps.plan.outputs.role-arn }}
     steps:
       # The inputs reach the script as values of its environment, never as text of it. A
@@ -107,8 +112,10 @@ jobs:
             echo "parts=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if ! [[ "$ROLE_ARN" =~ ^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]+$ ]]; then
-            echo "::error::role-arn, or for a schedule the variable AWS_PROOF_ROLE_ARN, is not the ARN of an IAM role"
+          # The one role the stack of aws-proof/role.yaml makes, by its name, without a
+          # path: a token of this repository is offered to no other.
+          if ! [[ "$ROLE_ARN" =~ ^arn:aws:iam::[0-9]{12}:role/blood-aws-proof$ ]]; then
+            echo "::error::role-arn, or for a schedule the variable AWS_PROOF_ROLE_ARN, is not the ARN of the role \`blood-aws-proof\` that the stack of aws-proof/role.yaml makes (arn:aws:iam::123456789012:role/blood-aws-proof, with the id of the account)"
             exit 1
           fi
           # The API takes any text for an input of the type `choice`: the list again.
