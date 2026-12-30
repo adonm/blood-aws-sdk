@@ -18,7 +18,9 @@ account, asks them through the library and deletes them. Each of its seventeen p
 on AWS, over three runs of 29 December 2026 and not in one, and a fourth run had five of them
 pass again on the code of the release:
 [What has run on AWS](/project/aws-proof#ran) has each of them, with the run it passed in and
-what had failed before.
+what had failed before. Those runs were of the code of 1.7.0. 1.7.1 is a patch release whose
+fixes are tested offline: the proof was not run again, and nothing of 1.7.1 was run against
+AWS.
 
 So this page says of each thing one of two: that a part of the proof passed with it on AWS,
 which is named; or that it has met an emulator or a scripted peer alone, and nothing of AWS.
@@ -170,6 +172,11 @@ sources was read by its structure: Amazon SQS, Amazon SNS, an Amazon S3 notifica
 Streams, Kinesis Data Streams, an EventBridge rule, EventBridge Scheduler, a CloudWatch Logs
 subscription, an HTTP API of API Gateway and a function URL. No event of another source was
 produced by AWS for this project.
+
+A `binaryValue` of an SQS message attribute that is no base64 is refused, and the event with it,
+as `InvalidEvent`: `SqsMessageAttribute.binary_value` is an `aws.Blob`, whose own reading the
+runtime cannot replace for one member, and its type cannot change in 1.x. Known, and not fixed
+in 1.7.1, which does read [a whole number written as `1.0`](/guide/lambda#null).
 
 [The events of 1.5.0](/guide/lambda#more-events) are read as those of 1.4.0 are, from samples of
 the same places. Three things in them rest on what AWS documents and on no sample of AWS's
@@ -1209,6 +1216,10 @@ So the errors are told after the fact, from the one `aws.Error`, and no calling 
 - **An error keeps at most 1 MiB of its body.** A longer body is not kept at
   all, since the start of one would not decode: `e.body` is empty, the code and the message are
   those of the answer, and `error.of` gives the members of the headers and no other.
+- **A message that was parsed is kept whole.** From 1.7.1 the message of an error whose body
+  is not XML, in the XML protocols, is its first 4096 bytes. The message a service wrote in a
+  body that was parsed, in any protocol, has no bound of its own: it is as long as the service
+  made it. Known, and not fixed in 1.7.1.
 - **`Unknown` holds nothing.** An error the model does not name is `Unknown`, and so is every
   failure that is no answer of the service. The `aws.Error` has the code, the message and the
   response.
@@ -1307,7 +1318,7 @@ SQS](/project/testing#not-verified). Three things are different there:
   package root`. CI tried it with the CRT installed under the drive's root, and the link was turned
   down; it was not tried again on 0.0.26. So no place the CRT is put makes a program outside a clone link there. A package inside a
   clone of this repository links: the clone has `aws/crt/vendor`.
-  `scripts/install-crt.sh --prebuilt --version v1.7.0 --vendor` fills
+  `scripts/install-crt.sh --prebuilt --version v1.7.1 --vendor` fills
   that directory from the release's archive, in Git Bash, without CMake or a C build. That is the
   one use of the archive on Windows.
 - **The CRT rests on Windows's own TLS and cryptography**, Schannel and BCrypt, in place of s2n-tls
@@ -1453,6 +1464,11 @@ GitHub attestation of where each was built. `scripts/install-crt.sh --prebuilt`
   and changes nothing, and the grants are written by hand as in 1.4.0. It was run with Blood
   0.0.25, on Linux; on macOS and Windows its tests ran, and the command against a real Blood
   did not.
+- **What `baws lambda package --dynamic` reads of a program is bounded in part.** From 1.7.1
+  the versions a program needs of its libraries are read up to a bound (65,536 entries, 256
+  versions of glibc), and a program beyond it is packaged with a line that says it was not
+  checked. The pass over the dynamic symbols (`.dynsym`) has no bound on the names it reads.
+  Known, and not fixed in 1.7.1.
 - **The toolchain that builds it is pinned, not attested.** A release attests where each `baws`
   was built. The Blood that built it is held against the SHA-256 of its archives, which the
   commit of the tag names, and Blood's releases carry no attestation to ask:

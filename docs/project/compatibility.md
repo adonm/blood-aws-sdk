@@ -292,7 +292,7 @@ These may change in any release:
 ## When Blood moves {#blood}
 
 Each release names one version of Blood, in <SourceLink path="workspace.blood" />, and is built
-and tested with that one. 1.7.0 is written for Blood {{ $facts.blood_version }}. A release is
+and tested with that one. 1.7.1 is written for Blood {{ $facts.blood_version }}. A release is
 promised for the Blood it names and for no other.
 
 <table>

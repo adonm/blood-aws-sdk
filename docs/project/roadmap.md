@@ -1,11 +1,11 @@
 ---
 title: Roadmap
-description: What 1.0.0 is and what it is not, what 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0 and 1.6.0 add, what 1.7.0 brings, the last planned feature release, with the proof on AWS itself, what follows it, what each release before held, and what remains - what no run on AWS has covered, and what waits on Blood and on aws-c-http.
+description: What 1.0.0 is and what it is not, what 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0 and 1.6.0 add, what 1.7.0 brings, the last planned feature release, with the proof on AWS itself, what the patch release 1.7.1 fixes, what follows it, what each release before held, and what remains - what no run on AWS has covered, and what waits on Blood and on aws-c-http.
 ---
 
 # Roadmap
 
-1.7.0 is the version these pages describe. 1.0.0 was the first that
+1.7.1 is the version these pages describe. 1.0.0 was the first that
 [promises to keep programs compiling](/project/compatibility), 1.1.0 was the first minor
 release under that promise, 1.2.0 is the one that follows Blood to 0.0.25, 1.3.0 adds a
 runtime for AWS Lambda and a test layer for each client, 1.4.0 adds telemetry, more of
@@ -14,7 +14,9 @@ tokens for Amazon ElastiCache and Amazon MemoryDB, and the Lambda Extensions API
 the Lambda Telemetry API, metrics over OTLP, a sampler by the rules of AWS X-Ray and test
 layers that script an upload. [1.7.0](#planned-1-7-0) follows Blood to 0.0.26 and is the release in
 which the library was run against AWS itself. It is the last feature release that is planned:
-[after it](#after-1-7-0) the library is kept up, not grown.
+[after it](#after-1-7-0) the library is kept up, not grown. [1.7.1](#released-1-7-1) is the
+first release of that upkeep: a patch release, which fixes what a review of the code found
+after 1.7.0 and adds nothing.
 [What remains](#what-remains) says what separates blood-aws from an SDK you would run in production
 without a second thought. Nothing to come has a date.
 
@@ -33,6 +35,7 @@ without a second thought. Nothing to come has a date.
 | 1.5.0 | What 1.4.0 left: a signer for Amazon CloudFront, tokens for Amazon ElastiCache and Amazon MemoryDB, the Lambda Extensions API and seven more typed events, checks written in Blood, CI on arm64 | Released, but for what moved to 1.6.0. No program on 1.4.0 has anything to change: [below](#released-1-5-0) |
 | 1.6.0 | The Lambda Telemetry and Logs APIs, the events that were left, test layers that script an upload, OpenTelemetry metrics over OTLP, X-Ray's sampling rules | Released, but for what moved to 1.7.0. No program on 1.5.0 has anything to change: [below](#released-1-6-0) |
 | 1.7.0 | Blood 0.0.26; proof on AWS itself, and what its runs found put right; `scripts/add-client.sh` removed; the models of AWS of 28 December 2026. The last feature release that is planned | Released, but for the sampler of X-Ray, which stays experimental. Each part of the proof has passed on AWS, over three runs, and five of them again in a fourth. A program moves to Blood 0.0.26 with it: [below](#planned-1-7-0) |
+| 1.7.1 | A patch release: what a review of the code found after 1.7.0, fixed. An upload after a write that failed, an internal extension of Lambda after `Connection: close`, which `Date` corrects the clock; the role that updated the stack of the proof on AWS removed from its template | Released. No public declaration added, changed or removed, and no program on 1.7.0 has anything to change. Nothing of it was run against AWS: [below](#released-1-7-1) |
 
 The plan has fewer releases than it had. The issues were written when this work was planned as more
 versions, and what was left moved up twice: 0.5.0 was released as one version where four were
@@ -118,6 +121,39 @@ Not in the plan either, because it is done: **ECDSA keys for Amazon CloudFront**
 looked at "if CloudFront's documentation has them". It has them, and
 [1.5.0 signs with a key of ECDSA on P-256](#released-1-5-0), beside RSA:
 [The key](/guide/cloudfront#key).
+
+## 1.7.1 {#released-1-7-1}
+
+A patch release, the first of the [upkeep](#after-1-7-0) 1.7.0 announced. After 1.7.0 the
+code was read again, by five reviewers, and 1.7.1 fixes what they found. Nothing was found in
+memory safety, in signing or in credentials. No public declaration was added, changed or
+removed: <SourceLink path="api/surface.txt" /> is the file of 1.7.0. Blood is 0.0.26, the CRT
+and AWS's models are those of 1.7.0, and a program on 1.7.0 changes its tag and nothing else:
+[From 1.7.0 to 1.7.1](/guide/upgrading#to-1-7-1) has what behaves differently.
+
+- **The library.** A `write` of a streamed upload that the transport failed
+  [ends the upload](/guide/streams#refused-upload), where a program that wrote on could have an
+  object stored with a piece missing or repeated; `aws.crt` closes the request such a write
+  was for. Only [an HTTP date of a time a service can have](/guide/retries-logging#clock-skew)
+  corrects the clock, and a correction that no longer holds is dropped. The message of an
+  error whose body is not XML holds its first 4096 bytes. `IDPCommunicationError` of AWS STS
+  is retried, as the AWS SDKs retry it. A URL that is presigned already is refused in any
+  letter case of its parameters.
+- **The Lambda runtime.** An [internal extension](/guide/lambda#after) whose registration
+  Lambda answered with `Connection: close` goes on on a new connection, where it failed at its
+  second invocation; `InvalidEvent` names what stopped the reading; a whole number written as
+  `1.0` or `1.58E12` is read where an event has an integer.
+- **`baws` and the scripts.** Scratch directories under a relative `TMPDIR`, what
+  `baws crt verify` says when `gh` could not ask GitHub, a bound on what the glibc check of
+  `baws lambda package --dynamic` reads.
+- **The proof on AWS.** Its template no longer makes the role `blood-aws-proof-deployer`,
+  with which a workflow updated the stack, and that workflow is gone: a review found that the
+  role could give itself any policy. [The proof](/project/aws-proof#ran) was not run again:
+  **nothing of 1.7.1 was run against AWS**, and its fixes are tested offline.
+
+Not fixed, and written down under [Limits](/project/limits): the message of a service's
+error that was parsed has no bound, a `binaryValue` of an SQS message attribute that is no
+base64 is still refused, and the sampler of X-Ray stays experimental.
 
 ## After 1.7.0 {#after-1-7-0}
 
@@ -902,7 +938,7 @@ the transfer manager does not do.
 
 ## The main risk
 
-Blood itself: pre-alpha, with an FFI and a capability model that may change. 1.7.0 is written for
+Blood itself: pre-alpha, with an FFI and a capability model that may change. 1.7.1 is written for
 Blood {{ $facts.blood_version }}, and [a minor version follows Blood](/project/compatibility#blood)
 when it refuses code it took, with what a program has to change. The split used here
 limits the exposure. The FFI surface is {{ $facts.native_functions }} C functions, the generated

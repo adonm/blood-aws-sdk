@@ -39,6 +39,12 @@ the part `services`, which has [one call more](#services). No part has run
 on AWS since the models moved. The last job of each of the four runs found nothing left in the
 account.
 
+**Nothing of 1.7.1 was run against AWS.** 1.7.1 is a patch release, of what a review of the
+code found after 1.7.0, and its fixes are tested offline: the proof was not run again, so
+every run of the table is of the code of 1.7.0 or of a commit before it. What 1.7.1 changes of
+the proof itself is [who may update the stack](#run), which role a run may assume, and that
+the jobs which hold credentials of AWS read no cache.
+
 What those passes showed, with figures of the run of 29 December 2026 in which each part
 passed:
 
@@ -104,12 +110,26 @@ on GitHub: <a :href="$facts.repository + '/blob/main/aws-proof/README.md'" targe
 has the one command, what the stack makes, what a run costs and how to delete everything.
 The stack makes IAM roles and nothing that costs.
 
+The stack is updated by a person signed in to the account, and by nothing else. The template
+of 1.7.0 also made a role, `blood-aws-proof-deployer`, with which a workflow updated the
+stack. A review found that the role could give itself any policy, and that every job of the
+proof could assume it, which made it administrator of the account in effect: the role and the
+workflow were removed in 1.7.1. Nothing suggests that it was misused. **Whoever deployed the
+template of 1.7.0 in an account of their own deploys the template again**, with the command of
+`aws-proof/README.md`: CloudFormation then deletes the role.
+
 Then the workflow "AWS proof" is started by hand, with the ARN of the role, a region and
 the parts to run:
 
 ```sh
 gh workflow run aws-proof.yml -f role-arn=arn:aws:iam::123456789012:role/blood-aws-proof -f region=us-east-1 -f parts=quick
 ```
+
+From 1.7.1 the role has to be the one the stack makes, by its name, `blood-aws-proof`: the
+workflow refuses the ARN of any other role, in the input and in the variable of the schedule,
+so that a token of this repository is offered to no role someone named. And the jobs that
+assume the role read no cache of the repository, neither Blood's toolchain nor the CRT, and
+download no AWS CLI: they use the one of the runner's image.
 
 It is never started by a push or a pull request. [Once a week](#schedule) it starts by
 itself, when the repository says which role to use. No key of AWS is stored anywhere: each

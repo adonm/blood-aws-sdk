@@ -50,7 +50,9 @@ them (`cfn-lint`, `actionlint`, `shellcheck`, `blood check`).
    day of December 2026 the template also made a role, `blood-aws-proof-deployer`, with
    which a workflow updated the stack. A review found that the role could give itself any
    policy, and that every job of the proof could assume it, which made it administrator
-   of the account in effect: it was removed.
+   of the account in effect: it was removed, in 1.7.1. Nothing suggests that it was
+   misused. If you deployed the template of 1.7.0 in an account of your own, run the
+   command above again: CloudFormation then deletes that role.
 
    In the console instead: CloudFormation, Create stack, "With new resources", upload
    `aws-proof/role.yaml`, name the stack `blood-aws-proof`, leave the parameters as they
@@ -116,6 +118,9 @@ Actions, "AWS proof", Run workflow, with the ARN of the role. Or:
 ```sh
 gh workflow run aws-proof.yml --repo guizmaii-opensource/blood-aws -f role-arn=arn:aws:iam::123456789012:role/blood-aws-proof -f region=us-east-1 -f parts=quick
 ```
+
+The role has to be the one the stack makes, named `blood-aws-proof`: the workflow refuses
+the ARN of any other role, here and in the variable of the schedule below.
 
 `parts` is `quick`, `all`, or names of parts separated by spaces. The first run should be
 `quick`. `all` is every part but `refresh`, which runs only when it is named.

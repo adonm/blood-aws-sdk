@@ -13,7 +13,8 @@ for nothing, [from 1.1.0 to 1.2.0](#to-1-2-0), which asks for a newer Blood, and
 nothing of the code either and has [two things to read](#behaviour-1-5-0), [from 1.5.0 to 1.6.0](#to-1-6-0), which asks for nothing and has
 [nothing that behaves differently in the library](#behaviour-1-6-0), and
 [from 1.6.0 to 1.7.0](#to-1-7-0), which asks for nothing of the code and
-[removes one script](#behaviour-1-7-0). A program on
+[removes one script](#behaviour-1-7-0), and [from 1.7.0 to 1.7.1](#to-1-7-1), a patch
+release, which asks for nothing and has [six things to read](#behaviour-1-7-1). A program on
 [a release before 0.7.0](#before-0-7) has more to read, at the end.
 
 1.0.0 is the first version that [promises to keep programs compiling](/project/compatibility).
@@ -34,7 +35,7 @@ A program that is on 1.0.0 already has nothing to change for 1.1.0:
 [to 1.4.0](#to-1-4-0), [to 1.5.0](#to-1-5-0) and [to 1.6.0](#to-1-6-0) it changes the tag
 and nothing else. [To 1.7.0](#to-1-7-0) it moves to Blood 0.0.26, and a program that sends
 metrics with `aws.otlp` has lines to change, because Blood rewrote the package they are
-written on.
+written on. [To 1.7.1](#to-1-7-1) it changes the tag and nothing else.
 
 ## Move to the new version {#move}
 
@@ -1145,6 +1146,106 @@ The second is a promise this project made and did not keep:
   `AWS_PROFILE` says, as a profile named in code does in the AWS SDKs. Empty, which is the
   default, the chain is the one of 1.6.0. It is the way to a profile with
   `credential_source = Environment`.
+
+## From 1.7.0 to 1.7.1 {#to-1-7-1}
+
+1.7.1 is a patch release: it fixes what a review of the code found after 1.7.0, and adds
+nothing. A program on 1.7.0 compiles against 1.7.1 as it is, and 1.7.1 is written for Blood
+0.0.26, as 1.7.0 is. <SourceLink path="api/surface.txt" /> is the file of 1.7.0: no public
+declaration was added, changed or removed.
+
+1. Write `v1.7.1` where `package.blood` says `v1.7.0`, in the line of every package of blood-aws.
+2. Fetch, and check.
+
+```sh
+blood pkg lock
+blood check
+```
+
+What stays as it was: Blood, 0.0.26, and the pin of your project; AWS's models, the commit of
+28 December 2026, with 458 services and 20,866 operations; the checked-in clients, but for the
+line that records the generator; clients you generated into your project, which compile as
+they are; the nine libraries of the CRT, their pins and the patch, and `aws/crt/shim.c`, byte
+for byte, so an installed CRT of 1.7.0 serves a program on 1.7.1; and every command and option
+of `baws`.
+
+**Nothing of 1.7.1 was run against AWS.** Its fixes are tested offline, and
+[the proof on AWS](/project/aws-proof#ran) was not run again: what has run on AWS is the code
+of 1.7.0.
+
+### What behaves differently {#behaviour-1-7-1}
+
+Six things, each of them a fix, for a program that changes no line:
+
+- **A `write` of an upload that the transport failed ends the upload.** On 1.7.0, after a
+  `write` of an `_upload` call that failed as `Timeout`, as `Cancelled` or for a connection
+  that broke, a program could write on and call `finish`, and the service could then store the
+  object with a piece missing or repeated and answer with a success. Where the body said its
+  length, or ended with a checksum, the service noticed; a body with neither was stored as it
+  came. On 1.7.1 such a `write` gives the request up unfinished, nothing is stored, and every
+  later `write` and `finish` fails as `InvalidRequest` and sends nothing. A program that wrote
+  the piece again starts a new upload instead:
+  [When the service answers early](/guide/streams#refused-upload).
+- **`aws.crt` closes a request after a write that failed on its way**, cancelled or on a
+  connection that broke, as it already did after one that timed out. A piece the binding
+  refused as `InvalidRequest`, for going past the stated `content-length`, leaves the request
+  open as before. For [a call that goes both ways](/guide/streams#duplex), a `send` the
+  transport failed ends the answer too, and reading on fails as `ResponseClosed`. A write, an
+  end or a wait for the answer on a request that another task closed meanwhile fails as
+  `UploadClosed`, where it said `RuntimeClosed`.
+- **Only an HTTP date of a time a service can have corrects the clock.** On 1.7.0
+  `aws.Call.Live` took any `Date` it could read as the time of the service, so an endpoint
+  that answered one of the six codes with a `Date` that was no time of this world could leave
+  the layer unable to sign. On 1.7.1 the `Date` is believed where it is an HTTP date as a
+  server writes it (`Tue, 29 Dec 2026 10:00:00 GMT`) of a time from 2020 to 2199, and a
+  difference that would give a time outside those years is dropped, so the layer signs by the
+  clock again. A clock that is hours or decades off is corrected as before:
+  [A clock that is wrong](/guide/retries-logging#clock-skew).
+- **The message of an error whose body is not XML is cut.** In restXml, awsQuery and ec2Query
+  such a body, the page of a proxy for one, was the message as a whole. It is now its first
+  4096 bytes, cut at the boundary of a character, followed by
+  `... (cut: the first 4096 of N bytes)`. A shorter body is the message as before, and
+  `e.body` is not touched.
+- **`IDPCommunicationError` of AWS STS is retried.** AWS STS answers it with status 400 to
+  `AssumeRoleWithWebIdentity` and `AssumeRoleWithSAML` when it could not reach the identity
+  provider, and the AWS SDKs retry it. On 1.7.0 it was `retryable: false`; on 1.7.1 it is
+  `retryable: true`, behind a retry layer or without one. The same code from another service
+  is not retried: [What a model marks retryable](/guide/retries-logging#model-marks).
+- **Under `aws.lambda_runtime`, a whole number written as `1.0` or `1.58E12` is read where an
+  event has an integer.** `requestContext.timeEpoch` of an HTTP API, the `size` of an S3
+  object and the integers of your own event types failed as `InvalidEvent` when they came
+  written that way. Under `run`, `run_then` and `run_streaming` the event is now read again
+  with the number written plainly, so a function is invoked with an event that was refused. A
+  number that is not whole (`1.5`) is refused as before, and `std.json.decode` of such a type
+  outside the runtime is as strict as it was: [`null` in an event](/guide/lambda#null).
+
+Fixes that change no behaviour a program on 1.7.0 could rely on:
+
+- **An internal extension goes on after `Connection: close`.** Under
+  [`RuntimeApi.WithExtension`](/reference/lambda-runtime#internal-extension), a registration
+  that Lambda answered with `Connection: close` served one invocation and failed at the next
+  with `the connection was closed before the answer was whole`. It now goes on on a new
+  connection. An answer of HTTP/1.0 that does not say `Connection: keep-alive` is taken as
+  closing the connection as well; Lambda and its emulator answer in HTTP/1.1.
+- **`InvalidEvent` names what stopped the reading.** An event with a `null` member the runtime
+  leaves out and something else wrong failed naming the `null`. It now says what stopped the
+  last reading, with the name of the member.
+- **`Duplex.end` after an end that failed** is refused as `InvalidRequest`, where it sent the
+  closing message of a signed stream of events once more.
+- **A URL that is presigned already is refused in any letter case** of `X-Amz-Signature` and
+  `X-Amz-Algorithm`.
+- **`baws`**: with a relative `TMPDIR` and `--project`, `baws lambda package`, `baws add` and
+  `baws crt install` no longer build into the project and say that `blood build` left no
+  program; `baws crt verify` and `baws crt install` say "GitHub has no proof" only when `gh`
+  found no attestation, and otherwise that the file could not be verified, under `gh`'s own
+  words; the glibc check of `baws lambda package --dynamic` reads up to a bound. The exit
+  statuses are those of 1.7.0.
+
+To move `baws` itself, install the one of `v1.7.1`: [Getting it](/reference/baws#install).
+
+Whoever deployed the stack of [the proof on AWS](/project/aws-proof#run) in an account of
+their own from the template of 1.7.0 deploys the template of 1.7.1: it no longer makes the
+role `blood-aws-proof-deployer`, and CloudFormation deletes it.
 
 ## From a release before 0.7.0 {#before-0-7}
 

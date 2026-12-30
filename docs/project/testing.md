@@ -43,7 +43,11 @@ and of `baws add otlp` and `baws add xray_sampler`. 1.7.0 has 1,740: the tests o
 runs on AWS found (the chunks of an upload, a clock that is wrong, a profile the program names
 and its region, a host name without an address, what `baws lambda package --dynamic` refuses,
 an invocation handed over with `Connection: close`), and those of an internal extension, of
-telemetry over TCP and of the programs of the proof on AWS.
+telemetry over TCP and of the programs of the proof on AWS. 1.7.1, a patch release, has
+1,762: the 22 more are the tests of its fixes (an upload after a write that failed, the date
+that corrects the clock, an error whose body is not XML, an internal extension after
+`Connection: close`, an event with a whole number written as `1.0`, what `baws` reads of a
+program).
 
 With the other checks:
 
