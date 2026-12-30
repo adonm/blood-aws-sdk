@@ -34,12 +34,14 @@ const aws.error.INVALID_CREDENTIALS: str = "InvalidCredentials" diagnostic
 const aws.error.INVALID_ENDPOINT: str = "InvalidEndpoint" diagnostic
 const aws.error.INVALID_ENDPOINT_DISCOVERY: str = "InvalidEndpointDiscovery" diagnostic
 const aws.error.INVALID_ENDPOINT_RULES: str = "InvalidEndpointRules" diagnostic
+const aws.error.INVALID_FLAG: str = "InvalidFlag" diagnostic
 const aws.error.INVALID_HEADER: str = "InvalidHeader" diagnostic
 const aws.error.INVALID_INPUT: str = "InvalidInput" diagnostic
 const aws.error.INVALID_OPTIONS: str = "InvalidOptions" diagnostic
 const aws.error.INVALID_REGION: str = "InvalidRegion" diagnostic
 const aws.error.INVALID_REGIONAL_ENDPOINTS: str = "InvalidRegionalEndpoints" diagnostic
 const aws.error.INVALID_REQUEST: str = "InvalidRequest" diagnostic
+const aws.error.INVALID_RETRY_POLICY: str = "InvalidRetryPolicy" diagnostic
 const aws.error.MALFORMED_EVENT: str = "MalformedEvent" diagnostic
 const aws.error.MALFORMED_RESPONSE: str = "MalformedResponse" diagnostic
 const aws.error.METHOD_NOT_ALLOWED: str = "MethodNotAllowed" stable
@@ -67,6 +69,7 @@ const aws.error.NO_UPLOADS: str = "NoUploads" diagnostic
 const aws.error.NO_UPLOAD_ID: str = "NoUploadId" diagnostic
 const aws.error.OBJECT_TOO_LARGE: str = "ObjectTooLarge" diagnostic
 const aws.error.OFFLINE: str = "Offline" stable
+const aws.error.PAGE_TOKEN_REPEATED: str = "PageTokenRepeated" diagnostic
 const aws.error.PARTS_LOST: str = "PartsLost" diagnostic
 const aws.error.PRECONDITION_FAILED: str = "PreconditionFailed" stable
 const aws.error.RANGE_MISMATCH: str = "RangeMismatch" diagnostic
@@ -307,6 +310,7 @@ field aws.Api.sdk_id: str
 field aws.Api.signing_name: str
 field aws.Api.target_prefix: str = ""
 field aws.Api.throttling: str = ""
+field aws.Api.token_errors: str = ""
 field aws.Api.version: str = ""
 field aws.Api.xml_namespace: str = ""
 field aws.Blob.bytes: Vec<u8>
@@ -378,10 +382,11 @@ field aws.Request.operation: str
 field aws.Request.path: str
 field aws.Request.payload: str = ""
 field aws.Request.streamed: bool = false
-field aws.RetryPolicy.base_delay_ms: u64 = 500
+field aws.RetryPolicy.base_delay_ms: u64 = 50
 field aws.RetryPolicy.max_attempts: u32 = 3
 field aws.RetryPolicy.max_delay_ms: u64 = 20_000
 field aws.RetryPolicy.quota: u64 = 500
+field aws.RetryPolicy.throttled_base_delay_ms: u64 = 1_000
 field aws.Script.always: Vec<Scripted<O>> = []
 field aws.Script.queued: Vec<Scripted<O>> = []
 field aws.Script.requests: Vec<I> = []
@@ -1572,6 +1577,7 @@ op aws.Signer.presign_post(conditions: Vec<PostCondition>, signing_region: str, 
 op aws.Signer.sign(req: HttpRequest, signing_region: str, signing_name: str) -> HttpRequest fails { Error }
 op aws.Signer.sign_s3express(req: HttpRequest, signing_region: str, signing_name: str, session: Credentials) -> HttpRequest fails { Error } { .. }
 op aws.Signer.sign_v4a(req: HttpRequest, region_set: str, signing_name: str) -> HttpRequest fails { Error } { .. }
+op aws.Signer.signs_v4a() -> bool { .. }
 op aws.Telemetry.attempt_ended(attempt: TelemetryAttempt, result: TelemetryResult) { .. }
 op aws.Telemetry.attempt_started(attempt: TelemetryAttempt) { .. }
 op aws.Telemetry.call_ended(call: TelemetryCall, result: TelemetryResult) { .. }

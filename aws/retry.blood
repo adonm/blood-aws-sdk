@@ -1,41 +1,90 @@
-/// The retry strategies of the AWS SDKs: "standard", with a retry quota the calls share, and
-/// "adaptive", which also slows the sending down while a service throttles.
+/// The retry strategies of the AWS SDK for Java v2 (commit 7640e35), "retry behavior 2.1":
+/// "standard", with a retry quota the calls share, and "adaptive", which also slows the sending
+/// down while a service throttles. Every number and every rule here is Java's, and the comment
+/// beside it names the file and the line; paths are relative to `core/` of that repository:
 ///
-/// The quota is the one of `aws-c-io` (`standard_retry_strategy.c`), AWS's own implementation:
-/// its bucket, its costs, and what a success gives back. The rate limiter of the adaptive
-/// strategy follows the one the SDKs describe; its constants were written from memory of how
-/// the SDKs behave, and were not checked against the source of an SDK.
+///   - `retries/src/main/java/software/amazon/awssdk/retries/DefaultRetryStrategy.java`
+///   - `retries/src/main/java/software/amazon/awssdk/retries/StandardRetryStrategy.java`
+///   - `retries/src/main/java/software/amazon/awssdk/retries/internal/BaseRetryStrategy.java`
+///   - `retries/src/main/java/software/amazon/awssdk/retries/internal/DefaultAdaptiveRetryStrategy.java`
+///   - `retries/src/main/java/software/amazon/awssdk/retries/internal/circuitbreaker/TokenBucket.java`
+///   - `retries/src/main/java/software/amazon/awssdk/retries/internal/ratelimiter/RateLimiterTokenBucket.java`
+///   - `retries-spi/src/main/java/software/amazon/awssdk/retries/api/internal/backoff/` (`ExponentialDelayWithJitter.java`, `BackoffStrategiesConstants.java`)
+///   - `sdk-core/src/main/java/software/amazon/awssdk/core/internal/http/pipeline/stages/RetryableStage.java`
+///
+/// `Call.Retry.Simple` is this library's own and follows no SDK.
 namespace aws
 
-/// Support. What a retry takes from the retry quota.
-pub const RETRY_COST: u64 = 5
-/// Support. What a retry takes after a failure to connect or a timeout.
-pub const RETRY_COST_TRANSPORT: u64 = 10
-/// Support. What a call that succeeded at its first try gives to the quota.
+/// Support. What a retry takes from the retry quota: `DEFAULT_EXCEPTION_TOKEN_COST_V21`
+/// (`DefaultRetryStrategy.java:117`).
+pub const RETRY_COST: u64 = 14
+/// Support. What a retry takes after a throttling error: `THROTTLING_EXCEPTION_TOKEN_COST_V21`
+/// (`DefaultRetryStrategy.java:118`).
+pub const RETRY_COST_THROTTLING: u64 = 5
+/// Support. The least a call that succeeded gives to the quota, which is what one gives that
+/// succeeded at its first try (`BaseRetryStrategy.java:297-299`).
 pub const RETRY_PAYBACK: u64 = 1
+/// Support. How much longer than the backoff a pause the service asks for can make the pause
+/// before a retry, in milliseconds (`FIVE_SECONDS`, `BaseRetryStrategy.java:54` and `210-216`).
+pub const RETRY_AFTER_MOST_MS: u64 = 5_000
+
+// `BASE_DELAY_CEILING` and `MAX_BACKOFF_CEILING`: `Integer.MAX_VALUE` milliseconds
+// (`BackoffStrategiesConstants.java:26-27`).
+priv const DELAY_CEILING_MS: u64 = 2_147_483_647
+// `RETRIES_ATTEMPTED_CEILING`, floor(log2(`Integer.MAX_VALUE`)) = 30, is the highest number of
+// a try the exponent is taken from, and the exponent is that number less 2
+// (`BackoffStrategiesConstants.java:32` and `44-46`).
+priv const BACKOFF_SHIFT_MOST: u64 = 28
 
 /// When and how a retry layer sends a failed call again: `aws.Call.Retry`, which is the
-/// "standard" strategy of the AWS SDKs, `aws.Call.Retry.Adaptive` and `aws.Call.Retry.Simple`.
-/// The defaults are those of the AWS SDKs' standard strategy.
+/// "standard" strategy of the AWS SDK for Java v2, `aws.Call.Retry.Adaptive` and
+/// `aws.Call.Retry.Simple`. The defaults are those of Java's standard strategy
+/// (`DefaultRetryStrategy.java:112-126`, the "v2.1" constants, which `StandardRetryStrategy
+/// .builder()` takes: `StandardRetryStrategy.java:63-98`).
 @derive(Copy)
 pub struct RetryPolicy {
-    /// Total tries, the first included.
+    /// Total tries, the first included (`MAX_ATTEMPTS`, `DefaultRetryStrategy.java:113`). It
+    /// has to be positive (`BaseRetryStrategy.java:76`): a layer given 0 fails every call with
+    /// `aws.error.INVALID_RETRY_POLICY`.
     pub max_attempts: u32 = 3
     /// The bound the pause before the first retry is drawn under; it doubles with every
-    /// retry. `Call.Retry` and `Call.Retry.Adaptive` pause for a random time anywhere below
-    /// the bound; `Call.Retry.Simple` for a random time in its upper half.
-    pub base_delay_ms: u64 = 500
-    /// No pause is longer than this, a pause the service asks for included. It bounds each
-    /// sleep, not their sum: under `Call.Retry.Adaptive` a try sleeps as often as it takes for
-    /// a token of the rate limiter to be there for it.
+    /// retry (`BASE_DELAY_V21`, `DefaultRetryStrategy.java:116`). `Call.Retry` and
+    /// `Call.Retry.Adaptive` pause for a random time anywhere below the bound;
+    /// `Call.Retry.Simple` for a random time in its upper half. It has to be positive
+    /// (`ExponentialDelayWithJitter.java:44`).
+    pub base_delay_ms: u64 = 50
+    /// The same bound for the pause before a retry that follows a throttling error
+    /// (`THROTTLED_BASE_DELAY`, `DefaultRetryStrategy.java:124`). It has to be positive.
+    /// `Call.Retry.Simple` does not read it.
+    pub throttled_base_delay_ms: u64 = 1_000
+    /// The bound of a pause never grows past this (`MAX_BACKOFF`,
+    /// `DefaultRetryStrategy.java:125`). It has to be positive
+    /// (`ExponentialDelayWithJitter.java:46`). A pause the service asks for can add up to
+    /// `RETRY_AFTER_MOST_MS` to it.
     pub max_delay_ms: u64 = 20_000
-    /// The tokens of the retry quota. 0: no quota, every retry the other rules allow is made.
+    /// The tokens of the retry quota (`TOKEN_BUCKET_SIZE`, `DefaultRetryStrategy.java:126`).
+    /// 0: no quota, every retry the other rules allow is made, which is Java's
+    /// `circuitBreakerEnabled(false)` (`BaseRetryStrategy.java:256-259`).
     /// `Call.Retry.Simple` has no quota and does not read this.
     pub quota: u64 = 500
 }
 
+priv fn bad_policy(field: str, value: u64) -> Error {
+    Error { kind: .Config, code: aws.error.INVALID_RETRY_POLICY, message: "RetryPolicy.${field} is ${value}: it has to be positive" }
+}
+
+/// Support. Fails with `aws.error.INVALID_RETRY_POLICY`, naming the member, when the policy is
+/// one Java refuses to build a strategy from: `max_attempts` (`BaseRetryStrategy.java:76`), a
+/// base delay or the longest delay (`ExponentialDelayWithJitter.java:44-47`) that is 0.
+pub fn RetryPolicy.check(policy: RetryPolicy) fails { Error } {
+    if policy.max_attempts == 0 { fail bad_policy("max_attempts", 0) }
+    if policy.base_delay_ms == 0 { fail bad_policy("base_delay_ms", 0) }
+    if policy.throttled_base_delay_ms == 0 { fail bad_policy("throttled_base_delay_ms", 0) }
+    if policy.max_delay_ms == 0 { fail bad_policy("max_delay_ms", 0) }
+}
+
 /// Support. The pause of `Call.Retry.Simple` before try number `attempt + 1`: exponential,
-/// capped, with the upper half jittered by `entropy`.
+/// capped, with the upper half jittered by `entropy`. This library's own rule, not an SDK's.
 pub fn RetryPolicy.simple_delay_ms(policy: RetryPolicy, attempt: u32, entropy: u64) -> u64 {
     let shift: u64 = if attempt == 0 { 0 } else if attempt > 20 { 20 } else { attempt.to_u64() - 1 }
     let raw = policy.base_delay_ms << shift
@@ -44,32 +93,46 @@ pub fn RetryPolicy.simple_delay_ms(policy: RetryPolicy, attempt: u32, entropy: u
     half + entropy % (half + 1)
 }
 
-/// Support. The pause before retry number `retries + 1`, in milliseconds: exponential,
-/// capped, and then anywhere below that ("full jitter"), as `entropy` decides.
-pub fn RetryPolicy.backoff_ms(policy: RetryPolicy, retries: u32, entropy: u64) -> u64 {
-    let shift: u64 = if retries > 32 { 32 } else { retries.to_u64() }
-    let grown = if policy.base_delay_ms > policy.max_delay_ms >> shift { policy.max_delay_ms } else { policy.base_delay_ms << shift }
-    if grown == 0 { 0 } else { entropy % grown }
+/// Support. The pause before retry number `retries + 1`, in milliseconds, of a policy that
+/// `check` accepts: a random time below a bound that starts at the base delay
+/// (`throttled_base_delay_ms` when `throttled`), doubles with every retry and stops at
+/// `max_delay_ms`. `entropy` decides where below the bound.
+///
+/// Java: `ExponentialDelayWithJitter.computeDelay` (`ExponentialDelayWithJitter.java:51-59`)
+/// with `calculateExponentialDelay` (`BackoffStrategiesConstants.java:44-47`); the try that
+/// follows retry number `retries + 1` is Java's `attempt` `retries + 2`. Which base is taken:
+/// `BaseRetryStrategy.java:194-198`.
+pub fn RetryPolicy.backoff_ms(policy: RetryPolicy, retries: u32, throttled: bool, entropy: u64) -> u64 {
+    let base = std.num.min<u64>(if throttled { policy.throttled_base_delay_ms } else { policy.base_delay_ms }, DELAY_CEILING_MS)
+    let most = std.num.min<u64>(policy.max_delay_ms, DELAY_CEILING_MS)
+    let shift = std.num.min<u64>(retries.to_u64(), BACKOFF_SHIFT_MOST)
+    let bound = std.num.min<u64>(base << shift, most)
+    // `Random.nextInt(delay)` is refused for 0, which `check` keeps out.
+    if bound == 0 { 0 } else { entropy % bound }
 }
 
-/// Support. The pause before a retry: the backoff, or what the service asked for when that is
-/// longer, and never more than `max_delay_ms`.
-pub fn RetryPolicy.pause_ms(policy: RetryPolicy, retries: u32, entropy: u64, asked_ms: u64) -> u64 {
-    let backoff = policy.backoff_ms(retries, entropy)
-    let pause = if asked_ms > backoff { asked_ms } else { backoff }
-    if pause > policy.max_delay_ms { policy.max_delay_ms } else { pause }
+/// Support. The pause before a retry: the backoff, or, when the service asked for a pause
+/// (`asked_ms`, from `x-amz-retry-after`), what it asked for where that is at least the
+/// backoff and at most `RETRY_AFTER_MOST_MS` more than it (`BaseRetryStrategy.java:192-217`).
+pub fn RetryPolicy.pause_ms(policy: RetryPolicy, retries: u32, throttled: bool, entropy: u64, asked_ms: Option<u64>) -> u64 {
+    let backoff = policy.backoff_ms(retries, throttled, entropy)
+    let .Some(asked) = asked_ms else { return backoff }
+    std.num.min<u64>(backoff + RETRY_AFTER_MOST_MS, std.num.max<u64>(backoff, asked))
 }
 
-// The constants of the adaptive mode, written from memory of how the SDKs behave.
+// `RateLimiterTokenBucket.TransientState` (`RateLimiterTokenBucket.java:245-249`).
 priv const LIMITER_MIN_FILL_RATE: f64 = 0.5
 priv const LIMITER_MIN_CAPACITY: f64 = 1.0
 priv const LIMITER_SMOOTH: f64 = 0.8
 priv const LIMITER_BETA: f64 = 0.7
 priv const LIMITER_SCALE: f64 = 0.4
 
-/// The rate limiter of the adaptive strategy: a token bucket a try takes one token from, whose
+/// The rate limiter of the adaptive strategy, which is `RateLimiterTokenBucket.TransientState`
+/// (`RateLimiterTokenBucket.java:244-394`): a token bucket a try takes one token from, whose
 /// fill rate is cut when the service throttles and grows back along a cubic curve while it does
-/// not. It starts open, and limits nothing until the first throttling error. Times are seconds.
+/// not. It starts as Java's does, all zero (`RateLimiterTokenBucket.java:411-425`), and limits
+/// nothing until the first throttling error. Times are seconds of the clock that does not step
+/// (`std.sys.Clock.now`), as Java's are of `System.nanoTime` (`ratelimiter/SystemClock.java`).
 priv struct RateLimiter {
     enabled: bool = false
     /// Tokens a second.
@@ -87,15 +150,10 @@ priv struct RateLimiter {
     throttled_at: f64 = 0.0
 }
 
-priv fn limiter_started(now: f64) -> RateLimiter {
-    RateLimiter { measured_from: std.f64.floor(now), throttled_at: now }
-}
-
+// `refill` (`RateLimiterTokenBucket.java:352-360`).
 priv fn limiter_refill(mut l: RateLimiter, now: f64) {
     if l.filled {
-        // A clock that stepped back fills nothing, and takes nothing away.
-        let elapsed = std.f64.max(0.0, now - l.filled_at)
-        l.capacity = std.f64.min(l.max_capacity, l.capacity + elapsed * l.fill_rate)
+        l.capacity = std.f64.min(l.max_capacity, l.capacity + (now - l.filled_at) * l.fill_rate)
     }
     l.filled = true
     l.filled_at = now
@@ -103,30 +161,24 @@ priv fn limiter_refill(mut l: RateLimiter, now: f64) {
 
 /// Takes the token of one try when the bucket holds one, and returns 0. When it holds none,
 /// nothing is taken, and what is returned is how long the rest of one token takes to come at
-/// the rate of this moment, in seconds: the try asks again after that. So the bucket is never
-/// in debt: a try that is given up while it waits owes nothing, and a wait is never worked out
-/// from a rate that has changed since.
-priv fn limiter_acquire(mut l: RateLimiter, now: f64) -> f64 {
-    if !l.enabled { return 0.0 }
+/// the rate of this moment, in milliseconds, rounded up: the try asks again after that.
+/// `tokenBucketAcquire` (`RateLimiterTokenBucket.java:289-303`).
+priv fn limiter_acquire(mut l: RateLimiter, now: f64) -> u64 {
+    if !l.enabled { return 0 }
     limiter_refill(mut l, now)
-    if l.capacity >= 1.0 {
-        l.capacity = l.capacity - 1.0
-        return 0.0
+    if l.capacity < 1.0 {
+        // The rate is never under `LIMITER_MIN_FILL_RATE` once the limiter is on, so this is
+        // at most two seconds.
+        return std.f64.ceil((1.0 - l.capacity) / l.fill_rate * 1000.0).to_u64()
     }
-    (1.0 - l.capacity) / l.fill_rate
-}
-
-/// One sleep of a try that waits `wait` seconds for its token, in milliseconds: rounded up, so
-/// that the token is there on waking, at least one, and never more than `max_delay_ms`.
-priv fn limiter_slice_ms(wait: f64, max_delay_ms: u64) -> u64 {
-    let top: u64 = if max_delay_ms == 0 { 1 } else { max_delay_ms }
-    // The comparison is made on floats: a wait too long for a `u64` must not be converted.
-    if !(wait * 1000.0 < top.to_f64()) { return top }
-    let ms = std.f64.ceil(wait * 1000.0).to_u64()
-    if ms == 0 { 1 } else if ms > top { top } else { ms }
+    l.capacity = l.capacity - 1.0
+    0
 }
 
 /// What the answer to one try changes: `throttled` says that it was a throttling error.
+/// `updateClientSendingRate` (`RateLimiterTokenBucket.java:327-350`) with `updateMeasuredRate`
+/// (`370-380`), `calculateTimeWindow` (`382-384`), `cubicSuccess` (`386-389`), `cubicThrottle`
+/// (`391-393`) and `updateRate` (`362-368`).
 priv fn limiter_update(mut l: RateLimiter, now: f64, throttled: bool) {
     let bucket = std.f64.floor(now * 2.0) / 2.0
     l.counted = l.counted + 1.0
@@ -155,7 +207,10 @@ priv fn limiter_update(mut l: RateLimiter, now: f64, throttled: bool) {
     l.capacity = std.f64.min(l.capacity, l.max_capacity)
 }
 
-/// What the calls to one service share.
+/// What the calls to one service share. Java keeps one bucket for each strategy, under the one
+/// scope `GLOBAL` (`RetryableStageHelper.java:67`), and a strategy belongs to one client, so
+/// to one service; here one layer serves the clients of every service, and keeps a scope for
+/// each.
 priv struct RetryScope {
     /// `Api.sdk_id`.
     name: str
@@ -175,27 +230,27 @@ priv fn new_retry_state(policy: RetryPolicy) -> std.sync.Mutex<RetryState> {
 }
 
 /// Where the scope of the service `name` is, made full at its first call.
-priv fn RetryState.scope(mut state: RetryState, name: str, now: f64) -> u64 {
+priv fn RetryState.scope(mut state: RetryState, name: str) -> u64 {
     for i in 0..state.scopes.len() {
         if state.scopes[i].name == name { return i }
     }
-    state.scopes.push(RetryScope { name: name.clone(), tokens: state.quota, limiter: limiter_started(now) })
+    state.scopes.push(RetryScope { name: name.clone(), tokens: state.quota, limiter: RateLimiter {} })
     state.scopes.len() - 1
 }
 
-/// Takes the cost of a retry from the quota and returns what was taken, which is less than
-/// `cost` when less is left; `.None` when nothing is left, and the retry is not to be made.
+/// Takes the cost of a retry from the quota: all of it, or nothing and `false` when less is
+/// left, and the retry is not to be made (`TokenBucket.tryAcquire`, `TokenBucket.java:44-78`).
 /// Without a quota every retry is free.
-priv fn RetryState.take(mut state: RetryState, at: u64, cost: u64) -> Option<u64> {
-    if state.quota == 0 { return .Some(0) }
+priv fn RetryState.take(mut state: RetryState, at: u64, cost: u64) -> bool {
+    if state.quota == 0 { return true }
     let left = state.scopes[at].tokens
-    if left == 0 { return .None }
-    let taken = if cost < left { cost } else { left }
-    state.scopes[at].tokens = left - taken
-    .Some(taken)
+    if left < cost { return false }
+    state.scopes[at].tokens = left - cost
+    true
 }
 
-/// Gives `amount` back to the quota, which never holds more than it started with.
+/// Gives `amount` back to the quota, which never holds more than it started with
+/// (`TokenBucket.release`, `TokenBucket.java:84-105`).
 priv fn RetryState.give(mut state: RetryState, at: u64, amount: u64) {
     let now = state.scopes[at].tokens + amount
     state.scopes[at].tokens = if now > state.quota { state.quota } else { now }
@@ -205,9 +260,16 @@ priv fn seconds(nanos: u64) -> f64 {
     nanos.to_f64() / 1_000_000_000.0
 }
 
-/// A random number for the jitter. A system without random bytes has the clock's reading.
-priv fn entropy() -> u64 needs { std.sys.Random, std.sys.Clock } {
-    let .Some(bytes) = (try std.sys.Random.bytes(8)).ok() else { return std.sys.Clock.now() }
+priv fn no_random(what: str) -> Error {
+    Error { kind: .Config, code: aws.error.NO_RANDOM_BYTES, message: "the system gave no random bytes to make ${what} from" }
+}
+
+/// A random number for the jitter. A system without random bytes fails the call: nothing else
+/// is taken in their place.
+priv fn entropy() -> u64 needs { std.sys.Random } fails { Error } {
+    let bytes = try { std.sys.Random.bytes(8)? } catch {
+        std.os.Errno { .. } => fail no_random("the jitter of a retry"),
+    }
     let n: u64 = 0
     for b in bytes { n = (n << 8) | b.to_u64() }
     n
@@ -225,80 +287,119 @@ priv fn set_header(mut headers: Vec<Header>, name: str, value: str) {
     headers.push(Header { name: name.clone(), value: value.clone() })
 }
 
-/// Makes `req` one try of its call: it gets the two headers the SDKs send with every try, the
-/// id of the call and which try it is. They are set before the layers beneath sign, so they
-/// are signed like any other header of the call. They are set by name: the next try, and a
-/// retry layer beneath this one, replace them and never send two.
+/// Makes `req` one try of its call: it gets the two headers Java sends with every try, the
+/// id of the call (`amz-sdk-invocation-id`, a random UUID:
+/// `sdk-core/.../internal/http/pipeline/stages/ApplyTransactionIdStage.java`) and which try it
+/// is (`amz-sdk-request`, `RetryableStageHelper.java:322-327`). They are set before the layers
+/// beneath sign, so they are signed like any other header of the call. They are set by name:
+/// the next try, and a retry layer beneath this one, replace them and never send two.
 priv fn mark_attempt(mut req: Request, invocation: str, attempt: u32, max_attempts: u32) {
-    if !invocation.is_empty() { set_header(mut req.headers, "amz-sdk-invocation-id", invocation) }
+    set_header(mut req.headers, "amz-sdk-invocation-id", invocation)
     set_header(mut req.headers, "amz-sdk-request", "attempt=${attempt}; max=${max_attempts}")
 }
 
-/// Waits until the rate limiter of the scope `at` has a token for one try, and takes it. The
-/// wait is slept in slices, each the time one token takes at the rate of that moment and never
-/// more than `max_delay_ms`, and the bucket is asked again after each: a rate that has grown
-/// back shortens the wait. How long a try waits in all is not bounded: while a service
-/// throttles, tries go out at the rate it bears, and the tries of the tasks that wait at once
-/// go out one after the other. Sending past the limit after some time would put back the load
-/// the limit is there to take away.
+/// Waits until the rate limiter of the scope `at` has a token for one try, and takes it. A
+/// try that finds none sleeps for as long as the rest of one token takes at the rate of that
+/// moment and asks again, as Java's notifier does (`RateLimiterTokenBucket.java:135-173`). How
+/// long a try waits in all is not bounded: while a service throttles, tries go out at the rate
+/// it bears. Java hands the tokens out in the order the tries came; here the tasks that wait at
+/// once each ask for themselves, and which of them gets the next token is not decided.
 ///
 /// The answer is how long it waited, in milliseconds: what `Call.Observed.Attempts` tells of
 /// the try beside the pause before it (`Request.attempt`).
-priv fn limiter_wait(state: std.sync.Mutex<RetryState>, at: u64, max_delay_ms: u64) -> u64 needs { std.sys.Clock } {
+priv fn limiter_wait(state: std.sync.Mutex<RetryState>, at: u64) -> u64 needs { std.sys.Clock } {
     let from = std.sys.Clock.now()
     loop {
         let now = seconds(std.sys.Clock.now())
-        let wait = state.with { mut s => limiter_acquire(mut s.scopes[at].limiter, now) }
+        let wait_ms = state.with { mut s => limiter_acquire(mut s.scopes[at].limiter, now) }
         // In a cancelled scope a sleep ends at once: the layers beneath say what becomes of
         // the call. No token was taken, so none is owed.
-        if wait <= 0.0 || std.tasks.scope_cancelled() { break }
+        if wait_ms == 0 || std.tasks.scope_cancelled() { break }
         // Nothing is held while a task sleeps.
-        std.sys.Clock.sleep(std.time.millis(limiter_slice_ms(wait, max_delay_ms).to_i64()))
+        std.sys.Clock.sleep(std.time.millis(wait_ms.to_i64()))
     }
     (std.sys.Clock.now() - from) / 1_000_000
 }
 
-/// Sends `req` as the policy says. `adaptive` adds the rate limiter.
+/// Sends `req` as the policy says. `adaptive` adds the rate limiter. The order of the steps
+/// is that of `RetryableStage.execute` (`RetryableStage.java:54-90`) over
+/// `BaseRetryStrategy.refreshTokenOrThrow` (`BaseRetryStrategy.java:123-142`) and, for the
+/// limiter, `DefaultAdaptiveRetryStrategy` (`DefaultAdaptiveRetryStrategy.java:60-112`).
 priv fn send_with(state: std.sync.Mutex<RetryState>, policy: RetryPolicy, adaptive: bool, req: Request) -> HttpResponse needs { Call, std.sys.Clock, std.sys.Random } fails { Error } {
-    let started = seconds(std.sys.Clock.now())
-    let at = state.with { mut s => s.scope(req.api.sdk_id, started) }
-    let invocation = (try std.Uuid.v4()).ok().map { move id => id.text() } ?? ""
+    policy.check()?
+    let at = state.with { mut s => s.scope(req.api.sdk_id) }
+    let invocation = try { std.Uuid.v4()? } catch {
+        std.os.Errno { .. } => fail no_random("the invocation id of a call"),
+    }
+    let invocation = invocation.text()
     // One copy of the request, body included, for all the tries: only its two headers change.
     let trying = req.clone()
-    // `owed` is what a success gives back to the quota: what the last retry took. `paused` is
-    // the pause before this try: for the first, what a layer above made before the request.
-    loop (attempt: u32 = 1, owed: u64 = RETRY_PAYBACK, paused: u64 = req.attempt.paused_ms) {
-        let waited = if adaptive { limiter_wait(state, at, policy.max_delay_ms) } else { 0 }
+    // The first try waits for a token of the limiter and for nothing else
+    // (`DefaultAdaptiveRetryStrategy.java:60-69`).
+    let first_wait = if adaptive { limiter_wait(state, at) } else { 0 }
+    // `owed` is what a success gives back to the quota: what the last retry took, and at least
+    // `RETRY_PAYBACK`. `paused` is how long this try was waited for: for the first, what a
+    // layer above made before the request, and its wait for a token.
+    loop (attempt: u32 = 1, owed: u64 = RETRY_PAYBACK, paused: u64 = req.attempt.paused_ms + first_wait) {
         // How long this try was waited for (`Request.attempt`), which is not sent.
-        trying.attempt.paused_ms = paused + waited
+        trying.attempt.paused_ms = paused
         mark_attempt(mut trying, invocation, attempt, policy.max_attempts)
         let result = try Call.send(trying)
         let failure = aws.internal.failure_of(req, result)
-        if adaptive {
-            let now = seconds(std.sys.Clock.now())
-            let throttled = failure.throttling
-            state.with { mut s => limiter_update(mut s.scopes[at].limiter, now, throttled) }
-        }
         if !failure.failed {
+            // `recordSuccess` (`BaseRetryStrategy.java:150-165`): the quota first, then the
+            // limiter (`DefaultAdaptiveRetryStrategy.java:108-112`).
             state.with { mut s => s.give(at, owed) }
+            if adaptive {
+                let now = seconds(std.sys.Clock.now())
+                state.with { mut s => limiter_update(mut s.scopes[at].limiter, now, false) }
+            }
             break aws.internal.outcome(move result)?
         }
-        if !failure.retryable || attempt >= policy.max_attempts { break aws.internal.outcome(move result)? }
-        let cost = if failure.transport { RETRY_COST_TRANSPORT } else { RETRY_COST }
-        // An empty quota: many calls failed lately, and one more try would add to the load.
-        let .Some(taken) = state.with { mut s => s.take(at, cost) } else { break aws.internal.outcome(move result)? }
-        let pause = policy.pause_ms(attempt - 1, entropy(), failure.asked_ms)
+        // 1) is it retryable, 2) is a try left (`BaseRetryStrategy.java:126-131`).
+        if !failure.retryable || aws.internal.never_again(req) || attempt >= policy.max_attempts { break aws.internal.outcome(move result)? }
+        // 3) the quota (`BaseRetryStrategy.java:133-135`, the cost: `256-264`). An empty
+        // quota: many calls failed lately, and one more try would add to the load.
+        let cost = if failure.throttling { RETRY_COST_THROTTLING } else { RETRY_COST }
+        let entropy = entropy()?
+        let paid = state.with { mut s => s.take(at, cost) }
+        if !paid {
+            // A call that waits long for its answer still pauses as it would have before the
+            // try it is not given, so that a loop around it does not spin
+            // (`computeAcquireFailureBackoff`, `BaseRetryStrategy.java:228-237`).
+            if aws.internal.long_polling(req) {
+                std.sys.Clock.sleep(std.time.millis(policy.pause_ms(attempt - 1, failure.throttling, entropy, failure.asked_ms).to_i64()))
+            }
+            break aws.internal.outcome(move result)?
+        }
+        // The limiter hears of a throttling error only when the call is sent again
+        // (`updateStateForRetry`, `BaseRetryStrategy.java:137-138` and
+        // `DefaultAdaptiveRetryStrategy.java:99-106`), and the next try takes its token before
+        // the pause (`DefaultAdaptiveRetryStrategy.java:83-91`).
+        let waited = if adaptive {
+            if failure.throttling {
+                let now = seconds(std.sys.Clock.now())
+                state.with { mut s => limiter_update(mut s.scopes[at].limiter, now, true) }
+            }
+            limiter_wait(state, at)
+        } else { 0 }
+        let pause = policy.pause_ms(attempt - 1, failure.throttling, entropy, failure.asked_ms)
         std.sys.Clock.sleep(std.time.millis(pause.to_i64()))
-        continue(attempt + 1, taken, pause)
+        // `Math.max(token.capacityAcquired(), 1)` (`BaseRetryStrategy.java:299`).
+        continue(attempt + 1, std.num.max<u64>(cost, RETRY_PAYBACK), pause + waited)
     }
 }
 
-/// The retry layer to provide: the "standard" retry strategy of the AWS SDKs. A call whose
-/// error says a retry can succeed (throttling, 5xx, a transport failure, an error document in
-/// an answer of success, `Request.late_errors`) is sent again, at most `max_attempts` times in
-/// all, after a random pause below a bound that doubles from `base_delay_ms` up to
-/// `max_delay_ms`, or after the pause the service asked for (`x-amz-retry-after`,
-/// `Retry-After`) when that is longer. Each try is signed afresh by the layers beneath, and
+/// The retry layer to provide: the "standard" retry strategy of the AWS SDK for Java v2
+/// (`StandardRetryStrategy`, retry behavior 2.1; the head of this file lists the sources). A
+/// call whose error says a retry can succeed (`Error.retryable`: throttling, a status of 500,
+/// 502, 503 or 504, a transport failure, an error document in an answer of success under
+/// `Request.late_errors`) is sent again, at most `max_attempts` times in all, after a random
+/// pause below a bound that doubles from `base_delay_ms` (`throttled_base_delay_ms` after a
+/// throttling error) up to `max_delay_ms`. A pause the service asks for in `x-amz-retry-after`
+/// (milliseconds) is taken where it is longer than that pause, up to `RETRY_AFTER_MOST_MS`
+/// longer; `Retry-After` is not read, as Java's retry behavior 2.1 does not read it
+/// (`RetryableStage.java:115-121`). Each try is signed afresh by the layers beneath, and
 /// carries the idempotency token of the first.
 ///
 /// ```blood
@@ -307,21 +408,24 @@ priv fn send_with(state: std.sync.Mutex<RetryState>, policy: RetryPolicy, adapti
 ///
 /// Retries draw on a quota, so that a client does not multiply its load on a service that is
 /// failing. The quota starts with `quota` tokens. A retry takes `RETRY_COST` of them, and
-/// `RETRY_COST_TRANSPORT` after a failure to connect or a timeout. A call that succeeds gives
-/// back what its last retry took, or `RETRY_PAYBACK` when it had none. When no token is left,
-/// a failed call is not sent again.
+/// `RETRY_COST_THROTTLING` after a throttling error. A call that succeeds gives back what its
+/// last retry took, or `RETRY_PAYBACK` when it had none. When fewer tokens are left than a
+/// retry costs, a failed call is not sent again. A call that waits long for its answer by
+/// design (`aws.internal.long_polling`) then still pauses as it would have before a retry.
 ///
 /// The quota belongs to this layer: each `provide` of it has its own. The calls of all tasks
 /// under one `provide` share it, with one quota for each service (`Api.sdk_id`), so one service
 /// that fails does not take the retries of another.
 ///
-/// Every try carries `amz-sdk-invocation-id` and `amz-sdk-request`, as the SDKs' do. A call
+/// Every try carries `amz-sdk-invocation-id` and `amz-sdk-request`, as Java's do. A call
 /// that is begun (an upload, a call that goes both ways) passes through untouched: it is sent
 /// once, since the bytes that went out are not kept.
 ///
 /// It needs a clock to sleep and random numbers for the jitter and the invocation id: a
 /// `main` that needs `std.sys.Host` has both, and a test provides `std.sys.Clock.Test` and
-/// `std.sys.Random.Fixed`.
+/// `std.sys.Random.Fixed`. A system that gives no random bytes fails the call with
+/// `aws.error.NO_RANDOM_BYTES`, and a policy Java would not build a strategy from
+/// (`RetryPolicy.check`) with `aws.error.INVALID_RETRY_POLICY`.
 pub layer Call.Retry(policy: RetryPolicy): Call needs { Call, std.sys.Clock, std.sys.Random } {
     let state: std.sync.Mutex<RetryState> = new_retry_state(policy)
 
@@ -331,14 +435,15 @@ pub layer Call.Retry(policy: RetryPolicy): Call needs { Call, std.sys.Clock, std
     ..
 }
 
-/// The "adaptive" retry strategy of the AWS SDKs: `Call.Retry`, and a limit on how fast calls
-/// are sent to a service that throttles.
+/// The "adaptive" retry strategy of the AWS SDK for Java v2 (`AdaptiveRetryStrategy`, its
+/// retry mode `ADAPTIVE_V2`): `Call.Retry`, and a limit on how fast calls are sent to a
+/// service that throttles.
 ///
-/// The first throttling error of a service turns the limit on. From then on every try, the
-/// first of a call included, waits for a token of a bucket. The rate the bucket fills at is
-/// cut to 0.7 of the rate calls were sent at when a throttling error comes, and grows back
-/// along a cubic curve while none does; it is never under one token in two seconds. So a call
-/// can wait before it is sent at all, without having failed.
+/// The first throttling error that is followed by a retry turns the limit on. From then on
+/// every try, the first of a call included, waits for a token of a bucket. The rate the bucket
+/// fills at is cut to 0.7 of the rate calls were sent at when such a throttling error comes,
+/// and grows back along a cubic curve with every call that succeeds; it is never under one
+/// token in two seconds. So a call can wait before it is sent at all, without having failed.
 ///
 /// The limit is shared like the quota: by the calls to one service under one `provide` of
 /// this layer.
@@ -351,7 +456,7 @@ pub layer Call.Retry.Adaptive(policy: RetryPolicy): Call needs { Call, std.sys.C
     ..
 }
 
-/// A retry without the rest of the AWS SDKs' strategy: every call stands alone. A call whose
+/// A retry of this library's own, which follows no AWS SDK: every call stands alone. A call whose
 /// error says a retry can succeed is sent again, at most `max_attempts` times in all, after a
 /// pause in the upper half of a bound that doubles from `base_delay_ms` up to `max_delay_ms`.
 /// There is no retry quota (`RetryPolicy.quota` is not read), a pause the service asks for
@@ -391,22 +496,63 @@ pub struct Failure {
     pub retryable: bool = false
     /// The service said it is sent too much.
     pub throttling: bool = false
-    /// No answer came: a failure to connect or a timeout, or the service's own timeout.
-    pub transport: bool = false
-    /// The pause the service asked for before the next try, in milliseconds; 0 for none.
-    pub asked_ms: u64 = 0
+    /// The pause the service asked for before the next try, in milliseconds.
+    pub asked_ms: Option<u64> = .None
 }
 
-/// The pause an error response asks for: `x-amz-retry-after` in milliseconds, or the
-/// `Retry-After` of HTTP in seconds. A date there is not read.
-priv fn asked_ms(headers: Vec<aws.Header>) -> u64 {
-    if aws.find_header(headers, "x-amz-retry-after") is .Some(ms) {
-        if (try std.num.parse_u64(ms.trim())).ok() is .Some(n) { return n }
+/// What Java's `Integer.parseInt` reads `text` as (an optional sign, then decimal digits, a
+/// value of 32 bits, nothing before or after), where that is not negative.
+priv fn java_int(text: str) -> Option<u64> {
+    let bytes = std.bytes.of_str(text)
+    let from: u64 = if bytes.len() > 0 && (bytes[0] == 43 || bytes[0] == 45) { 1 } else { 0 }
+    if bytes.len() == from { return .None }
+    let n: u64 = 0
+    for i in from..bytes.len() {
+        if bytes[i] < 48 || bytes[i] > 57 { return .None }
+        n = n * 10 + (bytes[i] - 48).to_u64()
+        if n > 2_147_483_648 { return .None }
     }
-    if aws.find_header(headers, "retry-after") is .Some(secs) {
-        if (try std.num.parse_u64(secs.trim())).ok() is .Some(n) { return if n > 86_400 { 86_400_000 } else { n * 1000 } }
+    if from == 1 && bytes[0] == 45 {
+        // A negative pause is one Java reads, and then takes the backoff in its place
+        // (`maxOf`, `BaseRetryStrategy.java:215`): it changes nothing, as no pause asked for.
+        return .None
     }
-    0
+    if n > 2_147_483_647 { return .None }
+    .Some(n)
+}
+
+/// The pause an error response asks for: `x-amz-retry-after`, in milliseconds, read as Java
+/// reads it (`xAmzRetryAfter`, `RetryableStage.java:132-143`): a value `Integer.parseInt`
+/// refuses asks for nothing, which Java notes in its log at the level of debugging. The
+/// `Retry-After` of HTTP is not read: Java reads it under its older retry behaviors alone
+/// (`RetryableStage.java:115-121`).
+priv fn asked_ms(headers: Vec<aws.Header>) -> Option<u64> {
+    let .Some(ms) = aws.find_header(headers, "x-amz-retry-after") else { return .None }
+    java_int(ms)
+}
+
+/// Whether `req` is a call that waits long for its answer by design. The list is Java's,
+/// which has it in its generator until the models carry a trait for it
+/// (`codegen/src/main/java/software/amazon/awssdk/codegen/customization/processors/LongPollingOperationProcessor.java:42-51`,
+/// commit 7640e35): by service id and operation.
+pub fn long_polling(req: aws.Request) -> bool {
+    let op = req.operation
+    match req.api.sdk_id {
+        "SQS" => op == "ReceiveMessage",
+        "SFN" => op == "GetActivityTask",
+        "SWF" => op == "PollForActivityTask" || op == "PollForDecisionTask",
+        "Kinesis" => op == "ReceiveQueueRecords" || op == "ReceiveDeadLetterQueueRecords",
+        _ => false,
+    }
+}
+
+/// Whether `req` is a call Java never sends again, whatever its error: there is one,
+/// `SubscribeToShard` of Kinesis (commit 7640e35,
+/// `services/kinesis/src/main/java/software/amazon/awssdk/services/kinesis/internal/KinesisRetryStrategy.java:58-65`,
+/// the one `doNotRetryWhen` of the service modules; the `customization.config` of every
+/// service was read for `customRetryStrategy`, and names one for Kinesis and for STS alone).
+pub fn never_again(req: aws.Request) -> bool {
+    req.api.sdk_id == "Kinesis" && req.operation == "SubscribeToShard"
 }
 
 priv fn failure_in(api: aws.Api, e: aws.Error) -> Failure {
@@ -414,7 +560,6 @@ priv fn failure_in(api: aws.Api, e: aws.Error) -> Failure {
         failed: true,
         retryable: e.retryable,
         throttling: throttling(api, e),
-        transport: e.kind == .Transport || e.code == "RequestTimeout" || e.code == "RequestTimeoutException",
         asked_ms: asked_ms(e.headers),
     }
 }

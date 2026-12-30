@@ -364,6 +364,7 @@ priv fn render_client(p: Plan) -> str {
     if !p.headers.is_empty() { rules.push(", headers: ${string_literal(p.headers)}") }
     if !p.retryable.is_empty() { rules.push(", retryable: ${string_literal(p.retryable)}") }
     if !p.throttling.is_empty() { rules.push(", throttling: ${string_literal(p.throttling)}") }
+    if !p.token_errors.is_empty() { rules.push(", token_errors: ${string_literal(p.token_errors)}") }
     rules.push(discovery_keys(p))
     out.push("    aws.Api { sdk_id: ${string_literal(p.sdk_id)}, endpoint_prefix: ${string_literal(p.endpoint_prefix)}, signing_name: ${string_literal(p.signing_name)}, protocol: ${string_literal(p.protocol)}, version: ${string_literal(p.version)}, target_prefix: ${string_literal(p.target_prefix)}, xml_namespace: ${string_literal(p.xml_namespace)}${rules} }\n")
     out.push("}\n\n")
@@ -404,6 +405,7 @@ priv fn render_service_as(p: Plan, derived: bool) -> str {
         if !p.headers.is_empty() { api.push(", headers: ${string_literal(p.headers)}") }
         if !p.retryable.is_empty() { api.push(", retryable: ${string_literal(p.retryable)}") }
         if !p.throttling.is_empty() { api.push(", throttling: ${string_literal(p.throttling)}") }
+        if !p.token_errors.is_empty() { api.push(", token_errors: ${string_literal(p.token_errors)}") }
         api.push(discovery_keys(p))
         if !p.endpoint_rules.is_empty() { api.push(", endpoint_rules: ${p.package}.endpoint_rules") }
         if p.auth != "sigv4" { api.push(", auth: ${string_literal(p.auth)}") }
@@ -1323,16 +1325,17 @@ priv fn render_pages(p: Plan) -> str {
         if !op.paginated || !op.pages_skipped.is_empty() { continue }
         written = true
         out.push("\n")
-        let flagged = if op.truncated.is_empty() { "" } else { " An answer whose `IsTruncated` is false is the last page, whatever token it names." }
+        let flagged = if op.truncated.is_empty() { "" } else { " `${op.more_flag}` of an answer says whether more is to come: one in which it is not true is the last page, whatever token it names." }
+        if op.same_token_ends { flagged = " An answer that names the token it was asked with is the last page." }
         out.push(doc_lines("The next page of `${op.wire}`, or `.None` after the last: see `aws.Pages`. `${op.token_got}` of an answer is `${op.token_sent}` of the next request.${flagged}", ""))
         out.push("pub fn ${op.name}(mut pages: aws.Pages<${p.package}.${op.input}>) -> Option<${p.package}.${op.output}> needs { ${p.package}.${p.service} } fails { aws.Error } {\n")
         out.push("    if pages.done { return .None }\n")
         out.push("    let page = ${p.package}.${p.service}.${op.name}(pages.input)?\n")
         if op.truncated.is_empty() {
-            out.push("    pages.done = aws.internal.${op.last_page}(mut pages.input.${op.token_field}, ${op.next_token})\n")
+            out.push("    pages.done = aws.internal.${op.last_page}(mut pages.input.${op.token_field}, ${op.next_token}, ${string_literal(op.token_got)}, ${op.same_token_ends})?\n")
         } else {
             out.push("    let more: Option<bool> = ${op.truncated}\n")
-            out.push("    pages.done = more == .Some(false) || aws.internal.${op.last_page}(mut pages.input.${op.token_field}, ${op.next_token})\n")
+            out.push("    pages.done = aws.internal.last_page_flagged(mut pages.input.${op.token_field}, ${op.next_token}, more, ${string_literal(op.token_got)}, ${string_literal(op.more_flag)})?\n")
         }
         out.push("    .Some(page)\n")
         out.push("}\n")

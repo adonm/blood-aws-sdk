@@ -122,43 +122,92 @@ priv fn rt_repeat(n: u64, answer: Result<HttpResponse, Error>) -> Vec<Result<Htt
     out
 }
 
-test "the standard backoff is anywhere below a bound that doubles and is capped" {
+test "the standard backoff is Java's: anywhere below a bound that doubles from the base delay and is capped" {
     let strategy = RetryPolicy {}
-    assert strategy.max_attempts == 3 && strategy.base_delay_ms == 500 && strategy.max_delay_ms == 20_000 && strategy.quota == 500
-    // The bound: 500 ms, 1 s, 2 s, ..., and 20 s from the seventh retry on.
-    assert strategy.backoff_ms(0, 499) == 499
-    assert strategy.backoff_ms(0, 500) == 0
-    assert strategy.backoff_ms(1, 999) == 999
-    assert strategy.backoff_ms(5, 15_999) == 15_999
-    assert strategy.backoff_ms(6, 19_999) == 19_999
-    assert strategy.backoff_ms(6, 20_000) == 0
+    assert strategy.max_attempts == 3 && strategy.base_delay_ms == 50 && strategy.throttled_base_delay_ms == 1_000 && strategy.max_delay_ms == 20_000 && strategy.quota == 500
+    assert RETRY_COST == 14 && RETRY_COST_THROTTLING == 5 && RETRY_PAYBACK == 1 && RETRY_AFTER_MOST_MS == 5_000
+    // The bound: 50 ms, 100 ms, 200 ms, ..., and 20 s from the tenth retry on.
+    assert strategy.backoff_ms(0, false, 49) == 49
+    assert strategy.backoff_ms(0, false, 50) == 0
+    assert strategy.backoff_ms(1, false, 99) == 99
+    assert strategy.backoff_ms(8, false, 12_799) == 12_799
+    assert strategy.backoff_ms(9, false, 19_999) == 19_999
+    assert strategy.backoff_ms(9, false, 20_000) == 0
+    // After a throttling error it starts at one second.
+    assert strategy.backoff_ms(0, true, 999) == 999
+    assert strategy.backoff_ms(0, true, 1_000) == 0
+    assert strategy.backoff_ms(4, true, 15_999) == 15_999
+    assert strategy.backoff_ms(5, true, 19_999) == 19_999
     for retries in 0u32..80u32 {
         for entropy in [0u64, 1u64, 499u64, 123_456_789u64, std.u64.MAX] {
-            assert strategy.backoff_ms(retries, entropy) < 20_000
+            assert strategy.backoff_ms(retries, false, entropy) < 20_000
+            assert strategy.backoff_ms(retries, true, entropy) < 20_000
         }
     }
-    // A strategy that never pauses.
-    assert RetryPolicy { base_delay_ms: 0 }.backoff_ms(3, 77) == 0
+    // Java's ceilings: the exponent stops at 28, and a delay at `Integer.MAX_VALUE` ms.
+    let wide = RetryPolicy { base_delay_ms: 1, max_delay_ms: std.u64.MAX }
+    assert wide.backoff_ms(80, false, 268_435_455) == 268_435_455
+    assert wide.backoff_ms(80, false, 268_435_456) == 0
+    let long = RetryPolicy { base_delay_ms: std.u64.MAX, max_delay_ms: std.u64.MAX }
+    assert long.backoff_ms(0, false, 2_147_483_646) == 2_147_483_646
+    assert long.backoff_ms(0, false, 2_147_483_647) == 0
 
-    // What the service asks for counts when it is longer, and the cap holds for it too.
-    assert strategy.pause_ms(0, 100, 0) == 100
-    assert strategy.pause_ms(0, 100, 1_500) == 1_500
-    assert strategy.pause_ms(0, 400, 300) == 400
-    assert strategy.pause_ms(0, 100, 60_000) == 20_000
+    // What the service asks for counts from the backoff up to five seconds more than it.
+    assert strategy.pause_ms(0, false, 10, .None) == 10
+    assert strategy.pause_ms(0, false, 10, .Some(1_500)) == 1_500
+    assert strategy.pause_ms(0, false, 40, .Some(30)) == 40
+    assert strategy.pause_ms(0, false, 10, .Some(60_000)) == 5_010
+    assert strategy.pause_ms(0, true, 700, .Some(60_000)) == 5_700
+}
+
+priv fn rt_refused(policy: RetryPolicy, member: str) -> bool {
+    (try policy.check()) is .Err(e) && e.kind == .Config && e.code == aws.error.INVALID_RETRY_POLICY && std.text.contains(e.message, "RetryPolicy.${member} is 0")
+}
+
+test "a policy Java builds no strategy from fails the call, and names the member" {
+    assert (try RetryPolicy {}.check()) is .Ok(_)
+    assert rt_refused(RetryPolicy { max_attempts: 0 }, "max_attempts")
+    assert rt_refused(RetryPolicy { base_delay_ms: 0 }, "base_delay_ms")
+    assert rt_refused(RetryPolicy { throttled_base_delay_ms: 0 }, "throttled_base_delay_ms")
+    assert rt_refused(RetryPolicy { max_delay_ms: 0 }, "max_delay_ms")
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_ok()]), Call.Retry(RetryPolicy { base_delay_ms: 0 }) } {
+        assert rt_try("Demo") == "InvalidRetryPolicy"
+        assert RtCtl.sent().len() == 0
+    }
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_ok()]), Call.Retry.Adaptive(RetryPolicy { max_attempts: 0 }) } {
+        assert rt_try("Demo") == "InvalidRetryPolicy"
+        assert RtCtl.sent().len() == 0
+    }
+}
+
+/// A system without random bytes.
+priv layer RtNoDice: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: 38 }
+    }
+}
+
+test "without random bytes a call fails, and nothing is taken in their place" {
+    provide { std.sys.Clock.Test, RtNoDice, RtScripted([rt_failed(503, "ServiceUnavailable"), rt_ok()]), Call.Retry(RetryPolicy {}) } {
+        let out = try Call.send(rt_call("Demo"))
+        assert out is .Err(e) && e.kind == .Config && e.code == aws.error.NO_RANDOM_BYTES
+        // The invocation id is the first thing made: nothing was sent without one.
+        assert RtCtl.sent().len() == 0
+    }
 }
 
 test "Call.Retry sends a failed call again after a jittered pause, and says which try it is" {
     provide {
         std.sys.Clock.Test,
-        RtDice(1_000_750),
+        RtDice(1_000_730),
         RtScripted([rt_failed(503, "ServiceUnavailable"), rt_timeout(), rt_ok()]),
         Call.Retry(RetryPolicy {}),
     } {
         assert rt_try("Demo") == "ok"
         let sent = RtCtl.sent()
         assert sent.len() == 3
-        // 1 000 750 is 250 below 500 and 750 below 1000.
-        assert rt_ms() == 1_000
+        // 1 000 730 is 30 below 50 and 30 below 100.
+        assert rt_ms() == 60
 
         let id = find_header(sent[0].headers, "amz-sdk-invocation-id") ?? ""
         assert id.len() == 36
@@ -167,6 +216,11 @@ test "Call.Retry sends a failed call again after a jittered pause, and says whic
             assert (find_header(sent[i].headers, "amz-sdk-request") ?? "") == "attempt=${i + 1}; max=3"
             assert sent[i].headers.len() == 2
         }
+    }
+    // After a throttling error the bound starts at one second: 730 below 1000.
+    provide { std.sys.Clock.Test, RtDice(1_000_730), RtScripted([rt_failed(400, "ThrottlingException"), rt_ok()]), Call.Retry(RetryPolicy {}) } {
+        assert rt_try("Demo") == "ok"
+        assert rt_ms() == 730
     }
 }
 
@@ -206,68 +260,113 @@ test "Call.Retry gives up at max_attempts and never repeats a client error" {
     }
 }
 
-test "a retry costs 5 tokens of the quota, an empty quota stops retries, and successes fill it again" {
+test "a retry costs 14 tokens of the quota, is paid in full or not made, and successes fill the quota again" {
     let down = rt_failed(503, "ServiceUnavailable")
-    let script = rt_repeat(7, down)
+    let throttled = rt_failed(400, "ThrottlingException")
+    let script = rt_repeat(5, down)
+    script.push(throttled.clone())
+    for _ in 0..3 { script.push(rt_ok()) }
+    script.push(throttled.clone())
     script.push(rt_ok())
     script.push(down.clone())
-    script.push(rt_ok())
-    script.push(down.clone())
-    provide { std.sys.Clock.Test, RtDice(0), RtScripted(script), Call.Retry(RetryPolicy { max_attempts: 2, quota: 15 }) } {
-        // Three calls retry once each: 15 tokens, 5 a retry.
-        for _ in 0..3 { assert rt_try("Demo") == "ServiceUnavailable" }
-        assert RtCtl.sent().len() == 6
-        // Nothing is left: the next failure is returned as it is, without a second try.
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted(script), Call.Retry(RetryPolicy { max_attempts: 2, quota: 30 }) } {
+        // Two calls retry once each: 28 tokens, 14 a retry.
+        for _ in 0..2 { assert rt_try("Demo") == "ServiceUnavailable" }
+        assert RtCtl.sent().len() == 4
+        // Two are left, which is not what a retry costs: the next failure is returned as it
+        // is, and the two tokens stay.
         assert rt_try("Demo") == "ServiceUnavailable"
-        assert RtCtl.sent().len() == 7
-        // A call that succeeds at once gives 1 token.
+        assert RtCtl.sent().len() == 5
+        // Nor what a retry after a throttling error costs, which is 5.
+        assert rt_try("Demo") == "ThrottlingException"
+        assert RtCtl.sent().len() == 6
+        // A call that succeeds at once gives 1 token: three of them make 5.
+        for _ in 0..3 { assert rt_try("Demo") == "ok" }
+        assert RtCtl.sent().len() == 9
+        // Which pays for one retry after a throttling error. That call succeeds, and gives
+        // back what its retry took.
         assert rt_try("Demo") == "ok"
-        assert RtCtl.sent().len() == 8
-        // Which pays for one retry, and takes all there is. That call succeeds, and gives
-        // back what its retry took: 1.
-        assert rt_try("Demo") == "ok"
-        assert RtCtl.sent().len() == 10
-        // So one more retry is paid for, and this time nothing comes back.
+        assert RtCtl.sent().len() == 11
         assert rt_try("Demo") == "ServiceUnavailable"
         assert RtCtl.sent().len() == 12
-        assert rt_try("Demo") == "ServiceUnavailable"
-        assert RtCtl.sent().len() == 13
         // Each service has a quota of its own.
         assert rt_try("Other") == "ServiceUnavailable"
-        assert RtCtl.sent().len() == 15
+        assert RtCtl.sent().len() == 14
     }
 }
 
-test "a retry after a timeout or a failure to connect costs 10 tokens, and a throttled one 5" {
+test "a retry after a throttling error costs 5 tokens, and after any other failure 14, a timeout included" {
     provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_timeout()]), Call.Retry(RetryPolicy { max_attempts: 2, quota: 20 }) } {
         assert rt_try("Demo") == "Timeout"
+        assert RtCtl.sent().len() == 2
         assert rt_try("Demo") == "Timeout"
-        assert RtCtl.sent().len() == 4
-        assert rt_try("Demo") == "Timeout"
-        assert RtCtl.sent().len() == 5
+        assert RtCtl.sent().len() == 3
     }
     // A timeout the service reports costs the same.
     provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_failed(400, "RequestTimeout")]), Call.Retry(RetryPolicy { max_attempts: 2, quota: 20 }) } {
         for _ in 0..3 { assert rt_try("Demo") == "RequestTimeout" }
-        assert RtCtl.sent().len() == 5
+        assert RtCtl.sent().len() == 4
     }
     provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_failed(400, "ThrottlingException")]), Call.Retry(RetryPolicy { max_attempts: 2, quota: 20 }) } {
         for _ in 0..5 { assert rt_try("Demo") == "ThrottlingException" }
         assert RtCtl.sent().len() == 9
     }
+    // `LimitExceededException` is throttling for the strategy, and so is a status of 429.
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_failed(400, "LimitExceededException")]), Call.Retry(RetryPolicy { max_attempts: 2, quota: 20 }) } {
+        for _ in 0..5 { assert rt_try("Demo") == "LimitExceededException" }
+        assert RtCtl.sent().len() == 9
+    }
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_failed(429, "Busy")]), Call.Retry(RetryPolicy { max_attempts: 2, quota: 20 }) } {
+        for _ in 0..5 { assert rt_try("Demo") == "Busy" }
+        assert RtCtl.sent().len() == 9
+    }
+}
+
+test "the codes that are sent again and the codes that are throttling are Java's lists" {
+    for code in ["Throttling", "ThrottlingException", "ThrottledException", "ProvisionedThroughputExceededException", "SlowDown", "TooManyRequestsException", "RequestLimitExceeded", "BandwidthLimitExceeded", "RequestThrottled", "RequestThrottledException", "EC2ThrottledException", "TransactionInProgressException", "LimitExceededException"] {
+        let e = aws.internal.service_error(code, "", "r-1", HttpResponse { status: 400 })
+        assert e.retryable && aws.internal.throttling(rt_call("Demo").api, e)
+    }
+    for code in ["PriorRequestNotComplete", "RequestTimeout", "RequestTimeoutException", "InternalError", "ExpiredToken", "ExpiredTokenException"] {
+        let e = aws.internal.service_error(code, "", "r-1", HttpResponse { status: 400 })
+        assert e.retryable && !aws.internal.throttling(rt_call("Demo").api, e)
+    }
+    // Codes no list of Java's has are not sent again for their name.
+    for code in ["InternalFailure", "ServiceUnavailable", "ValidationException", "AccessDenied", ""] {
+        let e = aws.internal.service_error(code, "", "r-1", HttpResponse { status: 400 })
+        assert !e.retryable && !aws.internal.throttling(rt_call("Demo").api, e)
+    }
+    for status in [500u16, 502u16, 503u16, 504u16, 429u16] {
+        assert aws.internal.service_error("Odd", "", "r-1", HttpResponse { status }).retryable
+    }
+    for status in [400u16, 403u16, 404u16, 501u16, 505u16, 509u16] {
+        assert !aws.internal.service_error("Odd", "", "r-1", HttpResponse { status }).retryable
+    }
+}
+
+test "an expired token the service declares as an error of its own is not sent again for its code" {
+    let api = rt_call("Demo").api
+    let undeclared = aws.internal.error_for(api, HttpResponse { status: 400, headers: [Header { name: "x-amzn-errortype", value: "ExpiredTokenException" }] })
+    assert undeclared.is("ExpiredTokenException") && undeclared.retryable
+    api.token_errors = "ExpiredTokenException"
+    let declared = aws.internal.error_for(api, HttpResponse { status: 400, headers: [Header { name: "x-amzn-errortype", value: "ExpiredTokenException" }] })
+    assert declared.is("ExpiredTokenException") && !declared.retryable
+    // Its status still counts, and the other code is not the one declared.
+    assert aws.internal.error_for(api, HttpResponse { status: 503, headers: [Header { name: "x-amzn-errortype", value: "ExpiredTokenException" }] }).retryable
+    assert aws.internal.error_for(api, HttpResponse { status: 400, headers: [Header { name: "x-amzn-errortype", value: "ExpiredToken" }] }).retryable
 }
 
 test "a success gives back what the last retry took, and the quota never holds more than it started with" {
     let script: Vec<Result<HttpResponse, Error>> = [rt_timeout(), rt_failed(503, "ServiceUnavailable"), rt_ok()]
     for _ in 0..40 { script.push(rt_ok()) }
     for _ in 0..8 { script.push(rt_timeout()) }
-    provide { std.sys.Clock.Test, RtDice(0), RtScripted(script), Call.Retry(RetryPolicy { max_attempts: 3, quota: 20 }) } {
-        // 20 - 10 - 5, and 5 back: 10.
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted(script), Call.Retry(RetryPolicy { max_attempts: 3, quota: 30 }) } {
+        // 30 - 14 - 14, and 14 back: 16.
         assert rt_try("Demo") == "ok"
-        // Forty successes give forty tokens, of which the quota keeps what it lacks: 20.
+        // Forty successes give forty tokens, of which the quota keeps what it lacks: 30.
         for _ in 0..40 { assert rt_try("Demo") == "ok" }
         assert RtCtl.sent().len() == 43
-        // Two retries after timeouts empty it.
+        // Two retries leave two tokens.
         assert rt_try("Demo") == "Timeout"
         assert RtCtl.sent().len() == 46
         assert rt_try("Demo") == "Timeout"
@@ -282,24 +381,85 @@ test "without a quota every retry is made" {
     }
 }
 
-test "the pause a service asks for is kept, up to the longest pause" {
-    provide { std.sys.Clock.Test, RtDice(100), RtScripted([rt_asked("x-amz-retry-after", "1500"), rt_ok()]), Call.Retry(RetryPolicy {}) } {
-        assert rt_try("Demo") == "ok"
-        assert rt_ms() == 1_500
+test "SubscribeToShard of Kinesis is never sent again, as Java never sends it again" {
+    let subscribe = rt_call("Kinesis")
+    subscribe.operation = "SubscribeToShard"
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_failed(503, "ServiceUnavailable"), rt_failed(503, "ServiceUnavailable"), rt_ok()]), Call.Retry(RetryPolicy {}) } {
+        assert (try Call.send(subscribe)) is .Err(e) && e.code == "ServiceUnavailable"
+        assert RtCtl.sent().len() == 1
+        // Another operation of Kinesis, and that name in another service, are.
+        assert rt_try("Kinesis") == "ok"
+        assert RtCtl.sent().len() == 3
     }
-    // `Retry-After` counts seconds.
-    provide { std.sys.Clock.Test, RtDice(100), RtScripted([rt_asked("Retry-After", "2"), rt_ok()]), Call.Retry(RetryPolicy {}) } {
-        assert rt_try("Demo") == "ok"
-        assert rt_ms() == 2_000
+    let other = rt_call("Demo")
+    other.operation = "SubscribeToShard"
+    assert !aws.internal.never_again(other) && aws.internal.never_again(subscribe)
+}
+
+priv fn rt_long_poll() -> Request {
+    let call = rt_call("SQS")
+    call.operation = "ReceiveMessage"
+    call
+}
+
+test "a long poll that the quota gives no retry still pauses as before one, and no other call does" {
+    assert aws.internal.long_polling(rt_long_poll())
+    for (sdk_id, operation) in [("SFN", "GetActivityTask"), ("SWF", "PollForActivityTask"), ("SWF", "PollForDecisionTask"), ("Kinesis", "ReceiveQueueRecords"), ("Kinesis", "ReceiveDeadLetterQueueRecords")] {
+        let call = rt_call(sdk_id)
+        call.operation = operation.clone()
+        assert aws.internal.long_polling(call)
     }
-    provide { std.sys.Clock.Test, RtDice(100), RtScripted([rt_asked("Retry-After", "3600"), rt_ok()]), Call.Retry(RetryPolicy { max_delay_ms: 5_000 }) } {
-        assert rt_try("Demo") == "ok"
-        assert rt_ms() == 5_000
+    assert !aws.internal.long_polling(rt_call("SQS"))
+    let other = rt_call("Kinesis")
+    other.operation = "ReceiveMessage"
+    assert !aws.internal.long_polling(other)
+
+    provide { std.sys.Clock.Test, RtDice(30), RtScripted([rt_failed(503, "ServiceUnavailable")]), Call.Retry(RetryPolicy { quota: 10 }) } {
+        assert (try Call.send(rt_long_poll())) is .Err(e) && e.code == "ServiceUnavailable"
+        assert RtCtl.sent().len() == 1
+        assert rt_ms() == 30
+        assert rt_try("SQS") == "ServiceUnavailable"
+        assert RtCtl.sent().len() == 2
+        assert rt_ms() == 30
     }
-    // A shorter one than the backoff, or one that is no number, changes nothing.
-    provide { std.sys.Clock.Test, RtDice(100), RtScripted([rt_asked("x-amz-retry-after", "20"), rt_asked("Retry-After", "Wed, 21 Oct 2026 07:28:00 GMT"), rt_ok()]), Call.Retry(RetryPolicy {}) } {
-        assert rt_try("Demo") == "ok"
-        assert rt_ms() == 200
+}
+
+/// How long the retry layer pauses in one call that ends well.
+priv fn rt_pause() -> u64 needs { Call, std.sys.Clock.TestControl } {
+    let before = rt_ms()
+    assert rt_try("Demo") == "ok"
+    rt_ms() - before
+}
+
+test "the pause a service asks for in x-amz-retry-after is kept, from the backoff up to five seconds more" {
+    provide { std.sys.Clock.Test, RtDice(10), RtScripted([rt_asked("x-amz-retry-after", "1500"), rt_ok()]), Call.Retry(RetryPolicy {}) } {
+        assert rt_pause() == 1_500
+    }
+    provide { std.sys.Clock.Test, RtDice(10), RtScripted([rt_asked("X-Amz-Retry-After", "+30"), rt_ok()]), Call.Retry(RetryPolicy {}) } {
+        assert rt_pause() == 30
+    }
+    provide { std.sys.Clock.Test, RtDice(10), RtScripted([rt_asked("x-amz-retry-after", "60000"), rt_ok()]), Call.Retry(RetryPolicy {}) } {
+        assert rt_pause() == 5_010
+    }
+    // A shorter one than the backoff changes nothing.
+    provide { std.sys.Clock.Test, RtDice(10), RtScripted([rt_asked("x-amz-retry-after", "5"), rt_ok()]), Call.Retry(RetryPolicy {}) } {
+        assert rt_pause() == 10
+    }
+}
+
+test "what Integer.parseInt refuses in x-amz-retry-after asks for nothing, and Retry-After is not read" {
+    for value in ["", " 20", "20 ", "1.5", "abc", "-200", "2147483648", "99999999999999999999", "+", "0x10"] {
+        provide { std.sys.Clock.Test, RtDice(10), RtScripted([rt_asked("x-amz-retry-after", value), rt_ok()]), Call.Retry(RetryPolicy {}) } {
+            assert rt_pause() == 10
+        }
+    }
+    provide { std.sys.Clock.Test, RtDice(10), RtScripted([rt_asked("x-amz-retry-after", "2147483647"), rt_ok()]), Call.Retry(RetryPolicy {}) } {
+        assert rt_pause() == 5_010
+    }
+    for value in ["2", "3600", "Wed, 21 Oct 2026 07:28:00 GMT"] {
+        provide { std.sys.Clock.Test, RtDice(10), RtScripted([rt_asked("Retry-After", value), rt_ok()]), Call.Retry(RetryPolicy {}) } {
+            assert rt_pause() == 10
+        }
     }
 }
 
@@ -331,8 +491,8 @@ test "the rate of the adaptive limiter is cut by a throttling error and grows ba
 
 test "the adaptive limiter measures the rate of sending, and makes a try wait for its token" {
     // Before any throttling error it limits nothing.
-    let l = limiter_started(0.0)
-    assert limiter_acquire(mut l, 0.0) == 0.0
+    let l = RateLimiter {}
+    assert limiter_acquire(mut l, 0.0) == 0
     // Ten tries in the first half second: 20 a second, smoothed by 0.8 from 0.
     for _ in 0..9 { limiter_update(mut l, 0.1, false) }
     limiter_update(mut l, 0.5, false)
@@ -341,48 +501,42 @@ test "the adaptive limiter measures the rate of sending, and makes a try wait fo
     limiter_update(mut l, 0.6, true)
     assert l.enabled && rt_near(l.fill_rate, 11.2)
     // The bucket holds what came in at the lowest rate until then, a quarter of a token: the
-    // rest of one takes 0.75/11.2 s to come.
-    assert rt_near(limiter_acquire(mut l, 0.6), 0.067)
+    // rest of one takes 0.75/11.2 s to come, 67 ms rounded up.
+    assert limiter_acquire(mut l, 0.6) == 67
     // Nothing was taken: whoever comes at the same moment is told the same, and asks again.
-    assert rt_near(limiter_acquire(mut l, 0.6), 0.067)
+    assert limiter_acquire(mut l, 0.6) == 67
     assert rt_near(l.capacity, 0.25)
     // A second later the bucket is full, 11.2 tokens, and nobody waits.
-    assert limiter_acquire(mut l, 1.8) == 0.0
+    assert limiter_acquire(mut l, 1.8) == 0
     assert rt_near(l.capacity, 10.2)
 }
 
 test "the adaptive limiter is never in debt, however many tries ask at once" {
-    let l = limiter_started(10.0)
+    // It starts as Java's does: all zero.
+    let l = RateLimiter {}
     limiter_update(mut l, 10.1, true)
     // 100 tries at once after the first throttling error, at one token in two seconds: each
     // is told the time one token takes, not the time 100 take, and the bucket stays at 0.
-    let longest: f64 = 0.0
-    for _ in 0..100 { longest = std.f64.max(longest, limiter_acquire(mut l, 10.1)) }
-    assert rt_near(longest, 2.0) && l.capacity >= 0.0
+    let longest: u64 = 0
+    for _ in 0..100 { longest = std.num.max<u64>(longest, limiter_acquire(mut l, 10.1)) }
+    assert longest == 2_000 && l.capacity >= 0.0
     // Two seconds later there is one token, for one of them.
-    assert limiter_acquire(mut l, 12.1) == 0.0
-    assert rt_near(limiter_acquire(mut l, 12.1), 2.0) && l.capacity >= 0.0
+    assert limiter_acquire(mut l, 12.1) == 0
+    assert limiter_acquire(mut l, 12.1) == 2_000 && l.capacity >= 0.0
     // A rate that has grown back shortens the wait of whoever asks again.
     l.fill_rate = 8.0
-    assert rt_near(limiter_acquire(mut l, 12.1), 0.125)
+    assert limiter_acquire(mut l, 12.1) == 125
 }
 
-test "a clock that steps back takes nothing from the adaptive limiter" {
-    let l = RateLimiter { enabled: true, fill_rate: 10.0, max_capacity: 10.0, capacity: 10.0, filled: true, filled_at: 100.0 }
-    assert limiter_acquire(mut l, 50.0) == 0.0
-    assert rt_near(l.capacity, 9.0)
-    let empty = RateLimiter { enabled: true, fill_rate: 10.0, max_capacity: 10.0, capacity: 0.5, filled: true, filled_at: 100.0 }
-    assert rt_near(limiter_acquire(mut empty, 50.0), 0.05) && rt_near(empty.capacity, 0.5)
-}
-
-test "one sleep for a token of the adaptive limiter is rounded up and never longer than max_delay_ms" {
-    assert limiter_slice_ms(2.0, 20_000) == 2_000
-    assert limiter_slice_ms(0.0101, 20_000) == 11
-    assert limiter_slice_ms(0.0000001, 20_000) == 1
-    assert limiter_slice_ms(2.0, 300) == 300
-    assert limiter_slice_ms(2.0, 0) == 1
-    assert limiter_slice_ms(1.0e30, 20_000) == 20_000
-    assert limiter_slice_ms(1.0e30, 18446744073709551615) == 18446744073709551615
+test "the wait for a token of the adaptive limiter is in whole milliseconds, rounded up" {
+    let l = RateLimiter { enabled: true, fill_rate: 99.0, max_capacity: 99.0, capacity: 0.0, filled: true, filled_at: 1.0 }
+    // 1/99 s is 10.1 ms.
+    assert limiter_acquire(mut l, 1.0) == 11
+    // What came in since the last look is added, at the rate, up to the capacity.
+    let full = RateLimiter { enabled: true, fill_rate: 10.0, max_capacity: 10.0, capacity: 0.5, filled: true, filled_at: 100.0 }
+    assert limiter_acquire(mut full, 100.03125) == 19
+    assert limiter_acquire(mut full, 100.0625) == 0 && rt_near(full.capacity, 0.125)
+    assert limiter_acquire(mut full, 500.0) == 0 && rt_near(full.capacity, 9.0)
 }
 
 /// A `Clock` that notes in `longest` the longest sleep it was asked for, in milliseconds, and
@@ -396,7 +550,7 @@ priv layer RtNapping(longest: std.sync.Shared<std.sync.Mutex<u64>>): std.sys.Clo
     ..
 }
 
-test "Call.Retry.Adaptive sleeps for a token in slices of at most max_delay_ms" {
+test "Call.Retry.Adaptive sleeps for a token as long as the token takes, whatever max_delay_ms is" {
     let longest = std.sync.Shared.new_mutex<u64>(0)
     defer std.sync.Shared.release_mutex<u64>(move longest)
     provide {
@@ -406,12 +560,12 @@ test "Call.Retry.Adaptive sleeps for a token in slices of at most max_delay_ms" 
         RtScripted([rt_failed(400, "ThrottlingException"), rt_ok()]),
         Call.Retry.Adaptive(RetryPolicy { max_delay_ms: 300 }),
     } {
-        // The token of the second try takes two seconds to come: seven sleeps, none longer
-        // than the longest pause, and the try is sent when the token is there.
+        // The token of the second try takes two seconds to come: one sleep of that long, as
+        // Java schedules it, and the try is sent when the token is there.
         assert rt_try("Demo") == "ok"
         assert rt_ms() == 2_000
     }
-    assert std.sync.Shared.with_mutex<u64, u64>(longest, |mut l: u64| -> u64 { l }) == 300
+    assert std.sync.Shared.with_mutex<u64, u64>(longest, |mut l: u64| -> u64 { l }) == 2_000
 }
 
 test "two retry layers, one above the other, send each of the two headers once" {
@@ -445,6 +599,18 @@ test "two retry layers, one above the other, send each of the two headers once" 
 }
 
 test "Call.Retry.Adaptive makes tries wait once a service throttles" {
+    // A throttling error that is not followed by a retry does not turn the limit on, as it
+    // does not in Java, where the limiter hears of one only on the way to the next try.
+    provide {
+        std.sys.Clock.Test,
+        RtDice(0),
+        RtScripted([rt_failed(400, "ThrottlingException"), rt_ok()]),
+        Call.Retry.Adaptive(RetryPolicy { max_attempts: 1 }),
+    } {
+        assert rt_try("Demo") == "ThrottlingException"
+        assert rt_try("Demo") == "ok"
+        assert RtCtl.sent().len() == 2 && rt_ms() == 0
+    }
     provide {
         std.sys.Clock.Test,
         RtDice(0),
@@ -482,7 +648,7 @@ test "the calls of several tasks share one quota" {
         std.sys.Clock.Test,
         RtDice(0),
         RtScripted([rt_failed(503, "ServiceUnavailable")]),
-        Call.Retry(RetryPolicy { max_attempts: 2, quota: 10 }),
+        Call.Retry(RetryPolicy { max_attempts: 2, quota: 28 }),
     } {
         let codes = scope {
             let a: std.tasks.Task<str, std.tasks.NoError> = fork { rt_try("Demo") }

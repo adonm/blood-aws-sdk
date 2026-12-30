@@ -130,7 +130,7 @@ priv fn wait_job_done(input: JobName, options: WaitOptions) needs { Jobs, std.sy
 priv fn job_pages(mut pages: Pages<JobList>) -> Option<JobPage> needs { Jobs } fails { Error } {
     if pages.done { return .None }
     let page = Jobs.list(pages.input)?
-    pages.done = aws.internal.last_page(mut pages.input.next, page.next)
+    pages.done = aws.internal.last_page(mut pages.input.next, page.next, "Next", false)?
     .Some(page)
 }
 
@@ -306,14 +306,14 @@ test "the pages of an operation end with an answer that has no token" {
     assert tokens == ["-", "t1", "t2"]
 }
 
-test "an empty token ends the pages, and so does the token the request had" {
+test "an empty token ends the pages, and the token the request had fails the next page by its name" {
     let (names, tokens) = listed([page(["a"], .Some("t1")), page(["b"], .Some("")), page(["never"], .None)])?
     assert names == ["a", "b"]
     assert tokens == ["-", "t1"]
-    // A service that hands the same token back would be asked the same page for ever.
-    let (again, asked) = listed([page(["a"], .Some("t1")), page(["b"], .Some("t1")), page(["never"], .None)])?
-    assert again == ["a", "b"]
-    assert asked == ["-", "t1"]
+    // A service that hands the same token back would be asked the same page for ever, as the
+    // paginators of the AWS SDK for Java ask it: here the pages fail, and say which token.
+    let stuck = try listed([page(["a"], .Some("t1")), page(["b"], .Some("t1")), page(["never"], .None)])
+    assert stuck is .Err(e) && e.code == aws.error.PAGE_TOKEN_REPEATED && std.text.contains(e.message, "`Next` = `t1`")
 }
 
 test "a page that fails can be asked for again, and the pages can be left early" {
@@ -334,11 +334,47 @@ test "a token that is no string is told apart by its JSON" {
     let sent: Option<Map<str, str>> = .None
     let key: Map<str, str> = []
     key.insert("id", "7")
-    assert !aws.internal.last_page_of(mut sent, .Some(key.clone()))
+    assert !aws.internal.last_page_of(mut sent, .Some(key.clone()), "LastKey", false)?
     assert sent == .Some(key.clone())
-    assert aws.internal.last_page_of(mut sent, .Some(key.clone()))
+    // The same token again: the last page where Java ends on it, and else a failure that
+    // names it, since Java would ask for the same page for ever.
+    assert aws.internal.last_page_of(mut sent, .Some(key.clone()), "LastKey", true)?
+    let again = try aws.internal.last_page_of(mut sent, .Some(key.clone()), "LastKey", false)
+    assert again is .Err(e) && e.kind == .Serialization && e.code == aws.error.PAGE_TOKEN_REPEATED && std.text.contains(e.message, "`LastKey` = `{\"id\":\"7\"}`")
+    assert sent == .Some(key.clone())
     let empty: Map<str, str> = []
-    assert aws.internal.last_page_of(mut sent, .Some(empty))
+    assert aws.internal.last_page_of(mut sent, .Some(empty), "LastKey", false)?
     let none: Option<Map<str, str>> = .None
-    assert aws.internal.last_page_of(mut sent, none)
+    assert aws.internal.last_page_of(mut sent, none, "LastKey", false)?
+}
+
+test "the pages end with no token or an empty one, and a token that comes back fails the call and names itself" {
+    let sent: Option<str> = .None
+    assert !aws.internal.last_page(mut sent, .Some("t1"), "NextToken", false)?
+    assert sent == .Some("t1")
+    assert aws.internal.last_page(mut sent, .None, "NextToken", false)?
+    assert aws.internal.last_page(mut sent, .Some(""), "NextToken", false)?
+    assert sent == .Some("t1")
+    let again = try aws.internal.last_page(mut sent, .Some("t1"), "NextToken", false)
+    assert again is .Err(e) && e.kind == .Serialization && e.code == aws.error.PAGE_TOKEN_REPEATED && std.text.contains(e.message, "`NextToken` = `t1`")
+    // Nothing was changed, and the one operation Java ends on such an answer ends.
+    assert sent == .Some("t1")
+    assert aws.internal.last_page(mut sent, .Some("t1"), "NextToken", true)?
+}
+
+test "where an answer says whether more is to come, that decides, and a token decides nothing" {
+    let sent: Option<str> = .None
+    // Not true: the last page, whatever token the answer names (S3 `ListParts` names one).
+    assert aws.internal.last_page_flagged(mut sent, .Some("7"), .Some(false), "NextPartNumberMarker", "IsTruncated")?
+    assert aws.internal.last_page_flagged(mut sent, .Some("7"), .None, "NextPartNumberMarker", "IsTruncated")?
+    assert sent is .None
+    assert !aws.internal.last_page_flagged(mut sent, .Some("7"), .Some(true), "NextPartNumberMarker", "IsTruncated")?
+    assert sent == .Some("7")
+    // True without a way on: Java asks for the same page for ever, and this fails.
+    let none: Option<str> = .None
+    for got in [none, .Some(""), .Some("7")] {
+        let stuck = try aws.internal.last_page_flagged(mut sent, got, .Some(true), "NextPartNumberMarker", "IsTruncated")
+        assert stuck is .Err(e) && e.code == aws.error.PAGE_TOKEN_REPEATED && std.text.contains(e.message, "NextPartNumberMarker")
+        assert sent == .Some("7")
+    }
 }

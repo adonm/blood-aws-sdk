@@ -226,9 +226,10 @@ priv fn env_checksums(name: str) -> Checksums needs { std.sys.Env } fails { Erro
     fail Error { kind: .Config, code: aws.error.INVALID_CHECKSUM_SETTING, message: "${name} is `${written}`, and it can be `when_supported` or `when_required`" }
 }
 
-/// Whether the environment variable `name` says `true`, in upper or lower case.
-priv fn env_flag(name: str) -> bool needs { std.sys.Env } {
-    std.text.ascii_lower_str(std.sys.Env.var_non_empty(name) ?? "") == "true"
+/// Whether the environment variable `name` says `true`: false when it is not set. See
+/// `env_flag_opt` for what it can hold.
+priv fn env_flag(name: str) -> bool needs { std.sys.Env } fails { Error } {
+    env_flag_opt(name)? ?? false
 }
 
 /// `AWS_ACCOUNT_ID_ENDPOINT_MODE`: `preferred`, `disabled` or `required`, in upper or lower
@@ -274,11 +275,27 @@ priv fn env_regional(name: str) -> RegionalEndpoints needs { std.sys.Env } fails
     fail Error { kind: .Config, code: aws.error.INVALID_REGIONAL_ENDPOINTS, message: "${name} is `${written}`, and it can be `regional` or `legacy`" }
 }
 
-/// What the environment variable `name` says of a switch that has a default of its own:
-/// nothing when it is not set, else whether it says `true`, in upper or lower case.
-priv fn env_flag_opt(name: str) -> Option<bool> needs { std.sys.Env } {
-    let .Some(written) = std.sys.Env.var_non_empty(name) else { return .None }
-    .Some(std.text.ascii_lower_str(written) == "true")
+/// What the environment variable `name` says of a switch: nothing when it is not set, else
+/// `true` or `false`, in upper or lower case, with or without blanks around the word. Anything
+/// else fails as `aws.error.INVALID_FLAG`, a variable that is set and empty too: so the AWS
+/// SDK for Java v2 reads a switch (commit 7640e35,
+/// `utils/src/main/java/software/amazon/awssdk/utils/internal/SystemSettingUtils.java:47-50`
+/// trims the value and keeps an empty one, and `:108-117` throws on what is neither word).
+///
+/// Java reads three of the switches this is asked for more loosely, and this does not follow
+/// it there, since a word that is misspelt would turn on, or leave off, what it was written to
+/// change: a value of `AWS_S3_USE_ARN_REGION` or `AWS_S3_DISABLE_MULTIREGION_ACCESS_POINTS`
+/// that is neither word is logged and passed over
+/// (`services/s3/src/main/java/software/amazon/awssdk/services/s3/internal/settingproviders/UseArnRegionProviderChain.java:69-78`,
+/// `DisableMultiRegionProviderChain.java:78`), and any value of
+/// `AWS_S3_DISABLE_EXPRESS_SESSION_AUTH` but `false` turns the sessions off
+/// (`services/s3/src/main/java/software/amazon/awssdk/services/s3/internal/s3express/UseS3ExpressAuthResolver.java:34,51-53`).
+priv fn env_flag_opt(name: str) -> Option<bool> needs { std.sys.Env } fails { Error } {
+    let .Some(written) = std.sys.Env.var(name) else { return .None }
+    let word = std.text.ascii_lower_str(written).trim()
+    if word == "true" { return .Some(true) }
+    if word == "false" { return .Some(false) }
+    fail Error { kind: .Config, code: aws.error.INVALID_FLAG, message: "${name} is `${written}`, and it can be `true` or `false`" }
 }
 
 /// `AWS_SIGV4A_SIGNING_REGION_SET`: empty when it is not set.
@@ -317,16 +334,16 @@ pub fn Config.from_env_or(region_name: str) -> Config needs { std.sys.Env } fail
     Config {
         region_name: name,
         endpoint_url: std.sys.Env.var_non_empty("AWS_ENDPOINT_URL") ?? "",
-        use_fips: env_flag("AWS_USE_FIPS_ENDPOINT"),
-        use_dual_stack: env_flag("AWS_USE_DUALSTACK_ENDPOINT"),
+        use_fips: env_flag("AWS_USE_FIPS_ENDPOINT")?,
+        use_dual_stack: env_flag("AWS_USE_DUALSTACK_ENDPOINT")?,
         account_id_endpoint_mode: env_account_mode()?,
         endpoint_discovery: env_discovery()?,
         request_checksums: env_checksums("AWS_REQUEST_CHECKSUM_CALCULATION")?,
         response_checksums: env_checksums("AWS_RESPONSE_CHECKSUM_VALIDATION")?,
         sigv4a_signing_region_set: env_region_set()?,
-        s3_disable_express_session_auth: env_flag("AWS_S3_DISABLE_EXPRESS_SESSION_AUTH"),
-        s3_use_arn_region: env_flag_opt("AWS_S3_USE_ARN_REGION"),
-        s3_disable_multiregion_access_points: env_flag("AWS_S3_DISABLE_MULTIREGION_ACCESS_POINTS"),
+        s3_disable_express_session_auth: env_flag("AWS_S3_DISABLE_EXPRESS_SESSION_AUTH")?,
+        s3_use_arn_region: env_flag_opt("AWS_S3_USE_ARN_REGION")?,
+        s3_disable_multiregion_access_points: env_flag("AWS_S3_DISABLE_MULTIREGION_ACCESS_POINTS")?,
         s3_us_east_1_regional_endpoint: env_regional("AWS_S3_US_EAST_1_REGIONAL_ENDPOINT")?,
         sts_regional_endpoints: env_regional("AWS_STS_REGIONAL_ENDPOINTS")?,
     }

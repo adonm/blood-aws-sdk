@@ -62,6 +62,14 @@ pub struct Api {
     /// Those of them the model marks as throttling (`throttling: true`), written the same
     /// way: `aws.Call.Retry.Adaptive` slows down for them.
     pub throttling: str = ""
+    /// Those of the codes `ExpiredToken` and `ExpiredTokenException` that the model declares
+    /// as an error of the service, written the same way. Such an error tells of a token in
+    /// the input of the call, as that of AWS STS does, and not of the credentials the call
+    /// was signed with: it is not sent again for its code, where the same code from a service
+    /// that declares no such error is. This is what the AWS SDK for Java v2 does (commit
+    /// 7640e35: `codegen/src/main/java/software/amazon/awssdk/codegen/poet/model/AwsServiceModel.java:841-864`,
+    /// `core/aws-core/src/main/java/software/amazon/awssdk/awscore/retry/AwsRetryStrategy.java:292-296`).
+    pub token_errors: str = ""
     /// The operation of the service that says where the operations in `discovered` go:
     /// `DescribeEndpoints` (`aws.api#clientEndpointDiscovery`). Empty for a service without
     /// endpoint discovery, which is almost every one.
@@ -583,7 +591,7 @@ priv fn target_cached(cache: std.sync.Mutex<aws.rules.Cache>, config: Config, re
         let without = built_ins_of(config, req.bucket, "")
         let first = cache.with { mut c => try c.resolve_unless(req.api.sdk_id, req.api.endpoint_rules, req.operation, params, without, ACCOUNT_BUILT_IN) }
         match first {
-            .Ok(.Some(endpoint)) => return config.aimed(req, endpoint)?,
+            .Ok(.Some(endpoint)) => return config.aimed(req, endpoint, Signer.signs_v4a())?,
             .Ok(.None) => {},
             .Err(e) => fail e,
         }
@@ -598,7 +606,7 @@ priv fn target_cached(cache: std.sync.Mutex<aws.rules.Cache>, config: Config, re
     let built_ins = built_ins_of(config, req.bucket, account)
     let found = cache.with { mut c => try c.resolve(req.api.sdk_id, req.api.endpoint_rules, req.operation, params, built_ins) }
     match found {
-        .Ok(endpoint) => config.aimed(req, endpoint)?,
+        .Ok(endpoint) => config.aimed(req, endpoint, Signer.signs_v4a())?,
         .Err(e) => fail e,
     }
 }
@@ -625,7 +633,9 @@ priv fn has_path(url: str) -> bool {
 /// regional endpoint where `Call.Live` goes to the one of the caller's account (and under
 /// `.Required` it fails where `Call.Live` finds the account). It also parses the rule set
 /// every time it is asked, about a millisecond for the rules of S3, where `Call.Live` keeps
-/// it parsed: ask it for a URL to show, not once for every call.
+/// it parsed: ask it for a URL to show, not once for every call. And it knows nothing of the
+/// signer: an endpoint that names `sigv4a` first is answered as signed so, where `Call.Live`
+/// takes the next way the endpoint names for a signer without Signature Version 4A.
 pub fn Config.target(config: Config, req: Request) -> Target fails { Error } {
     discovery_checked(config, req)?
     if req.api.endpoint_rules.is_empty() {
@@ -633,11 +643,11 @@ pub fn Config.target(config: Config, req: Request) -> Target fails { Error } {
     }
     region_checked(config)?
     let endpoint = aws.rules.resolve(req.api.endpoint_rules, req.operation, rule_params_of(config, req), built_ins_of(config, req.bucket, ""))?
-    config.aimed(req, endpoint)?
+    config.aimed(req, endpoint, true)?
 }
 
 /// The target of the call `req` at the endpoint its rules resolved to.
-priv fn Config.aimed(config: Config, req: Request, endpoint: aws.rules.Endpoint) -> Target fails { Error } {
+priv fn Config.aimed(config: Config, req: Request, endpoint: aws.rules.Endpoint, v4a: bool) -> Target fails { Error } {
     let custom = !config.endpoint_url.is_empty()
     // A discovered address stands in for the URL of the rules; what they say of signing stays.
     let discovered = discovered_base(config, req)?
@@ -662,36 +672,42 @@ priv fn Config.aimed(config: Config, req: Request, endpoint: aws.rules.Endpoint)
     // Only a signature has a scope to learn from the endpoint.
     if req.api.auth != AUTH_SIGV4 { return target }
 
-    // The first way of signing this client knows, as the AWS SDKs take it, but for one thing:
-    // Signature Version 4A is taken only where the endpoint offers nothing else that is known.
-    // Signature Version 4 is what every signer has, and it holds in one region.
+    // The first way of signing the endpoint names, in the order it names them, as the AWS SDK
+    // for Java v2 takes it (commit 7640e35): its generated provider makes one option of each
+    // scheme of the endpoint, in order, and fails on a name it does not know, wherever it stands
+    // (`codegen/src/main/java/software/amazon/awssdk/codegen/poet/auth/scheme/EndpointBasedAuthSchemeProviderSpec.java:181-201,298-301`),
+    // and the first option is the one taken
+    // (`core/sdk-core/src/main/java/software/amazon/awssdk/core/http/auth/AuthSchemeResolver.java:101-114`).
+    // So an endpoint that names `sigv4a` before `sigv4` is signed with Signature Version 4A,
+    // by a signer that has it (`v4a`). Java passes over a scheme whose signer it cannot load
+    // (`AuthSchemeResolver.java:268-275`), which is its 4A signer without the CRT: so does
+    // this, where the endpoint names another way after it. Where it names none, Java fails
+    // ("Failed to determine how to authenticate the user"), and here the signer is asked and
+    // fails as `NoSigV4A`.
     let schemes = endpoint.properties.member("authSchemes")
-    let offered = ""
-    let other: i64 = -1
+    let first: i64 = -1
+    let taken: i64 = -1
     let i: i64 = 0
     loop {
         let scheme = schemes.item(i)
         if scheme is .Unset { break }
         let name = scheme.member("name").as_text() ?? ""
-        if name == "sigv4" {
-            if scheme.member("signingRegion").as_text() is .Some(signed_for) { target.signing_region = signed_for }
-            if scheme.member("signingName").as_text() is .Some(signed_as) { target.signing_name = signed_as }
-            return target
+        if name != "sigv4" && name != SCHEME_SIGV4A && name != SCHEME_S3EXPRESS {
+            fail Error {
+                kind: .Config,
+                code: aws.error.UNSUPPORTED_AUTH,
+                message: "${target.url} names the way of signing `${name}`, and this client knows sigv4, sigv4a and sigv4-s3express only",
+            }
         }
-        if name == SCHEME_S3EXPRESS { return config.signed_otherwise(target, scheme)? }
-        if other < 0 && name == SCHEME_SIGV4A { other = i }
-        if !offered.is_empty() { offered.push(", ") }
-        offered.push(name)
+        if first < 0 { first = i }
+        if !v4a && name != SCHEME_SIGV4A && (taken < 0) { taken = i }
         i += 1
     }
-    if other >= 0 { return config.signed_otherwise(target, schemes.item(other))? }
-    if !offered.is_empty() {
-        fail Error {
-            kind: .Config,
-            code: aws.error.UNSUPPORTED_AUTH,
-            message: "${target.url} is signed with ${offered}, and this client signs with sigv4, sigv4a and sigv4-s3express only",
-        }
-    }
+    if first < 0 { return target }
+    let scheme = schemes.item(if taken >= 0 { taken } else { first })
+    if (scheme.member("name").as_text() ?? "") != "sigv4" { return config.signed_otherwise(target, scheme)? }
+    if scheme.member("signingRegion").as_text() is .Some(signed_for) { target.signing_region = signed_for }
+    if scheme.member("signingName").as_text() is .Some(signed_as) { target.signing_name = signed_as }
     target
 }
 
@@ -705,8 +721,12 @@ priv fn Config.signed_otherwise(config: Config, target: Target, scheme: aws.rule
         if scheme.member("signingRegion").as_text() is .Some(signed_for) { out.signing_region = signed_for }
         return out
     }
-    // The regions of the settings before those of the endpoint, as the AWS SDKs have it; and
-    // every region where neither names one.
+    // The regions of the settings before those of the endpoint, and no others: where neither
+    // names one the call fails, as it does for Java, whose signer requires the set
+    // (`EndpointBasedAuthSchemeProviderSpec.java:236-238`: `params.regionSet()`, or else a
+    // `signingRegionSet` of the endpoint that is not empty, or else null;
+    // `core/http-auth-aws/src/main/java/software/amazon/awssdk/http/auth/aws/crt/internal/signer/DefaultAwsCrtV4aHttpSigner.java:101`:
+    // `requireProperty(REGION_SET)`).
     let set = config.sigv4a_signing_region_set.clone()
     if set.is_empty() {
         let named = scheme.member("signingRegionSet")
@@ -718,7 +738,13 @@ priv fn Config.signed_otherwise(config: Config, target: Target, scheme: aws.rule
             j += 1
         }
     }
-    if set.is_empty() { set = "*" }
+    if set.is_empty() {
+        fail Error {
+            kind: .Config,
+            code: aws.error.INVALID_REGION,
+            message: "${target.url} is signed with sigv4a, and neither `sigv4a_signing_region_set` of the settings nor the `signingRegionSet` of the endpoint names a region to sign for",
+        }
+    }
     // It goes into a header that is signed.
     if !region_set_ok(set) {
         fail Error { kind: .Config, code: aws.error.INVALID_REGION, message: "`${set}` is no set of regions to sign for: it is `*`, or region names with commas between them" }

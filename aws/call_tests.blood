@@ -44,6 +44,8 @@ priv layer Taped(script: Vec<Result<HttpResponse, Error>>): Transport, Signer, T
         HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone() }
     }
 
+    fn signs_v4a() -> bool { true }
+
     fn sign_v4a(req: HttpRequest, region_set: str, signing_name: str) -> HttpRequest fails { Error } {
         tape.with { mut t => t.signed += 1 }
         let headers = req.headers.clone()
@@ -351,7 +353,7 @@ priv fn marked_done() -> Result<HttpResponse, Error> {
 }
 
 priv fn sts_api() -> Api {
-    Api { sdk_id: "STS", endpoint_prefix: "sts", signing_name: "sts", protocol: "awsQuery", version: "2011-06-15" }
+    Api { sdk_id: "STS", endpoint_prefix: "sts", signing_name: "sts", protocol: "awsQuery", version: "2011-06-15", token_errors: "ExpiredTokenException" }
 }
 
 /// What AWS STS answers when it could not reach the identity provider: a 400.
@@ -363,7 +365,7 @@ priv fn sts_call(api: Api) -> Request {
     Request { api: api.clone(), operation: "AssumeRoleWithWebIdentity", method: "POST", path: "/", headers: [], body: std.bytes.of_str("Action=AssumeRoleWithWebIdentity&Version=2011-06-15") }
 }
 
-test "IDPCommunicationError of AWS STS is sent again, as the AWS SDKs send it, and of no other service" {
+test "IDPCommunicationError of AWS STS is sent again, as the AWS SDK for Java sends it, and of no other service" {
     let .Ok(answer) = idp_unreachable() else { fail std.NotFound {} }
     let e = aws.internal.error_for(sts_api(), answer.clone())
     assert e.is("IDPCommunicationError") && e.status == 400 && e.retryable && e.message == "Connection to the identity provider failed"
@@ -413,7 +415,7 @@ test "an error the model marks as retryable is sent again, whatever its status a
 }
 
 test "an error the model marks as throttling slows the adaptive strategy down" {
-    provide { std.sys.Clock.Test, Taped([marked_busy(), marked_done()]), std.sys.Random.Fixed, Call.Live(eu()), Call.Retry.Adaptive(RetryPolicy { base_delay_ms: 0 }), Marked.Live } {
+    provide { std.sys.Clock.Test, Taped([marked_busy(), marked_done()]), std.sys.Random.Fixed, Call.Live(eu()), Call.Retry.Adaptive(RetryPolicy { base_delay_ms: 1, throttled_base_delay_ms: 1 }), Marked.Live } {
         assert marked_write() == "ok sent=2"
         // Throttled once, the limiter is on at its lowest rate, a token in two seconds: the
         // second try waited for one.
@@ -421,7 +423,7 @@ test "an error the model marks as throttling slows the adaptive strategy down" {
     }
     // An error that is retryable and no throttling is sent again without that wait, and so
     // is the throttling one where the model of the service does not mark it.
-    provide { std.sys.Clock.Test, Taped([marked_conflict(), marked_done()]), std.sys.Random.Fixed, Call.Live(eu()), Call.Retry.Adaptive(RetryPolicy { base_delay_ms: 0 }), Marked.Live } {
+    provide { std.sys.Clock.Test, Taped([marked_conflict(), marked_done()]), std.sys.Random.Fixed, Call.Live(eu()), Call.Retry.Adaptive(RetryPolicy { base_delay_ms: 1 }), Marked.Live } {
         assert marked_write() == "ok sent=2"
         assert std.sys.Clock.Test.reading() == 0
     }
@@ -543,12 +545,20 @@ test "Config.from_env reads the region and the endpoint override" {
         assert config.endpoint_url == "http://127.0.0.1:5000"
         assert !config.use_fips && !config.use_dual_stack
 
-        // The two switches are `true` in upper or lower case, and nothing else is.
+        // The two switches are `true` or `false`, in upper or lower case, with or without
+        // blanks around, as the AWS SDK for Java reads them.
         std.sys.Env.Test.set("AWS_USE_FIPS_ENDPOINT", "TRUE")
-        std.sys.Env.Test.set("AWS_USE_DUALSTACK_ENDPOINT", "yes")
+        std.sys.Env.Test.set("AWS_USE_DUALSTACK_ENDPOINT", " False ")
         let fips = Config.from_env()?
         assert fips.use_fips && !fips.use_dual_stack
-        std.sys.Env.Test.set("AWS_USE_FIPS_ENDPOINT", "1")
+        // Any other word fails and is named: it is not read as `false`. An empty one too.
+        for (name, word) in [("AWS_USE_DUALSTACK_ENDPOINT", "yes"), ("AWS_USE_FIPS_ENDPOINT", "1"), ("AWS_USE_FIPS_ENDPOINT", ""), ("AWS_S3_USE_ARN_REGION", "treu"), ("AWS_S3_DISABLE_MULTIREGION_ACCESS_POINTS", "on"), ("AWS_S3_DISABLE_EXPRESS_SESSION_AUTH", "0")] {
+            std.sys.Env.Test.set(name, word)
+            let refused = try Config.from_env()
+            assert refused is .Err(e) && e.kind == .Config && e.code == aws.error.INVALID_FLAG && e.message == "${name} is `${word}`, and it can be `true` or `false`"
+            std.sys.Env.Test.set(name, "false")
+        }
+        std.sys.Env.Test.set("AWS_USE_FIPS_ENDPOINT", "false")
         std.sys.Env.Test.set("AWS_USE_DUALSTACK_ENDPOINT", "true")
         let dual = Config.from_env()?
         assert !dual.use_fips && dual.use_dual_stack
@@ -560,7 +570,7 @@ test "Config.from_env reads the region and the endpoint override" {
         let set = Config.from_env()?
         assert set.sigv4a_signing_region_set == "us-east-1,eu-west-1" && set.s3_disable_express_session_auth
         std.sys.Env.Test.set("AWS_SIGV4A_SIGNING_REGION_SET", "*")
-        std.sys.Env.Test.set("AWS_S3_DISABLE_EXPRESS_SESSION_AUTH", "0")
+        std.sys.Env.Test.set("AWS_S3_DISABLE_EXPRESS_SESSION_AUTH", "false")
         let every = Config.from_env()?
         assert every.sigv4a_signing_region_set == "*" && !every.s3_disable_express_session_auth
         // What would go into a signed header is held to region names.

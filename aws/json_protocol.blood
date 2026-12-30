@@ -95,12 +95,54 @@ priv fn bare_code(raw: str) -> str {
     code
 }
 
-priv fn throttled(status: u16, code: str) -> bool {
-    status == 429 || code == "Throttling" || code == "ThrottlingException" || code == "ThrottledException" || code == "RequestThrottledException" || code == "RequestThrottled" || code == "TooManyRequestsException" || code == "ProvisionedThroughputExceededException" || code == "RequestLimitExceeded" || code == "BandwidthLimitExceeded" || code == "LimitExceededException" || code == "SlowDown" || code == "PriorRequestNotComplete" || code == "TransactionInProgressException" || code == "EC2ThrottledException"
+// What follows is the error classification of the AWS SDK for Java v2 (commit 7640e35; paths
+// relative to `core/` of its repository):
+//
+//   - `aws-core/src/main/java/software/amazon/awssdk/awscore/internal/AwsErrorCode.java`
+//   - `aws-core/src/main/java/software/amazon/awssdk/awscore/retry/AwsRetryStrategy.java`
+//   - `aws-core/src/main/java/software/amazon/awssdk/awscore/exception/AwsServiceException.java`
+//   - `sdk-core/src/main/java/software/amazon/awssdk/core/exception/SdkServiceException.java`
+//   - `sdk-core/src/main/java/software/amazon/awssdk/core/internal/retry/SdkDefaultRetrySetting.java`
+//   - `sdk-core/src/main/java/software/amazon/awssdk/core/internal/retry/SdkDefaultRetryStrategy.java`
+
+/// `THROTTLING_ERROR_CODES` (`AwsErrorCode.java:37-50`).
+priv const THROTTLING_CODES: [str; 12] = ["Throttling", "ThrottlingException", "ThrottledException", "ProvisionedThroughputExceededException", "SlowDown", "TooManyRequestsException", "RequestLimitExceeded", "BandwidthLimitExceeded", "RequestThrottled", "RequestThrottledException", "EC2ThrottledException", "TransactionInProgressException"]
+
+/// `RETRYABLE_ERROR_CODES` (`AwsErrorCode.java:64-71`). The last two are also its
+/// `AUTH_ERROR_CODES` (`AwsErrorCode.java:73-76`): see `auth_code`.
+priv const RETRYABLE_CODES: [str; 6] = ["PriorRequestNotComplete", "RequestTimeout", "RequestTimeoutException", "InternalError", "ExpiredToken", "ExpiredTokenException"]
+
+/// The one code retry behavior 2.1 both sends again and takes for throttling although no
+/// list has it (`isLimitExceededErrorCode`, `AwsRetryStrategy.java:245-250` and `302-316`).
+priv const LIMIT_EXCEEDED: str = "LimitExceededException"
+
+priv fn one_of(codes: [str], code: str) -> bool {
+    for one in codes {
+        if one == code { return true }
+    }
+    false
 }
 
+/// Whether an error of this status and code says the service is sent too much: status 429
+/// (`SdkServiceException.isThrottlingException`, `SdkServiceException.java:90-92`), a code of
+/// `THROTTLING_CODES` (`AwsServiceException.java:130-135`), or `LimitExceededException`
+/// (`treatAsThrottlingV21`, `AwsRetryStrategy.java:302-311`).
+priv fn throttled(status: u16, code: str) -> bool {
+    status == 429 || one_of(THROTTLING_CODES, code) || code == LIMIT_EXCEEDED
+}
+
+/// Whether `code` is one Java takes for a refusal of the credentials (`AUTH_ERROR_CODES`,
+/// `AwsErrorCode.java:73-76`).
+pub fn auth_code(code: str) -> bool {
+    code == "ExpiredToken" || code == "ExpiredTokenException"
+}
+
+/// Whether an error of this status and code is sent again although it is not throttling: a
+/// status of `RETRYABLE_STATUS_CODES` (`SdkDefaultRetrySetting.java:72-77`, used by
+/// `retryOnStatusCodes`, `SdkDefaultRetryStrategy.java:375-381`) or a code of
+/// `RETRYABLE_CODES` (`retryOnAwsRetryableErrors`, `AwsRetryStrategy.java:283-297`).
 priv fn transient(status: u16, code: str) -> bool {
-    status == 500 || status == 502 || status == 503 || status == 504 || code == "RequestTimeout" || code == "RequestTimeoutException" || code == "InternalFailure" || code == "InternalError" || code == "ServiceUnavailable"
+    status == 500 || status == 502 || status == 503 || status == 504 || one_of(RETRYABLE_CODES, code)
 }
 
 priv fn body_str(c: std.json.Cursor, key: str) -> str {
@@ -142,29 +184,37 @@ pub fn marked(codes: str, code: str) -> bool {
     false
 }
 
-/// Whether `code`, answered to a call of `api`, is an error the AWS SDKs send again although
-/// neither its status nor its model says so. There is one: `IDPCommunicationError` of AWS STS,
-/// a 400 that says the identity provider of `AssumeRoleWithWebIdentity` or
-/// `AssumeRoleWithSAML` could not be reached. The model of STS has no `smithy.api#retryable`
-/// on it, so no generated client lists it; botocore names it for STS alone in the code of
-/// its standard mode (`botocore/retries/special.py`, `RetryIDPCommunicationError`) and in
-/// its legacy table (`botocore/data/_retry.json`, `sts`: `idp_unreachable_error`).
+/// Whether `code`, answered to a call of `api`, is an error the AWS SDK for Java v2 sends
+/// again although neither its status nor its model says so. There is one:
+/// `IDPCommunicationError` of AWS STS, a 400 that says the identity provider of
+/// `AssumeRoleWithWebIdentity` or `AssumeRoleWithSAML` could not be reached. The model of STS
+/// has no `smithy.api#retryable` on it, so no generated client lists it; Java adds it to the
+/// strategy of its STS client alone (commit 7640e35:
+/// `services/sts/src/main/java/software/amazon/awssdk/services/sts/internal/StsRetryStrategy.java:53-58`,
+/// named by `customRetryStrategy` in `services/sts/src/main/resources/codegen-resources/customization.config`).
 priv fn retried_unmarked(api: aws.Api, code: str) -> bool {
     api.sdk_id == "STS" && code == "IDPCommunicationError"
 }
 
 /// The failure of a call of `api` that was answered with an error. An error the model marks
 /// as one another try can get past is retryable even when no status and no code known here
-/// says so, as it is for the AWS SDKs, and so is the one they send again without a mark
-/// (`retried_unmarked`).
+/// says so (Java's generated `isRetryableException`,
+/// `codegen/.../poet/model/AwsServiceModel.java:820-838`, read by `retryOnRetryableException`,
+/// `SdkDefaultRetryStrategy.java:368-373`), and so is the one Java sends again without a mark
+/// (`retried_unmarked`). `ExpiredToken` and `ExpiredTokenException` are not sent again for
+/// their code where the service declares them (`Api.token_errors`).
 pub fn error_for(api: aws.Api, move resp: aws.HttpResponse) -> aws.Error {
     let e = error_of(api.protocol, move resp)
+    if auth_code(e.code) && marked(api.token_errors, e.code) {
+        e.retryable = throttled(e.status, "") || transient(e.status, "")
+    }
     if !e.retryable && (marked(api.retryable, e.code) || retried_unmarked(api, e.code)) { e.retryable = true }
     e
 }
 
 /// Whether `e`, the failure of a call of `api`, says the service is sent too much: by its
-/// status, by a code known here, or by the mark of the model.
+/// status, by a code known here, or by the mark of the model (Java's generated
+/// `isThrottlingException`, `AwsServiceModel.java:828-835`).
 pub fn throttling(api: aws.Api, e: aws.Error) -> bool {
     throttled(e.status, e.code) || (e.kind == .Service && marked(api.throttling, e.code))
 }

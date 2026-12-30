@@ -237,7 +237,7 @@ priv struct Try {
     at: u64
     header: str
     code: str = ""
-    /// Whether it failed without an answer, which costs the retry quota twice as much.
+    /// Whether it failed without an answer.
     transport: bool = false
 }
 
@@ -1114,8 +1114,9 @@ priv fn standard(table: str) needs { aws.dynamodb.DynamoDb, Tries, std.sys.Clock
             must(o.tries[i].header == "attempt=${i + 1}; max=4", "standard: the try ${i + 1} of a call carries amz-sdk-request `${o.tries[i].header}`")?
             if i == 0 { continue }
             let gap = (o.tries[i].at - o.tries[i - 1].at) / 1_000_000
-            // Full jitter: from nothing up to a bound that doubles from 500 ms.
-            let bound: u64 = 500 * (1 << (i - 1))
+            // Full jitter: from nothing up to a bound that doubles, after a throttling error
+            // from one second (`aws.RetryPolicy.throttled_base_delay_ms`).
+            let bound: u64 = 1000 * (1 << (i - 1))
             must(gap <= bound + 5000, "standard: the try ${i + 1} of a call went out ${gap} ms after the one before, and the pause before it is ${bound} ms at most")?
         }
     }
@@ -1131,10 +1132,9 @@ priv const QUOTA_MOST_CALLS: u64 = 40
 
 /// What the retry quota holds after the call `o`, when it held `tokens` before it; fails when
 /// the call was not what a quota of `tokens` makes of its tries. The rules are the ones of
-/// `aws.Call.Retry`: a retry takes 5 tokens, 10 after a try that got no answer, or what is
-/// left when that is less, and is not made when nothing is left; a call that is answered
-/// gives back what its last retry took, or 1 token when it had none; the quota never holds
-/// more than it began with. The calls come one after the other, so this is exact, whatever
+/// `aws.Call.Retry`: a retry takes 5 tokens after a throttling error and 14 after any other,
+/// and is not made when fewer are left; a call that is answered gives back what its last
+/// retry took, or 1 token when it had none; the quota never holds more than it began with. The calls come one after the other, so this is exact, whatever
 /// DynamoDB chose to throttle.
 priv fn quota_after(tokens: u64, o: Outcome, call: u64) -> u64 fails { aws.Error } {
     let n = o.tries.len()
@@ -1145,9 +1145,9 @@ priv fn quota_after(tokens: u64, o: Outcome, call: u64) -> u64 fails { aws.Error
         must(o.tries[i].header == "attempt=${i + 1}; max=${QUOTA_TRIES}", "quota: the try ${i + 1} of call ${call} carries amz-sdk-request `${o.tries[i].header}`")?
         if i + 1 == n { break }
         must(!o.tries[i].code.is_empty(), "quota: the try ${i + 1} of call ${call} was answered, and the call was sent again")?
-        must(left > 0, "quota: call ${call} was sent again with nothing left in the quota")?
-        let cost: u64 = if o.tries[i].transport { aws.RETRY_COST_TRANSPORT } else { aws.RETRY_COST }
-        owed = if cost < left { cost } else { left }
+        let cost: u64 = if o.tries[i].code == aws.dynamodb.error.PROVISIONED_THROUGHPUT_EXCEEDED_EXCEPTION { aws.RETRY_COST_THROTTLING } else { aws.RETRY_COST }
+        must(left >= cost, "quota: call ${call} was sent again with ${left} tokens left in the quota, and a retry costs ${cost}")?
+        owed = cost
         left -= owed
     }
     if o.code.is_empty() {
@@ -1156,8 +1156,8 @@ priv fn quota_after(tokens: u64, o: Outcome, call: u64) -> u64 fails { aws.Error
     }
     must(o.code == aws.dynamodb.error.PROVISIONED_THROUGHPUT_EXCEEDED_EXCEPTION, "quota: call ${call} failed as ${o.code}, and the table only throttles")?
     // A call that was throttled and not tried as often as the policy allows was stopped by
-    // the quota, and by nothing else: the quota has to be empty.
-    if n < QUOTA_TRIES { must(left == 0, "quota: call ${call} was throttled and left at ${n} tries with ${left} tokens in the quota")? }
+    // the quota, and by nothing else: the quota has to hold less than a retry costs.
+    if n < QUOTA_TRIES { must(left < aws.RETRY_COST_THROTTLING, "quota: call ${call} was throttled and left at ${n} tries with ${left} tokens in the quota")? }
     left
 }
 
@@ -1207,7 +1207,7 @@ priv fn adaptive(table: str) needs { aws.dynamodb.DynamoDb, Tries, std.sys.Clock
         if !o.code.is_empty() { failed += 1 }
         said.push(" ${o.tries.len()} tries in ${o.took_ms} ms;")
     }
-    proof.say("aws.Call.Retry.Adaptive, three tries, four calls one after the other on a table that throttles:${said} ${tries} requests in ${took_ms} ms, ${failed} calls failed; the standard strategy pauses 1.5 s at most in a call of three tries")
+    proof.say("aws.Call.Retry.Adaptive, three tries, four calls one after the other on a table that throttles:${said} ${tries} requests in ${took_ms} ms, ${failed} calls failed; the standard strategy pauses 3 s at most in a call of three tries that are throttled")
 }
 
 /// BatchWriteItem on the table of 1 WCU: what does not fit comes back, and is written again.
@@ -1993,15 +1993,16 @@ test "the model of the retry quota: two retries empty it, a call is left alone, 
     assert quota_after(tokens, call_of(1, false), 2)? == 0
     tokens = quota_after(tokens, call_of(1, true), 3)?
     assert tokens == 1
-    // One token is a retry that takes one, and gives one back when it is answered.
-    assert quota_after(tokens, call_of(2, true), 4)? == 1
-    assert quota_after(tokens, call_of(2, false), 4)? == 0
-    // After a try that got no answer a retry costs ten.
+    // One token pays for no retry: a retry is paid in full or not made.
+    assert (try quota_after(tokens, call_of(2, true), 4)) is .Err(_)
+    assert quota_after(tokens, call_of(1, false), 4)? == 1
+    // After an error that is not throttling a retry costs fourteen.
     let cut = call_of(2, true)
-    cut.tries[0].transport = true
-    assert quota_after(7, cut, 5)? == 7
-    // A retry takes what is left when that is less than its cost.
-    assert quota_after(7, call_of(3, false), 5)? == 0
+    cut.tries[0].code = "InternalServerError"
+    assert (try quota_after(10, cut, 5)) is .Err(_)
+    // Seven tokens pay for one retry after a throttling error, and not for a second.
+    assert (try quota_after(7, call_of(3, false), 5)) is .Err(_)
+    assert quota_after(7, call_of(2, false), 5)? == 2
 }
 
 test "the model of the retry quota refuses what the quota does not allow" {

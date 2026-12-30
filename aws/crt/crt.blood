@@ -1307,6 +1307,8 @@ pub layer Live(options: Options): aws.Transport, aws.Signer, aws.CredentialsProv
 
     // Signature Version 4A, by aws-c-auth, which derives the P-256 key from the credentials of
     // the chain for the one signature: like the secret key, it never leaves C.
+    fn signs_v4a() -> bool { true }
+
     fn sign_v4a(req: aws.HttpRequest, region_set: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
         sign_with_chain_on(handle, SIGN_V4A, req, region_set, signing_name, req.signing_time(std.sys.Clock.wall()), options.credentials_timeout_ms)?
     }
@@ -1410,6 +1412,8 @@ pub layer Live.WithProvider(options: Options): aws.Transport, aws.Signer needs {
         let creds = aws.CredentialsProvider.credentials()?
         sign_with(handle, SIGN_V4, req, signing_region, signing_name, req.signing_time(std.sys.Clock.wall()), creds)?
     }
+
+    fn signs_v4a() -> bool { true }
 
     fn sign_v4a(req: aws.HttpRequest, region_set: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
         let creds = aws.CredentialsProvider.credentials()?

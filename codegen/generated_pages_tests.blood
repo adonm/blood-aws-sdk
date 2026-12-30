@@ -96,7 +96,8 @@ test "DynamoDB scan and query pages hand over a key that is a map" {
         "Scan / {\"TableName\":\"jobs\",\"ExclusiveStartKey\":{\"id\":{\"S\":\"2\"}}}",
     ]
 
-    // An empty key ends the pages, and so does the key the request had.
+    // An empty key ends the pages. The key the request had fails the next page and names
+    // itself: the AWS SDK for Java would ask for that page for ever.
     let again = turns([
         said(200, "{\"Items\":[{\"id\":{\"S\":\"1\"}}],\"LastEvaluatedKey\":{\"id\":{\"S\":\"1\"}}}"),
         said(200, "{\"Items\":[{\"id\":{\"S\":\"2\"}}],\"LastEvaluatedKey\":{\"id\":{\"S\":\"1\"}}}"),
@@ -106,10 +107,10 @@ test "DynamoDB scan and query pages hand over a key that is a map" {
     provide { TurnFake(again), aws.dynamodb.DynamoDb.Live } {
         let items: u64 = 0
         let pages = aws.Pages.new(aws.dynamodb.QueryInput { table_name: "jobs", key_condition_expression: .Some("id = :id") })
-        while aws.dynamodb.pages.query(mut pages)? is .Some(page) {
-            items += (page.items ?? []).len()
-        }
-        assert items == 2
+        assert aws.dynamodb.pages.query(mut pages)? is .Some(first) && (first.items ?? []).len() == 1
+        let stuck = try aws.dynamodb.pages.query(mut pages)
+        assert stuck is .Err(e) && e.code == aws.error.PAGE_TOKEN_REPEATED && std.text.contains(e.message, "`LastEvaluatedKey` = `{\"id\":{\"S\":\"1\"}}`")
+        assert !pages.done && items == 0
         let none = aws.Pages.new(aws.dynamodb.QueryInput { table_name: "empty" })
         assert aws.dynamodb.pages.query(mut none)? is .Some(_)
     }
@@ -196,14 +197,17 @@ priv fn listing(keys: str, more: str) -> aws.HttpResponse {
     said(200, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>my-bucket</Name>${keys}${more}</ListBucketResult>")
 }
 
-test "S3 list_objects_v2 pages follow the continuation token until IsTruncated is false" {
+test "S3 list_objects_v2 pages follow the continuation token until an answer names none, whatever IsTruncated says" {
     let w = turns([
         listing("<Contents><Key>a.txt</Key><Size>1</Size></Contents><Contents><Key>b.txt</Key><Size>2</Size></Contents>", "<IsTruncated>true</IsTruncated><NextContinuationToken>1ueGcxLPRx1Tr/XYExHnhbYLgveDs2J/wm36Hy4vbOwM=</NextContinuationToken>"),
         // Without the flag the token alone decides: a page that hands one over has a next.
         listing("<Contents><Key>c.txt</Key><Size>3</Size></Contents>", "<NextContinuationToken>t2</NextContinuationToken>"),
-        // The flag says this page is the last, whatever token comes with it.
+        // The AWS SDK for Java pages `ListObjectsV2` by its token alone (its
+        // `paginators-1.json` names no `more_results` for it): a page that names a token has a
+        // next, whatever its `IsTruncated` says.
         listing("<Contents><Key>d.txt</Key><Size>4</Size></Contents>", "<IsTruncated>false</IsTruncated><NextContinuationToken>t3</NextContinuationToken>"),
-        listing("<Contents><Key>never.txt</Key><Size>5</Size></Contents>", "<IsTruncated>false</IsTruncated>"),
+        listing("<Contents><Key>e.txt</Key><Size>5</Size></Contents>", "<IsTruncated>false</IsTruncated>"),
+        listing("<Contents><Key>never.txt</Key><Size>6</Size></Contents>", "<IsTruncated>false</IsTruncated>"),
     ])
     defer turns_over(move w)
     provide { TurnFake(w), aws.s3.S3.Live } {
@@ -214,14 +218,15 @@ test "S3 list_objects_v2 pages follow the continuation token until IsTruncated i
                 if object.key is .Some(key) { keys.push(key.clone()) }
             }
         }
-        assert keys == ["a.txt", "b.txt", "c.txt", "d.txt"]
+        assert keys == ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]
         // The request is left as the last page was asked for.
-        assert pages.done && pages.input.continuation_token == .Some("t2")
+        assert pages.done && pages.input.continuation_token == .Some("t3")
     }
     assert turns_sent(w) == [
         "ListObjectsV2 /?list-type=2&max-keys=2&prefix=docs%2F (bucket my-bucket)",
         "ListObjectsV2 /?list-type=2&max-keys=2&prefix=docs%2F&continuation-token=1ueGcxLPRx1Tr%2FXYExHnhbYLgveDs2J%2Fwm36Hy4vbOwM%3D (bucket my-bucket)",
         "ListObjectsV2 /?list-type=2&max-keys=2&prefix=docs%2F&continuation-token=t2 (bucket my-bucket)",
+        "ListObjectsV2 /?list-type=2&max-keys=2&prefix=docs%2F&continuation-token=t3 (bucket my-bucket)",
     ]
 }
 

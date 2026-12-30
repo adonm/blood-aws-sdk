@@ -28,7 +28,7 @@ pub shareable service Signer {
     /// endpoint of EventBridge and CloudFront KeyValueStore take and nothing else.
     /// `region_set` is where it holds, with commas between the regions, or `*` for everywhere:
     /// it travels in `x-amz-region-set`. `Call.Live` asks this for an endpoint whose rules
-    /// offer `sigv4a` and no `sigv4`.
+    /// name `sigv4a` first, or name nothing else this signer signs.
     ///
     /// The layers of `aws.crt` sign so, with a key the CRT derives from the credentials. A
     /// signer that knows Signature Version 4 alone fails here, as `NoSigV4A`: that is the
@@ -40,6 +40,16 @@ pub shareable service Signer {
             message: "this signer signs with Signature Version 4 and not with 4A, which this endpoint takes alone (${req.method} for ${signing_name} in the regions ${region_set}): the layers of `aws.crt` sign both",
         }
     }
+
+    /// Whether this signer signs with Signature Version 4A. `Call.Live` asks it for an endpoint
+    /// that names `sigv4a` before another way of signing: one that does not is given the next
+    /// way the endpoint names, as the AWS SDK for Java v2 passes over a scheme whose signer it
+    /// cannot load (commit 7640e35,
+    /// `core/sdk-core/src/main/java/software/amazon/awssdk/core/http/auth/AuthSchemeResolver.java:268-275`;
+    /// its 4A signer is the CRT's, an optional dependency:
+    /// `core/http-auth-aws/src/main/java/software/amazon/awssdk/http/auth/aws/internal/scheme/DefaultAwsV4aAuthScheme.java:56-80`).
+    /// False here, as `sign_v4a` fails here.
+    fn signs_v4a() -> bool { false }
 
     /// Signs `req` for a directory bucket of S3 Express One Zone with `session`, the
     /// credentials of a session of that bucket (`CreateSession`), in place of the signer's

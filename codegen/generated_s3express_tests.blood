@@ -586,15 +586,16 @@ priv fn express_uploaded(key: str) -> str needs { aws.s3.S3, aws.Call } {
 }
 
 test "a retry layer above gets a new session for its next try, where it tries again after such a refusal" {
-    // A call of a service whose model marks `ExpiredToken` as one another try can get past.
-    // The model of Amazon S3 does not, and neither do the retry layers by themselves.
+    // `ExpiredToken` is a code the AWS SDK for Java v2 sends a call again after
+    // (`RETRYABLE_ERROR_CODES`), where the service does not declare an error of that name,
+    // and Amazon S3 declares none. A service that declares one is not sent to again for it.
     let api = aws.s3.S3.api()
-    api.retryable = "ExpiredToken"
-    let marked = aws.Request { api, operation: "HeadObject", method: "HEAD", path: "/k", headers: [], body: [], bucket: EXPRESS_BUCKET }
+    api.token_errors = "ExpiredToken"
+    let declared = aws.Request { api, operation: "HeadObject", method: "HEAD", path: "/k", headers: [], body: [], bucket: EXPRESS_BUCKET }
     let plain = aws.Request { api: aws.s3.S3.api(), operation: "HeadObject", method: "HEAD", path: "/k", headers: [], body: [], bucket: EXPRESS_BUCKET }
     provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(express_config()), aws.Call.S3Express(express_config()), aws.Call.Retry.Simple(aws.RetryPolicy {}) } {
         ExpressCtl.answers([express_error(400, "ExpiredToken")])
-        let _ = aws.Call.send(marked)?
+        let _ = aws.Call.send(plain)?
         assert express_lines() == [
             "GET https://${EXPRESS_HOST}/?session AKIDEXAMPLE/19700101/us-east-1/s3express/aws4_request",
             "HEAD https://${EXPRESS_HOST}/k SESSIONKEY1/19700101/us-east-1/s3express/aws4_request",
@@ -607,10 +608,10 @@ test "a retry layer above gets a new session for its next try, where it tries ag
         let _ = aws.Call.send(plain)?
         assert express_asked() == 2 && ExpressCtl.sent().len() == 6
         assert express_lines()[5] == "HEAD https://${EXPRESS_HOST}/k SESSIONKEY2/19700101/us-east-1/s3express/aws4_request"
-        // As Amazon S3 is modelled the refusal is no error to try again after: the call fails
-        // with it, once, and the call after it has a new session.
+        // Where the service declares the error, the refusal is no error to try again after:
+        // the call fails with it, once, and the call after it has a new session.
         ExpressCtl.answers([express_error(400, "ExpiredToken")])
-        let refused = try aws.Call.send(plain)
+        let refused = try aws.Call.send(declared)
         assert refused is .Err(e) && e.code == "ExpiredToken" && !e.retryable
         assert express_asked() == 2 && ExpressCtl.sent().len() == 7
         let _ = aws.Call.send(plain)?

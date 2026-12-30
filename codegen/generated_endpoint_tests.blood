@@ -35,6 +35,8 @@ priv layer NetFake(w: std.sync.Shared<std.sync.Mutex<Vec<str>>>): aws.Transport,
         aws.HttpRequest { method: req.method.clone(), url: req.url.clone(), headers, body: req.body.clone() }
     }
 
+    fn signs_v4a() -> bool { true }
+
     fn sign_v4a(req: aws.HttpRequest, region_set: str, signing_name: str) -> aws.HttpRequest fails { aws.Error } {
         let headers = req.headers.clone()
         headers.push(aws.Header { name: "x-signed-for", value: "the regions ${region_set}/${signing_name}, with SigV4A" })
@@ -896,23 +898,24 @@ priv fn s3_put(config: aws.Config, bucket: str, key: str) -> str needs { std.sys
 test "S3 on Outposts is reached through an access point ARN, at the endpoint of the outpost and signed as s3-outposts" {
     provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
         let point = "arn:aws:s3-outposts:us-west-2:123456789012:outpost:op-01234567890123456:accesspoint:myaccesspoint"
-        // "outposts arn@us-west-2" of the model, and botocore: the endpoint offers SigV4A
-        // first and Signature Version 4 second, and this client signs with the second, as
-        // botocore does where it has no CRT.
-        assert s3_get(in_region("us-west-2"), point, "k") == "GET https://myaccesspoint-123456789012.op-01234567890123456.s3-outposts.us-west-2.amazonaws.com/k?x-id=GetObject for us-west-2/s3-outposts"
-        assert s3_put(in_region("us-west-2"), point, "a b") == "PUT https://myaccesspoint-123456789012.op-01234567890123456.s3-outposts.us-west-2.amazonaws.com/a%20b?x-id=PutObject for us-west-2/s3-outposts"
-        assert s3_head_bucket(in_region("us-west-2"), point) == "HEAD https://myaccesspoint-123456789012.op-01234567890123456.s3-outposts.us-west-2.amazonaws.com/ for us-west-2/s3-outposts"
+        // "outposts arn@us-west-2" of the model: the endpoint names SigV4A first, for every
+        // region, and Signature Version 4 second. A signer that has 4A, as this one, signs
+        // with the first, as the AWS SDK for Java does with the CRT; one that has not signs
+        // with the second (the test of `aws.Signer.signs_v4a` in aws/rules_tests.blood).
+        assert s3_get(in_region("us-west-2"), point, "k") == "GET https://myaccesspoint-123456789012.op-01234567890123456.s3-outposts.us-west-2.amazonaws.com/k?x-id=GetObject for the regions */s3-outposts, with SigV4A"
+        assert s3_put(in_region("us-west-2"), point, "a b") == "PUT https://myaccesspoint-123456789012.op-01234567890123456.s3-outposts.us-west-2.amazonaws.com/a%20b?x-id=PutObject for the regions */s3-outposts, with SigV4A"
+        assert s3_head_bucket(in_region("us-west-2"), point) == "HEAD https://myaccesspoint-123456789012.op-01234567890123456.s3-outposts.us-west-2.amazonaws.com/ for the regions */s3-outposts, with SigV4A"
         // The ARN with slashes is the same access point.
-        assert s3_get(in_region("us-west-2"), "arn:aws:s3-outposts:us-west-2:123456789012:outpost/op-01234567890123456/accesspoint/myaccesspoint", "k") == "GET https://myaccesspoint-123456789012.op-01234567890123456.s3-outposts.us-west-2.amazonaws.com/k?x-id=GetObject for us-west-2/s3-outposts"
+        assert s3_get(in_region("us-west-2"), "arn:aws:s3-outposts:us-west-2:123456789012:outpost/op-01234567890123456/accesspoint/myaccesspoint", "k") == "GET https://myaccesspoint-123456789012.op-01234567890123456.s3-outposts.us-west-2.amazonaws.com/k?x-id=GetObject for the regions */s3-outposts, with SigV4A"
         // "outposts arn with region mismatch and UseArnRegion=true"; botocore.
-        assert s3_get(in_region("us-west-2"), "arn:aws:s3-outposts:us-east-1:123456789012:outpost:op-01234567890123456:accesspoint:myaccesspoint", "k") == "GET https://myaccesspoint-123456789012.op-01234567890123456.s3-outposts.us-east-1.amazonaws.com/k?x-id=GetObject for us-east-1/s3-outposts"
+        assert s3_get(in_region("us-west-2"), "arn:aws:s3-outposts:us-east-1:123456789012:outpost:op-01234567890123456:accesspoint:myaccesspoint", "k") == "GET https://myaccesspoint-123456789012.op-01234567890123456.s3-outposts.us-east-1.amazonaws.com/k?x-id=GetObject for the regions */s3-outposts, with SigV4A"
         // What an outpost does not have; each is botocore's refusal too.
         assert s3_get(aws.Config { region_name: "us-west-2", use_fips: true }, point, "k") == "NoEndpoint: S3 Outposts does not support FIPS"
         assert s3_get(aws.Config { region_name: "us-west-2", use_dual_stack: true }, point, "k") == "NoEndpoint: S3 Outposts does not support Dual-stack"
         assert s3_get(aws.Config { region_name: "us-west-2", s3_accelerate: true }, point, "k") == "NoEndpoint: S3 Outposts does not support S3 Accelerate"
         // An address of the settings' own takes the access point and the outpost in front of
         // it; botocore.
-        assert s3_get(aws.Config { region_name: "us-west-2", endpoint_url: "https://example.amazonaws.com" }, point, "k") == "GET https://myaccesspoint-123456789012.op-01234567890123456.example.amazonaws.com/k?x-id=GetObject for us-west-2/s3-outposts"
+        assert s3_get(aws.Config { region_name: "us-west-2", endpoint_url: "https://example.amazonaws.com" }, point, "k") == "GET https://myaccesspoint-123456789012.op-01234567890123456.example.amazonaws.com/k?x-id=GetObject for the regions */s3-outposts, with SigV4A"
         // The ARN of a bucket on an outpost is for Amazon S3 Control: Amazon S3 takes the
         // access point. "outposts arn with bucket" of the model; botocore refuses the name.
         assert s3_get(in_region("us-west-2"), "arn:aws:s3-outposts:us-west-2:123456789012:outpost:op-01234567890123456:bucket:mybucket", "k") == "NoEndpoint: Expected an outpost type `accesspoint`, found bucket"

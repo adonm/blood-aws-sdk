@@ -535,8 +535,8 @@ test "an error S3 sends after answering 200 fails the call when the tries are us
         assert e.kind == .Service && e.is("InternalError") && e.status == 200 && e.request_id == "REQ1" && e.retryable
         assert RtCtl.sent().len() == 2
     }
-    // The quota counts it as a failure: 5 tokens pay for one retry, and the next call has none.
-    provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_late("InternalError")]), Call.Retry(RetryPolicy { quota: 5 }), Buckets.Live } {
+    // The quota counts it as a failure: 14 tokens pay for one retry, and the next call has none.
+    provide { std.sys.Clock.Test, RtDice(0), RtScripted([rt_late("InternalError")]), Call.Retry(RetryPolicy { quota: 14 }), Buckets.Live } {
         let copied = try Buckets.copy(ListObjectsInput { bucket: "photos" })
         assert copied is .Err(e) && e.is("InternalError")
         assert RtCtl.sent().len() == 2

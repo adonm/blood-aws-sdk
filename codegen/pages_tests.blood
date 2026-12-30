@@ -188,38 +188,69 @@ test "the pages of an operation take the tokens the operation names, or else the
     assert !paged_op(p, "GetThing").paginated
 }
 
-test "a boolean IsTruncated beside the token ends the pages too, and nothing else of that name" {
-    // Beside a token at the top of the answer, where it may be missing; beside one inside a
-    // member, where the model says it always comes; and one that is no boolean.
-    let top = std.text.replace(PAGED_MODEL, "\"com.example#ListThingsOutput\": {\"type\": \"structure\", \"members\": {", "\"com.example#ListThingsOutput\": {\"type\": \"structure\", \"members\": {\"IsTruncated\": {\"target\": \"smithy.api#Boolean\"}, ")
-    let nested = std.text.replace(top, "\"com.example#PartList\": {\"type\": \"structure\", \"members\": {", "\"com.example#PartList\": {\"type\": \"structure\", \"members\": {\"IsTruncated\": {\"target\": \"smithy.api#Boolean\", \"traits\": {\"smithy.api#required\": {}}}, ")
-    let text = std.text.replace(nested, "\"com.example#ListSureOutput\": {\"type\": \"structure\", \"members\": {", "\"com.example#ListSureOutput\": {\"type\": \"structure\", \"members\": {\"IsTruncated\": {\"target\": \"smithy.api#String\"}, ")
-    let made = plan_text(text)
+/// `PAGED_MODEL` as the model of the service `sdk_id`, with `ListThings` called `operation`,
+/// answering with the token `NextMarker` and a member `flag` of the shape `flag_shape`.
+priv fn flagged_model(sdk_id: str, operation: str, flag: str, flag_shape: str) -> str {
+    let service = std.text.replace(PAGED_MODEL, "\"sdkId\": \"Pager\"", "\"sdkId\": \"${sdk_id}\"")
+    let named = std.text.replace(service, "ListThings", operation)
+    let token = std.text.replace(named, "\"outputToken\": \"NextToken\", \"pageSize\"", "\"outputToken\": \"NextMarker\", \"pageSize\"")
+    std.text.replace(token, "\"com.example#${operation}Output\": {\"type\": \"structure\", \"members\": {\"Things\": {\"target\": \"com.example#Things\"}, \"NextToken\": {\"target\": \"smithy.api#String\"}}}", "\"com.example#${operation}Output\": {\"type\": \"structure\", \"members\": {\"Things\": {\"target\": \"com.example#Things\"}, \"${flag}\": {\"target\": \"${flag_shape}\"}, \"NextMarker\": {\"target\": \"smithy.api#String\"}}}")
+}
+
+test "the member the AWS SDK for Java pages an operation by ends the pages, and no member for its name" {
+    // `ListAliases` of KMS: Java's `paginators-1.json` has `more_results: Truncated` for it,
+    // with the token `NextMarker`.
+    let made = plan_text(flagged_model("KMS", "ListAliases", "Truncated", "smithy.api#Boolean"))
     let .Ok(p) = made else { fail refuse("the model is refused") }
-    assert paged_op(p, "ListThings").truncated == "page.is_truncated"
-    assert paged_op(p, "ListParts").truncated == "if page.result is .Some(inner0) { inner0.is_truncated } else { .None }"
-    assert paged_op(p, "ListSure").truncated == "" && paged_op(p, "ListSure").pages_skipped == ""
-    assert paged_op(p, "ListKeys").truncated == ""
-    // A flag at the top of the answer is not the flag of a token inside a member.
-    assert paged_op(paged_plan(), "ListThings").truncated == ""
+    let aliases = paged_op(p, "ListAliases")
+    assert aliases.truncated == "page.truncated" && aliases.more_flag == "Truncated" && aliases.pages_skipped == "" && !aliases.same_token_ends
+    // `ListKeys` of KMS is paged by `NextMarker` in Java, and this model names another token.
+    assert paged_op(p, "ListKeys").pages_skipped == "the AWS SDK for Java pages it by the token `NextMarker`, and the model names `LastKey`"
     let pages = ""
     for f in render(p) {
         if f.name == "pages.blood" { pages = f.text.clone() }
     }
     assert pages.contains(r#"
-/// The next page of `ListThings`, or `.None` after the last: see `aws.Pages`. `NextToken` of an
-/// answer is `NextToken` of the next request. An answer whose `IsTruncated` is false is the last
-/// page, whatever token it names.
-pub fn list_things(mut pages: aws.Pages<aws.pager.ListThingsInput>) -> Option<aws.pager.ListThingsOutput> needs { aws.pager.Pager } fails { aws.Error } {
+/// The next page of `ListAliases`, or `.None` after the last: see `aws.Pages`. `NextMarker` of an
+/// answer is `NextToken` of the next request. `Truncated` of an answer says whether more is to
+/// come: one in which it is not true is the last page, whatever token it names.
+pub fn list_aliases(mut pages: aws.Pages<aws.kms.ListAliasesInput>) -> Option<aws.kms.ListAliasesOutput> needs { aws.kms.Kms } fails { aws.Error } {
     if pages.done { return .None }
-    let page = aws.pager.Pager.list_things(pages.input)?
-    let more: Option<bool> = page.is_truncated
-    pages.done = more == .Some(false) || aws.internal.last_page(mut pages.input.next_token, page.next_token)
+    let page = aws.kms.Kms.list_aliases(pages.input)?
+    let more: Option<bool> = page.truncated
+    pages.done = aws.internal.last_page_flagged(mut pages.input.next_token, page.next_marker, more, "NextMarker", "Truncated")?
     .Some(page)
 }
 "#)
-    assert pages.contains("    let more: Option<bool> = if page.result is .Some(inner0) { inner0.is_truncated } else { .None }\n    pages.done = more == .Some(false) || aws.internal.last_page(mut pages.input.marker, if page.result is .Some(inner0) { inner0.next_marker.clone() } else { .None })\n")
-    assert pages.contains("    pages.done = aws.internal.last_page(mut pages.input.next_token, page.next_token)\n")
+
+    // The member has to be a boolean: no pages are written by one that is not.
+    let odd = plan_text(flagged_model("KMS", "ListAliases", "Truncated", "smithy.api#String"))
+    let .Ok(q) = odd else { fail refuse("the model is refused") }
+    assert paged_op(q, "ListAliases").pages_skipped == "`Truncated`, which says whether more is to come, is a `str`"
+
+    // A boolean `IsTruncated` of a service Java pages by its tokens alone decides nothing:
+    // the name of a member is no rule.
+    let plain = plan_text(flagged_model("Pager", "ListAliases", "IsTruncated", "smithy.api#Boolean"))
+    let .Ok(r) = plain else { fail refuse("the model is refused") }
+    assert paged_op(r, "ListAliases").truncated == "" && paged_op(r, "ListAliases").pages_skipped == ""
+
+    // An operation Java pages by several tokens has no pages here.
+    let several = plan_text(flagged_model("S3", "ListObjectVersions", "IsTruncated", "smithy.api#Boolean"))
+    let .Ok(v) = several else { fail refuse("the model is refused") }
+    assert paged_op(v, "ListObjectVersions").pages_skipped == "the AWS SDK for Java pages it by more than the one token the model names"
+}
+
+test "GetLogEvents of CloudWatch Logs ends with the token it was asked with, as it does for Java, and no other operation" {
+    let made = plan_text(std.text.replace(std.text.replace(PAGED_MODEL, "\"sdkId\": \"Pager\"", "\"sdkId\": \"CloudWatch Logs\""), "ListThings", "GetLogEvents"))
+    let .Ok(p) = made else { fail refuse("the model is refused") }
+    assert paged_op(p, "GetLogEvents").same_token_ends && !paged_op(p, "ListSure").same_token_ends
+    let pages = ""
+    for f in render(p) {
+        if f.name == "pages.blood" { pages = f.text.clone() }
+    }
+    assert pages.contains("    pages.done = aws.internal.last_page(mut pages.input.next_token, page.next_token, \"NextToken\", true)?\n")
+    assert pages.contains("answer is `NextToken` of the next request. An answer that names the token it was asked with is\n/// the last page.")
+    assert !paged_op(paged_plan(), "ListThings").same_token_ends
 }
 
 test "a token that is no string has no pages where the service does not speak JSON" {
@@ -288,7 +319,7 @@ namespace aws.pager.pages
 pub fn list_keys(mut pages: aws.Pages<aws.pager.ListKeysInput>) -> Option<aws.pager.ListKeysOutput> needs { aws.pager.Pager } fails { aws.Error } {
     if pages.done { return .None }
     let page = aws.pager.Pager.list_keys(pages.input)?
-    pages.done = aws.internal.last_page_of(mut pages.input.start_key, page.last_key)
+    pages.done = aws.internal.last_page_of(mut pages.input.start_key, page.last_key, "LastKey", false)?
     .Some(page)
 }
 
@@ -297,7 +328,7 @@ pub fn list_keys(mut pages: aws.Pages<aws.pager.ListKeysInput>) -> Option<aws.pa
 pub fn list_parts(mut pages: aws.Pages<aws.pager.ListPartsInput>) -> Option<aws.pager.ListPartsOutput> needs { aws.pager.Pager } fails { aws.Error } {
     if pages.done { return .None }
     let page = aws.pager.Pager.list_parts(pages.input)?
-    pages.done = aws.internal.last_page(mut pages.input.marker, if page.result is .Some(inner0) { inner0.next_marker.clone() } else { .None })
+    pages.done = aws.internal.last_page(mut pages.input.marker, if page.result is .Some(inner0) { inner0.next_marker.clone() } else { .None }, "Result.NextMarker", false)?
     .Some(page)
 }
 
@@ -306,7 +337,7 @@ pub fn list_parts(mut pages: aws.Pages<aws.pager.ListPartsInput>) -> Option<aws.
 pub fn list_sure(mut pages: aws.Pages<aws.pager.ListThingsInput>) -> Option<aws.pager.ListSureOutput> needs { aws.pager.Pager } fails { aws.Error } {
     if pages.done { return .None }
     let page = aws.pager.Pager.list_sure(pages.input)?
-    pages.done = aws.internal.last_page(mut pages.input.next_token, page.next_token)
+    pages.done = aws.internal.last_page(mut pages.input.next_token, page.next_token, "NextToken", false)?
     .Some(page)
 }
 
@@ -315,7 +346,7 @@ pub fn list_sure(mut pages: aws.Pages<aws.pager.ListThingsInput>) -> Option<aws.
 pub fn list_things(mut pages: aws.Pages<aws.pager.ListThingsInput>) -> Option<aws.pager.ListThingsOutput> needs { aws.pager.Pager } fails { aws.Error } {
     if pages.done { return .None }
     let page = aws.pager.Pager.list_things(pages.input)?
-    pages.done = aws.internal.last_page(mut pages.input.next_token, page.next_token)
+    pages.done = aws.internal.last_page(mut pages.input.next_token, page.next_token, "NextToken", false)?
     .Some(page)
 }
 

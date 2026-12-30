@@ -179,7 +179,7 @@ test "fuzz http.head: the head of an answer is read into an output, or the answe
             // What the answer says of a retry and of its checksum.
             let pause = asked_ms(resp.headers)
             let strategy = aws.RetryPolicy {}
-            run.check(strategy.pause_ms(aws.fuzz.below(mut run.rng, 40).to_u32(), run.rng.next(), pause) <= strategy.max_delay_ms, "a pause longer than the longest there may be")
+            run.check(strategy.pause_ms(aws.fuzz.below(mut run.rng, 40).to_u32(), run.rng.next() % 2 == 0, run.rng.next(), pause) < strategy.max_delay_ms + aws.RETRY_AFTER_MOST_MS, "a pause longer than the longest there may be")
             let _ = aws.checksum.to_check("CRC64NVME CRC32C CRC32 SHA1 SHA256", "/k?partNumber=1", status, resp.headers)
             let _ = request_id(resp)
             run.done()
@@ -205,16 +205,21 @@ test "fuzz http: an HTTP date in a zone that is not GMT is refused, and is not r
 
 test "fuzz http: the pause a service asks for is bounded, whatever number it names" {
     let strategy = aws.RetryPolicy {}
-    for said in ["0", "1", "86400", "86401", "18446744073709551615", "18446744073709551616", "99999999999999999999999999", "-1", "1.5", " 7 ", "Fri, 31 Dec 1999 23:59:59 GMT", ""] {
+    for said in ["0", "1", "86400", "86401", "2147483647", "2147483648", "18446744073709551615", "18446744073709551616", "99999999999999999999999999", "-1", "1.5", " 7 ", "Fri, 31 Dec 1999 23:59:59 GMT", ""] {
         for name in ["retry-after", "x-amz-retry-after"] {
             let asked = asked_ms([aws.Header { name: name.clone(), value: said.clone() }])
-            if name == "retry-after" { assert asked <= 86_400_000 }
-            assert strategy.pause_ms(3, 12345, asked) <= strategy.max_delay_ms
+            // `Retry-After` is not read (Java's retry behavior 2.1 reads `x-amz-retry-after` alone).
+            if name == "retry-after" { assert asked is .None }
+            // A pause is the backoff, or at most five seconds more than it.
+            assert strategy.pause_ms(3, false, 12345, asked) <= 345 + aws.RETRY_AFTER_MOST_MS
         }
     }
-    assert asked_ms([aws.Header { name: "retry-after", value: "18446744073709551615" }]) == 86_400_000
-    assert asked_ms([aws.Header { name: "x-amz-retry-after", value: "18446744073709551615" }]) == 18_446_744_073_709_551_615
-    assert asked_ms([aws.Header { name: "retry-after", value: " 7 " }]) == 7000
+    // What `Integer.parseInt` reads, and nothing it refuses.
+    assert asked_ms([aws.Header { name: "x-amz-retry-after", value: "2147483647" }]) == .Some(2_147_483_647)
+    assert asked_ms([aws.Header { name: "x-amz-retry-after", value: "2147483648" }]) is .None
+    assert asked_ms([aws.Header { name: "x-amz-retry-after", value: "18446744073709551615" }]) is .None
+    assert asked_ms([aws.Header { name: "x-amz-retry-after", value: " 7 " }]) is .None
+    assert asked_ms([aws.Header { name: "x-amz-retry-after", value: "7" }]) == .Some(7)
 }
 
 test "fuzz http: a hundred thousand headers under one prefix are read in the time a hundred thousand take" {

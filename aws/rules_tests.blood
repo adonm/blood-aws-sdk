@@ -285,7 +285,7 @@ priv const LEDGER_RULES: str = r#"{"version": "1.0",
                   "properties": {"authSchemes": [{"name": "sigv4a", "signingRegionSet": ["*"]}]}}, "type": "endpoint"},
     {"conditions": [{"fn": "isSet", "argv": [{"ref": "Plane"}]}, {"fn": "stringEquals", "argv": [{"ref": "Plane"}, "two-regions"]}],
      "endpoint": {"url": "https://ledger.pair.{PartitionResult#dualStackDnsSuffix}",
-                  "properties": {"authSchemes": [{"name": "sigv9"}, {"name": "sigv4a", "signingName": "ledger-pair", "signingRegionSet": ["us-east-1", "us-west-2"]}]}}, "type": "endpoint"},
+                  "properties": {"authSchemes": [{"name": "sigv4a", "signingName": "ledger-pair", "signingRegionSet": ["us-east-1", "us-west-2"]}]}}, "type": "endpoint"},
     {"conditions": [{"fn": "isSet", "argv": [{"ref": "Plane"}]}, {"fn": "stringEquals", "argv": [{"ref": "Plane"}, "no-region"]}],
      "endpoint": {"url": "https://ledger.any.{PartitionResult#dualStackDnsSuffix}",
                   "properties": {"authSchemes": [{"name": "sigv4a", "signingRegionSet": []}]}}, "type": "endpoint"},
@@ -297,7 +297,7 @@ priv const LEDGER_RULES: str = r#"{"version": "1.0",
                   "properties": {"authSchemes": [{"name": "sigv4a", "signingRegionSet": ["*"]}, {"name": "sigv4-s3express", "signingName": "ledger-zone"}, {"name": "sigv4", "signingName": "ledger"}]}}, "type": "endpoint"},
     {"conditions": [{"fn": "isSet", "argv": [{"ref": "Plane"}]}, {"fn": "stringEquals", "argv": [{"ref": "Plane"}, "unknown"]}],
      "endpoint": {"url": "https://ledger.odd.{PartitionResult#dualStackDnsSuffix}",
-                  "properties": {"authSchemes": [{"name": "sigv9"}, {"name": "sigv5"}]}}, "type": "endpoint"},
+                  "properties": {"authSchemes": [{"name": "sigv4", "signingName": "ledger"}, {"name": "sigv9"}, {"name": "sigv5"}]}}, "type": "endpoint"},
     {"conditions": [{"fn": "booleanEquals", "argv": [{"ref": "UseFIPS"}, true]}],
      "endpoint": {"url": "https://ledger-fips.{PartitionResult#dnsSuffix}",
                   "properties": {"authSchemes": [{"name": "sigv4", "signingRegion": "{PartitionResult#implicitGlobalRegion}"}]}}, "type": "endpoint"},
@@ -405,36 +405,41 @@ test "an endpoint that offers sigv4a and no sigv4 is signed with Signature Versi
         // Every region, as the endpoint says; the name to sign for is the service's own where
         // the endpoint names none.
         assert audit_with(south, "everywhere") == "https://ledger.global.api.aws/ v4a */ledger"
-        // The regions the endpoint names, with commas, and its name; what this client does
-        // not know is passed over.
+        // The regions the endpoint names, with commas, and its name.
         assert audit_with(south, "two-regions") == "https://ledger.pair.api.aws/ v4a us-east-1,us-west-2/ledger-pair"
-        // An endpoint that names no region is signed for all of them, as the AWS SDKs do.
-        assert audit_with(south, "no-region") == "https://ledger.any.api.aws/ v4a */ledger"
+        // An endpoint that names no region, under settings that name none, is not signed
+        // for every region: the call fails, as it does for the AWS SDK for Java, whose signer
+        // requires the set.
+        assert audit_with(south, "no-region") == "config InvalidRegion: https://ledger.any.api.aws/ is signed with sigv4a, and neither `sigv4a_signing_region_set` of the settings nor the `signingRegionSet` of the endpoint names a region to sign for"
+        assert audit_with(Config { region_name: "ap-south-1", sigv4a_signing_region_set: "eu-west-1" }, "no-region") == "https://ledger.any.api.aws/ v4a eu-west-1/ledger"
         // The regions of the settings come before those of the endpoint.
         let narrowed = Config { region_name: "ap-south-1", sigv4a_signing_region_set: "eu-west-1,eu-central-1" }
         assert audit_with(narrowed, "everywhere") == "https://ledger.global.api.aws/ v4a eu-west-1,eu-central-1/ledger"
         assert audit_with(narrowed, "two-regions") == "https://ledger.pair.api.aws/ v4a eu-west-1,eu-central-1/ledger-pair"
-        // And change nothing for an endpoint that is signed with Signature Version 4.
-        assert audit_with(narrowed, "data") == "https://data.ledger.ap-south-1.api.aws/ ap-south-1/ledger-data"
+        // An endpoint that names sigv4a before sigv4 is signed with the first, by a signer
+        // that has it, as the AWS SDK for Java takes the first scheme whose signer it has.
+        assert audit_with(narrowed, "data") == "https://data.ledger.ap-south-1.api.aws/ v4a eu-west-1,eu-central-1/ledger"
+        assert audit_with(south, "data") == "https://data.ledger.ap-south-1.api.aws/ v4a */ledger"
         // What goes into a signed header is held to region names.
         let odd = Config { region_name: "ap-south-1", sigv4a_signing_region_set: "eu-west-1\r\nx-evil: 1" }
         assert audit_with(odd, "everywhere").starts_with("config InvalidRegion: ")
         assert audit_with(Config { region_name: "ap-south-1", sigv4a_signing_region_set: "eu-west-1, eu-west-2" }, "everywhere").starts_with("config InvalidRegion: ")
 
-        // Ways of signing this client does not know are refused before anything is sent.
-        assert audit_with(south, "unknown") == "config UnsupportedAuth: https://ledger.odd.api.aws/ is signed with sigv9, sigv5, and this client signs with sigv4, sigv4a and sigv4-s3express only"
+        // A way of signing this client does not know is refused before anything is sent,
+        // wherever the endpoint names it: after one it knows too, as Java's "Unknown auth scheme".
+        assert audit_with(south, "unknown") == "config UnsupportedAuth: https://ledger.odd.api.aws/ names the way of signing `sigv9`, and this client knows sigv4, sigv4a and sigv4-s3express only"
     }
     // The pure question says how the endpoint is signed.
     let req = Request { api: Ledger.api(), operation: "Replicate", method: "POST", path: "/", headers: [], body: [] }
     let target = south.target(req)?
     assert target.scheme == "sigv4a" && target.region_set == "*" && target.signing_name == "ledger" && target.signing_region == "ap-south-1"
-    // Of the ways an endpoint offers the first one this client knows is taken, but that
-    // Signature Version 4A is taken last.
+    // Of the ways an endpoint names the first is taken: Signature Version 4A too. (The
+    // pure question knows no signer; `Call.Live` takes the next for a signer without 4A.)
     let zone = req.clone()
     zone.operation = "Audit"
     zone.api.endpoint_params = audit_params(AuditInput { plane: "session-first" })
     let first = south.target(zone)?
-    assert first.scheme == "sigv4-s3express" && first.signing_name == "ledger-zone" && first.signing_region == "ap-south-1"
+    assert first.scheme == "sigv4a" && first.region_set == "*" && first.signing_name == "ledger"
     req.operation = "Balance"
     let plain = south.target(req)?
     assert plain.scheme == "sigv4" && plain.region_set.is_empty() && plain.signing_region == "us-east-1"
@@ -510,8 +515,8 @@ test "an operation's fixed parameters, its host prefix and the endpoint's header
         let sent = TapeCtl.sent()
         assert sent[0].url == "https://tenant-data.ledger.ap-south-1.api.aws/"
         assert (sent[0].header("host") ?? "") == "tenant-data.ledger.ap-south-1.api.aws"
-        // Signature Version 4 is taken where the endpoint offers it, after sigv4a too.
-        assert (sent[0].header("x-signed-for") ?? "") == "ap-south-1/ledger-data"
+        // The endpoint names sigv4a first, and this signer has it.
+        assert (sent[0].header("x-signed-for") ?? "") == "v4a */ledger"
         assert (sent[0].header("x-ledger-plane") ?? "") == "data"
         assert (sent[0].header("x-amz-target") ?? "") == "Ledger.Append"
     }
@@ -530,7 +535,7 @@ test "an operation gives the endpoint rules the members of its input the model b
         let sent = TapeCtl.sent()
         assert sent.len() == 3
         assert sent[0].url == "https://data.ledger.ap-south-1.api.aws/"
-        assert (sent[0].header("x-signed-for") ?? "") == "ap-south-1/ledger-data"
+        assert (sent[0].header("x-signed-for") ?? "") == "v4a */ledger"
         assert std.text.from_utf8_lossy(sent[0].body) == "{\"Plane\":\"data\"}"
         // A parameter the rules do not know is no trouble, and one call's parameters are not
         // the next call's.

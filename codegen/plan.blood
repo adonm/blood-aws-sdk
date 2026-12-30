@@ -379,10 +379,13 @@ priv struct OpDef {
     /// What the model calls the two tokens: `ExclusiveStartKey`, `LastEvaluatedKey`.
     priv token_sent: str = ""
     priv token_got: str = ""
-    /// The `IsTruncated` of an answer `page` as written, an `Option<bool>`, where the structure
-    /// that holds the token has a boolean member of that name; else empty. Such a service says
-    /// there that a page is the last, and may name a token all the same (S3 `ListParts`).
+    /// The member of an answer `page` that says whether more pages are to come, as written,
+    /// an `Option<bool>`, where the AWS SDK for Java v2 pages the operation by one
+    /// (`MORE_RESULTS`); else empty. `more_flag` is what the model calls it.
     priv truncated: str = ""
+    priv more_flag: str = ""
+    /// An answer with the token it was asked with is the last page (`SAME_TOKEN_ENDS`).
+    priv same_token_ends: bool = false
     /// The waiters of the operation, those that are not written included.
     priv waiters: Vec<WaiterDef> = []
     /// The members of the output the paths of the written waiters name.
@@ -420,6 +423,9 @@ priv struct Plan {
     /// marks as throttling, as `aws.Api.retryable` and `aws.Api.throttling` take them.
     priv retryable: str = ""
     priv throttling: str = ""
+    /// Those of the codes `ExpiredToken` and `ExpiredTokenException` the model declares as an
+    /// error, as `aws.Api.token_errors` takes them.
+    priv token_errors: str = ""
     /// The operation that says where the operations with a discovered endpoint go, by its
     /// name in the model, and those operations, as `aws.Api.discovery` and
     /// `aws.Api.discovered` take them. Empty when the service has none, or when the client
@@ -1771,8 +1777,57 @@ priv fn token_read(model: Model, structs: Vec<StructDef>, names: Vec<str>, shape
     ("if ${from}.${f.name} is .Some(${inner}) { ${read} } else { .None }", ty)
 }
 
+/// How the AWS SDK for Java v2 pages some operations of one service: by a member of the answer
+/// that says whether more is to come (`flag`, with the one token `token`), or, where both are
+/// empty, in a way the `smithy.api#paginated` trait cannot say (several tokens, a token that is
+/// computed), so that no pages are written for them.
+priv struct MoreResults {
+    priv sdk_id: str
+    priv flag: str
+    priv token: str
+    /// The operations, with a space between them.
+    priv operations: str
+}
+
+/// Every `more_results` of the `paginators-1.json` files of the AWS SDK for Java v2 at commit
+/// 7640e35 (`services/*/src/main/resources/codegen-resources/paginators-1.json`, all read):
+/// the models of api-models-aws do not carry it, and Java's generated paginators decide by it
+/// (`codegen/src/main/java/software/amazon/awssdk/codegen/poet/paginators/PaginatorsClassSpec.java:181-187`).
+/// The service is named by its `sdkId`.
+priv const MORE_RESULTS: [MoreResults; 11] = [
+    MoreResults { sdk_id: "Data Pipeline", flag: "hasMoreResults", token: "marker", operations: "DescribeObjects ListPipelines QueryObjects" },
+    MoreResults { sdk_id: "EC2", flag: "AdditionalRoutesAvailable", token: "NextToken", operations: "SearchTransitGatewayRoutes" },
+    MoreResults { sdk_id: "IAM", flag: "IsTruncated", token: "Marker", operations: "GetAccountAuthorizationDetails GetGroup ListAccessKeys ListAccountAliases ListAttachedGroupPolicies ListAttachedRolePolicies ListAttachedUserPolicies ListEntitiesForPolicy ListGroupPolicies ListGroups ListGroupsForUser ListInstanceProfileTags ListInstanceProfiles ListInstanceProfilesForRole ListMFADeviceTags ListMFADevices ListOpenIDConnectProviderTags ListPolicies ListPolicyTags ListPolicyVersions ListRolePolicies ListRoleTags ListRoles ListSAMLProviderTags ListSSHPublicKeys ListServerCertificateTags ListServerCertificates ListSigningCertificates ListUserPolicies ListUserTags ListUsers ListVirtualMFADevices ListWorkloadIdentityProviderOutboundSigners ListWorkloadIdentityProviderTags ListWorkloadIdentityProviders ListWorkloadIdentityTemplateTags ListWorkloadIdentityTemplates SimulateCustomPolicy SimulatePrincipalPolicy" },
+    MoreResults { sdk_id: "Kinesis", flag: "", token: "", operations: "DescribeStream" },
+    MoreResults { sdk_id: "Kinesis", flag: "HasMoreStreams", token: "NextToken", operations: "ListStreams" },
+    MoreResults { sdk_id: "KMS", flag: "Truncated", token: "NextMarker", operations: "DescribeCustomKeyStores ListAliases ListGrants ListKeyPolicies ListKeyRotations ListKeys ListResourceTags ListRetirableGrants" },
+    MoreResults { sdk_id: "RDS", flag: "AdditionalDataPending", token: "Marker", operations: "DownloadDBLogFilePortion" },
+    MoreResults { sdk_id: "Route 53", flag: "IsTruncated", token: "NextMarker", operations: "ListHealthChecks ListHealthChecksBySource ListHostedZones" },
+    MoreResults { sdk_id: "Route 53", flag: "", token: "", operations: "ListResourceRecordSets" },
+    MoreResults { sdk_id: "S3", flag: "", token: "", operations: "ListMultipartUploads ListObjectVersions ListObjects" },
+    MoreResults { sdk_id: "S3", flag: "IsTruncated", token: "NextPartNumberMarker", operations: "ListParts" },
+]
+
+/// The operations whose pages end with an answer that names the token it was asked with: the
+/// `paginationCustomization` `LastPageHasPreviousToken` of the `customization.config` files of
+/// the AWS SDK for Java v2 at commit 7640e35 (all read; there is this one, in
+/// `services/cloudwatchlogs/src/main/resources/codegen-resources/customization.config`).
+priv fn same_token_ends(sdk_id: str, operation: str) -> bool {
+    sdk_id == "CloudWatch Logs" && operation == "GetLogEvents"
+}
+
+priv fn more_results(sdk_id: str, operation: str) -> Option<MoreResults> {
+    for row in MORE_RESULTS {
+        if row.sdk_id != sdk_id { continue }
+        for one in row.operations.split(" ") {
+            if one == operation { return .Some(row.clone()) }
+        }
+    }
+    .None
+}
+
 /// Decides how the pages of the paginated operation `op` are asked for, or why they are not.
-priv fn plan_pages(model: Model, structs: Vec<StructDef>, names: Vec<str>, protocol: str, shape: Shape, paging: Paging, mut op: OpDef) {
+priv fn plan_pages(model: Model, structs: Vec<StructDef>, names: Vec<str>, protocol: str, sdk_id: str, shape: Shape, paging: Paging, mut op: OpDef) {
     op.paginated = true
     if !op.skipped.is_empty() {
         op.pages_skipped = "the operation is not generated"
@@ -1816,13 +1871,35 @@ priv fn plan_pages(model: Model, structs: Vec<StructDef>, names: Vec<str>, proto
     op.token_got = paging.output_token.clone()
     op.next_token = got
     op.last_page = if ty == "str" { "last_page" } else { "last_page_of" }
-    // The flag is looked for beside the token: `DistributionList.IsTruncated` for
-    // `DistributionList.NextMarker`.
-    let beside: str = if (try paging.output_token.rfind(".")).ok() is .Some(dot) { paging.output_token[0..dot + 1].clone() } else { "" }
-    let flag = try token_read(model, structs, names, shape.output, "${beside}IsTruncated", "page", 0)
-    if flag is .Ok((more, flag_ty)) {
-        // A `bool` copies on its own: the copy `token_read` writes for a token is left out.
-        if flag_ty == "bool" { op.truncated = std.text.replace(more, ".clone()", "") }
+    op.same_token_ends = same_token_ends(sdk_id, shape.name)
+    let .Some(java) = more_results(sdk_id, shape.name) else { return }
+    if java.flag.is_empty() {
+        op.pages_skipped = "the AWS SDK for Java pages it by more than the one token the model names"
+        return
+    }
+    if java.token != paging.output_token {
+        op.pages_skipped = "the AWS SDK for Java pages it by the token `${java.token}`, and the model names `${paging.output_token}`"
+        return
+    }
+    if ty != "str" {
+        op.pages_skipped = "the answer says in `${java.flag}` whether more is to come, and its token is a `${ty}`, not a string"
+        return
+    }
+    let flag = try token_read(model, structs, names, shape.output, java.flag, "page", 0)
+    match flag {
+        .Ok((more, flag_ty)) => {
+            if flag_ty != "bool" {
+                op.pages_skipped = "`${java.flag}`, which says whether more is to come, is a `${flag_ty}`"
+                return
+            }
+            // A `bool` copies on its own: the copy `token_read` writes for a token is left out.
+            op.truncated = std.text.replace(more, ".clone()", "")
+            op.more_flag = java.flag.clone()
+        },
+        .Err(e) => {
+            op.pages_skipped = e.message.clone()
+            return
+        },
     }
 }
 
@@ -2513,7 +2590,7 @@ priv fn plan_as(model: Model, source: str, name_space: str) -> Plan fails { Erro
             output_token: if op.paging.output_token.is_empty() { traits.paging.output_token.clone() } else { op.paging.output_token.clone() },
         }
         if op.paging.present {
-            plan_pages(model, structs, names, protocol, op, paging, mut planned)
+            plan_pages(model, structs, names, protocol, traits.sdk_id, op, paging, mut planned)
         }
         if reasons[k].is_empty() && query && is_presigned_copy(traits.sdk_id, op.name) {
             let (url, regions) = presigned_copy(model, op, protocol == "ec2Query")?
@@ -2652,6 +2729,7 @@ priv fn plan_as(model: Model, source: str, name_space: str) -> Plan fails { Erro
     // The marks of the model, which say what no status and no code the runtime knows may say.
     let retryable: Vec<str> = []
     let throttling: Vec<str> = []
+    let token_errors: Vec<str> = []
     for at in error_ats {
         let shape = model.shapes[at]
         let name = unique_snake(upper_snake(shape.name), error_consts)
@@ -2659,6 +2737,7 @@ priv fn plan_as(model: Model, source: str, name_space: str) -> Plan fails { Erro
         let code = error_code(shape, protocol == "awsQuery")
         if shape.retryable && !retryable.contains(code) { retryable.push(code.clone()) }
         if shape.throttling && !throttling.contains(code) { throttling.push(code.clone()) }
+        if (code == "ExpiredToken" || code == "ExpiredTokenException") && !token_errors.contains(code) { token_errors.push(code.clone()) }
         errors.push(ConstDef { name, value: code, doc: shape.doc.clone() })
     }
     // A code names one variant: a second error the service calls the same has none.
@@ -2695,6 +2774,7 @@ priv fn plan_as(model: Model, source: str, name_space: str) -> Plan fails { Erro
         headers: fixed_headers(traits.sdk_id, traits.version),
         retryable: std.text.join(retryable, " "),
         throttling: std.text.join(throttling, " "),
+        token_errors: std.text.join(token_errors, " "),
         discovery: if discovered.is_empty() && discoverable.is_empty() { "" } else { finder_wire },
         discovered: std.text.join(discovered, " "),
         discoverable: std.text.join(discoverable, " "),
