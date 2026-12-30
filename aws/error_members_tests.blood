@@ -10,8 +10,8 @@ priv struct QuotaError {
     priv message: Option<str> = .None
     @std.Json(rename: "ResourceType", omit_empty: true)
     priv resource_type: Option<str> = .None
-    @std.Json(rename: "Limit", default: true)
-    priv limit: i64
+    @std.Json(rename: "Limit", omit_empty: true)
+    priv limit: Option<i64> = .None
 }
 
 @derive(aws.RestOutput, Default)
@@ -25,11 +25,11 @@ priv struct SlowDownError {
 }
 
 /// An error with a member the model gives a default value, as the `ValidationException` of
-/// agentregistry has.
+/// agentregistry has: an `Option` as every member of an error is, and no default written.
 @derive(std.Json, Default)
 priv struct ReasonError {
-    @std.Json(rename: "reason")
-    priv reason: str = "FieldValidationFailed"
+    @std.Json(rename: "reason", omit_empty: true)
+    priv reason: Option<str> = .None
 }
 
 /// The same error in a REST service, with a member in a header beside it.
@@ -38,7 +38,7 @@ priv struct ReasonRestError {
     @aws.Http(header: "Retry-After")
     priv retry_after: Option<i32> = .None
     @aws.Http(body: "reason")
-    priv reason: str = "FieldValidationFailed"
+    priv reason: Option<str> = .None
 }
 
 /// A JSON error body of `size` bytes, a `pad` member making up the length.
@@ -87,7 +87,7 @@ test "an awsJson error keeps its answer, and its structure is read from the body
     let members = aws.internal.error_json<QuotaError>(e)
     assert members.message == .Some("Too many tables")
     assert members.resource_type == .Some("table")
-    assert members.limit == 2500
+    assert members.limit == .Some(2500)
 }
 
 test "a restJson1 error reads a member from a header of its answer" {
@@ -137,7 +137,7 @@ test "an rpcv2Cbor error is read from the map of its answer" {
 
 test "an answer that cannot be read leaves every member unset, and nothing fails" {
     let made = Error { kind: .Service, code: "LimitExceededException", message: "made by a test" }
-    assert aws.internal.error_json<QuotaError>(made).limit == 0
+    assert aws.internal.error_json<QuotaError>(made).limit is .None
     assert aws.internal.error_rest<SlowDownError>(made).retry_after is .None
     assert aws.internal.error_xml<BatchError>(made).resource is .None
     assert aws.internal.error_cbor<ComplexError>(made).top_level is .None
@@ -149,14 +149,15 @@ test "an answer that cannot be read leaves every member unset, and nothing fails
     assert aws.internal.error_cbor<ComplexError>(page).top_level is .None
     // A member of the wrong type.
     let odd = Error { kind: .Service, code: "LimitExceededException", message: "", body: std.bytes.of_str("{\"Limit\":\"many\"}") }
-    assert aws.internal.error_json<QuotaError>(odd).limit == 0
+    assert aws.internal.error_json<QuotaError>(odd).limit is .None
+    // The error still says which it is, and still has the bytes the service sent.
+    assert page.code == "ServiceUnavailable" && std.text.from_utf8_lossy(page.body) == "<html>Service Unavailable</html>"
+    assert odd.code == "LimitExceededException" && std.text.from_utf8_lossy(odd.body) == "{\"Limit\":\"many\"}"
 
     // The message of the error stands in for a member the answer spelled otherwise.
     assert aws.internal.error_message(.None, made) == .Some("made by a test")
     assert aws.internal.error_message(.Some("read"), made) == .Some("read")
     assert aws.internal.error_message(.None, page) is .None
-    assert aws.internal.error_message_text("", made) == "made by a test"
-    assert aws.internal.error_message_text("read", made) == "read"
 }
 
 test "one member of the body that cannot be read does not cost the members in the headers" {
@@ -176,23 +177,22 @@ test "one member of the body that cannot be read does not cost the members in th
     assert none.retry_after is .None && none.quota_code is .None
 }
 
-test "a member with a model default reads as that default when the body cannot be read, but in REST" {
+test "a member with a default in the model is unset when the answer does not have it" {
     let read = Error { kind: .Service, code: "ValidationException", message: "", body: std.bytes.of_str("{\"reason\":\"Other\"}") }
-    assert aws.internal.error_json<ReasonError>(read).reason == "Other"
-    // Smithy's rule for a member the answer does not have, kept for a body that is no JSON.
+    assert aws.internal.error_json<ReasonError>(read).reason == .Some("Other")
+    // The default of the model is not put in the place of what the service did not send:
+    // not for an answer without the member, and not for a body that is no JSON.
     let absent = Error { kind: .Service, code: "ValidationException", message: "", body: std.bytes.of_str("{}") }
-    assert aws.internal.error_json<ReasonError>(absent).reason == "FieldValidationFailed"
+    assert aws.internal.error_json<ReasonError>(absent).reason is .None
     let page = Error { kind: .Service, code: "ValidationException", message: "", body: std.bytes.of_str("<html>") }
-    assert aws.internal.error_json<ReasonError>(page).reason == "FieldValidationFailed"
+    assert aws.internal.error_json<ReasonError>(page).reason is .None
 
-    // A REST error is read one member at a time, as a REST output is: a member the body
-    // does not have is the zero value, and so it is for a body that cannot be read.
-    assert aws.internal.error_rest<ReasonRestError>(read).reason == "Other"
-    assert aws.internal.error_rest<ReasonRestError>(absent).reason == ""
-    assert aws.internal.error_rest<ReasonRestError>(page).reason == ""
-    // Only an answer of which not even the headers can be read is the structure's default.
+    // A REST error is the same, read one member at a time as a REST output is.
+    assert aws.internal.error_rest<ReasonRestError>(read).reason == .Some("Other")
+    assert aws.internal.error_rest<ReasonRestError>(absent).reason is .None
+    assert aws.internal.error_rest<ReasonRestError>(page).reason is .None
     let odd = Error { kind: .Service, code: "ValidationException", message: "", headers: [Header { name: "Retry-After", value: "soon" }], body: std.bytes.of_str("{}") }
-    assert aws.internal.error_rest<ReasonRestError>(odd).reason == "FieldValidationFailed"
+    assert aws.internal.error_rest<ReasonRestError>(odd).reason is .None
 }
 
 test "an error keeps a body of at most ERROR_BODY_MAX bytes, and none of a longer one" {

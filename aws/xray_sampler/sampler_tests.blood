@@ -47,8 +47,8 @@ test "rules that cannot be fetched leave the default, and say what failed" {
 test "the sampler fetches every page of the rules, reports after ten seconds, and takes the quota" {
     let script = aws.xray.XRayScript {}
     let checkout = rule("checkout", 10)
-    checkout.url_path = "/checkout"
-    checkout.fixed_rate = 0.0
+    checkout.url_path = .Some("/checkout")
+    checkout.fixed_rate = .Some(0.0)
     script.get_sampling_rules.returns(aws.xray.GetSamplingRulesResult { sampling_rule_records: .Some([record(rule("Default", 10000))]), next_token: .Some("page-2") })
     script.get_sampling_rules.returns(aws.xray.GetSamplingRulesResult { sampling_rule_records: .Some([record(checkout)]) })
     provide { std.sys.Clock.Test, std.sys.Random.Fixed, aws.xray.XRay.Test(script), Sampler.Live(Options { client_id: CLIENT_ID }) } {
@@ -76,7 +76,7 @@ test "the sampler fetches every page of the rules, reports after ten seconds, an
 test "a report tells X-Ray what was decided, and its answer sets the quota and the next time" {
     let script = aws.xray.XRayScript {}
     let checkout = rule("checkout", 10)
-    checkout.fixed_rate = 0.0
+    checkout.fixed_rate = .Some(0.0)
     script.get_sampling_rules.returns(aws.xray.GetSamplingRulesResult { sampling_rule_records: .Some([record(checkout)]) })
     script.get_sampling_rules.returns(aws.xray.GetSamplingRulesResult { sampling_rule_records: .Some([record(rule("other", 1))]) })
     // The test clock starts at 0: the quota holds until 70 s, and X-Ray asks for 20 s.
@@ -99,7 +99,7 @@ test "a report tells X-Ray what was decided, and its answer sets the quota and t
         let documents = told[0].sampling_statistics_documents
         assert documents.len() == 1
         assert documents[0].rule_name == "checkout" && documents[0].client_id == CLIENT_ID
-        assert documents[0].request_count == 3 && documents[0].sampled_count == 1 && documents[0].borrow_count == .Some(1)
+        assert documents[0].request_count == .Some(3) && documents[0].sampled_count == .Some(1) && documents[0].borrow_count == .Some(1)
         assert documents[0].timestamp == std.time.Timestamp { ns: 10_000_000_000 }
 
         // The quota: two a second, from a reservoir that starts empty.
@@ -115,7 +115,7 @@ test "a report tells X-Ray what was decided, and its answer sets the quota and t
         std.sys.Clock.Test.advance(std.time.seconds(1))
         let changed = Sampler.refresh()
         assert changed.reported && changed.fetched_rules && changed.rules == 1
-        assert aws.xray.XRayTest.script().get_sampling_targets.requests[1].sampling_statistics_documents[0].request_count == 4
+        assert aws.xray.XRayTest.script().get_sampling_targets.requests[1].sampling_statistics_documents[0].request_count == .Some(4)
         assert Sampler.decide(orders()).rule == "other"
     }
 }
@@ -139,7 +139,7 @@ test "a report that fails is counted again, and goes with the next one" {
         assert Sampler.refresh().reported
         let told = aws.xray.XRayTest.script().get_sampling_targets.requests
         assert told.len() == 2
-        assert told[1].sampling_statistics_documents[0].request_count == 2
+        assert told[1].sampling_statistics_documents[0].request_count == .Some(2)
         assert told[1].sampling_statistics_documents[0].borrow_count == .Some(2)
     }
 }
@@ -191,7 +191,7 @@ test "an account without a rule the sampler reads has nothing to report, and the
     let script = aws.xray.XRayScript {}
     // One rule of a version this sampler leaves out: none to decide by, none to report on.
     let other = rule("later", 10)
-    other.version = 2
+    other.version = .Some(2)
     script.get_sampling_rules.always_returns(aws.xray.GetSamplingRulesResult { sampling_rule_records: .Some([record(other)]) })
     provide { std.sys.Clock.Test, std.sys.Random.Fixed, aws.xray.XRay.Test(script), Sampler.Live(Options { client_id: CLIENT_ID }) } {
         let first = Sampler.refresh()

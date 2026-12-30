@@ -21,17 +21,14 @@ priv struct Field {
     /// (`timestamp_type`). The generated code turns the member into it to send it, and back
     /// after reading it. Empty for every other member.
     priv wire_ty: str = ""
+    /// The member is written without an `Option`, and without an initializer: a program has
+    /// to give it to make the structure, and it is always sent. Only a member the model
+    /// requires of a structure that no answer of the service reaches is one (see
+    /// `Role.answered`), and not one that has a default in the model, is an idempotency
+    /// token, or was made optional to break a cycle. Every other member is an `Option`.
     priv required: bool
-    /// A document: `std.json.Value` has no `std.Default`, so `default: true` cannot be asked.
+    /// A document (`std.json.Value`).
     priv document: bool
-    /// What a required member starts at where the model's default (`smithy.api#default`) is
-    /// not the zero value of its type, as written: `3128`, `true`, `Mode { value: "PUBLIC" }`.
-    /// Empty otherwise: the member then starts at that zero value.
-    priv init: str = ""
-    /// Why the model's default is not written, for a required member whose default is not
-    /// the zero value and has no initializer (`default_dropped`): a number with an exponent,
-    /// the default of a timestamp. The member starts at zero. Empty for every other member.
-    priv default_dropped: str = ""
     /// A float, or a list or a map of floats: in a JSON body it travels through
     /// `aws.JsonFloat`, since `std.Json` has no way to write one that is no number.
     priv float: bool = false
@@ -726,113 +723,6 @@ priv fn has_float(fields: Vec<Field>) -> bool {
     false
 }
 
-/// `text` is a JSON number written as digits, with a sign and a fraction at most.
-priv fn is_plain_number(text: str, fraction: bool) -> bool {
-    let digits: u64 = 0
-    let dots: u64 = 0
-    for i in 0..text.len() {
-        let c = text.byte(i)
-        if c >= '0' && c <= '9' {
-            digits = digits + 1
-        } else if c == '.' && fraction && digits > 0 {
-            dots = dots + 1
-        } else if c != '-' || i != 0 {
-            return false
-        }
-    }
-    digits > 0 && dots <= 1 && !text.ends_with(".")
-}
-
-/// Whether the integer `text`, written as digits, is one the type `ty` can hold.
-priv fn int_fits(text: str, ty: str) -> bool {
-    let .Some(value) = (try std.json.decode<i64>(text)).ok() else { return false }
-    match ty {
-        "i8" => value >= -128 && value <= 127,
-        "i16" => value >= -32768 && value <= 32767,
-        "i32" => value >= std.i32.MIN.to_i64() && value <= std.i32.MAX.to_i64(),
-        _ => true,
-    }
-}
-
-/// The same for a float: a number of more digits than the type has room for is infinite.
-priv fn float_fits(value: f64, ty: str) -> bool {
-    if !std.f64.is_finite(value) { return false }
-    ty != "f32" || std.f64.abs(value) <= std.f32.MAX.to_f64()
-}
-
-/// What a required member whose model default is `default` (JSON, as `Member.default` holds
-/// it) starts at, as an initializer of its field; empty where that is the zero value of its
-/// type, which the field starts at without one. `ty` is the member's type as written.
-///
-/// A list and a map can only default to empty, which is their zero value. A timestamp, a
-/// blob and a document keep the zero value whatever the model says, and so does a number
-/// that is not written as plain digits or that its type cannot hold: the models of AWS give
-/// none of them such a default. Empty for those too: `default_dropped` says which case it
-/// is, so that the report of the generator names the member.
-priv fn default_init(kind: Kind, ty: str, default: str) -> str {
-    if default.is_empty() { return "" }
-    match kind {
-        .Boolean => if default == "true" { "true" } else { "" },
-        .Byte | .Short | .Integer | .IntEnum | .Long | .BigInteger => {
-            if !is_plain_number(default, false) || default == "0" || default == "-0" { return "" }
-            // Written as it is, a number too large would not compile.
-            if !int_fits(default, ty) { return "" }
-            default.clone()
-        },
-        .Float | .Double | .BigDecimal => {
-            if !is_plain_number(default, true) { return "" }
-            let value: f64 = (try std.json.decode<f64>(default)).ok() ?? 0.0
-            if value == 0.0 || !float_fits(value, ty) { return "" }
-            // A float literal has a fraction.
-            if std.text.contains(default, ".") { default.clone() } else { "${default}.0" }
-        },
-        .String | .Enum => {
-            let value = (try std.json.decode<str>(default)).ok() ?? ""
-            if value.is_empty() { return "" }
-            if kind == .Enum { "${ty} { value: ${string_literal(value)} }" } else { string_literal(value) }
-        },
-        _ => "",
-    }
-}
-
-/// A default as a report shows it: the start of a long one.
-priv fn shown_default(default: str) -> str {
-    if default.len() <= 40 { return "`${default}`" }
-    "`${default[0..std.text.floor_char_boundary(default, 40)]}...`"
-}
-
-/// Why the model default `default` of a required member is not written, where `default_init`
-/// gave no initializer for it and the default is not the zero value of the type: the member
-/// then starts at zero, and is sent as zero, although the model says otherwise. Empty when
-/// nothing was lost. The generator says it in its report (`summary`), beside the operations
-/// it skipped, so that a model that brings such a default does not pass unnoticed.
-priv fn default_dropped(kind: Kind, ty: str, default: str) -> str {
-    if default.is_empty() || !default_init(kind, ty, default).is_empty() { return "" }
-    match kind {
-        .Boolean => if default == "false" { "" } else { "${shown_default(default)} is no boolean" },
-        .Byte | .Short | .Integer | .IntEnum | .Long | .BigInteger => {
-            if default == "0" || default == "-0" { return "" }
-            if !is_plain_number(default, false) { return "${shown_default(default)} is not an integer written as digits" }
-            "${shown_default(default)} does not fit `${ty}`"
-        },
-        .Float | .Double | .BigDecimal => {
-            if !is_plain_number(default, true) { return "${shown_default(default)} is not a number written as digits, with a fraction at most" }
-            let value: f64 = (try std.json.decode<f64>(default)).ok() ?? 0.0
-            if value == 0.0 { "" } else { "${shown_default(default)} does not fit `${ty}`" }
-        },
-        .String | .Enum => if (try std.json.decode<str>(default)).ok() is .Some(_) { "" } else { "${shown_default(default)} is no string" },
-        .Timestamp => {
-            let zero = is_plain_number(default, true) && ((try std.json.decode<f64>(default)).ok() ?? 1.0) == 0.0
-            if zero { "" } else { "the default of a timestamp is not written" }
-        },
-        .Blob => if default == "\"\"" { "" } else { "the default of a blob is not written" },
-        .Document => "the default of a document is not written",
-        .List => if default == "[]" { "" } else { "the default of a list is not written" },
-        .Map => if default == "{}" { "" } else { "the default of a map is not written" },
-        _ => "",
-    }
-}
-
 priv fn falses(n: u64) -> Vec<bool> {
     let out: Vec<bool> = Vec.with_capacity<bool>(n)
     for _ in 0..n {
@@ -1302,6 +1192,12 @@ priv struct Role {
     priv is_output: bool
     /// The output of an operation with `aws.customizations#s3UnwrappedXmlOutput`.
     priv unwrapped: bool
+    /// An answer of the service reaches the structure: it is the output of an operation, an
+    /// error, an event the service sends, or a structure inside one of them. Every member of
+    /// such a structure is an `Option`, whatever the model requires: a member the service
+    /// left out is `.None`, as the AWS SDK for Java v2 leaves it `null`
+    /// (`STRICT_MEMBERS` lists the exceptions).
+    priv answered: bool
 }
 
 /// What kind of payload a member of the shape `id` is: `blob`, `text`, or `data` for one
@@ -1363,9 +1259,8 @@ priv fn check_cbor(model: Model, reached: Vec<bool>) fails { Error } {
 /// The structure for the shape at `at`. A member in `dropped` is no field of it: the event
 /// stream of an output, which the operation hands over apart, and in the union of a stream
 /// the errors, which end it.
-priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, dropped: Set<u64>, at: u64, role: Role) -> StructDef fails { Error } {
+priv fn struct_def(model: Model, sdk_id: str, names: Vec<str>, breaks: Breaks, dropped: Set<u64>, at: u64, role: Role) -> StructDef fails { Error } {
     let shape = model.shapes[at]
-    let top = role.is_input || role.is_output
     let fields: Vec<Field> = []
     let taken: Set<str> = []
     let variants: Set<str> = ["Unknown", "Self"]
@@ -1431,13 +1326,14 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, dropped: Set<u
         // parameter, a header or a member of the body.
         let token = is_token(model, m)
         let token_place = m.http_place.is_empty() || m.http_place == "label" || m.http_place == "query" || m.http_place == "header"
-        // The member of a REST input or output is read without `std.Json`'s help, and what
-        // stands for a missing one is its default: a document has none.
-        let required = m.required && shape.kind == .Structure && !breaks.optional.contains(key) && !(top && document) && !token
-        // An optional member stays unset, and is not sent, whatever default its model has:
-        // the service applies it.
-        let init = if required && kind_at(model, m.target) is .Some(kind) { default_init(kind, ty, m.default) } else { "" }
-        let default_dropped = if required && kind_at(model, m.target) is .Some(kind) { default_dropped(kind, ty, m.default) } else { "" }
+        // A member is required of the program only where the structure is one the program
+        // makes and the service never does. What the model requires of an answer is not
+        // held against the service: the member is an `Option`, and absent it is `.None`.
+        // A member with a default in the model is optional for a client, which may leave it
+        // out (the Smithy `default` trait): unset, it is not sent, and the service applies
+        // the default.
+        let strict = is_strict_member(sdk_id, shape.name, m.name)
+        let required = m.required && shape.kind == .Structure && !breaks.optional.contains(key) && !token && (!role.answered || strict) && (m.default.is_empty() || strict)
         fields.push(Field {
             name,
             member: m.name.clone(),
@@ -1448,8 +1344,6 @@ priv fn struct_def(model: Model, names: Vec<str>, breaks: Breaks, dropped: Set<u
             wire_ty,
             required,
             document,
-            init,
-            default_dropped,
             doc: m.doc.clone(),
             place: m.http_place.clone(),
             place_name,
@@ -2336,6 +2230,9 @@ priv fn plan_as(model: Model, source: str, name_space: str) -> Plan fails { Erro
     // structure derives one, the other or both.
     let sent_roots: Vec<u64> = []
     let answered_roots: Vec<u64> = []
+    // What the service answers with, whatever the protocol: the outputs, the events it sends
+    // and, below, the errors.
+    let got_roots: Vec<u64> = []
     let is_input = falses(model.shapes.len())
     let is_output = falses(model.shapes.len())
     let unwrapped = falses(model.shapes.len())
@@ -2378,12 +2275,14 @@ priv fn plan_as(model: Model, source: str, name_space: str) -> Plan fails { Erro
                 }
                 // The output no longer leads to the events: they are types all the same.
                 roots.push(found.union)
+                got_roots.push(found.union)
             }
             note_error_roots(model, op.errors, op.id, mut error_seen, mut error_roots)?
             if stream is .Some(found) { note_error_roots(model, exception_ids(model, found.union), op.id, mut error_seen, mut error_roots)? }
             note_error_roots(model, service_shape.errors, op.id, mut error_seen, mut error_roots)?
             push_shape(model, op.input, op.id, mut roots)?
             push_shape(model, op.output, op.id, mut roots)?
+            push_shape(model, op.output, op.id, mut got_roots)?
             if query {
                 push_shape(model, op.input, op.id, mut sent_roots)?
                 push_shape(model, op.output, op.id, mut answered_roots)?
@@ -2415,6 +2314,7 @@ priv fn plan_as(model: Model, source: str, name_space: str) -> Plan fails { Erro
         if !error_reason(model, at, protocol, dropped)?.is_empty() { continue }
         error_typed[at] = true
         roots.push(at)
+        got_roots.push(at)
         if query { answered_roots.push(at) }
         if xml { inner_roots.push(at) }
         if protocol == "restJson1" {
@@ -2427,6 +2327,7 @@ priv fn plan_as(model: Model, source: str, name_space: str) -> Plan fails { Erro
     let reached = reach(model, roots, dropped)?
     let in_body = if rest { reach(model, inner_roots, dropped)? } else if query { reach(model, answered_roots, dropped)? } else { reached.clone() }
     let sent = if query { reach(model, sent_roots, dropped)? } else { falses(model.shapes.len()) }
+    let answered = reach(model, got_roots, dropped)?
 
     // Type names, given out in name order so that the same model always gets the same ones.
     let typed: Vec<u64> = []
@@ -2490,8 +2391,9 @@ priv fn plan_as(model: Model, source: str, name_space: str) -> Plan fails { Erro
                 is_input: is_input[at],
                 is_output: is_output[at],
                 unwrapped: unwrapped[at],
+                answered: answered[at],
             }
-            structs.push(struct_def(model, names, breaks, dropped, at, role)?)
+            structs.push(struct_def(model, traits.sdk_id, names, breaks, dropped, at, role)?)
         }
     }
     if needs_unit {

@@ -159,9 +159,7 @@ priv fn answer_line(op: OpDef) -> str {
     if op.answer == "duplex" {
         return "The call goes both ways, an `aws.Duplex`, over HTTP/2: the request goes out with what the input says, `send` writes one event (`${op.sends}`) and `end` says that there are no more, while `answer` gives the output and the events of the service, an `aws.Events`. The call has to be closed, and so has its answer."
     }
-    // A member the model requires cannot stay unset: it holds nothing.
-    let left = if op.payload_required { "is empty" } else { "stays unset" }
-    "`${op.whole}` with its answer as it arrives, an `aws.Streamed`: the payload is read piece by piece and is not kept in memory, and `${op.payload_field}` ${left} in the output. The answer has to be closed."
+    "`${op.whole}` with its answer as it arrives, an `aws.Streamed`: the payload is read piece by piece and is not kept in memory, and `${op.payload_field}` stays unset in the output. The answer has to be closed."
 }
 
 /// What the doc of an operation says of a payload that comes whole when it need not.
@@ -532,23 +530,15 @@ priv fn render_field(f: Field, d: StructDef) -> str {
     let json = derives_json(d)
     if d.query { out.push(query_attr(f, d.ec2)) }
     if d.in_body && d.xml { out.push(xml_attr(f)) }
-    // In a CBOR map a member is called what its model calls it. One that is missing is read
-    // as the default of its type without being asked to.
+    // In a CBOR map a member is called what its model calls it.
     if d.cbor { out.push("    @aws.Cbor(name: ${key})\n") }
     if !f.required {
         if json { out.push("    @std.Json(rename: ${key}, omit_empty: true)\n") }
         out.push("    pub ${f.name}: Option<${f.ty}> = .None\n")
-    } else if f.document {
-        // `std.json.Value` has no `std.Default`; `null` stands in for a missing document.
-        if json { out.push("    @std.Json(rename: ${key})\n") }
-        out.push("    pub ${f.name}: ${f.ty} = .Null\n")
-    } else if !f.init.is_empty() {
-        // The model's default. The JSON deriver takes it for a member that is missing, and
-        // refuses `default: true` next to it.
-        if json { out.push("    @std.Json(rename: ${key})\n") }
-        out.push("    pub ${f.name}: ${f.ty} = ${f.init}\n")
     } else {
-        if json { out.push("    @std.Json(rename: ${key}, default: true)\n") }
+        // No initializer: a structure cannot be written without the member, and nothing
+        // stands in for one that a document read into the structure does not have.
+        if json { out.push("    @std.Json(rename: ${key})\n") }
         out.push("    pub ${f.name}: ${f.ty}\n")
     }
     out
@@ -976,9 +966,9 @@ priv fn render_struct(d: StructDef) -> str {
     if derives_json(d) { derives.push("std.Json") }
     if d.is_input { derives.push("aws.RestInput") }
     if d.is_output { derives.push("aws.RestOutput") }
-    // `std.time.Timestamp` has no `std.Default` for the deriver to call.
-    let zeroed = starts_at_epoch(d)
-    if !zeroed { derives.push("Default") }
+    // A structure with a member that has to be given has no default: there is no value to
+    // start such a member at.
+    if !has_required(d) { derives.push("Default") }
     if !derives.is_empty() { out.push("@derive(${join_names(derives)})\n") }
     if d.xml && (d.is_input || d.is_output) {
         let how = "format: \"xml\""
@@ -996,45 +986,23 @@ priv fn render_struct(d: StructDef) -> str {
         out.push(render_field(f, d))
     }
     out.push("}\n")
-    if zeroed { out.push(render_default(d)) }
     if d.wide || d.floats || d.times { out.push(render_json(d)) }
     out
 }
 
-/// Whether a member of `d` is a timestamp that is required: one with no initializer, so that
-/// a program has to write it like any other required member, and no `std.Default` of its
-/// own for `@derive(Default)` to start it at.
-priv fn starts_at_epoch(d: StructDef) -> bool {
+/// Whether a member of `d` is written without an `Option`: a program has to give it.
+priv fn has_required(d: StructDef) -> bool {
     for f in d.fields {
-        if f.required && f.ty == "std.time.Timestamp" && f.init.is_empty() { return true }
+        if f.required { return true }
     }
     false
-}
-
-/// `impl std.Default` for such a structure: what `@derive(Default)` would write, with the
-/// epoch for each required timestamp. A member with an initializer starts there.
-priv fn render_default(d: StructDef) -> str {
-    let out = "\nimpl std.Default for ${d.name} {\n"
-    out.push("    fn default() -> ${d.name} {\n")
-    out.push("        ${d.name} {\n")
-    for f in d.fields {
-        // An optional member, a document and a member with a default of its model's have
-        // their initializers.
-        if !f.required || f.document || !f.init.is_empty() { continue }
-        let start = if f.ty == "std.time.Timestamp" { "std.time.Timestamp { ns: 0 }" } else { "std.Default.default()" }
-        out.push("            ${f.name}: ${start},\n")
-    }
-    out.push("        }\n")
-    out.push("    }\n")
-    out.push("}\n")
-    out
 }
 
 /// `impl std.Json` for a structure too wide for `@derive(std.Json)`, or with a float among
 /// its members, written out: a line for each member each way. It reads and writes the JSON
 /// the deriver's code would, but for a float that is no number: an optional member that is
-/// unset is left out, a required one that is missing is what a new structure has, a member
-/// the structure does not have is skipped, and a member given twice is refused.
+/// unset is left out, a required one that is missing is refused by its name, a member the
+/// structure does not have is skipped, and a member given twice is refused.
 priv fn render_json(d: StructDef) -> str {
     let out = if d.wide {
         "\n// ${d.fields.len()} members are more than `@derive(std.Json)` expands.\n"
@@ -1058,7 +1026,25 @@ priv fn render_json(d: StructDef) -> str {
     out.push("        ${d.name}.from_json_at(bytes, mut at, 0)?\n")
     out.push("    }\n\n")
     out.push("    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ${d.name} fails { std.json.Bad } {\n")
-    out.push("        let out: ${d.name} = std.Default.default()\n")
+    // A structure with a member that has to be there has no value to start from: each
+    // member is read into a place of its own, which starts unset, and the structure is made
+    // at the end, when every required member has been seen. One whose members are all
+    // optional starts with none of them set, and each is put where it belongs as it is read:
+    // the widest structures of the models are of this kind, and a place for each of their
+    // hundreds of members is more than the compiler nests.
+    let strict = false
+    for f in d.fields {
+        if f.required { strict = true }
+    }
+    let member: u64 = 0
+    if strict {
+        for f in d.fields {
+            out.push("        let m${member}: Option<${sent_type(f)}> = .None\n")
+            member += 1
+        }
+    } else {
+        out.push("        let out: ${d.name} = std.Default.default()\n")
+    }
     out.push("        aws.internal.json_open(bytes, mut at, depth)?\n")
     out.push("        let first = true\n")
     out.push("        let found: u64 = 0\n")
@@ -1071,18 +1057,37 @@ priv fn render_json(d: StructDef) -> str {
     out.push("        loop {\n")
     out.push("            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }\n")
     out.push("            match key {\n")
-    let member: u64 = 0
+    member = 0
     for f in d.fields {
-        let ty = if f.required { sent_type(f) } else { "Option<${sent_type(f)}>" }
         let read = if f.float { "json_float_field" } else { "json_field" }
-        let value = from_wire(f.wire_ty, "aws.internal.${read}<${ty}>(bytes, mut at, depth, key, found, mut seen${member / 64}, ${member})?")
-        out.push("                ${string_literal(f.wire)} => out.${f.name} = ${value},\n")
+        // A required member is what its value is, and `null` is none. An optional one may be `null`.
+        let value = if f.required {
+            ".Some(aws.internal.${read}<${sent_type(f)}>(bytes, mut at, depth, key, found, mut seen${member / 64}, ${member})?)"
+        } else {
+            "aws.internal.${read}<Option<${sent_type(f)}>>(bytes, mut at, depth, key, found, mut seen${member / 64}, ${member})?"
+        }
+        if strict {
+            out.push("                ${string_literal(f.wire)} => m${member} = ${value},\n")
+        } else {
+            out.push("                ${string_literal(f.wire)} => out.${f.name} = ${from_wire(f.wire_ty, value)},\n")
+        }
         member += 1
     }
     out.push("                _ => aws.internal.json_skip(bytes, mut at, depth)?,\n")
     out.push("            }\n")
     out.push("        }\n")
-    out.push("        out\n")
+    if strict {
+        out.push("        ${d.name} {\n")
+        member = 0
+        for f in d.fields {
+            let got = if f.required { "aws.internal.json_required<${sent_type(f)}>(m${member}, at, ${string_literal(f.wire)})?" } else { "m${member}" }
+            out.push("            ${f.name}: ${from_wire(f.wire_ty, got)},\n")
+            member += 1
+        }
+        out.push("        }\n")
+    } else {
+        out.push("        out\n")
+    }
     out.push("    }\n\n")
     out.push("    fn absent() -> ${d.name} fails { std.json.Bad } {\n")
     out.push("        fail std.json.Bad { at: 0, field: .None, expected: ${string_literal(d.name)}, found: .Missing }\n")
@@ -1199,14 +1204,15 @@ priv fn error_reader(protocol: str) -> str {
 }
 
 /// The field of the error structure `ty` that is the message of the error, when it has one
-/// in its body, and whether the model requires it: an empty name otherwise.
-priv fn message_field(p: Plan, ty: str) -> (str, bool) {
-    let .Some(at) = find_struct(p.structs, ty) else { return ("", false) }
+/// in its body: an empty name otherwise. A member of an error is an `Option`; one that is
+/// not (`STRICT_MEMBERS`) is left as it was read.
+priv fn message_field(p: Plan, ty: str) -> str {
+    let .Some(at) = find_struct(p.structs, ty) else { return "" }
     for f in p.structs[at].fields {
         let key = std.text.ascii_lower_str(f.wire)
-        if (key == "message" || key == "errormessage") && f.ty == "str" && f.place.is_empty() { return (f.name.clone(), f.required) }
+        if (key == "message" || key == "errormessage") && f.ty == "str" && f.place.is_empty() && !f.required { return f.name.clone() }
     }
-    ("", false)
+    ""
 }
 
 /// `error.Modeled` and `error.of`: the errors of the model as one enum, each variant with
@@ -1229,7 +1235,7 @@ priv fn render_modeled(p: Plan) -> str {
     let read = error_reader(p.protocol)
     for m in p.modeled {
         let members = "aws.internal.${read}<${p.package}.${m.ty}>(e)"
-        let (message, required) = message_field(p, m.ty)
+        let message = message_field(p, m.ty)
         if message.is_empty() {
             out.push("        ${string_literal(m.code)} => .${m.variant}(${members}),\n")
             continue
@@ -1238,8 +1244,7 @@ priv fn render_modeled(p: Plan) -> str {
         // `message`), and `e.message` is read whichever way it is spelled.
         out.push("        ${string_literal(m.code)} => {\n")
         out.push("            let members = ${members}\n")
-        let or_else = if required { "error_message_text" } else { "error_message" }
-        out.push("            members.${message} = aws.internal.${or_else}(members.${message}, e)\n")
+        out.push("            members.${message} = aws.internal.error_message(members.${message}, e)\n")
         out.push("            .${m.variant}(members)\n")
         out.push("        },\n")
     }
@@ -1788,17 +1793,6 @@ priv fn summary(p: Plan) -> str {
     if !unpaged.is_empty() { out.push(" and ${unpaged.len()} not (${std.text.join(unpaged, "; ")})") }
     if waiters > 0 || !unwaited.is_empty() { out.push(", ${counted(waiters, "waiter", "waiters")}") }
     if !unwaited.is_empty() { out.push(" and ${unwaited.len()} not (${std.text.join(unwaited, "; ")})") }
-    // A default that is not written is said here, where a skipped operation is: the member
-    // starts at zero although its model says otherwise, and nothing else would tell.
-    let dropped: Vec<str> = []
-    for d in p.structs {
-        for f in d.fields {
-            if !f.default_dropped.is_empty() { dropped.push("${d.name}.${f.wire}: ${f.default_dropped}") }
-        }
-    }
-    if !dropped.is_empty() {
-        out.push(", ${counted(dropped.len(), "default", "defaults")} not written (${std.text.join(dropped, "; ")})")
-    }
     // The line goes to a terminal, and the sdkId, the version and the reasons are the model's.
     without_controls(out)
 }

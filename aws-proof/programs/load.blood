@@ -738,11 +738,11 @@ priv fn make_table(name: str, provisioned: bool) needs { aws.dynamodb.DynamoDb, 
     let _ = aws.dynamodb.DynamoDb.create_table(aws.dynamodb.CreateTableInput {
         table_name: name.clone(),
         attribute_definitions: .Some([
-            aws.dynamodb.AttributeDefinition { attribute_name: "pk", attribute_type: aws.dynamodb.ScalarAttributeType.S },
+            aws.dynamodb.AttributeDefinition { attribute_name: .Some("pk"), attribute_type: .Some(aws.dynamodb.ScalarAttributeType.S) },
         ]),
-        key_schema: .Some([aws.dynamodb.KeySchemaElement { attribute_name: "pk", key_type: aws.dynamodb.KeyType.HASH }]),
+        key_schema: .Some([aws.dynamodb.KeySchemaElement { attribute_name: .Some("pk"), key_type: .Some(aws.dynamodb.KeyType.HASH) }]),
         billing_mode: .Some(if provisioned { aws.dynamodb.BillingMode.PROVISIONED } else { aws.dynamodb.BillingMode.PAY_PER_REQUEST }),
-        provisioned_throughput: if provisioned { .Some(aws.dynamodb.ProvisionedThroughput { read_capacity_units: 1, write_capacity_units: 1 }) } else { .None },
+        provisioned_throughput: if provisioned { .Some(aws.dynamodb.ProvisionedThroughput { read_capacity_units: .Some(1), write_capacity_units: .Some(1) }) } else { .None },
     })?
     proof.say("asked for the table ${name}, ${if provisioned { "provisioned with 1 WCU and 1 RCU" } else { "on demand" }}")
 }
@@ -880,7 +880,7 @@ priv fn dynamodb(table: str, seconds: u64, tasks: u64, connections: u64) needs {
 // ---- batch: BatchWriteItem ------------------------------------------------------------------------
 
 priv fn write_request(pk: str, n: u64, text: str) -> aws.dynamodb.WriteRequest {
-    aws.dynamodb.WriteRequest { put_request: .Some(aws.dynamodb.PutRequest { item: item_of(pk, n, text) }) }
+    aws.dynamodb.WriteRequest { put_request: .Some(aws.dynamodb.PutRequest { item: .Some(item_of(pk, n, text)) }) }
 }
 
 /// What became of a batch that was written until nothing of it came back.
@@ -1232,15 +1232,18 @@ priv fn send_all(queue_url: str, entries: Vec<aws.sqs.SendMessageBatchRequestEnt
     loop (round: u32 = 0) {
         let at = std.sys.Clock.now()
         let answer = timed(SEND_BATCH, at, try aws.sqs.Sqs.send_message_batch(aws.sqs.SendMessageBatchRequest { queue_url: queue_url.clone(), entries: left.clone() }))?
-        if answer.successful.len() + answer.failed.len() != left.len() {
-            fail proof.unexpected("${left.len()} messages were sent in a batch, and SQS answers for ${answer.successful.len()} taken and ${answer.failed.len()} failed")
+        let taken = proof.need(answer.successful, "Successful")?
+        let failed = proof.need(answer.failed, "Failed")?
+        if taken.len() + failed.len() != left.len() {
+            fail proof.unexpected("${left.len()} messages were sent in a batch, and SQS answers for ${taken.len()} taken and ${failed.len()} failed")
         }
-        if answer.failed.is_empty() { break }
-        if round >= 5 { fail proof.unexpected("SQS still fails ${answer.failed.len()} entries of a batch after six tries: ${answer.failed[0].code}") }
+        if failed.is_empty() { break }
+        if round >= 5 { fail proof.unexpected("SQS still fails ${failed.len()} entries of a batch after six tries: ${failed[0].code ?? "no code"}") }
         let again: Vec<aws.sqs.SendMessageBatchRequestEntry> = []
-        for f in answer.failed {
+        for f in failed {
+            let id = proof.need(f.id.clone(), "BatchResultErrorEntry.Id")?
             for e in left {
-                if e.id == f.id { again.push(e.clone()) }
+                if e.id == id { again.push(e.clone()) }
             }
         }
         left = again
@@ -1269,7 +1272,8 @@ priv fn receiver(queue_url: str, until: u64) needs { aws.sqs.Sqs, Meter, Seen, s
         }
         let at = std.sys.Clock.now()
         let deleted = timed(DELETE_BATCH, at, try aws.sqs.Sqs.delete_message_batch(aws.sqs.DeleteMessageBatchRequest { queue_url: queue_url.clone(), entries }))?
-        if !deleted.failed.is_empty() { Meter.wrong("SQS could not delete ${deleted.failed.len()} messages of a batch: ${deleted.failed[0].code}") }
+        let failed = proof.need(deleted.failed, "Failed")?
+        if !failed.is_empty() { Meter.wrong("SQS could not delete ${failed.len()} messages of a batch: ${failed[0].code ?? "no code"}") }
     }
 }
 
@@ -1382,7 +1386,8 @@ priv fn send_group(queue_url: str, group: u64, from: u64, to: u64) needs { aws.s
     let answer = timed(SEND_BATCH, at, try aws.sqs.Sqs.send_message_batch(aws.sqs.SendMessageBatchRequest { queue_url: queue_url.clone(), entries }))?
     // A batch of a group that was taken in part would have to be sent again in its order:
     // here it fails the check.
-    if !answer.failed.is_empty() { fail proof.unexpected("SQS failed ${answer.failed.len()} messages of a batch of the group ${group}: ${answer.failed[0].code}") }
+    let failed = proof.need(answer.failed, "Failed")?
+    if !failed.is_empty() { fail proof.unexpected("SQS failed ${failed.len()} messages of a batch of the group ${group}: ${failed[0].code ?? "no code"}") }
 }
 
 /// Receives from the FIFO queue until `total` messages were received or `until`. What it
@@ -1416,7 +1421,8 @@ priv fn fifo_receiver(queue_url: str, total: u64, until: u64) needs { aws.sqs.Sq
         }
         let at = std.sys.Clock.now()
         let deleted = timed(DELETE_BATCH, at, try aws.sqs.Sqs.delete_message_batch(aws.sqs.DeleteMessageBatchRequest { queue_url: queue_url.clone(), entries }))?
-        if !deleted.failed.is_empty() { Meter.wrong("SQS could not delete ${deleted.failed.len()} messages of a batch: ${deleted.failed[0].code}") }
+        let failed = proof.need(deleted.failed, "Failed")?
+        if !failed.is_empty() { Meter.wrong("SQS could not delete ${failed.len()} messages of a batch: ${failed[0].code ?? "no code"}") }
     }
 }
 

@@ -961,13 +961,13 @@ priv fn keys(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws.Error }
     let wanted: Vec<(str, str)> = [("ключ", "värde 日本語"), ("plain", "a+b=c @ d/e"), ("año", "2026")]
     let tags: Vec<aws.s3.Tag> = []
     for (name, value) in wanted {
-        tags.push(aws.s3.Tag { key: name.clone(), value: value.clone() })
+        tags.push(aws.s3.Tag { key: .Some(name.clone()), value: .Some(value.clone()) })
     }
     let _ = aws.s3.S3.put_object_tagging(aws.s3.PutObjectTaggingRequest { bucket: bucket.clone(), key: ODD_KEY, tagging: aws.s3.Tagging { tag_set: tags } })?
     let kept = aws.s3.S3.get_object_tagging(aws.s3.GetObjectTaggingRequest { bucket: bucket.clone(), key: ODD_KEY })?
     let has: Vec<str> = []
-    for tag in kept.tag_set {
-        has.push("${tag.key}=${tag.value}")
+    for tag in proof.need(kept.tag_set, "TagSet")? {
+        has.push("${proof.need(tag.key.clone(), "Tag.Key")?}=${proof.need(tag.value.clone(), "Tag.Value")?}")
     }
     has.sort()
     let want: Vec<str> = []

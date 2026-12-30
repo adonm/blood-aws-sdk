@@ -201,7 +201,7 @@ test "an rpcv2Cbor service is planned as CBOR maps both ways" {
     assert field_of(p, "PutEntryRequest", "Expires") == "?expires: std.time.Timestamp as aws.internal.WireTime"
     assert field_of(p, "PutEntryRequest", "Created") == "?created: std.time.Timestamp as aws.internal.WireTime"
     assert field_of(p, "PutEntryRequest", "Stamped") == "?stamped: std.time.Timestamp as aws.internal.WireTime"
-    assert field_of(p, "Entry", "Created") == "created: std.time.Timestamp as aws.internal.WireTime"
+    assert field_of(p, "Entry", "Created") == "?created: std.time.Timestamp as aws.internal.WireTime"
 
     // The operation names the key of its token, which no caller has to give.
     assert the_op(p, "PutEntry").token == "ClientToken"
@@ -226,7 +226,7 @@ test "an rpcv2Cbor service is planned as CBOR maps both ways" {
 
 test "the structures of an rpcv2Cbor service derive `aws.Cbor`" {
     let p = cbor_plan()
-    assert render_struct(the_struct(p, "PutEntryRequest")) == r#"@derive(aws.Cbor, Default)
+    assert render_struct(the_struct(p, "PutEntryRequest")) == r#"@derive(aws.Cbor)
 pub struct PutEntryRequest {
     @aws.Cbor(name: "Name")
     pub name: str
@@ -264,29 +264,18 @@ pub struct PutEntryRequest {
 "#
     // A required member has no attribute to ask for its default: `aws.Cbor` reads a missing
     // one so without being asked.
-    assert render_struct(the_struct(p, "Entry")) == r#"@derive(aws.Cbor)
+    assert render_struct(the_struct(p, "Entry")) == r#"@derive(aws.Cbor, Default)
 pub struct Entry {
     @aws.Cbor(name: "Name")
-    pub name: str
+    pub name: Option<str> = .None
     @aws.Cbor(name: "Kind")
-    pub kind: Kind
+    pub kind: Option<Kind> = .None
     @aws.Cbor(name: "Created")
-    pub created: std.time.Timestamp
+    pub created: Option<std.time.Timestamp> = .None
     @aws.Cbor(name: "Labels")
     pub labels: Option<Vec<Label>> = .None
     @aws.Cbor(name: "Payload")
-    pub payload: aws.Blob
-}
-
-impl std.Default for Entry {
-    fn default() -> Entry {
-        Entry {
-            name: std.Default.default(),
-            kind: std.Default.default(),
-            created: std.time.Timestamp { ns: 0 },
-            payload: std.Default.default(),
-        }
-    }
+    pub payload: Option<aws.Blob> = .None
 }
 "#
     assert render_struct(the_struct(p, "Source")) == r#"/// A union: a value is one variant, the member that is set.
@@ -392,9 +381,9 @@ test "a service that speaks another protocol too keeps the client it had" {
     }
     assert p.protocol == "awsJson1_0"
     assert !the_struct(p, "Entry").cbor
-    // `Entry` holds a timestamp, so its JSON is written out; `Label` holds none.
-    // It is required, so `Default` is written out as well.
-    assert the_struct(p, "Entry").times && render_struct(the_struct(p, "Entry")).starts_with("pub struct Entry {\n")
+    // `Entry` holds a timestamp, so its JSON is written out; `Label` holds none. The
+    // service answers with it, so none of its members is required and `Default` is derived.
+    assert the_struct(p, "Entry").times && render_struct(the_struct(p, "Entry")).starts_with("@derive(Default)\npub struct Entry {\n")
     assert render_struct(the_struct(p, "Label")).starts_with("@derive(std.Json, Default)\n")
     // And there the model's formats count again.
     assert field_of(p, "PutEntryRequest", "Created") == "?created: std.time.Timestamp as aws.internal.WireDateTime"

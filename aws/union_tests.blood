@@ -130,7 +130,7 @@ impl aws.Query for UnShape {
 /// A structure that holds unions: a required one, an optional one, and a list of them.
 @derive(std.Json, aws.Cbor, aws.Xml, aws.Query, Default)
 priv struct UnAsk {
-    @std.Json(rename: "Shape", default: true)
+    @std.Json(rename: "Shape")
     @aws.Cbor(name: "Shape")
     @aws.Xml(name: "Shape")
     @aws.Query(name: "Shape")
@@ -219,8 +219,11 @@ test "a member the client does not know is read as Unknown, with its name" {
     assert (try std.json.decode<UnShape>("\"Text\"")) is .Err(_)
     assert (try std.json.decode<UnShape>("{\"Text\":1}")) is .Err(bad) && bad.field == .Some("Text")
 
-    // A required union that is missing is the default: none set.
-    let ask = std.json.decode<UnAsk>("{\"Other\":{\"Colour\":1}}")?
+    // A union the structure has without an `Option` and that is missing is refused by the
+    // name of its member: it is not read as a union of which none is set. One that is there
+    // with no member is that.
+    assert (try std.json.decode<UnAsk>("{\"Other\":{\"Colour\":1}}")) is .Err(bad) && bad.field == .Some("Shape") && bad.found == .Missing
+    let ask = std.json.decode<UnAsk>("{\"Shape\":{},\"Other\":{\"Colour\":1}}")?
     assert ask.shape is .Unknown(aws.UnknownMember { name: "" }) && ask.other is .Some(.Unknown(aws.UnknownMember { name: "Colour" }))
     let unset: UnShape = std.Default.default()
     assert unset is .Unknown(aws.UnknownMember { name: "" })
@@ -239,7 +242,9 @@ test "a union in CBOR is a map with one pair" {
     assert read_cbor<UnShape>("a26454657874f666436f6c6f757203")? is .Unknown(aws.UnknownMember { name: "Colour" })
     assert read_cbor<UnShape>("a2665f5f74797065617864546578746161")? is .Text(_)
     assert (try read_cbor<UnShape>("03")) is .Err(_)
-    let ask = read_cbor<UnAsk>("a0")?
+    // {} has no `Shape`, and {"Shape": {}} has one of which no member is set.
+    assert (try read_cbor<UnAsk>("a0")) is .Err(e) && e.message == "member `Shape` is missing"
+    let ask = read_cbor<UnAsk>("a1655368617065a0")?
     assert ask.shape is .Unknown(aws.UnknownMember { name: "" })
 }
 
@@ -253,7 +258,8 @@ test "a union in XML is the element of its member" {
     assert read_back<UnShape>("<Shape><Inner><Note><Text>n</Text></Note></Inner></Shape>")? is .Inner(one) && one.view() is .Note(n) && n.text == .Some("n")
     assert read_back<UnShape>("<Shape><Colour><R>1</R></Colour></Shape>")? is .Unknown(aws.UnknownMember { name: "Colour" })
     assert read_back<UnShape>("<Shape/>")? is .Unknown(aws.UnknownMember { name: "" })
-    let ask = read_back<UnAsk>("<Ask><Other><Colour/></Other></Ask>")?
+    assert (try read_back<UnAsk>("<Ask><Other><Colour/></Other></Ask>")) is .Err(e) && e.message == "element `Shape` is missing"
+    let ask = read_back<UnAsk>("<Ask><Shape/><Other><Colour/></Other></Ask>")?
     assert ask.shape is .Unknown(aws.UnknownMember { name: "" }) && ask.other is .Some(.Unknown(aws.UnknownMember { name: "Colour" }))
 }
 

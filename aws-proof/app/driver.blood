@@ -248,15 +248,15 @@ priv fn resources(n: Names) needs { aws.s3.S3, aws.dynamodb.DynamoDb, aws.sqs.Sq
     let made = aws.dynamodb.DynamoDb.create_table(aws.dynamodb.CreateTableInput {
         table_name: n.app.clone(),
         attribute_definitions: .Some([
-            aws.dynamodb.AttributeDefinition { attribute_name: "pk", attribute_type: aws.dynamodb.ScalarAttributeType.S },
-            aws.dynamodb.AttributeDefinition { attribute_name: "sk", attribute_type: aws.dynamodb.ScalarAttributeType.S },
+            aws.dynamodb.AttributeDefinition { attribute_name: .Some("pk"), attribute_type: .Some(aws.dynamodb.ScalarAttributeType.S) },
+            aws.dynamodb.AttributeDefinition { attribute_name: .Some("sk"), attribute_type: .Some(aws.dynamodb.ScalarAttributeType.S) },
         ]),
         key_schema: .Some([
-            aws.dynamodb.KeySchemaElement { attribute_name: "pk", key_type: aws.dynamodb.KeyType.HASH },
-            aws.dynamodb.KeySchemaElement { attribute_name: "sk", key_type: aws.dynamodb.KeyType.RANGE },
+            aws.dynamodb.KeySchemaElement { attribute_name: .Some("pk"), key_type: .Some(aws.dynamodb.KeyType.HASH) },
+            aws.dynamodb.KeySchemaElement { attribute_name: .Some("sk"), key_type: .Some(aws.dynamodb.KeyType.RANGE) },
         ]),
         billing_mode: .Some(aws.dynamodb.BillingMode.PAY_PER_REQUEST),
-        stream_specification: .Some(aws.dynamodb.StreamSpecification { stream_enabled: true, stream_view_type: .Some(aws.dynamodb.StreamViewType.KEYS_ONLY) }),
+        stream_specification: .Some(aws.dynamodb.StreamSpecification { stream_enabled: .Some(true), stream_view_type: .Some(aws.dynamodb.StreamViewType.KEYS_ONLY) }),
     })?
     let stream = (made.table_description ?? aws.dynamodb.TableDescription {}).latest_stream_arn ?? ""
     if stream.is_empty() { fail proof.app.unexpected("CreateTable with a stream answered without the ARN of the stream") }
@@ -427,8 +427,8 @@ priv fn functions(n: Names, zip_path: str, arch: str) needs { aws.s3.S3, aws.dyn
         notification_configuration: aws.s3.NotificationConfiguration {
             lambda_function_configurations: .Some([aws.s3.LambdaFunctionConfiguration {
                 id: .Some("ingest"),
-                lambda_function_arn: n.arn("lambda", "function:${n.ingest}"),
-                events: [aws.s3.Event.S3_OBJECT_CREATED],
+                lambda_function_arn: .Some(n.arn("lambda", "function:${n.ingest}")),
+                events: .Some([aws.s3.Event.S3_OBJECT_CREATED]),
             }]),
         },
     }
@@ -573,7 +573,7 @@ priv fn ingested(n: Names) needs { aws.dynamodb.DynamoDb, std.sys.Clock, std.sys
     }
     keys.push(proof.app.key_of(proof.app.PK_OBJECT, "inbox/never put"))
     let asked: Map<str, aws.dynamodb.KeysAndAttributes> = Map.new()
-    asked.insert(table.clone(), aws.dynamodb.KeysAndAttributes { keys, consistent_read: .Some(true) })
+    asked.insert(table.clone(), aws.dynamodb.KeysAndAttributes { keys: .Some(keys), consistent_read: .Some(true) })
     let got: u64 = 0
     let rounds: u64 = 0
     loop {
@@ -660,7 +660,8 @@ priv fn fanout(n: Names) needs { aws.sqs.Sqs, std.sys.Stdio } fails { aws.Error 
         }
         if !handles.is_empty() {
             let deleted = aws.sqs.Sqs.delete_message_batch(aws.sqs.DeleteMessageBatchRequest { queue_url: url.clone(), entries: handles })?
-            if !deleted.failed.is_empty() { fail proof.app.unexpected("DeleteMessageBatch could not delete ${deleted.failed.len()} messages: ${deleted.failed[0].code}") }
+            let failed = proof.app.need(deleted.failed, "Failed")?
+            if !failed.is_empty() { fail proof.app.unexpected("DeleteMessageBatch could not delete ${failed.len()} messages: ${failed[0].code ?? "no code"}") }
         }
     }
     proof.app.say("ReceiveMessage and DeleteMessageBatch: ${received} messages of ${n.side}; the topic told of ${by_topic.len()} objects and the rule of ${by_bus.len()}")
@@ -710,8 +711,10 @@ priv fn batch(n: Names) needs { aws.dynamodb.DynamoDb, aws.sqs.Sqs, std.sys.Cloc
     }
     entries.push(aws.sqs.SendMessageBatchRequestEntry { id: "poison", message_body: std.json.encode(proof.app.Work { key: POISON_KEY, mode: "poison" }) })
     let sent = aws.sqs.Sqs.send_message_batch(aws.sqs.SendMessageBatchRequest { queue_url: work_url.clone(), entries })?
-    proof.app.say("SendMessageBatch: ${sent.successful.len()} messages sent, ${sent.failed.len()} refused")
-    if !sent.failed.is_empty() || sent.successful.len() != BATCH_GOOD + 1 { fail proof.app.unexpected("SendMessageBatch did not take the five messages") }
+    let taken = proof.app.need(sent.successful, "Successful")?
+    let refused = proof.app.need(sent.failed, "Failed")?
+    proof.app.say("SendMessageBatch: ${taken.len()} messages sent, ${refused.len()} refused")
+    if !refused.is_empty() || taken.len() != BATCH_GOOD + 1 { fail proof.app.unexpected("SendMessageBatch did not take the five messages") }
 
     let done = wait_for_items(n.app, proof.app.PK_DONE, goods, 90)?
 

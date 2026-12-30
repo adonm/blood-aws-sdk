@@ -34,16 +34,16 @@ fn rule(name: str, priority: i32) -> aws.xray.SamplingRule {
     aws.xray.SamplingRule {
         rule_name: .Some(name.clone()),
         rule_arn: .Some("arn:aws:xray:us-east-1:999999999999:sampling-rule/${name}"),
-        resource_arn: "*",
-        priority,
-        fixed_rate: 0.11,
-        reservoir_size: 1,
-        service_name: "*",
-        service_type: "*",
-        host: "*",
-        http_method: "*",
-        url_path: "*",
-        version: 1,
+        resource_arn: .Some("*"),
+        priority: .Some(priority),
+        fixed_rate: .Some(0.11),
+        reservoir_size: .Some(1),
+        service_name: .Some("*"),
+        service_type: .Some("*"),
+        host: .Some("*"),
+        http_method: .Some("*"),
+        url_path: .Some("*"),
+        version: .Some(1),
     }
 }
 
@@ -146,8 +146,8 @@ test "a pattern matches without regard to case, as the AWS X-Ray SDKs match" {
     assert wildcard_match("CAFÉ", "café")
     // A rule that names a method in lower case matches the request that has it in upper case.
     let reads = rule("reads", 20)
-    reads.http_method = "get"
-    reads.service_name = "Orders"
+    reads.http_method = .Some("get")
+    reads.service_name = .Some("Orders")
     assert rule_matches(reads, Request { service_name: "orders", http_method: "GET", url_path: "/orders" })
     assert !rule_matches(reads, Request { service_name: "orders", http_method: "POST", url_path: "/orders" })
     // The names of the attributes are not patterns, and are compared as they are.
@@ -172,12 +172,12 @@ test "the attributes of a rule are all to be matched, and a rule without any mat
 test "a rule that names every field matches the request that has them all" {
     let named = rule("test", 20)
     named.attributes = .Some(map_of([("abc", "123"), ("def", "4?6"), ("ghi", "*89")]))
-    named.http_method = "GET"
-    named.host = "localhost"
-    named.resource_arn = "arn:aws:lambda:us-west-2:123456789012:function:my-function"
-    named.service_name = "myServiceName"
-    named.service_type = "AWS::Lambda::Function"
-    named.url_path = "/helloworld"
+    named.http_method = .Some("GET")
+    named.host = .Some("localhost")
+    named.resource_arn = .Some("arn:aws:lambda:us-west-2:123456789012:function:my-function")
+    named.service_name = .Some("myServiceName")
+    named.service_type = .Some("AWS::Lambda::Function")
+    named.url_path = .Some("/helloworld")
     let resource = map_of([("service.name", "myServiceName"), ("cloud.platform", "aws_lambda")])
     let span = map_of([
         ("server.address", "localhost"),
@@ -247,15 +247,15 @@ test "a rule of wildcards matches a request with fields, and one with none" {
 test "a rule with a path matches the path of the request, and not a request without one" {
     let resource = map_of([("service.name", "myServiceName"), ("cloud.platform", "aws_ec2")])
     let exact = rule("test", 20)
-    exact.url_path = "/helloworld"
+    exact.url_path = .Some("/helloworld")
     assert !rule_matches(exact, Request.from_attributes(resource, Map.new()))
     let prefix = rule("test", 20)
-    prefix.url_path = "/hello*"
+    prefix.url_path = .Some("/hello*")
     assert rule_matches(prefix, Request.from_attributes(resource, map_of([("url.path", "/helloworld")])))
     assert rule_matches(prefix, Request.from_attributes(resource, map_of([("http.target", "/helloworld")])))
     // _sampling_rule_applier.py: "When missing, the URL Path is assumed to be /".
     let root = rule("test", 20)
-    root.url_path = "/"
+    root.url_path = .Some("/")
     assert rule_matches(root, Request.from_attributes(resource, Map.new()))
     assert Request.from_attributes(resource, Map.new()).url_path == "/"
     assert Request.from_attributes(resource, map_of([("url.full", "https://example.com/a/b?c=d#e")])).url_path == "/a/b"
@@ -272,13 +272,13 @@ test "a URL without a scheme gives no path, and such a request matches only a ru
     let bare = Request.from_attributes(resource, map_of([("url.full", "example.com/helloworld")]))
     assert bare.url_path == ""
     let root = rule("root", 20)
-    root.url_path = "/"
+    root.url_path = .Some("/")
     assert !rule_matches(root, bare)
     let named = rule("named", 20)
-    named.url_path = "/helloworld"
+    named.url_path = .Some("/helloworld")
     assert !rule_matches(named, bare)
     let some = rule("some", 20)
-    some.url_path = "?*"
+    some.url_path = .Some("?*")
     assert !rule_matches(some, bare)
     assert rule_matches(rule("any", 20), bare)
     // A request a program wrote without a path is the same: no path, as with every field.
@@ -442,7 +442,7 @@ test "rules are decided by for an hour after they were fetched, and not longer" 
     // Stale rules decide nothing: the default does, and nothing is counted for the rule.
     let late = T0 + (RULES_TTL_S + 1) * SECOND
     assert rules.decide(Request {}, NEVER, late).rule == ""
-    assert rules.report(late)[0].request_count == 0
+    assert rules.report(late)[0].request_count == .Some(0)
 }
 
 // test_rule_cache.py: test_update_cache_with_only_one_rule_changed. The reference compares
@@ -453,9 +453,9 @@ test "a rule that did not change keeps its state when the rules are fetched agai
     let abc = Request { service_name: "c" }
     // One decision for each rule, by a service name only that rule takes.
     let first = rule("abcdef", 1)
-    first.service_name = "a"
+    first.service_name = .Some("a")
     let second = rule("ab", 10)
-    second.service_name = "b"
+    second.service_name = .Some("b")
     rules.update([first.clone(), second.clone(), rule("Abc", 100)], T0)
     assert rules.decide(Request { service_name: "a" }, NEVER, T0).rule == "abcdef"
     assert rules.decide(Request { service_name: "b" }, NEVER, T0).rule == "ab"
@@ -464,9 +464,9 @@ test "a rule that did not change keeps its state when the rules are fetched agai
     rules.update([first, second, changed], T0 + SECOND)
     assert rules.names() == ["abcdef", "Abc", "ab"]
     let report = rules.report(T0 + SECOND)
-    assert report[0].request_count == 1
-    assert report[1].request_count == 0
-    assert report[2].request_count == 1
+    assert report[0].request_count == .Some(1)
+    assert report[1].request_count == .Some(0)
+    assert report[2].request_count == .Some(1)
 }
 
 // test_rule_cache.py: test_update_rules_removes_older_rule.
@@ -485,7 +485,7 @@ test "a rule without a name or of another version is left out" {
     let unnamed = rule("", 1)
     unnamed.rule_name = .None
     let newer = rule("v2", 2)
-    newer.version = 2
+    newer.version = .Some(2)
     rules.update([unnamed, newer, rule("kept", 3)], T0)
     assert rules.names() == ["kept"]
 }
@@ -493,10 +493,10 @@ test "a rule without a name or of another version is left out" {
 // test_rule_cache.py: test_update_sampling_targets.
 test "targets give their rules a rate and a quota, and say when to ask again" {
     let default_rule = rule("default", 10000)
-    default_rule.fixed_rate = 0.05
+    default_rule.fixed_rate = .Some(0.05)
     let test_rule = rule("test", 20)
-    test_rule.fixed_rate = 0.20
-    test_rule.reservoir_size = 10
+    test_rule.fixed_rate = .Some(0.20)
+    test_rule.reservoir_size = .Some(10)
     let rules = Rules.new("", T0)
     rules.update([default_rule, test_rule], T0)
     // A quota of 1 until the targets come: both rules borrow.
@@ -552,7 +552,7 @@ test "a target replaces the rate and the reservoir of its rule, until the time i
 test "what was decided by a rule is reported once, and counted from zero again" {
     let rules = Rules.new(CLIENT_ID, T0)
     let ten = rule("test", 20)
-    ten.reservoir_size = 10
+    ten.reservoir_size = .Some(10)
     rules.update([ten], T0)
     rules.applied[0].reservoir = Reservoir.full(3, T0)
     for _i in 0..3 { assert rules.decide(Request {}, NEVER, T0).sampled }
@@ -561,13 +561,13 @@ test "what was decided by a rule is reported once, and counted from zero again" 
     assert report[0].client_id == CLIENT_ID
     assert report[0].rule_name == "test"
     assert report[0].timestamp == std.time.Timestamp { ns: T0.to_i64() }
-    assert report[0].request_count == 3
+    assert report[0].request_count == .Some(3)
     assert report[0].borrow_count == .Some(3)
-    assert report[0].sampled_count == 3
+    assert report[0].sampled_count == .Some(3)
     let again = rules.report(T0)
-    assert again[0].request_count == 0
+    assert again[0].request_count == .Some(0)
     assert again[0].borrow_count == .Some(0)
-    assert again[0].sampled_count == 0
+    assert again[0].sampled_count == .Some(0)
 }
 
 // test_rule_cache.py: test_get_all_statistics.
@@ -584,16 +584,16 @@ test "every rule is reported, with the time of the report" {
     // The time has whole seconds.
     let report = rules.report(at + 123_456_789)
     assert report.len() == 2
-    assert report[0].rule_name == "test" && report[0].request_count == 4 && report[0].borrow_count == .Some(2) && report[0].sampled_count == 2
-    assert report[1].rule_name == "default" && report[1].request_count == 5 && report[1].borrow_count == .Some(5) && report[1].sampled_count == 5
+    assert report[0].rule_name == "test" && report[0].request_count == .Some(4) && report[0].borrow_count == .Some(2) && report[0].sampled_count == .Some(2)
+    assert report[1].rule_name == "default" && report[1].request_count == .Some(5) && report[1].borrow_count == .Some(5) && report[1].sampled_count == .Some(5)
     assert report[0].timestamp == std.time.Timestamp { ns: at.to_i64() }
     assert report[1].client_id == CLIENT_ID
     // Of this package: a report that did not arrive is counted again.
     rules.applied[0].requests = 1
     rules.unreport(report)
     let next = rules.report(at)
-    assert next[0].request_count == 5 && next[0].sampled_count == 2 && next[0].borrow_count == .Some(2)
-    assert next[1].request_count == 5
+    assert next[0].request_count == .Some(5) && next[0].sampled_count == .Some(2) && next[0].borrow_count == .Some(2)
+    assert next[1].request_count == .Some(5)
 }
 
 // test_sampling_rule_applier.py: test_should_sample_logic_from_reservoir. The rule's fixed
@@ -601,8 +601,8 @@ test "every rule is reported, with the time of the report" {
 test "a rule borrows one request a second, then gives its quota until that ends" {
     let size: u64 = 10
     let ten = rule("test", 20)
-    ten.reservoir_size = 10
-    ten.fixed_rate = 0.0
+    ten.reservoir_size = .Some(10)
+    ten.fixed_rate = .Some(0.0)
     let rules = Rules.new(CLIENT_ID, T0)
     rules.update([ten], T0)
     rules.applied[0].reservoir = Reservoir.empty(1, T0)
@@ -620,8 +620,8 @@ test "a rule borrows one request a second, then gives its quota until that ends"
     now += 15 * SECOND / 2
     assert recorded(mut rules, size + 10, now) == 0
     let report = rules.report(now)
-    assert report[0].request_count == 80
-    assert report[0].sampled_count == 16
+    assert report[0].request_count == .Some(80)
+    assert report[0].sampled_count == .Some(16)
     assert report[0].borrow_count == .Some(1)
 }
 
@@ -636,16 +636,16 @@ test "a rule that borrows records the first request, and then one each second" {
     assert rules.decide(Request {}, ALWAYS, T0) == Decision { sampled: true, rule: "test", how: .FixedRate }
     assert rules.decide(Request {}, NEVER, T0 + SECOND) == Decision { sampled: true, rule: "test", how: .Borrowed }
     let report = rules.report(T0 + SECOND)
-    assert report[0].request_count == 4
-    assert report[0].sampled_count == 3
+    assert report[0].request_count == .Some(4)
+    assert report[0].sampled_count == .Some(3)
     assert report[0].borrow_count == .Some(2)
 }
 
 // Of this package: a rule without a reservoir never borrows, and a quota says `.Reservoir`.
 test "a rule without a reservoir decides by its fixed rate alone" {
     let none = rule("rate-only", 1)
-    none.reservoir_size = 0
-    none.fixed_rate = 0.5
+    none.reservoir_size = .Some(0)
+    none.fixed_rate = .Some(0.5)
     let rules = Rules.new(CLIENT_ID, T0)
     rules.update([none], T0)
     assert rules.applied_as("rate-only") == .Some((0.5, 0, false))
@@ -666,20 +666,20 @@ test "a rule without a reservoir decides by its fixed rate alone" {
 // that matches none is the default's.
 test "the first rule that matches decides, and the default when none does" {
     let health = rule("health", 1)
-    health.url_path = "/health"
-    health.fixed_rate = 0.0
-    health.reservoir_size = 0
+    health.url_path = .Some("/health")
+    health.fixed_rate = .Some(0.0)
+    health.reservoir_size = .Some(0)
     let orders = rule("orders", 50)
-    orders.service_name = "orders"
-    orders.http_method = "POST"
+    orders.service_name = .Some("orders")
+    orders.http_method = .Some("POST")
     let rules = Rules.new(CLIENT_ID, T0)
     rules.update([orders, health], T0)
     assert rules.decide(Request { service_name: "orders", http_method: "POST", url_path: "/health" }, ALWAYS, T0) == Decision { sampled: false, rule: "health", how: .NotSampled }
     assert rules.decide(Request { service_name: "orders", http_method: "POST", url_path: "/orders" }, NEVER, T0) == Decision { sampled: true, rule: "orders", how: .Borrowed }
     assert rules.decide(Request { service_name: "billing", http_method: "POST", url_path: "/pay" }, NEVER, T0) == Decision { sampled: true, rule: "", how: .Borrowed }
     let report = rules.report(T0)
-    assert report[0].rule_name == "health" && report[0].request_count == 1
-    assert report[1].rule_name == "orders" && report[1].request_count == 1
+    assert report[0].rule_name == "health" && report[0].request_count == .Some(1)
+    assert report[1].rule_name == "orders" && report[1].request_count == .Some(1)
 }
 
 // Of this package. The reference drops the statistics of a report that failed
@@ -691,28 +691,28 @@ test "what a failed report had counted goes with the next report once, and no fu
     let pay = Request { service_name: "shop", http_method: "POST", url_path: "/checkout" }
     for _i in 0..3 { let _ = rules.decide(pay, NEVER, T0) }
     let first = rules.report(T0 + 10 * SECOND)
-    assert first[0].request_count == 3 && first[0].sampled_count == 1 && first[0].borrow_count == .Some(1)
+    assert first[0].request_count == .Some(3) && first[0].sampled_count == .Some(1) && first[0].borrow_count == .Some(1)
     rules.unreport(first)
 
     for _i in 0..2 { let _ = rules.decide(pay, NEVER, T0 + 10 * SECOND) }
     let second = rules.report(T0 + 20 * SECOND)
-    assert second[0].request_count == 5 && second[0].sampled_count == 2 && second[0].borrow_count == .Some(2)
+    assert second[0].request_count == .Some(5) && second[0].sampled_count == .Some(2) && second[0].borrow_count == .Some(2)
     // That one fails too: the three of the first interval were sent twice, and are let go.
     rules.unreport(second)
 
     let _ = rules.decide(pay, NEVER, T0 + 20 * SECOND)
     let third = rules.report(T0 + 30 * SECOND)
-    assert third[0].request_count == 3 && third[0].sampled_count == 2 && third[0].borrow_count == .Some(2)
+    assert third[0].request_count == .Some(3) && third[0].sampled_count == .Some(2) && third[0].borrow_count == .Some(2)
     rules.unreport(third)
     // However many reports fail, one holds what two intervals counted and no more.
     for _round in 0..50 {
         for _i in 0..4 { let _ = rules.decide(pay, NEVER, T0 + 30 * SECOND) }
         let report = rules.report(T0 + 40 * SECOND)
-        assert report[0].request_count <= 8
+        assert report[0].request_count is .Some(counted) && counted <= 8
         rules.unreport(report)
     }
     // A report that reaches X-Ray leaves nothing behind.
     let told = rules.report(T0 + 50 * SECOND)
-    assert told[0].request_count == 4
-    assert rules.report(T0 + 60 * SECOND)[0].request_count == 0
+    assert told[0].request_count == .Some(4)
+    assert rules.report(T0 + 60 * SECOND)[0].request_count == .Some(0)
 }

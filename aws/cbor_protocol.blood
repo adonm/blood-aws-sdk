@@ -82,7 +82,9 @@ priv fn cbor_checked(resp: aws.HttpResponse) fails { aws.Error } {
     }
 }
 
-/// The output an answer carries. One without a body says no member at all.
+/// The output an answer carries. One without a body says no member at all, as an empty map
+/// does: an output whose members are all `Option`s is read with none of them set, and one
+/// with a member that has to be there is refused by that member's name.
 priv fn cbor_output<O: aws.Cbor>(resp: aws.HttpResponse) -> O fails { aws.Error } {
     cbor_checked(resp)?
     let value = aws.cbor.Value.Map { entries: [] }

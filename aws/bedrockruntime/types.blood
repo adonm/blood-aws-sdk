@@ -38,7 +38,7 @@ pub struct AppliedGuardrailDetails {
     pub guardrail_ownership: Option<GuardrailOwnership> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct ApplyGuardrailRequest {
     /// The guardrail identifier used in the request to apply the guardrail.
     @aws.Http(label: "guardrailIdentifier")
@@ -63,19 +63,19 @@ pub struct ApplyGuardrailRequest {
 pub struct ApplyGuardrailResponse {
     /// The usage details in the response from the guardrail.
     @aws.Http(body: "usage")
-    pub usage: GuardrailUsage
+    pub usage: Option<GuardrailUsage> = .None
     /// The action taken in the response from the guardrail.
     @aws.Http(body: "action")
-    pub action: GuardrailAction
+    pub action: Option<GuardrailAction> = .None
     /// The reason for the action taken when harmful content is detected.
     @aws.Http(body: "actionReason")
     pub action_reason: Option<str> = .None
     /// The output details in the response from the guardrail.
     @aws.Http(body: "outputs")
-    pub outputs: Vec<GuardrailOutputContent>
+    pub outputs: Option<Vec<GuardrailOutputContent>> = .None
     /// The assessment details in the response from the guardrail.
     @aws.Http(body: "assessments")
-    pub assessments: Vec<GuardrailAssessment>
+    pub assessments: Option<Vec<GuardrailAssessment>> = .None
     /// The guardrail coverage details in the apply guardrail response.
     @aws.Http(body: "guardrailCoverage")
     pub guardrail_coverage: Option<GuardrailCoverage> = .None
@@ -136,8 +136,8 @@ impl std.Json for AsyncInvokeOutputDataConfig {
 @derive(std.Json, Default)
 pub struct AsyncInvokeS3OutputDataConfig {
     /// An object URI starting with s3://.
-    @std.Json(rename: "s3Uri", default: true)
-    pub s3_uri: str
+    @std.Json(rename: "s3Uri", omit_empty: true)
+    pub s3_uri: Option<str> = .None
     /// A KMS encryption key ID.
     @std.Json(rename: "kmsKeyId", omit_empty: true)
     pub kms_key_id: Option<str> = .None
@@ -147,11 +147,12 @@ pub struct AsyncInvokeS3OutputDataConfig {
 }
 
 /// A summary of an asynchronous invocation.
+@derive(Default)
 pub struct AsyncInvokeSummary {
     /// The invocation's ARN.
-    pub invocation_arn: str
+    pub invocation_arn: Option<str> = .None
     /// The invoked model's ARN.
-    pub model_arn: str
+    pub model_arn: Option<str> = .None
     /// The invocation's idempotency token.
     pub client_request_token: Option<str> = .None
     /// The invocation's status.
@@ -159,24 +160,13 @@ pub struct AsyncInvokeSummary {
     /// An error message.
     pub failure_message: Option<str> = .None
     /// When the invocation was submitted.
-    pub submit_time: std.time.Timestamp
+    pub submit_time: Option<std.time.Timestamp> = .None
     /// When the invocation was last modified.
     pub last_modified_time: Option<std.time.Timestamp> = .None
     /// When the invocation ended.
     pub end_time: Option<std.time.Timestamp> = .None
     /// The invocation's output data settings.
-    pub output_data_config: AsyncInvokeOutputDataConfig
-}
-
-impl std.Default for AsyncInvokeSummary {
-    fn default() -> AsyncInvokeSummary {
-        AsyncInvokeSummary {
-            invocation_arn: std.Default.default(),
-            model_arn: std.Default.default(),
-            submit_time: std.time.Timestamp { ns: 0 },
-            output_data_config: std.Default.default(),
-        }
-    }
+    pub output_data_config: Option<AsyncInvokeOutputDataConfig> = .None
 }
 
 // Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
@@ -184,15 +174,15 @@ impl std.Json for AsyncInvokeSummary {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
         let more = false
         std.json.put(mut out, mut at, "{")
-        aws.internal.json_member<str>(mut out, mut at, mut more, "invocationArn", x.invocation_arn)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "modelArn", x.model_arn)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "invocationArn", x.invocation_arn)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "modelArn", x.model_arn)
         aws.internal.json_member_opt<str>(mut out, mut at, mut more, "clientRequestToken", x.client_request_token)
         aws.internal.json_member_opt<AsyncInvokeStatus>(mut out, mut at, mut more, "status", x.status)
         aws.internal.json_member_opt<str>(mut out, mut at, mut more, "failureMessage", x.failure_message)
-        aws.internal.json_member<aws.internal.WireDateTime>(mut out, mut at, mut more, "submitTime", aws.internal.Wire.of(x.submit_time))
+        aws.internal.json_member_opt<aws.internal.WireDateTime>(mut out, mut at, mut more, "submitTime", aws.internal.Wire.of(x.submit_time))
         aws.internal.json_member_opt<aws.internal.WireDateTime>(mut out, mut at, mut more, "lastModifiedTime", aws.internal.Wire.of(x.last_modified_time))
         aws.internal.json_member_opt<aws.internal.WireDateTime>(mut out, mut at, mut more, "endTime", aws.internal.Wire.of(x.end_time))
-        aws.internal.json_member<AsyncInvokeOutputDataConfig>(mut out, mut at, mut more, "outputDataConfig", x.output_data_config)
+        aws.internal.json_member_opt<AsyncInvokeOutputDataConfig>(mut out, mut at, mut more, "outputDataConfig", x.output_data_config)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -209,15 +199,15 @@ impl std.Json for AsyncInvokeSummary {
         loop {
             let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
             match key {
-                "invocationArn" => out.invocation_arn = aws.internal.json_field<str>(bytes, mut at, depth, key, found, mut seen0, 0)?,
-                "modelArn" => out.model_arn = aws.internal.json_field<str>(bytes, mut at, depth, key, found, mut seen0, 1)?,
+                "invocationArn" => out.invocation_arn = aws.internal.json_field<Option<str>>(bytes, mut at, depth, key, found, mut seen0, 0)?,
+                "modelArn" => out.model_arn = aws.internal.json_field<Option<str>>(bytes, mut at, depth, key, found, mut seen0, 1)?,
                 "clientRequestToken" => out.client_request_token = aws.internal.json_field<Option<str>>(bytes, mut at, depth, key, found, mut seen0, 2)?,
                 "status" => out.status = aws.internal.json_field<Option<AsyncInvokeStatus>>(bytes, mut at, depth, key, found, mut seen0, 3)?,
                 "failureMessage" => out.failure_message = aws.internal.json_field<Option<str>>(bytes, mut at, depth, key, found, mut seen0, 4)?,
-                "submitTime" => out.submit_time = aws.internal.Wire.plain(aws.internal.json_field<aws.internal.WireDateTime>(bytes, mut at, depth, key, found, mut seen0, 5)?),
+                "submitTime" => out.submit_time = aws.internal.Wire.plain(aws.internal.json_field<Option<aws.internal.WireDateTime>>(bytes, mut at, depth, key, found, mut seen0, 5)?),
                 "lastModifiedTime" => out.last_modified_time = aws.internal.Wire.plain(aws.internal.json_field<Option<aws.internal.WireDateTime>>(bytes, mut at, depth, key, found, mut seen0, 6)?),
                 "endTime" => out.end_time = aws.internal.Wire.plain(aws.internal.json_field<Option<aws.internal.WireDateTime>>(bytes, mut at, depth, key, found, mut seen0, 7)?),
-                "outputDataConfig" => out.output_data_config = aws.internal.json_field<AsyncInvokeOutputDataConfig>(bytes, mut at, depth, key, found, mut seen0, 8)?,
+                "outputDataConfig" => out.output_data_config = aws.internal.json_field<Option<AsyncInvokeOutputDataConfig>>(bytes, mut at, depth, key, found, mut seen0, 8)?,
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
@@ -233,11 +223,11 @@ impl std.Json for AsyncInvokeSummary {
 @derive(std.Json, Default)
 pub struct AudioBlock {
     /// The format of the audio data, such as MP3, WAV, FLAC, or other supported audio formats.
-    @std.Json(rename: "format", default: true)
-    pub format: AudioFormat
+    @std.Json(rename: "format", omit_empty: true)
+    pub format: Option<AudioFormat> = .None
     /// The source of the audio data, which can be provided as raw bytes or an S3 location.
-    @std.Json(rename: "source", default: true)
-    pub source: AudioSource
+    @std.Json(rename: "source", omit_empty: true)
+    pub source: Option<AudioSource> = .None
     /// Error information if the audio block could not be processed or contains invalid data.
     @std.Json(rename: "error", omit_empty: true)
     pub error: Option<ErrorBlock> = .None
@@ -326,19 +316,19 @@ pub struct BidirectionalOutputPayloadPart {
 @derive(std.Json, Default)
 pub struct CacheDetail {
     /// TTL duration for these cached tokens
-    @std.Json(rename: "ttl", default: true)
-    pub ttl: CacheTTL
+    @std.Json(rename: "ttl", omit_empty: true)
+    pub ttl: Option<CacheTTL> = .None
     /// Number of tokens written to cache with this TTL (cache creation tokens)
-    @std.Json(rename: "inputTokens", default: true)
-    pub input_tokens: i32
+    @std.Json(rename: "inputTokens", omit_empty: true)
+    pub input_tokens: Option<i32> = .None
 }
 
 /// Defines a section of content to be cached for reuse in subsequent API calls.
 @derive(std.Json, Default)
 pub struct CachePointBlock {
     /// Specifies the type of cache point within the CachePointBlock.
-    @std.Json(rename: "type", default: true)
-    pub r#type: CachePointType
+    @std.Json(rename: "type", omit_empty: true)
+    pub r#type: Option<CachePointType> = .None
     /// Optional TTL duration for cache entries. When specified, enables extended TTL caching with
     /// the specified duration. When omitted, uses type value for caching behavior.
     @std.Json(rename: "ttl", omit_empty: true)
@@ -559,8 +549,8 @@ pub struct CitationsConfig {
     /// Specifies whether citations from the selected document should be used in the model's
     /// response. When set to true, the model can generate citations that reference the source
     /// documents used to inform the response.
-    @std.Json(rename: "enabled", default: true)
-    pub enabled: bool
+    @std.Json(rename: "enabled", omit_empty: true)
+    pub enabled: Option<bool> = .None
 }
 
 /// A content block that contains both generated text and associated citation information. This
@@ -790,11 +780,11 @@ impl std.Json for ContentBlockDelta {
 @derive(std.Json, Default)
 pub struct ContentBlockDeltaEvent {
     /// The delta for a content block delta event.
-    @std.Json(rename: "delta", default: true)
-    pub delta: ContentBlockDelta
+    @std.Json(rename: "delta", omit_empty: true)
+    pub delta: Option<ContentBlockDelta> = .None
     /// The block index for a content block delta event.
-    @std.Json(rename: "contentBlockIndex", default: true)
-    pub content_block_index: i32
+    @std.Json(rename: "contentBlockIndex", omit_empty: true)
+    pub content_block_index: Option<i32> = .None
 }
 
 /// Content block start information.
@@ -860,27 +850,27 @@ impl std.Json for ContentBlockStart {
 @derive(std.Json, Default)
 pub struct ContentBlockStartEvent {
     /// Start information about a content block start event.
-    @std.Json(rename: "start", default: true)
-    pub start: ContentBlockStart
+    @std.Json(rename: "start", omit_empty: true)
+    pub start: Option<ContentBlockStart> = .None
     /// The index for a content block start event.
-    @std.Json(rename: "contentBlockIndex", default: true)
-    pub content_block_index: i32
+    @std.Json(rename: "contentBlockIndex", omit_empty: true)
+    pub content_block_index: Option<i32> = .None
 }
 
 /// A content block stop event.
 @derive(std.Json, Default)
 pub struct ContentBlockStopEvent {
     /// The index for a content block.
-    @std.Json(rename: "contentBlockIndex", default: true)
-    pub content_block_index: i32
+    @std.Json(rename: "contentBlockIndex", omit_empty: true)
+    pub content_block_index: Option<i32> = .None
 }
 
 /// Metrics for a call to Converse.
 @derive(std.Json, Default)
 pub struct ConverseMetrics {
     /// The latency of the call to Converse, in milliseconds.
-    @std.Json(rename: "latencyMs", default: true)
-    pub latency_ms: i64
+    @std.Json(rename: "latencyMs", omit_empty: true)
+    pub latency_ms: Option<i64> = .None
 }
 
 /// The output from a call to Converse.
@@ -934,7 +924,7 @@ impl std.Json for ConverseOutput {
     }
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct ConverseRequest {
     /// Specifies the model or throughput with which to run inference, or the prompt resource to use
     /// in inference.
@@ -1000,17 +990,17 @@ pub struct ConverseRequest {
 pub struct ConverseResponse {
     /// The result from the call to Converse.
     @aws.Http(body: "output")
-    pub output: ConverseOutput
+    pub output: Option<ConverseOutput> = .None
     /// The reason why the model stopped generating output.
     @aws.Http(body: "stopReason")
-    pub stop_reason: StopReason
+    pub stop_reason: Option<StopReason> = .None
     /// The total number of tokens used in the call to Converse. The total includes the tokens input
     /// to the model and the tokens generated by the model.
     @aws.Http(body: "usage")
-    pub usage: TokenUsage
+    pub usage: Option<TokenUsage> = .None
     /// Metrics for the call to Converse.
     @aws.Http(body: "metrics")
-    pub metrics: ConverseMetrics
+    pub metrics: Option<ConverseMetrics> = .None
     /// Additional fields in the response that are unique to the model.
     @aws.Http(body: "additionalModelResponseFields")
     pub additional_model_response_fields: Option<std.json.Value> = .None
@@ -1029,11 +1019,11 @@ pub struct ConverseResponse {
 @derive(std.Json, Default)
 pub struct ConverseStreamMetadataEvent {
     /// Usage information for the conversation stream event.
-    @std.Json(rename: "usage", default: true)
-    pub usage: TokenUsage
+    @std.Json(rename: "usage", omit_empty: true)
+    pub usage: Option<TokenUsage> = .None
     /// The metrics for the conversation stream metadata event.
-    @std.Json(rename: "metrics", default: true)
-    pub metrics: ConverseStreamMetrics
+    @std.Json(rename: "metrics", omit_empty: true)
+    pub metrics: Option<ConverseStreamMetrics> = .None
     /// The trace object in the response from ConverseStream that contains information about the
     /// guardrail behavior.
     @std.Json(rename: "trace", omit_empty: true)
@@ -1050,8 +1040,8 @@ pub struct ConverseStreamMetadataEvent {
 @derive(std.Json, Default)
 pub struct ConverseStreamMetrics {
     /// The latency for the streaming request, in milliseconds.
-    @std.Json(rename: "latencyMs", default: true)
-    pub latency_ms: i64
+    @std.Json(rename: "latencyMs", omit_empty: true)
+    pub latency_ms: Option<i64> = .None
 }
 
 /// The messages output stream
@@ -1118,7 +1108,7 @@ impl aws.EventUnion for ConverseStreamOutput {
     }
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct ConverseStreamRequest {
     /// Specifies the model or throughput with which to run inference, or the prompt resource to use
     /// in inference.
@@ -1284,7 +1274,7 @@ impl std.Json for CountTokensInput {
     }
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct CountTokensRequest {
     /// The unique identifier or ARN of the foundation model to use for token counting. Each model
     /// processes tokens differently, so the token count is specific to the model you specify.
@@ -1302,7 +1292,7 @@ pub struct CountTokensResponse {
     /// input were sent to the model in an inference request. Use this value to estimate costs and
     /// ensure your inputs stay within model token limits.
     @aws.Http(body: "inputTokens")
-    pub input_tokens: i32
+    pub input_tokens: Option<i32> = .None
 }
 
 /// A document to include in a message.
@@ -1312,11 +1302,11 @@ pub struct DocumentBlock {
     @std.Json(rename: "format", omit_empty: true)
     pub format: Option<DocumentFormat> = .None
     /// A name for the document.
-    @std.Json(rename: "name", default: true)
-    pub name: str
+    @std.Json(rename: "name", omit_empty: true)
+    pub name: Option<str> = .None
     /// Contains the content of the document.
-    @std.Json(rename: "source", default: true)
-    pub source: DocumentSource
+    @std.Json(rename: "source", omit_empty: true)
+    pub source: Option<DocumentSource> = .None
     /// Contextual information about how the document should be processed or interpreted by the
     /// model when generating citations.
     @std.Json(rename: "context", omit_empty: true)
@@ -1498,33 +1488,33 @@ pub struct ErrorBlock {
     pub message: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct GetAsyncInvokeRequest {
     /// The invocation's ARN.
     @aws.Http(label: "invocationArn")
     pub invocation_arn: str
 }
 
-@derive(aws.RestOutput)
+@derive(aws.RestOutput, Default)
 pub struct GetAsyncInvokeResponse {
     /// The invocation's ARN.
     @aws.Http(body: "invocationArn")
-    pub invocation_arn: str
+    pub invocation_arn: Option<str> = .None
     /// The invocation's model ARN.
     @aws.Http(body: "modelArn")
-    pub model_arn: str
+    pub model_arn: Option<str> = .None
     /// The invocation's idempotency token.
     @aws.Http(body: "clientRequestToken")
     pub client_request_token: Option<str> = .None
     /// The invocation's status.
     @aws.Http(body: "status")
-    pub status: AsyncInvokeStatus
+    pub status: Option<AsyncInvokeStatus> = .None
     /// An error message.
     @aws.Http(body: "failureMessage")
     pub failure_message: Option<str> = .None
     /// When the invocation request was submitted.
     @aws.Http(body: "submitTime", time: "date-time")
-    pub submit_time: std.time.Timestamp
+    pub submit_time: Option<std.time.Timestamp> = .None
     /// The invocation's last modified time.
     @aws.Http(body: "lastModifiedTime", time: "date-time")
     pub last_modified_time: Option<std.time.Timestamp> = .None
@@ -1533,19 +1523,7 @@ pub struct GetAsyncInvokeResponse {
     pub end_time: Option<std.time.Timestamp> = .None
     /// Output data settings.
     @aws.Http(body: "outputDataConfig")
-    pub output_data_config: AsyncInvokeOutputDataConfig
-}
-
-impl std.Default for GetAsyncInvokeResponse {
-    fn default() -> GetAsyncInvokeResponse {
-        GetAsyncInvokeResponse {
-            invocation_arn: std.Default.default(),
-            model_arn: std.Default.default(),
-            status: std.Default.default(),
-            submit_time: std.time.Timestamp { ns: 0 },
-            output_data_config: std.Default.default(),
-        }
-    }
+    pub output_data_config: Option<AsyncInvokeOutputDataConfig> = .None
 }
 
 /// A behavior assessment of the guardrail policies used in a call to the Converse API.
@@ -1958,18 +1936,18 @@ impl std.Json for GuardrailChecksContentBlock {
 }
 
 /// The configuration for a single content filter category to evaluate.
-@derive(std.Json, Default)
+@derive(std.Json)
 pub struct GuardrailChecksContentFilterCategoryConfig {
     /// The content filter category to evaluate.
-    @std.Json(rename: "category", default: true)
+    @std.Json(rename: "category")
     pub category: GuardrailChecksContentFilterCategory
 }
 
 /// The configuration for the content filter check, specifying which categories to evaluate.
-@derive(std.Json, Default)
+@derive(std.Json)
 pub struct GuardrailChecksContentFilterConfig {
     /// The content filter categories to evaluate.
-    @std.Json(rename: "categories", default: true)
+    @std.Json(rename: "categories")
     pub categories: Vec<GuardrailChecksContentFilterCategoryConfig>
 }
 
@@ -1977,18 +1955,18 @@ pub struct GuardrailChecksContentFilterConfig {
 @derive(std.Json, Default)
 pub struct GuardrailChecksContentFilterResult {
     /// The per-category content filter results.
-    @std.Json(rename: "results", default: true)
-    pub results: Vec<GuardrailChecksContentFilterResultEntry>
+    @std.Json(rename: "results", omit_empty: true)
+    pub results: Option<Vec<GuardrailChecksContentFilterResultEntry>> = .None
 }
 
 /// The evaluation result for a single content filter category.
 @derive(Default)
 pub struct GuardrailChecksContentFilterResultEntry {
     /// The content filter category that was evaluated.
-    pub category: GuardrailChecksContentFilterCategory
+    pub category: Option<GuardrailChecksContentFilterCategory> = .None
     /// The severity score for the category, ranging from 0.0 to 1.0. Higher values indicate greater
     /// severity.
-    pub severity_score: f64
+    pub severity_score: Option<f64> = .None
 }
 
 // Written out, not derived: `std.Json` cannot write a float that is no number.
@@ -1996,8 +1974,8 @@ impl std.Json for GuardrailChecksContentFilterResultEntry {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
         let more = false
         std.json.put(mut out, mut at, "{")
-        aws.internal.json_member<GuardrailChecksContentFilterCategory>(mut out, mut at, mut more, "category", x.category)
-        aws.internal.json_float_member<f64>(mut out, mut at, mut more, "severityScore", x.severity_score)
+        aws.internal.json_member_opt<GuardrailChecksContentFilterCategory>(mut out, mut at, mut more, "category", x.category)
+        aws.internal.json_float_member_opt<f64>(mut out, mut at, mut more, "severityScore", x.severity_score)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -2014,8 +1992,8 @@ impl std.Json for GuardrailChecksContentFilterResultEntry {
         loop {
             let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
             match key {
-                "category" => out.category = aws.internal.json_field<GuardrailChecksContentFilterCategory>(bytes, mut at, depth, key, found, mut seen0, 0)?,
-                "severityScore" => out.severity_score = aws.internal.json_float_field<f64>(bytes, mut at, depth, key, found, mut seen0, 1)?,
+                "category" => out.category = aws.internal.json_field<Option<GuardrailChecksContentFilterCategory>>(bytes, mut at, depth, key, found, mut seen0, 0)?,
+                "severityScore" => out.severity_score = aws.internal.json_float_field<Option<f64>>(bytes, mut at, depth, key, found, mut seen0, 1)?,
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
@@ -2031,34 +2009,34 @@ impl std.Json for GuardrailChecksContentFilterResultEntry {
 @derive(std.Json, Default)
 pub struct GuardrailChecksContentFilterUsage {
     /// The number of text units consumed by the content filter check.
-    @std.Json(rename: "textUnits", default: true)
-    pub text_units: i32
+    @std.Json(rename: "textUnits", omit_empty: true)
+    pub text_units: Option<i32> = .None
 }
 
 /// A message to evaluate against guardrail checks, containing a role and content blocks.
-@derive(std.Json, Default)
+@derive(std.Json)
 pub struct GuardrailChecksMessage {
     /// The role of the message sender.
-    @std.Json(rename: "role", default: true)
+    @std.Json(rename: "role")
     pub role: GuardrailChecksRole
     /// The content blocks for the message.
-    @std.Json(rename: "content", default: true)
+    @std.Json(rename: "content")
     pub content: Vec<GuardrailChecksContentBlock>
 }
 
 /// The configuration for a single prompt attack category to evaluate.
-@derive(std.Json, Default)
+@derive(std.Json)
 pub struct GuardrailChecksPromptAttackCategoryConfig {
     /// The prompt attack category to evaluate.
-    @std.Json(rename: "category", default: true)
+    @std.Json(rename: "category")
     pub category: GuardrailChecksPromptAttackCategory
 }
 
 /// The configuration for the prompt attack check, specifying which categories to evaluate.
-@derive(std.Json, Default)
+@derive(std.Json)
 pub struct GuardrailChecksPromptAttackConfig {
     /// The prompt attack categories to evaluate.
-    @std.Json(rename: "categories", default: true)
+    @std.Json(rename: "categories")
     pub categories: Vec<GuardrailChecksPromptAttackCategoryConfig>
 }
 
@@ -2066,18 +2044,18 @@ pub struct GuardrailChecksPromptAttackConfig {
 @derive(std.Json, Default)
 pub struct GuardrailChecksPromptAttackResult {
     /// The per-category prompt attack results.
-    @std.Json(rename: "results", default: true)
-    pub results: Vec<GuardrailChecksPromptAttackResultEntry>
+    @std.Json(rename: "results", omit_empty: true)
+    pub results: Option<Vec<GuardrailChecksPromptAttackResultEntry>> = .None
 }
 
 /// The evaluation result for a single prompt attack category.
 @derive(Default)
 pub struct GuardrailChecksPromptAttackResultEntry {
     /// The prompt attack category that was evaluated.
-    pub category: GuardrailChecksPromptAttackCategory
+    pub category: Option<GuardrailChecksPromptAttackCategory> = .None
     /// The severity score for the category, ranging from 0.0 to 1.0. Higher values indicate greater
     /// severity.
-    pub severity_score: f64
+    pub severity_score: Option<f64> = .None
 }
 
 // Written out, not derived: `std.Json` cannot write a float that is no number.
@@ -2085,8 +2063,8 @@ impl std.Json for GuardrailChecksPromptAttackResultEntry {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
         let more = false
         std.json.put(mut out, mut at, "{")
-        aws.internal.json_member<GuardrailChecksPromptAttackCategory>(mut out, mut at, mut more, "category", x.category)
-        aws.internal.json_float_member<f64>(mut out, mut at, mut more, "severityScore", x.severity_score)
+        aws.internal.json_member_opt<GuardrailChecksPromptAttackCategory>(mut out, mut at, mut more, "category", x.category)
+        aws.internal.json_float_member_opt<f64>(mut out, mut at, mut more, "severityScore", x.severity_score)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -2103,8 +2081,8 @@ impl std.Json for GuardrailChecksPromptAttackResultEntry {
         loop {
             let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
             match key {
-                "category" => out.category = aws.internal.json_field<GuardrailChecksPromptAttackCategory>(bytes, mut at, depth, key, found, mut seen0, 0)?,
-                "severityScore" => out.severity_score = aws.internal.json_float_field<f64>(bytes, mut at, depth, key, found, mut seen0, 1)?,
+                "category" => out.category = aws.internal.json_field<Option<GuardrailChecksPromptAttackCategory>>(bytes, mut at, depth, key, found, mut seen0, 0)?,
+                "severityScore" => out.severity_score = aws.internal.json_float_field<Option<f64>>(bytes, mut at, depth, key, found, mut seen0, 1)?,
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
@@ -2120,8 +2098,8 @@ impl std.Json for GuardrailChecksPromptAttackResultEntry {
 @derive(std.Json, Default)
 pub struct GuardrailChecksPromptAttackUsage {
     /// The number of text units consumed by the prompt attack check.
-    @std.Json(rename: "textUnits", default: true)
-    pub text_units: i32
+    @std.Json(rename: "textUnits", omit_empty: true)
+    pub text_units: Option<i32> = .None
 }
 
 /// The results from the guardrail checks evaluation, organized by check type.
@@ -2139,18 +2117,18 @@ pub struct GuardrailChecksResults {
 }
 
 /// The configuration for the sensitive information check, specifying which entity types to detect.
-@derive(std.Json, Default)
+@derive(std.Json)
 pub struct GuardrailChecksSensitiveInformationConfig {
     /// The sensitive information entity types to detect.
-    @std.Json(rename: "entities", default: true)
+    @std.Json(rename: "entities")
     pub entities: Vec<GuardrailChecksSensitiveInformationEntityConfig>
 }
 
 /// The configuration for a single sensitive information entity type to detect.
-@derive(std.Json, Default)
+@derive(std.Json)
 pub struct GuardrailChecksSensitiveInformationEntityConfig {
     /// The PII entity type to detect.
-    @std.Json(rename: "type", default: true)
+    @std.Json(rename: "type")
     pub r#type: GuardrailChecksSensitiveInformationEntityType
 }
 
@@ -2158,8 +2136,8 @@ pub struct GuardrailChecksSensitiveInformationEntityConfig {
 @derive(std.Json, Default)
 pub struct GuardrailChecksSensitiveInformationResult {
     /// The detected sensitive information entities.
-    @std.Json(rename: "results", default: true)
-    pub results: Vec<GuardrailChecksSensitiveInformationResultEntry>
+    @std.Json(rename: "results", omit_empty: true)
+    pub results: Option<Vec<GuardrailChecksSensitiveInformationResultEntry>> = .None
     /// Specifies whether the results were truncated because the number of detected entities
     /// exceeded the maximum limit.
     @std.Json(rename: "truncated", omit_empty: true)
@@ -2170,19 +2148,19 @@ pub struct GuardrailChecksSensitiveInformationResult {
 @derive(Default)
 pub struct GuardrailChecksSensitiveInformationResultEntry {
     /// The PII entity type that was detected.
-    pub r#type: GuardrailChecksSensitiveInformationEntityType
+    pub r#type: Option<GuardrailChecksSensitiveInformationEntityType> = .None
     /// The confidence score for the detection, ranging from 0.0 to 1.0. Higher values indicate
     /// greater confidence.
-    pub confidence_score: f64
+    pub confidence_score: Option<f64> = .None
     /// The start character offset of the detected entity within the content block.
-    pub begin_offset: i32
+    pub begin_offset: Option<i32> = .None
     /// The end character offset of the detected entity within the content block.
-    pub end_offset: i32
+    pub end_offset: Option<i32> = .None
     /// The zero-based index of the message in the input messages array where the entity was
     /// detected.
-    pub message_index: i32
+    pub message_index: Option<i32> = .None
     /// The zero-based index of the content block within the message where the entity was detected.
-    pub content_index: i32
+    pub content_index: Option<i32> = .None
 }
 
 // Written out, not derived: `std.Json` cannot write a float that is no number.
@@ -2190,12 +2168,12 @@ impl std.Json for GuardrailChecksSensitiveInformationResultEntry {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
         let more = false
         std.json.put(mut out, mut at, "{")
-        aws.internal.json_member<GuardrailChecksSensitiveInformationEntityType>(mut out, mut at, mut more, "type", x.r#type)
-        aws.internal.json_float_member<f64>(mut out, mut at, mut more, "confidenceScore", x.confidence_score)
-        aws.internal.json_member<i32>(mut out, mut at, mut more, "beginOffset", x.begin_offset)
-        aws.internal.json_member<i32>(mut out, mut at, mut more, "endOffset", x.end_offset)
-        aws.internal.json_member<i32>(mut out, mut at, mut more, "messageIndex", x.message_index)
-        aws.internal.json_member<i32>(mut out, mut at, mut more, "contentIndex", x.content_index)
+        aws.internal.json_member_opt<GuardrailChecksSensitiveInformationEntityType>(mut out, mut at, mut more, "type", x.r#type)
+        aws.internal.json_float_member_opt<f64>(mut out, mut at, mut more, "confidenceScore", x.confidence_score)
+        aws.internal.json_member_opt<i32>(mut out, mut at, mut more, "beginOffset", x.begin_offset)
+        aws.internal.json_member_opt<i32>(mut out, mut at, mut more, "endOffset", x.end_offset)
+        aws.internal.json_member_opt<i32>(mut out, mut at, mut more, "messageIndex", x.message_index)
+        aws.internal.json_member_opt<i32>(mut out, mut at, mut more, "contentIndex", x.content_index)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -2212,12 +2190,12 @@ impl std.Json for GuardrailChecksSensitiveInformationResultEntry {
         loop {
             let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
             match key {
-                "type" => out.r#type = aws.internal.json_field<GuardrailChecksSensitiveInformationEntityType>(bytes, mut at, depth, key, found, mut seen0, 0)?,
-                "confidenceScore" => out.confidence_score = aws.internal.json_float_field<f64>(bytes, mut at, depth, key, found, mut seen0, 1)?,
-                "beginOffset" => out.begin_offset = aws.internal.json_field<i32>(bytes, mut at, depth, key, found, mut seen0, 2)?,
-                "endOffset" => out.end_offset = aws.internal.json_field<i32>(bytes, mut at, depth, key, found, mut seen0, 3)?,
-                "messageIndex" => out.message_index = aws.internal.json_field<i32>(bytes, mut at, depth, key, found, mut seen0, 4)?,
-                "contentIndex" => out.content_index = aws.internal.json_field<i32>(bytes, mut at, depth, key, found, mut seen0, 5)?,
+                "type" => out.r#type = aws.internal.json_field<Option<GuardrailChecksSensitiveInformationEntityType>>(bytes, mut at, depth, key, found, mut seen0, 0)?,
+                "confidenceScore" => out.confidence_score = aws.internal.json_float_field<Option<f64>>(bytes, mut at, depth, key, found, mut seen0, 1)?,
+                "beginOffset" => out.begin_offset = aws.internal.json_field<Option<i32>>(bytes, mut at, depth, key, found, mut seen0, 2)?,
+                "endOffset" => out.end_offset = aws.internal.json_field<Option<i32>>(bytes, mut at, depth, key, found, mut seen0, 3)?,
+                "messageIndex" => out.message_index = aws.internal.json_field<Option<i32>>(bytes, mut at, depth, key, found, mut seen0, 4)?,
+                "contentIndex" => out.content_index = aws.internal.json_field<Option<i32>>(bytes, mut at, depth, key, found, mut seen0, 5)?,
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
@@ -2233,8 +2211,8 @@ impl std.Json for GuardrailChecksSensitiveInformationResultEntry {
 @derive(std.Json, Default)
 pub struct GuardrailChecksSensitiveInformationUsage {
     /// The number of text units consumed by the sensitive information check.
-    @std.Json(rename: "textUnits", default: true)
-    pub text_units: i32
+    @std.Json(rename: "textUnits", omit_empty: true)
+    pub text_units: Option<i32> = .None
 }
 
 /// The text unit usage for the guardrail checks evaluation, organized by check type.
@@ -2324,17 +2302,17 @@ impl std.Json for GuardrailContentBlock {
 @derive(std.Json, Default)
 pub struct GuardrailContentFilter {
     /// The guardrail type.
-    @std.Json(rename: "type", default: true)
-    pub r#type: GuardrailContentFilterType
+    @std.Json(rename: "type", omit_empty: true)
+    pub r#type: Option<GuardrailContentFilterType> = .None
     /// The guardrail confidence.
-    @std.Json(rename: "confidence", default: true)
-    pub confidence: GuardrailContentFilterConfidence
+    @std.Json(rename: "confidence", omit_empty: true)
+    pub confidence: Option<GuardrailContentFilterConfidence> = .None
     /// The filter strength setting for the guardrail content filter.
     @std.Json(rename: "filterStrength", omit_empty: true)
     pub filter_strength: Option<GuardrailContentFilterStrength> = .None
     /// The guardrail action.
-    @std.Json(rename: "action", default: true)
-    pub action: GuardrailContentPolicyAction
+    @std.Json(rename: "action", omit_empty: true)
+    pub action: Option<GuardrailContentPolicyAction> = .None
     /// Indicates whether content that breaches the guardrail configuration is detected.
     @std.Json(rename: "detected", omit_empty: true)
     pub detected: Option<bool> = .None
@@ -2344,22 +2322,22 @@ pub struct GuardrailContentFilter {
 @derive(std.Json, Default)
 pub struct GuardrailContentPolicyAssessment {
     /// The content policy filters.
-    @std.Json(rename: "filters", default: true)
-    pub filters: Vec<GuardrailContentFilter>
+    @std.Json(rename: "filters", omit_empty: true)
+    pub filters: Option<Vec<GuardrailContentFilter>> = .None
 }
 
 /// The details for the guardrails contextual grounding filter.
 @derive(Default)
 pub struct GuardrailContextualGroundingFilter {
     /// The contextual grounding filter type.
-    pub r#type: GuardrailContextualGroundingFilterType
+    pub r#type: Option<GuardrailContextualGroundingFilterType> = .None
     /// The threshold used by contextual grounding filter to determine whether the content is
     /// grounded or not.
-    pub threshold: f64
+    pub threshold: Option<f64> = .None
     /// The score generated by contextual grounding filter.
-    pub score: f64
+    pub score: Option<f64> = .None
     /// The action performed by the guardrails contextual grounding filter.
-    pub action: GuardrailContextualGroundingPolicyAction
+    pub action: Option<GuardrailContextualGroundingPolicyAction> = .None
     /// Indicates whether content that fails the contextual grounding evaluation (grounding or
     /// relevance score less than the corresponding threshold) was detected.
     pub detected: Option<bool> = .None
@@ -2370,10 +2348,10 @@ impl std.Json for GuardrailContextualGroundingFilter {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
         let more = false
         std.json.put(mut out, mut at, "{")
-        aws.internal.json_member<GuardrailContextualGroundingFilterType>(mut out, mut at, mut more, "type", x.r#type)
-        aws.internal.json_float_member<f64>(mut out, mut at, mut more, "threshold", x.threshold)
-        aws.internal.json_float_member<f64>(mut out, mut at, mut more, "score", x.score)
-        aws.internal.json_member<GuardrailContextualGroundingPolicyAction>(mut out, mut at, mut more, "action", x.action)
+        aws.internal.json_member_opt<GuardrailContextualGroundingFilterType>(mut out, mut at, mut more, "type", x.r#type)
+        aws.internal.json_float_member_opt<f64>(mut out, mut at, mut more, "threshold", x.threshold)
+        aws.internal.json_float_member_opt<f64>(mut out, mut at, mut more, "score", x.score)
+        aws.internal.json_member_opt<GuardrailContextualGroundingPolicyAction>(mut out, mut at, mut more, "action", x.action)
         aws.internal.json_member_opt<bool>(mut out, mut at, mut more, "detected", x.detected)
         std.json.put(mut out, mut at, "}")
     }
@@ -2391,10 +2369,10 @@ impl std.Json for GuardrailContextualGroundingFilter {
         loop {
             let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
             match key {
-                "type" => out.r#type = aws.internal.json_field<GuardrailContextualGroundingFilterType>(bytes, mut at, depth, key, found, mut seen0, 0)?,
-                "threshold" => out.threshold = aws.internal.json_float_field<f64>(bytes, mut at, depth, key, found, mut seen0, 1)?,
-                "score" => out.score = aws.internal.json_float_field<f64>(bytes, mut at, depth, key, found, mut seen0, 2)?,
-                "action" => out.action = aws.internal.json_field<GuardrailContextualGroundingPolicyAction>(bytes, mut at, depth, key, found, mut seen0, 3)?,
+                "type" => out.r#type = aws.internal.json_field<Option<GuardrailContextualGroundingFilterType>>(bytes, mut at, depth, key, found, mut seen0, 0)?,
+                "threshold" => out.threshold = aws.internal.json_float_field<Option<f64>>(bytes, mut at, depth, key, found, mut seen0, 1)?,
+                "score" => out.score = aws.internal.json_float_field<Option<f64>>(bytes, mut at, depth, key, found, mut seen0, 2)?,
+                "action" => out.action = aws.internal.json_field<Option<GuardrailContextualGroundingPolicyAction>>(bytes, mut at, depth, key, found, mut seen0, 3)?,
                 "detected" => out.detected = aws.internal.json_field<Option<bool>>(bytes, mut at, depth, key, found, mut seen0, 4)?,
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
@@ -2474,11 +2452,11 @@ impl std.Json for GuardrailConverseContentBlock {
 @derive(std.Json, Default)
 pub struct GuardrailConverseImageBlock {
     /// The format details for the image type of the guardrail converse image block.
-    @std.Json(rename: "format", default: true)
-    pub format: GuardrailConverseImageFormat
+    @std.Json(rename: "format", omit_empty: true)
+    pub format: Option<GuardrailConverseImageFormat> = .None
     /// The image source (image bytes) of the guardrail converse image block.
-    @std.Json(rename: "source", default: true)
-    pub source: GuardrailConverseImageSource
+    @std.Json(rename: "source", omit_empty: true)
+    pub source: Option<GuardrailConverseImageSource> = .None
 }
 
 /// The image source (image bytes) of the guardrail converse image source.
@@ -2537,8 +2515,8 @@ impl std.Json for GuardrailConverseImageSource {
 @derive(std.Json, Default)
 pub struct GuardrailConverseTextBlock {
     /// The text that you want to guard.
-    @std.Json(rename: "text", default: true)
-    pub text: str
+    @std.Json(rename: "text", omit_empty: true)
+    pub text: Option<str> = .None
     /// The qualifier details for the guardrails contextual grounding filter.
     @std.Json(rename: "qualifiers", omit_empty: true)
     pub qualifiers: Option<Vec<GuardrailConverseContentQualifier>> = .None
@@ -2559,11 +2537,11 @@ pub struct GuardrailCoverage {
 @derive(std.Json, Default)
 pub struct GuardrailCustomWord {
     /// The match for the custom word.
-    @std.Json(rename: "match", default: true)
-    pub r#match: str
+    @std.Json(rename: "match", omit_empty: true)
+    pub r#match: Option<str> = .None
     /// The action for the custom word.
-    @std.Json(rename: "action", default: true)
-    pub action: GuardrailWordPolicyAction
+    @std.Json(rename: "action", omit_empty: true)
+    pub action: Option<GuardrailWordPolicyAction> = .None
     /// Indicates whether custom word content that breaches the guardrail configuration is detected.
     @std.Json(rename: "detected", omit_empty: true)
     pub detected: Option<bool> = .None
@@ -2571,13 +2549,13 @@ pub struct GuardrailCustomWord {
 
 /// Contain an image which user wants guarded. This block is accepted by the guardrails independent
 /// API.
-@derive(std.Json, Default)
+@derive(std.Json)
 pub struct GuardrailImageBlock {
     /// The format details for the file type of the image blocked by the guardrail.
-    @std.Json(rename: "format", default: true)
+    @std.Json(rename: "format")
     pub format: GuardrailImageFormat
     /// The image source (image bytes) details of the image blocked by the guardrail.
-    @std.Json(rename: "source", default: true)
+    @std.Json(rename: "source")
     pub source: GuardrailImageSource
 }
 
@@ -2662,14 +2640,14 @@ pub struct GuardrailInvocationMetrics {
 @derive(std.Json, Default)
 pub struct GuardrailManagedWord {
     /// The match for the managed word.
-    @std.Json(rename: "match", default: true)
-    pub r#match: str
+    @std.Json(rename: "match", omit_empty: true)
+    pub r#match: Option<str> = .None
     /// The type for the managed word.
-    @std.Json(rename: "type", default: true)
-    pub r#type: GuardrailManagedWordType
+    @std.Json(rename: "type", omit_empty: true)
+    pub r#type: Option<GuardrailManagedWordType> = .None
     /// The action for the managed word.
-    @std.Json(rename: "action", default: true)
-    pub action: GuardrailWordPolicyAction
+    @std.Json(rename: "action", omit_empty: true)
+    pub action: Option<GuardrailWordPolicyAction> = .None
     /// Indicates whether managed word content that breaches the guardrail configuration is
     /// detected.
     @std.Json(rename: "detected", omit_empty: true)
@@ -2688,14 +2666,14 @@ pub struct GuardrailOutputContent {
 @derive(std.Json, Default)
 pub struct GuardrailPiiEntityFilter {
     /// The PII entity filter match.
-    @std.Json(rename: "match", default: true)
-    pub r#match: str
+    @std.Json(rename: "match", omit_empty: true)
+    pub r#match: Option<str> = .None
     /// The PII entity filter type.
-    @std.Json(rename: "type", default: true)
-    pub r#type: GuardrailPiiEntityType
+    @std.Json(rename: "type", omit_empty: true)
+    pub r#type: Option<GuardrailPiiEntityType> = .None
     /// The PII entity filter action.
-    @std.Json(rename: "action", default: true)
-    pub action: GuardrailSensitiveInformationPolicyAction
+    @std.Json(rename: "action", omit_empty: true)
+    pub action: Option<GuardrailSensitiveInformationPolicyAction> = .None
     /// Indicates whether personally identifiable information (PII) that breaches the guardrail
     /// configuration is detected.
     @std.Json(rename: "detected", omit_empty: true)
@@ -2715,8 +2693,8 @@ pub struct GuardrailRegexFilter {
     @std.Json(rename: "regex", omit_empty: true)
     pub regex: Option<str> = .None
     /// The region filter action.
-    @std.Json(rename: "action", default: true)
-    pub action: GuardrailSensitiveInformationPolicyAction
+    @std.Json(rename: "action", omit_empty: true)
+    pub action: Option<GuardrailSensitiveInformationPolicyAction> = .None
     /// Indicates whether custom regex entities that breach the guardrail configuration are
     /// detected.
     @std.Json(rename: "detected", omit_empty: true)
@@ -2727,11 +2705,11 @@ pub struct GuardrailRegexFilter {
 @derive(std.Json, Default)
 pub struct GuardrailSensitiveInformationPolicyAssessment {
     /// The PII entities in the assessment.
-    @std.Json(rename: "piiEntities", default: true)
-    pub pii_entities: Vec<GuardrailPiiEntityFilter>
+    @std.Json(rename: "piiEntities", omit_empty: true)
+    pub pii_entities: Option<Vec<GuardrailPiiEntityFilter>> = .None
     /// The regex queries in the assessment.
-    @std.Json(rename: "regexes", default: true)
-    pub regexes: Vec<GuardrailRegexFilter>
+    @std.Json(rename: "regexes", omit_empty: true)
+    pub regexes: Option<Vec<GuardrailRegexFilter>> = .None
 }
 
 /// Configuration information for a guardrail that you use with the ConverseStream action.
@@ -2752,10 +2730,10 @@ pub struct GuardrailStreamConfiguration {
 }
 
 /// The text block to be evaluated by the guardrail.
-@derive(std.Json, Default)
+@derive(std.Json)
 pub struct GuardrailTextBlock {
     /// The input text details to be evaluated by the guardrail.
-    @std.Json(rename: "text", default: true)
+    @std.Json(rename: "text")
     pub text: str
     /// The qualifiers describing the text block.
     @std.Json(rename: "qualifiers", omit_empty: true)
@@ -2777,14 +2755,14 @@ pub struct GuardrailTextCharactersCoverage {
 @derive(std.Json, Default)
 pub struct GuardrailTopic {
     /// The name for the guardrail.
-    @std.Json(rename: "name", default: true)
-    pub name: str
+    @std.Json(rename: "name", omit_empty: true)
+    pub name: Option<str> = .None
     /// The type behavior that the guardrail should perform when the model detects the topic.
-    @std.Json(rename: "type", default: true)
-    pub r#type: GuardrailTopicType
+    @std.Json(rename: "type", omit_empty: true)
+    pub r#type: Option<GuardrailTopicType> = .None
     /// The action the guardrail should take when it intervenes on a topic.
-    @std.Json(rename: "action", default: true)
-    pub action: GuardrailTopicPolicyAction
+    @std.Json(rename: "action", omit_empty: true)
+    pub action: Option<GuardrailTopicPolicyAction> = .None
     /// Indicates whether topic content that breaches the guardrail configuration is detected.
     @std.Json(rename: "detected", omit_empty: true)
     pub detected: Option<bool> = .None
@@ -2794,8 +2772,8 @@ pub struct GuardrailTopic {
 @derive(std.Json, Default)
 pub struct GuardrailTopicPolicyAssessment {
     /// The topics in the assessment.
-    @std.Json(rename: "topics", default: true)
-    pub topics: Vec<GuardrailTopic>
+    @std.Json(rename: "topics", omit_empty: true)
+    pub topics: Option<Vec<GuardrailTopic>> = .None
 }
 
 /// A Top level guardrail trace object. For more information, see ConverseTrace.
@@ -2819,23 +2797,23 @@ pub struct GuardrailTraceAssessment {
 @derive(std.Json, Default)
 pub struct GuardrailUsage {
     /// The topic policy units processed by the guardrail.
-    @std.Json(rename: "topicPolicyUnits", default: true)
-    pub topic_policy_units: i32
+    @std.Json(rename: "topicPolicyUnits", omit_empty: true)
+    pub topic_policy_units: Option<i32> = .None
     /// The content policy units processed by the guardrail.
-    @std.Json(rename: "contentPolicyUnits", default: true)
-    pub content_policy_units: i32
+    @std.Json(rename: "contentPolicyUnits", omit_empty: true)
+    pub content_policy_units: Option<i32> = .None
     /// The word policy units processed by the guardrail.
-    @std.Json(rename: "wordPolicyUnits", default: true)
-    pub word_policy_units: i32
+    @std.Json(rename: "wordPolicyUnits", omit_empty: true)
+    pub word_policy_units: Option<i32> = .None
     /// The sensitive information policy units processed by the guardrail.
-    @std.Json(rename: "sensitiveInformationPolicyUnits", default: true)
-    pub sensitive_information_policy_units: i32
+    @std.Json(rename: "sensitiveInformationPolicyUnits", omit_empty: true)
+    pub sensitive_information_policy_units: Option<i32> = .None
     /// The sensitive information policy free units processed by the guardrail.
-    @std.Json(rename: "sensitiveInformationPolicyFreeUnits", default: true)
-    pub sensitive_information_policy_free_units: i32
+    @std.Json(rename: "sensitiveInformationPolicyFreeUnits", omit_empty: true)
+    pub sensitive_information_policy_free_units: Option<i32> = .None
     /// The contextual grounding policy units processed by the guardrail.
-    @std.Json(rename: "contextualGroundingPolicyUnits", default: true)
-    pub contextual_grounding_policy_units: i32
+    @std.Json(rename: "contextualGroundingPolicyUnits", omit_empty: true)
+    pub contextual_grounding_policy_units: Option<i32> = .None
     /// The content policy image units processed by the guardrail.
     @std.Json(rename: "contentPolicyImageUnits", omit_empty: true)
     pub content_policy_image_units: Option<i32> = .None
@@ -2852,22 +2830,22 @@ pub struct GuardrailUsage {
 @derive(std.Json, Default)
 pub struct GuardrailWordPolicyAssessment {
     /// Custom words in the assessment.
-    @std.Json(rename: "customWords", default: true)
-    pub custom_words: Vec<GuardrailCustomWord>
+    @std.Json(rename: "customWords", omit_empty: true)
+    pub custom_words: Option<Vec<GuardrailCustomWord>> = .None
     /// Managed word lists in the assessment.
-    @std.Json(rename: "managedWordLists", default: true)
-    pub managed_word_lists: Vec<GuardrailManagedWord>
+    @std.Json(rename: "managedWordLists", omit_empty: true)
+    pub managed_word_lists: Option<Vec<GuardrailManagedWord>> = .None
 }
 
 /// Image content for a message.
 @derive(std.Json, Default)
 pub struct ImageBlock {
     /// The format of the image.
-    @std.Json(rename: "format", default: true)
-    pub format: ImageFormat
+    @std.Json(rename: "format", omit_empty: true)
+    pub format: Option<ImageFormat> = .None
     /// The source for the image.
-    @std.Json(rename: "source", default: true)
-    pub source: ImageSource
+    @std.Json(rename: "source", omit_empty: true)
+    pub source: Option<ImageSource> = .None
     /// Error information if the image block could not be processed or contains invalid data.
     @std.Json(rename: "error", omit_empty: true)
     pub error: Option<ErrorBlock> = .None
@@ -2888,8 +2866,8 @@ pub struct ImageBlockDelta {
 @derive(std.Json, Default)
 pub struct ImageBlockStart {
     /// The format of the image data that will be streamed in subsequent delta events.
-    @std.Json(rename: "format", default: true)
-    pub format: ImageFormat
+    @std.Json(rename: "format", omit_empty: true)
+    pub format: Option<ImageFormat> = .None
 }
 
 /// The source for an image.
@@ -3018,7 +2996,7 @@ pub struct InternalServerException {
     pub message: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct InvokeGuardrailChecksRequest {
     /// The messages to evaluate against the specified guardrail checks. Each message includes a
     /// role and one or more content blocks.
@@ -3034,13 +3012,13 @@ pub struct InvokeGuardrailChecksRequest {
 pub struct InvokeGuardrailChecksResponse {
     /// The per-check results containing findings from the guardrail evaluation.
     @aws.Http(body: "results")
-    pub results: GuardrailChecksResults
+    pub results: Option<GuardrailChecksResults> = .None
     /// The per-check text unit consumption for the guardrail evaluation.
     @aws.Http(body: "usage")
-    pub usage: GuardrailChecksUsageResults
+    pub usage: Option<GuardrailChecksUsageResults> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct InvokeModelRequest {
     /// The prompt and inference parameters in the format specified in the contentType in the
     /// header. You must provide the body in JSON format. To see the format and content of the
@@ -3091,10 +3069,10 @@ pub struct InvokeModelResponse {
     /// the format and content of the request and response bodies for different models, refer to
     /// Inference parameters.
     @aws.Http(payload: "blob")
-    pub body: aws.Blob
+    pub body: Option<aws.Blob> = .None
     /// The MIME type of the inference result.
     @aws.Http(header: "Content-Type")
-    pub content_type: str
+    pub content_type: Option<str> = .None
     /// Model performance settings for the request.
     @aws.Http(header: "X-Amzn-Bedrock-PerformanceConfig-Latency")
     pub performance_config_latency: Option<PerformanceConfigLatency> = .None
@@ -3106,12 +3084,12 @@ pub struct InvokeModelResponse {
 /// The body of an InvokeModel API request for token counting. This structure mirrors the input
 /// format for the InvokeModel operation, allowing you to count tokens for raw text inference
 /// requests.
-@derive(std.Json, Default)
+@derive(std.Json)
 pub struct InvokeModelTokensRequest {
     /// The request body to count tokens for, formatted according to the model's expected input
     /// format. To learn about the input format for different models, see Model inference parameters
     /// and responses.
-    @std.Json(rename: "body", default: true)
+    @std.Json(rename: "body")
     pub body: aws.Blob
 }
 
@@ -3192,7 +3170,7 @@ impl aws.EventUnion for InvokeModelWithBidirectionalStreamOutput {
     }
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct InvokeModelWithBidirectionalStreamRequest {
     /// The model ID or ARN of the model ID to use. Currently, only amazon.nova-sonic-v1:0 is
     /// supported.
@@ -3203,7 +3181,7 @@ pub struct InvokeModelWithBidirectionalStreamRequest {
 @derive(aws.RestOutput, Default)
 pub struct InvokeModelWithBidirectionalStreamResponse {}
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct InvokeModelWithResponseStreamRequest {
     /// The prompt and inference parameters in the format specified in the contentType in the
     /// header. You must provide the body in JSON format. To see the format and content of the
@@ -3252,7 +3230,7 @@ pub struct InvokeModelWithResponseStreamRequest {
 pub struct InvokeModelWithResponseStreamResponse {
     /// The MIME type of the inference result.
     @aws.Http(header: "X-Amzn-Bedrock-Content-Type")
-    pub content_type: str
+    pub content_type: Option<str> = .None
     /// Model performance settings for the request.
     @aws.Http(header: "X-Amzn-Bedrock-PerformanceConfig-Latency")
     pub performance_config_latency: Option<PerformanceConfigLatency> = .None
@@ -3262,11 +3240,11 @@ pub struct InvokeModelWithResponseStreamResponse {
 }
 
 /// JSON schema structured output format options.
-@derive(std.Json, Default)
+@derive(std.Json)
 pub struct JsonSchemaDefinition {
     /// The JSON schema to constrain the model's output. For more information, see JSON Schema
     /// Reference.
-    @std.Json(rename: "schema", default: true)
+    @std.Json(rename: "schema")
     pub schema: str
     /// The name of the JSON schema.
     @std.Json(rename: "name", omit_empty: true)
@@ -3315,27 +3293,27 @@ pub struct ListAsyncInvokesResponse {
 @derive(std.Json, Default)
 pub struct Message {
     /// The role that the message plays in the message.
-    @std.Json(rename: "role", default: true)
-    pub role: ConversationRole
+    @std.Json(rename: "role", omit_empty: true)
+    pub role: Option<ConversationRole> = .None
     /// The message content.
-    @std.Json(rename: "content", default: true)
-    pub content: Vec<ContentBlock>
+    @std.Json(rename: "content", omit_empty: true)
+    pub content: Option<Vec<ContentBlock>> = .None
 }
 
 /// The start of a message.
 @derive(std.Json, Default)
 pub struct MessageStartEvent {
     /// The role for the message.
-    @std.Json(rename: "role", default: true)
-    pub role: ConversationRole
+    @std.Json(rename: "role", omit_empty: true)
+    pub role: Option<ConversationRole> = .None
 }
 
 /// The stop event for a message.
 @derive(std.Json, Default)
 pub struct MessageStopEvent {
     /// The reason why the model stopped generating output.
-    @std.Json(rename: "stopReason", default: true)
-    pub stop_reason: StopReason
+    @std.Json(rename: "stopReason", omit_empty: true)
+    pub stop_reason: Option<StopReason> = .None
     /// The additional model response fields.
     @std.Json(rename: "additionalModelResponseFields", omit_empty: true)
     pub additional_model_response_fields: Option<std.json.Value> = .None
@@ -3397,13 +3375,13 @@ pub struct OutputConfig {
 }
 
 /// Structured output parameters to control the model's response.
-@derive(std.Json, Default)
+@derive(std.Json)
 pub struct OutputFormat {
     /// The type of structured output format.
-    @std.Json(rename: "type", default: true)
+    @std.Json(rename: "type")
     pub r#type: OutputFormatType
     /// The structure that the model's output must adhere to.
-    @std.Json(rename: "structure", default: true)
+    @std.Json(rename: "structure")
     pub structure: OutputFormatStructure
 }
 
@@ -3661,8 +3639,8 @@ impl std.Json for ReasoningContentBlockDelta {
 @derive(std.Json, Default)
 pub struct ReasoningTextBlock {
     /// The reasoning that the model used to return the output.
-    @std.Json(rename: "text", default: true)
-    pub text: str
+    @std.Json(rename: "text", omit_empty: true)
+    pub text: Option<str> = .None
     /// A token that verifies that the reasoning text was generated by the model. If you pass a
     /// reasoning block back to the API in a multi-turn conversation, include the text and its
     /// signature unmodified.
@@ -3733,8 +3711,8 @@ impl aws.EventUnion for ResponseStream {
 @derive(std.Json, Default)
 pub struct S3Location {
     /// An object URI starting with s3://.
-    @std.Json(rename: "uri", default: true)
-    pub uri: str
+    @std.Json(rename: "uri", omit_empty: true)
+    pub uri: Option<str> = .None
     /// If the bucket belongs to another AWS account, specify that account's ID.
     @std.Json(rename: "bucketOwner", omit_empty: true)
     pub bucket_owner: Option<str> = .None
@@ -3745,14 +3723,14 @@ pub struct S3Location {
 @derive(std.Json, Default)
 pub struct SearchResultBlock {
     /// The source URL or identifier for the content.
-    @std.Json(rename: "source", default: true)
-    pub source: str
+    @std.Json(rename: "source", omit_empty: true)
+    pub source: Option<str> = .None
     /// A descriptive title for the search result.
-    @std.Json(rename: "title", default: true)
-    pub title: str
+    @std.Json(rename: "title", omit_empty: true)
+    pub title: Option<str> = .None
     /// An array of search result content block.
-    @std.Json(rename: "content", default: true)
-    pub content: Vec<SearchResultContentBlock>
+    @std.Json(rename: "content", omit_empty: true)
+    pub content: Option<Vec<SearchResultContentBlock>> = .None
     /// Configuration setting for citations
     @std.Json(rename: "citations", omit_empty: true)
     pub citations: Option<CitationsConfig> = .None
@@ -3762,8 +3740,8 @@ pub struct SearchResultBlock {
 @derive(std.Json, Default)
 pub struct SearchResultContentBlock {
     /// The actual text content
-    @std.Json(rename: "text", default: true)
-    pub text: str
+    @std.Json(rename: "text", omit_empty: true)
+    pub text: Option<str> = .None
 }
 
 /// Specifies a search result location within the content array, providing positioning information
@@ -3793,8 +3771,8 @@ pub struct ServiceQuotaExceededException {
 @derive(std.Json, Default)
 pub struct ServiceTier {
     /// Specifies the processing tier type used for serving the request.
-    @std.Json(rename: "type", default: true)
-    pub r#type: ServiceTierType
+    @std.Json(rename: "type", omit_empty: true)
+    pub r#type: Option<ServiceTierType> = .None
 }
 
 /// The service isn't currently available. For troubleshooting this error, see ServiceUnavailable in
@@ -3807,14 +3785,14 @@ pub struct ServiceUnavailableException {
 
 /// The model must request a specific tool. For example, {"tool" : {"name" : "Your tool name"}}. For
 /// more information, see Call a tool with the Converse API in the Amazon Bedrock User Guide
-@derive(std.Json, Default)
+@derive(std.Json)
 pub struct SpecificToolChoice {
     /// The name of the tool that the model must request.
-    @std.Json(rename: "name", default: true)
+    @std.Json(rename: "name")
     pub name: str
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct StartAsyncInvokeRequest {
     /// Specify idempotency token to ensure that requests are not duplicated.
     @aws.Http(body: "clientRequestToken", token: true)
@@ -3824,7 +3802,7 @@ pub struct StartAsyncInvokeRequest {
     pub model_id: str
     /// Input to send to the model.
     @aws.Http(body: "modelInput")
-    pub model_input: Option<std.json.Value> = .None
+    pub model_input: std.json.Value
     /// Where to store the output.
     @aws.Http(body: "outputDataConfig")
     pub output_data_config: AsyncInvokeOutputDataConfig
@@ -3837,7 +3815,7 @@ pub struct StartAsyncInvokeRequest {
 pub struct StartAsyncInvokeResponse {
     /// The ARN of the invocation.
     @aws.Http(body: "invocationArn")
-    pub invocation_arn: str
+    pub invocation_arn: Option<str> = .None
 }
 
 /// Contains configurations for instructions to provide the model for how to handle input. To learn
@@ -3903,21 +3881,21 @@ impl std.Json for SystemContentBlock {
 
 /// Specifies a system-defined tool for the model to use. System-defined tools are tools that are
 /// created and provided by the model provider.
-@derive(std.Json, Default)
+@derive(std.Json)
 pub struct SystemTool {
     /// The name of the system-defined tool that you want to call.
-    @std.Json(rename: "name", default: true)
+    @std.Json(rename: "name")
     pub name: str
 }
 
 /// A tag.
-@derive(std.Json, Default)
+@derive(std.Json)
 pub struct Tag {
     /// The tag's key.
-    @std.Json(rename: "key", default: true)
+    @std.Json(rename: "key")
     pub key: str
     /// The tag's value.
-    @std.Json(rename: "value", default: true)
+    @std.Json(rename: "value")
     pub value: str
 }
 
@@ -3933,14 +3911,14 @@ pub struct ThrottlingException {
 @derive(std.Json, Default)
 pub struct TokenUsage {
     /// The number of tokens sent in the request to the model.
-    @std.Json(rename: "inputTokens", default: true)
-    pub input_tokens: i32
+    @std.Json(rename: "inputTokens", omit_empty: true)
+    pub input_tokens: Option<i32> = .None
     /// The number of tokens that the model generated for the request.
-    @std.Json(rename: "outputTokens", default: true)
-    pub output_tokens: i32
+    @std.Json(rename: "outputTokens", omit_empty: true)
+    pub output_tokens: Option<i32> = .None
     /// The total of input tokens and tokens generated by the model.
-    @std.Json(rename: "totalTokens", default: true)
-    pub total_tokens: i32
+    @std.Json(rename: "totalTokens", omit_empty: true)
+    pub total_tokens: Option<i32> = .None
     /// The number of input tokens read from the cache for the request.
     @std.Json(rename: "cacheReadInputTokens", omit_empty: true)
     pub cache_read_input_tokens: Option<i32> = .None
@@ -4019,8 +3997,8 @@ impl std.Json for Tool {
 @derive(std.Json, Default)
 pub struct ToolAdditionBlock {
     /// A reference to the tool to add to the available tool set.
-    @std.Json(rename: "tool", default: true)
-    pub tool: ToolReference
+    @std.Json(rename: "tool", omit_empty: true)
+    pub tool: Option<ToolReference> = .None
 }
 
 /// Determines which tools the model should request in a call to Converse or ConverseStream. For
@@ -4087,10 +4065,10 @@ impl std.Json for ToolChoice {
 
 /// Configuration information for the tools that you pass to a model. For more information, see Tool
 /// use (function calling) in the Amazon Bedrock User Guide.
-@derive(std.Json, Default)
+@derive(std.Json)
 pub struct ToolConfiguration {
     /// An array of tools that you want to pass to a model.
-    @std.Json(rename: "tools", default: true)
+    @std.Json(rename: "tools")
     pub tools: Vec<Tool>
     /// If supported by model, forces the model to request a tool.
     @std.Json(rename: "toolChoice", omit_empty: true)
@@ -4171,8 +4149,8 @@ pub struct ToolReference {
 @derive(std.Json, Default)
 pub struct ToolRemovalBlock {
     /// A reference to the tool to remove from the available tool set.
-    @std.Json(rename: "tool", default: true)
-    pub tool: ToolReference
+    @std.Json(rename: "tool", omit_empty: true)
+    pub tool: Option<ToolReference> = .None
 }
 
 /// A tool result block that contains the results for a tool request that the model previously made.
@@ -4180,11 +4158,11 @@ pub struct ToolRemovalBlock {
 @derive(std.Json, Default)
 pub struct ToolResultBlock {
     /// The ID of the tool request that this is the result for.
-    @std.Json(rename: "toolUseId", default: true)
-    pub tool_use_id: str
+    @std.Json(rename: "toolUseId", omit_empty: true)
+    pub tool_use_id: Option<str> = .None
     /// The content for tool result content block.
-    @std.Json(rename: "content", default: true)
-    pub content: Vec<ToolResultContentBlock>
+    @std.Json(rename: "content", omit_empty: true)
+    pub content: Option<Vec<ToolResultContentBlock>> = .None
     /// The status for the tool result content block.
     @std.Json(rename: "status", omit_empty: true)
     pub status: Option<ToolResultStatus> = .None
@@ -4254,8 +4232,8 @@ impl std.Json for ToolResultBlockDelta {
 @derive(std.Json, Default)
 pub struct ToolResultBlockStart {
     /// The ID of the tool that was used to generate this tool result block.
-    @std.Json(rename: "toolUseId", default: true)
-    pub tool_use_id: str
+    @std.Json(rename: "toolUseId", omit_empty: true)
+    pub tool_use_id: Option<str> = .None
     /// The type for the tool that was used to generate this tool result block.
     @std.Json(rename: "type", omit_empty: true)
     pub r#type: Option<str> = .None
@@ -4338,16 +4316,16 @@ impl std.Json for ToolResultContentBlock {
 
 /// The specification for the tool. For more information, see Call a tool with the Converse API in
 /// the Amazon Bedrock User Guide.
-@derive(std.Json, Default)
+@derive(std.Json)
 pub struct ToolSpecification {
     /// The name for the tool.
-    @std.Json(rename: "name", default: true)
+    @std.Json(rename: "name")
     pub name: str
     /// The description for the tool.
     @std.Json(rename: "description", omit_empty: true)
     pub description: Option<str> = .None
     /// The input schema for the tool in JSON format.
-    @std.Json(rename: "inputSchema", default: true)
+    @std.Json(rename: "inputSchema")
     pub input_schema: ToolInputSchema
     /// Flag to enable structured output enforcement on a tool usage response.
     @std.Json(rename: "strict", omit_empty: true)
@@ -4360,14 +4338,14 @@ pub struct ToolSpecification {
 @derive(std.Json, Default)
 pub struct ToolUseBlock {
     /// The ID for the tool request.
-    @std.Json(rename: "toolUseId", default: true)
-    pub tool_use_id: str
+    @std.Json(rename: "toolUseId", omit_empty: true)
+    pub tool_use_id: Option<str> = .None
     /// The name of the tool that the model wants to use.
-    @std.Json(rename: "name", default: true)
-    pub name: str
+    @std.Json(rename: "name", omit_empty: true)
+    pub name: Option<str> = .None
     /// The input to pass to the tool.
-    @std.Json(rename: "input")
-    pub input: std.json.Value = .Null
+    @std.Json(rename: "input", omit_empty: true)
+    pub input: Option<std.json.Value> = .None
     /// The type for the tool request.
     @std.Json(rename: "type", omit_empty: true)
     pub r#type: Option<ToolUseType> = .None
@@ -4377,8 +4355,8 @@ pub struct ToolUseBlock {
 @derive(std.Json, Default)
 pub struct ToolUseBlockDelta {
     /// The input for a requested tool.
-    @std.Json(rename: "input", default: true)
-    pub input: str
+    @std.Json(rename: "input", omit_empty: true)
+    pub input: Option<str> = .None
 }
 
 /// The start of a tool use block. For more information, see Call a tool with the Converse API in
@@ -4386,11 +4364,11 @@ pub struct ToolUseBlockDelta {
 @derive(std.Json, Default)
 pub struct ToolUseBlockStart {
     /// The ID for the tool request.
-    @std.Json(rename: "toolUseId", default: true)
-    pub tool_use_id: str
+    @std.Json(rename: "toolUseId", omit_empty: true)
+    pub tool_use_id: Option<str> = .None
     /// The name of the tool that the model is requesting to use.
-    @std.Json(rename: "name", default: true)
-    pub name: str
+    @std.Json(rename: "name", omit_empty: true)
+    pub name: Option<str> = .None
     /// The type for the tool request.
     @std.Json(rename: "type", omit_empty: true)
     pub r#type: Option<ToolUseType> = .None
@@ -4408,11 +4386,11 @@ pub struct ValidationException {
 @derive(std.Json, Default)
 pub struct VideoBlock {
     /// The block's format.
-    @std.Json(rename: "format", default: true)
-    pub format: VideoFormat
+    @std.Json(rename: "format", omit_empty: true)
+    pub format: Option<VideoFormat> = .None
     /// The block's source.
-    @std.Json(rename: "source", default: true)
-    pub source: VideoSource
+    @std.Json(rename: "source", omit_empty: true)
+    pub source: Option<VideoSource> = .None
 }
 
 /// A video source. You can upload a smaller video as a base64-encoded string as long as the encoded

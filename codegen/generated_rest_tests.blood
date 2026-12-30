@@ -62,10 +62,10 @@ test "Scheduler create_schedule puts the name in the path and the rest in a JSON
             name: "nightly",
             schedule_expression: "rate(1 day)",
             start_date: .Some(aws.from_epoch_seconds(1_700_000_000)),
-            target: aws.scheduler.Target { arn: "arn:aws:sqs:eu-west-1:123456789012:jobs", role_arn: "arn:aws:iam::123456789012:role/run", input: .Some("{}") },
-            flexible_time_window: aws.scheduler.FlexibleTimeWindow { mode: aws.scheduler.FlexibleTimeWindowMode.OFF },
+            target: aws.scheduler.Target { arn: .Some("arn:aws:sqs:eu-west-1:123456789012:jobs"), role_arn: .Some("arn:aws:iam::123456789012:role/run"), input: .Some("{}") },
+            flexible_time_window: aws.scheduler.FlexibleTimeWindow { mode: .Some(aws.scheduler.FlexibleTimeWindowMode.OFF) },
         })?
-        assert out.schedule_arn == "arn:aws:scheduler:eu-west-1:123456789012:schedule/default/nightly"
+        assert out.schedule_arn == .Some("arn:aws:scheduler:eu-west-1:123456789012:schedule/default/nightly")
     }
     // A timestamp in a JSON body is epoch seconds. Unset members are left out, but for the
     // idempotency token: the client makes the one its caller did not give.
@@ -84,13 +84,14 @@ test "Scheduler list_schedules sends its input as query parameters and decodes t
             max_results: .Some(10),
         })?
         assert page.next_token == .Some("t-2")
-        assert page.schedules.len() == 1
-        let first = page.schedules[0]
+        let .Some(schedules) = page.schedules else { fail aws.Error { kind: .Serialization, code: "Test", message: "no schedules" } }
+        assert schedules.len() == 1
+        let first = schedules[0]
         assert first.name == .Some("nightly")
         // The model gives the states with the older `enum` trait: they are an enum all the same.
         assert first.state == .Some(aws.scheduler.ScheduleState.ENABLED)
         assert (first.creation_date ?? std.time.Timestamp { ns: 0 }).ns == 1_700_000_000_500_000_000
-        assert (first.target ?? aws.scheduler.TargetSummary { arn: "" }).arn == "arn:aws:sqs:eu-west-1:123456789012:jobs"
+        assert (first.target ?? aws.scheduler.TargetSummary {}).arn == .Some("arn:aws:sqs:eu-west-1:123456789012:jobs")
     }
     // No body members: no body, and no content type.
     assert rest_sent(w) == ["GET /schedules?ScheduleGroup=default&NamePrefix=night%20%26%20day&MaxResults=10"]
@@ -117,7 +118,7 @@ test "Scheduler sends the idempotency token of its caller, and makes the one it 
     defer rest_hang_up(move w)
     provide { RestFake(w), aws.scheduler.Scheduler.Live } {
         let made = aws.scheduler.Scheduler.create_schedule_group(aws.scheduler.CreateScheduleGroupInput { name: "night-shift" })?
-        assert made.schedule_group_arn == "arn:aws:scheduler:eu-west-1:123456789012:schedule-group/night-shift"
+        assert made.schedule_group_arn == .Some("arn:aws:scheduler:eu-west-1:123456789012:schedule-group/night-shift")
         let _ = aws.scheduler.Scheduler.create_schedule_group(aws.scheduler.CreateScheduleGroupInput { name: "night-shift", client_token: .Some("mine") })?
         let _ = aws.scheduler.Scheduler.delete_schedule_group(aws.scheduler.DeleteScheduleGroupInput { name: "night-shift" })?
         let _ = aws.scheduler.Scheduler.delete_schedule_group(aws.scheduler.DeleteScheduleGroupInput { name: "night-shift", client_token: .Some("mine too") })?

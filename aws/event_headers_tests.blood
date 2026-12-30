@@ -310,13 +310,38 @@ priv fn hx_headers(m: aws.eventstream.Message) -> Vec<str> {
     out
 }
 
-/// The message of the event `part` with `headers` after those that say what it is.
+/// The message of the event `part` with `headers` after those that say what it is, and then
+/// the two headers its event has without an `Option`, `Seq` and `Kind`, where `headers` has
+/// none of that name: a message without them is refused.
 priv fn hx_part_message(headers: Vec<aws.eventstream.Header>, payload: str) -> aws.eventstream.Message {
     let m = aws.eventstream.Message.event("part", "application/octet-stream", std.bytes.of_str(payload))
+    let seq = false
+    let kind = false
     for h in headers {
+        if h.name == "Seq" { seq = true }
+        if h.name == "Kind" { kind = true }
         m.headers.push(aws.eventstream.Header { name: h.name.clone(), value: h.value.clone() })
     }
+    if !seq { m.headers.push(hx_named("Seq", aws.eventstream.Value.Long { value: 0 })) }
+    if !kind { m.headers.push(hx_named("Kind", aws.eventstream.Value.Text { value: "" })) }
     m
+}
+
+/// `m` without its headers of the name `name`.
+priv fn hx_without(m: aws.eventstream.Message, name: str) -> aws.eventstream.Message {
+    let out = aws.eventstream.Message { payload: m.payload.clone() }
+    for h in m.headers {
+        if h.name != name { out.headers.push(aws.eventstream.Header { name: h.name.clone(), value: h.value.clone() }) }
+    }
+    out
+}
+
+/// What reading the event `name` of `HxParts` from `m` fails with.
+priv fn hx_unread(name: str, m: aws.eventstream.Message) -> str {
+    match try HxParts.from_message(name, m) {
+        .Ok(_) => "read",
+        .Err(e) => "${e.kind.name()} ${e.code}: ${e.message}",
+    }
 }
 
 priv fn hx_wire(hex: str) -> Vec<u8> {
@@ -387,21 +412,26 @@ test "the members of an event that are headers are read from the headers of its 
     assert p.at == .Some(std.time.Timestamp { ns: 1_700_000_000_250_000_000 })
     assert p.mode == .Some(HxMode { value: "slow" }) && p.seq == 9 && p.kind == HxMode { value: "fast" }
 
-    // A message without a header leaves its member unset, or at the zero of its type where
-    // the event always has it.
+    // A message without a header leaves its member unset. A header that is there with the
+    // zero of its type, or the empty text, is that value.
     let least = HxParts.from_message("part", hx_decoded(hx_wire(HX_LEAST_WIRE))?)?
     let .Some(.Part(l)) = least else { fail hx_test_error("no part") }
     assert l.final == .Some(false) && l.seq == 0 && l.kind.value == ""
     assert l.data_type == .None && l.tiny == .None && l.small == .None && l.count == .None && l.offset == .None
     assert l.digest == .None && l.at == .None && l.mode == .None
-    let bare = HxParts.from_message("part", aws.eventstream.Message.event("part", "application/octet-stream", []))?
+    let bare = HxParts.from_message("part", hx_part_message([], ""))?
     let .Some(.Part(b)) = bare else { fail hx_test_error("no part") }
     assert b.final == .None && b.seq == 0 && b.kind.value == "" && b.data_type == .None
 
-    // A payload alone is a message without headers.
-    let alone = HxParts.from_event("part", std.bytes.of_str("xyz"))?
-    let .Some(.Part(a)) = alone else { fail hx_test_error("no part") }
-    assert a.bytes == .Some(Blob.from_text("xyz")) && a.data_type == .None
+    // A member the event has without an `Option` has to be in the message: no zero and no
+    // empty text stand in for a header that is not there.
+    let none = aws.eventstream.Message.event("part", "application/octet-stream", [])
+    assert hx_unread("part", none) == "serialization MalformedEvent: its header `Seq` is missing"
+    assert hx_unread("part", hx_without(hx_part_message([], ""), "Kind")) == "serialization MalformedEvent: its header `Kind` is missing"
+    assert hx_unread("meta", aws.eventstream.Message.event("meta", "application/json", std.bytes.of_str("{\"Name\":\"n\"}"))) == "serialization MalformedEvent: its header `Hops` is missing"
+    assert hx_unread("mark", aws.eventstream.Message.event("mark", "", [])) == "serialization MalformedEvent: its header `Id` is missing"
+    // A payload alone is a message without headers, and so no event that has to have one.
+    assert (try HxParts.from_event("part", std.bytes.of_str("xyz"))) is .Err(e) && e.message == "its header `Seq` is missing"
 
     // Headers the event has no member for are passed over, the ones of the format included.
     let more = hx_part_message([hx_named("Later", aws.eventstream.Value.Int { value: 4 }), hx_named("DataType", aws.eventstream.Value.Text { value: "BINARY" })], "q")
@@ -430,6 +460,7 @@ test "what a union with headers writes is what it reads" {
     assert m.name == "a, \"b\" {c}" && m.size == .Some(3) && m.trace == .Some("t-1") && m.hops == 2
     // What the payload says of a member that is a header does not count: the header does.
     let said = aws.eventstream.Message.event("meta", "application/json", std.bytes.of_str("{\"Name\":\"n\",\"trace\":\"body\",\"Hops\":7}"))
+    said.headers.push(hx_named("Hops", aws.eventstream.Value.Int { value: 0 }))
     let .Some(.Meta(quiet)) = HxParts.from_message("meta", said)? else { fail hx_test_error("no meta") }
     assert quiet.name == "n" && quiet.trace == .None && quiet.hops == 0
 

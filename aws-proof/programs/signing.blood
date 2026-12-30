@@ -57,13 +57,12 @@ priv fn session_of(role_arn: str) -> aws.Credentials needs { aws.sts.Sts, std.sy
         duration_seconds: .Some(900),
     })?
     let .Some(temporary) = assumed.credentials else { fail proof.unexpected("AssumeRole answered without credentials") }
-    if temporary.session_token.is_empty() { fail proof.unexpected("AssumeRole answered without a session token") }
-    proof.say("assumed the role: a key of ${temporary.access_key_id.len()} characters and a session token of ${temporary.session_token.len()} bytes")
-    aws.Credentials {
-        access_key_id: temporary.access_key_id.clone(),
-        secret_access_key: temporary.secret_access_key.clone(),
-        session_token: temporary.session_token.clone(),
-    }
+    // An answer without one of the three is no credentials: nothing is put in its place.
+    let access_key_id = proof.need(temporary.access_key_id.clone(), "Credentials.AccessKeyId")?
+    let secret_access_key = proof.need(temporary.secret_access_key.clone(), "Credentials.SecretAccessKey")?
+    let session_token = proof.need(temporary.session_token.clone(), "Credentials.SessionToken")?
+    proof.say("assumed the role: a key of ${access_key_id.len()} characters and a session token of ${session_token.len()} bytes")
+    aws.Credentials { access_key_id, secret_access_key, session_token }
 }
 
 /// Fails unless `bare`, a call signed with the key of a session and without its token, was

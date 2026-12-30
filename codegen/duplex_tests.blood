@@ -142,7 +142,7 @@ test "an operation that is sent events while it answers with events is a call th
     @aws.op(name: "Talk", method: "POST", uri: "/rooms/{Room}/talk")
     fn talk(input: TalkRequest) -> aws.Duplex<Said, TalkResponse, Heard> fails { aws.Error } { fail aws.internal.not_provided("talk") }
 "#
-    assert render_struct(the_struct(p, "TalkRequest")) == r#"@derive(aws.RestInput, Default)
+    assert render_struct(the_struct(p, "TalkRequest")) == r#"@derive(aws.RestInput)
 pub struct TalkRequest {
     @aws.Http(label: "Room")
     pub room: str
@@ -224,8 +224,8 @@ test "a union that is sent and read is written both ways" {
     let text = render_struct(said)
     assert text.starts_with("/// What a speaker says.\n///\n/// The events a program sends in a call that goes both ways, with `aws.Duplex.send`: each\n/// is one variant.\n///\n/// The events of a stream, as an `aws.Events` hands them over:")
     assert text.contains("\nimpl aws.EventUnion for Said {\n") && text.contains("\nimpl aws.EventInput for Said {\n")
-    assert text.contains("            \"clip\" => .Some(.Clip(Clip { bytes: aws.Blob.from_bytes(payload) })),\n")
-    assert text.contains("            .Clip(e) => aws.eventstream.Message.event(\"clip\", \"application/octet-stream\", aws.internal.sent_blob(e.bytes)),\n")
+    assert text.contains("            \"clip\" => .Some(.Clip(Clip { bytes: .Some(aws.Blob.from_bytes(payload)) })),\n")
+    assert text.contains("            .Clip(e) => aws.eventstream.Message.event(\"clip\", \"application/octet-stream\", aws.internal.sent_blob_opt(e.bytes)),\n")
     assert !struct_names(p).contains("Heard")
 }
 

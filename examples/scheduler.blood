@@ -23,8 +23,8 @@ priv fn target(group_arn: str) -> aws.scheduler.Target {
     let region_name: str = if arn.len() > 4 { arn[3].clone() } else { "us-east-1" }
     let account: str = if arn.len() > 4 { arn[4].clone() } else { "123456789012" }
     aws.scheduler.Target {
-        arn: "arn:${partition}:sqs:${region_name}:${account}:${NAME}",
-        role_arn: "arn:${partition}:iam::${account}:role/${NAME}",
+        arn: .Some("arn:${partition}:sqs:${region_name}:${account}:${NAME}"),
+        role_arn: .Some("arn:${partition}:iam::${account}:role/${NAME}"),
         input: .Some("{\"from\":\"Blood\"}"),
     }
 }
@@ -38,7 +38,7 @@ priv fn run(group_arn: str) needs { aws.scheduler.Scheduler, std.sys.Stdio } fai
         description: .Some("made by examples.scheduler"),
         state: .Some(aws.scheduler.ScheduleState.DISABLED),
         target: target(group_arn),
-        flexible_time_window: aws.scheduler.FlexibleTimeWindow { mode: aws.scheduler.FlexibleTimeWindowMode.OFF },
+        flexible_time_window: aws.scheduler.FlexibleTimeWindow { mode: .Some(aws.scheduler.FlexibleTimeWindowMode.OFF) },
     })?
     examples.say("created ${created.schedule_arn}")
 
@@ -58,17 +58,17 @@ priv fn run(group_arn: str) needs { aws.scheduler.Scheduler, std.sys.Stdio } fai
         schedule_expression: "rate(2 hours)",
         state: .Some(aws.scheduler.ScheduleState.DISABLED),
         target: target(group_arn),
-        flexible_time_window: aws.scheduler.FlexibleTimeWindow { mode: aws.scheduler.FlexibleTimeWindowMode.FLEXIBLE, maximum_window_in_minutes: .Some(15) },
+        flexible_time_window: aws.scheduler.FlexibleTimeWindow { mode: .Some(aws.scheduler.FlexibleTimeWindowMode.FLEXIBLE), maximum_window_in_minutes: .Some(15) },
     })?
     let page = aws.scheduler.Scheduler.list_schedules(aws.scheduler.ListSchedulesInput { group_name: .Some(NAME), max_results: .Some(10) })?
-    for schedule in page.schedules {
+    for schedule in examples.need(page.schedules, "Schedules")? {
         examples.say("listed ${schedule.name ?? "?"} in ${schedule.group_name ?? "?"}")
     }
 
     // An ARN is one label of the path, slashes and colons included: `/tags/{ResourceArn}`.
     let _ = aws.scheduler.Scheduler.tag_resource(aws.scheduler.TagResourceInput {
         resource_arn: group_arn.clone(),
-        tags: [aws.scheduler.Tag { key: "made-by", value: "blood-aws" }],
+        tags: [aws.scheduler.Tag { key: .Some("made-by"), value: .Some("blood-aws") }],
     })?
     let tagged = aws.scheduler.Scheduler.list_tags_for_resource(aws.scheduler.ListTagsForResourceInput { resource_arn: group_arn.clone() })?
     for tag in tagged.tags ?? [] {
@@ -96,10 +96,11 @@ priv fn with_group() needs { aws.scheduler.Scheduler, std.sys.Stdio } fails { aw
     // `client_token`, the idempotency token of the call, is left unset here and below: the
     // client makes one, a random UUID that every retry of the call carries.
     let created = aws.scheduler.Scheduler.create_schedule_group(aws.scheduler.CreateScheduleGroupInput { name: NAME })?
-    examples.say("created ${created.schedule_group_arn}")
+    let group_arn = examples.need(created.schedule_group_arn, "ScheduleGroupArn")?
+    examples.say("created ${group_arn}")
 
     // The group goes away whether or not the middle part worked.
-    let outcome = try run(created.schedule_group_arn)
+    let outcome = try run(group_arn)
     let deleted = try aws.scheduler.Scheduler.delete_schedule_group(aws.scheduler.DeleteScheduleGroupInput { name: NAME })
     examples.finish(outcome, deleted, "the group")?
 }

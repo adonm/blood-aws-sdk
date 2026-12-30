@@ -135,8 +135,10 @@ impl std.Json for FloatScalars {
 /// The input and the output of a REST operation with a float in every place one can be.
 @derive(aws.RestInput, aws.RestOutput, Default)
 priv struct FloatPlaces {
+    // An `Option`, as every member of a structure a service answers with is: a response has
+    // no label, and nothing is made up for it.
     @aws.Http(label: "Float")
-    priv label: f32
+    priv label: Option<f32> = .None
     @aws.Http(query: "Double")
     priv query: Option<f64> = .None
     @aws.Http(header: "X-Float")
@@ -249,13 +251,14 @@ test "awsJson reads them back" {
 }
 
 test "restJson1 sends them as strings in the body and as their names everywhere else" {
-    provide { Answering(ok()), FloatRest.Live } {
+    // The answer has the one member the output has without an `Option`.
+    provide { Answering(json_answer("{\"doubleValue\":0}")), FloatRest.Live } {
         // RestJsonSupportsNaNFloatInputs, ...FloatLabels, ...FloatQueryValues and
         // ...FloatHeaderInputs.
         let weights: Map<str, f64> = []
         weights.insert("a", std.f64.NAN)
         let _ = FloatRest.simple_scalar_properties(FloatPlaces {
-            label: std.f32.NAN,
+            label: .Some(std.f32.NAN),
             query: .Some(std.f64.NAN),
             header: .Some(std.f32.NAN),
             headers: .Some([std.f64.NAN, 1.5]),
@@ -271,21 +274,21 @@ test "restJson1 sends them as strings in the body and as their names everywhere 
         assert sent_body() == "{\"floatValue\":\"NaN\",\"doubleValue\":\"NaN\",\"samples\":[\"NaN\",1.0],\"weights\":{\"a\":\"NaN\"},\"nested\":{\"doubleValue\":\"NaN\",\"ratio\":1.0,\"samples\":[]}}"
 
         // RestJsonSupportsInfinityFloatInputs and its like.
-        let _ = FloatRest.simple_scalar_properties(FloatPlaces { label: std.f32.INFINITY, query: .Some(std.f64.INFINITY), header: .Some(std.f32.INFINITY), float_value: .Some(std.f32.INFINITY), double_value: std.f64.INFINITY })?
+        let _ = FloatRest.simple_scalar_properties(FloatPlaces { label: .Some(std.f32.INFINITY), query: .Some(std.f64.INFINITY), header: .Some(std.f32.INFINITY), float_value: .Some(std.f32.INFINITY), double_value: std.f64.INFINITY })?
         let up = RestSeen.last()
         assert up.path == "/SimpleScalarProperties/Infinity?Double=Infinity"
         assert pairs(up.headers) == "X-Float: Infinity | content-type: application/json"
         assert sent_body() == "{\"floatValue\":\"Infinity\",\"doubleValue\":\"Infinity\"}"
 
         // RestJsonSupportsNegativeInfinityFloatInputs and its like.
-        let _ = FloatRest.simple_scalar_properties(FloatPlaces { label: std.f32.NEG_INFINITY, query: .Some(std.f64.NEG_INFINITY), header: .Some(std.f32.NEG_INFINITY), float_value: .Some(std.f32.NEG_INFINITY), double_value: std.f64.NEG_INFINITY })?
+        let _ = FloatRest.simple_scalar_properties(FloatPlaces { label: .Some(std.f32.NEG_INFINITY), query: .Some(std.f64.NEG_INFINITY), header: .Some(std.f32.NEG_INFINITY), float_value: .Some(std.f32.NEG_INFINITY), double_value: std.f64.NEG_INFINITY })?
         let down = RestSeen.last()
         assert down.path == "/SimpleScalarProperties/-Infinity?Double=-Infinity"
         assert pairs(down.headers) == "X-Float: -Infinity | content-type: application/json"
         assert sent_body() == "{\"floatValue\":\"-Infinity\",\"doubleValue\":\"-Infinity\"}"
 
         // A member that is unset is still left out, and a number is still a number.
-        let _ = FloatRest.simple_scalar_properties(FloatPlaces { label: 1.5, double_value: 2.5 })?
+        let _ = FloatRest.simple_scalar_properties(FloatPlaces { label: .Some(1.5), double_value: 2.5 })?
         assert RestSeen.last().path == "/SimpleScalarProperties/1.5"
         assert sent_body() == "{\"doubleValue\":2.5}"
     }
@@ -299,7 +302,7 @@ test "restJson1 reads them back from the body and from the headers" {
         body: std.bytes.of_str("{\"floatValue\":\"NaN\",\"doubleValue\":\"NaN\",\"samples\":[1,\"Infinity\"],\"weights\":{\"a\":\"-Infinity\"},\"nested\":{\"floatValue\":\"NaN\",\"samples\":[\"NaN\"]}}"),
     }
     provide { Answering(nan), FloatRest.Live } {
-        let out = FloatRest.simple_scalar_properties(FloatPlaces { label: 0.0, double_value: 0.0 })?
+        let out = FloatRest.simple_scalar_properties(FloatPlaces { label: .Some(0.0), double_value: 0.0 })?
         assert std.f32.is_nan(out.header ?? 0.0)
         let headers = out.headers ?? []
         assert headers.len() == 3 && std.f64.is_nan(headers[0]) && headers[1] == std.f64.NEG_INFINITY && headers[2] == 2.0
@@ -317,23 +320,27 @@ test "restJson1 reads them back from the body and from the headers" {
         body: std.bytes.of_str("{ \"doubleValue\" : \"-Infinity\", \"floatValue\": \"Infinity\", \"samples\": null }"),
     }
     provide { Answering(ends), FloatRest.Live } {
-        let out = FloatRest.simple_scalar_properties(FloatPlaces { label: 0.0, double_value: 0.0 })?
+        let out = FloatRest.simple_scalar_properties(FloatPlaces { label: .Some(0.0), double_value: 0.0 })?
         assert out.header == .Some(std.f32.INFINITY) && out.headers == .None
         assert out.float_value == .Some(std.f32.INFINITY) && out.double_value == std.f64.NEG_INFINITY
         assert out.samples == .None && out.weights == .None
     }
-    // A body without the members, and no body: every float is unset, or zero.
-    provide { Answering(json_answer("{\"other\":1}")), FloatRest.Live } {
-        let out = FloatRest.simple_scalar_properties(FloatPlaces { label: 0.0, double_value: 0.0 })?
-        assert out.float_value == .None && out.double_value == 0.0 && out.samples == .None
+    // A body without the optional members: every one of them is unset.
+    provide { Answering(json_answer("{\"other\":1,\"doubleValue\":0}")), FloatRest.Live } {
+        let out = FloatRest.simple_scalar_properties(FloatPlaces { label: .Some(0.0), double_value: 0.0 })?
+        assert out.float_value == .None && out.double_value == 0.0 && out.samples == .None && out.header == .None
     }
-    provide { Answering(ok()), FloatRest.Live } {
-        let out = FloatRest.simple_scalar_properties(FloatPlaces { label: 0.0, double_value: 0.0 })?
-        assert out.float_value == .None && out.double_value == 0.0 && out.header == .None
+    // A float the output has without an `Option` is not zero when the body does not have
+    // it, or when there is no body: the response is refused by the name of the member.
+    for answer in [json_answer("{\"other\":1}"), json_answer("{\"doubleValue\":null}"), ok()] {
+        provide { Answering(answer), FloatRest.Live } {
+            let read = try FloatRest.simple_scalar_properties(FloatPlaces { label: .Some(0.0), double_value: 0.0 })
+            assert read is .Err(e) && e.code == "MalformedResponse" && e.message == "member `doubleValue` of the response body is missing"
+        }
     }
     // Any other string is no float.
     provide { Answering(json_answer("{\"doubleValue\":\"big\"}")), FloatRest.Live } {
-        let read = try FloatRest.simple_scalar_properties(FloatPlaces { label: 0.0, double_value: 0.0 })
+        let read = try FloatRest.simple_scalar_properties(FloatPlaces { label: .Some(0.0), double_value: 0.0 })
         match read {
             .Ok(_) => assert false,
             .Err(e) => assert e.code == "MalformedResponse" && std.text.contains(e.message, "member `doubleValue` of the response body"),

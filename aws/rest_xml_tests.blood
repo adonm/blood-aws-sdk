@@ -267,15 +267,22 @@ test "an output is read from the children of the root element and from the heade
     }
 }
 
-test "an output with no body is all absent" {
+test "an output with no body has every optional member unset, and none made up for the others" {
     provide { Answering(HttpResponse { status: 200 }), Buckets.Live } {
+        let tagging = Buckets.get_tagging(ListObjectsInput { bucket: "photos" })?
+        assert tagging.tagging is .None
+        // A list and a structure the output has without an `Option` are not empty ones when
+        // there is no body: the response is refused, by the name of what is missing.
+        let listed = try Buckets.list_objects(ListObjectsInput { bucket: "photos" })
+        assert listed is .Err(e) && e.code == "MalformedResponse" && e.message == "element `Owners` is missing"
+        let copy = try Buckets.copy(ListObjectsInput { bucket: "photos" })
+        assert copy is .Err(e) && e.code == "MalformedResponse" && e.message == "the response body is missing"
+    }
+    // With the list there, and empty, the rest is unset.
+    provide { Answering(HttpResponse { status: 200, body: std.bytes.of_str("<ListBucketResult><Owners/></ListBucketResult>") }), Buckets.Live } {
         let out = Buckets.list_objects(ListObjectsInput { bucket: "photos" })?
         assert out.name is .None && out.key_count is .None && out.contents is .None
         assert out.owners.is_empty()
-        let tagging = Buckets.get_tagging(ListObjectsInput { bucket: "photos" })?
-        assert tagging.tagging is .None
-        let copy = Buckets.copy(ListObjectsInput { bucket: "photos" })?
-        assert copy.result == XmlObject { key: "" }
     }
 }
 

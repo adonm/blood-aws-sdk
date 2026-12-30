@@ -33,13 +33,12 @@ test "STS get_session_token sends a form and reads the credentials from the resu
             token_code: .Some("123456"),
         })?
         let .Some(creds) = out.credentials else { fail aws.Error { kind: .Serialization, code: "Test", message: "no credentials" } }
-        assert creds.access_key_id == "AKIAIOSFODNN7EXAMPLE"
-        assert creds.secret_access_key == "wJalrXUtnFEMI/K7MDENG/bPxRfiCYzEXAMPLEKEY"
+        assert creds.access_key_id == .Some("AKIAIOSFODNN7EXAMPLE")
+        assert creds.secret_access_key == .Some("wJalrXUtnFEMI/K7MDENG/bPxRfiCYzEXAMPLEKEY")
         // The text of an element is taken as it stands, line break included.
-        assert creds.session_token.starts_with("AQoEXAMPLEH4aoAH0gNCAPyJxz4BlCFFxWNE1OPTgk5TthT+FvwqnKwRcOIfrRh3c/L\n")
-        assert creds.session_token.ends_with("To6UDdyJwOOvEVPvLXCrrrUtdnniCEXAMPLE/IvU1dYUg2RVAJBanLiHb4IgRmpRV3z")
+        assert creds.session_token is .Some(token) && token.starts_with("AQoEXAMPLEH4aoAH0gNCAPyJxz4BlCFFxWNE1OPTgk5TthT+FvwqnKwRcOIfrRh3c/L\n") && token.ends_with("To6UDdyJwOOvEVPvLXCrrrUtdnniCEXAMPLE/IvU1dYUg2RVAJBanLiHb4IgRmpRV3z")
         // 2011-07-11T19:55:29.611Z.
-        assert creds.expiration.ns == 1_310_414_129_611_000_000
+        assert creds.expiration == .Some(std.time.Timestamp { ns: 1_310_414_129_611_000_000 })
         assert out.session_token_size == .None
     }
     assert rest_sent(w) == [
@@ -89,11 +88,11 @@ test "STS assume_role numbers its tags and its policies under `member`" {
         assert out.source_identity == .Some("DevUser123")
         assert out.packed_policy_size == .Some(6)
         let .Some(user) = out.assumed_role_user else { fail aws.Error { kind: .Serialization, code: "Test", message: "no user" } }
-        assert user.arn == "arn:aws:sts::123456789012:assumed-role/demo/TestAR"
-        assert user.assumed_role_id == "ARO123EXAMPLE123:TestAR"
+        assert user.arn == .Some("arn:aws:sts::123456789012:assumed-role/demo/TestAR")
+        assert user.assumed_role_id == .Some("ARO123EXAMPLE123:TestAR")
         let .Some(creds) = out.credentials else { fail aws.Error { kind: .Serialization, code: "Test", message: "no credentials" } }
-        assert creds.access_key_id == "ASIAIOSFODNN7EXAMPLE"
-        assert aws.epoch_seconds(creds.expiration) == 1_573_306_481
+        assert creds.access_key_id == .Some("ASIAIOSFODNN7EXAMPLE")
+        assert creds.expiration is .Some(ends) && aws.epoch_seconds(ends) == 1_573_306_481
     }
     assert rest_sent(w) == [
         "${FORM}Action=AssumeRole&Version=2011-06-15&RoleArn=arn%3Aaws%3Aiam%3A%3A123456789012%3Arole%2Fdemo&RoleSessionName=testAR&PolicyArns.member.1.arn=arn%3Aaws%3Aiam%3A%3A123456789012%3Apolicy%2Fdemopolicy1&PolicyArns.member.2.arn=arn%3Aaws%3Aiam%3A%3A123456789012%3Apolicy%2Fdemopolicy2&DurationSeconds=1800&Tags.member.1.Key=Project&Tags.member.1.Value=Pegasus&Tags.member.2.Key=Cost-Center&Tags.member.2.Value=12345&TransitiveTagKeys.member.1=Project&TransitiveTagKeys.member.2=Cost-Center&ExternalId=123ABC",
@@ -310,18 +309,19 @@ test "IAM create_role sends the policy as text and reads the role it made" {
             role_name: "Test-Role",
             assume_role_policy_document: trust,
             max_session_duration: .Some(3600),
-            tags: .Some([aws.iam.Tag { key: "team", value: "blood" }]),
+            tags: .Some([aws.iam.Tag { key: .Some("team"), value: .Some("blood") }]),
         })?
-        assert out.role.role_name == "Test-Role"
-        assert out.role.path == "/"
-        assert out.role.arn == "arn:aws:iam::123456789012:role/Test-Role"
-        assert out.role.role_id == "AKIAIOSFODNN7EXAMPLE"
-        assert out.role.create_date.ns == 1_370_637_812_821_000_000
+        let .Some(role) = out.role else { fail aws.Error { kind: .Serialization, code: "Test", message: "no role" } }
+        assert role.role_name == .Some("Test-Role")
+        assert role.path == .Some("/")
+        assert role.arn == .Some("arn:aws:iam::123456789012:role/Test-Role")
+        assert role.role_id == .Some("AKIAIOSFODNN7EXAMPLE")
+        assert role.create_date == .Some(std.time.Timestamp { ns: 1_370_637_812_821_000_000 })
         // IAM answers with the policy percent-encoded, and the client hands it over as it is.
-        assert out.role.assume_role_policy_document == .Some("%7B%22Version%22%3A%222012-10-17%22%7D")
-        assert out.role.max_session_duration == .None
-        let tags = out.role.tags ?? []
-        assert tags.len() == 1 && tags[0].key == "team" && tags[0].value == "blood"
+        assert role.assume_role_policy_document == .Some("%7B%22Version%22%3A%222012-10-17%22%7D")
+        assert role.max_session_duration == .None
+        let tags = role.tags ?? []
+        assert tags.len() == 1 && tags[0].key == .Some("team") && tags[0].value == .Some("blood")
     }
     assert rest_sent(w) == [
         "${FORM}Action=CreateRole&Version=2010-05-08&Path=%2F&RoleName=Test-Role&AssumeRolePolicyDocument=%7B%22Version%22%3A%222012-10-17%22%2C%22Statement%22%3A%5B%7B%22Effect%22%3A%22Allow%22%2C%22Principal%22%3A%7B%22Service%22%3A%5B%22ec2.amazonaws.com%22%5D%7D%2C%22Action%22%3A%5B%22sts%3AAssumeRole%22%5D%7D%5D%7D&MaxSessionDuration=3600&Tags.member.1.Key=team&Tags.member.1.Value=blood",

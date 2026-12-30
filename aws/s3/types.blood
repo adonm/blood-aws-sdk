@@ -33,7 +33,7 @@ pub struct AbortMultipartUploadOutput {
     pub version_id: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct AbortMultipartUploadRequest {
     /// The bucket name to which the upload was taking place.
@@ -87,7 +87,7 @@ pub struct AccessControlTranslation {
     /// Specifies the replica ownership. For default and valid values, see PUT bucket replication in
     /// the Amazon S3 API Reference.
     @aws.Xml(name: "Owner")
-    pub owner: OwnerOverride
+    pub owner: Option<OwnerOverride> = .None
 }
 
 /// You might receive this error for several reasons. For details, see the description of this API
@@ -114,7 +114,7 @@ pub struct AnalyticsAndOperator {
 pub struct AnalyticsConfiguration {
     /// The ID that identifies the analytics configuration.
     @aws.Xml(name: "Id")
-    pub id: str
+    pub id: Option<str> = .None
     /// The filter used to describe a set of objects for analyses. A filter must have exactly one
     /// prefix, one tag, or one conjunction (AnalyticsAndOperator). If no filter is provided, all
     /// objects will be considered in any analysis.
@@ -123,7 +123,7 @@ pub struct AnalyticsConfiguration {
     /// Contains data related to access patterns to be collected and made available to analyze the
     /// tradeoffs between different storage classes.
     @aws.Xml(name: "StorageClassAnalysis")
-    pub storage_class_analysis: StorageClassAnalysis
+    pub storage_class_analysis: Option<StorageClassAnalysis> = .None
 }
 
 /// Where to publish the analytics results.
@@ -131,7 +131,7 @@ pub struct AnalyticsConfiguration {
 pub struct AnalyticsExportDestination {
     /// A destination signifying output to an S3 bucket.
     @aws.Xml(name: "S3BucketDestination")
-    pub s3_bucket_destination: AnalyticsS3BucketDestination
+    pub s3_bucket_destination: Option<AnalyticsS3BucketDestination> = .None
 }
 
 /// The filter used to describe a set of objects for analyses. A filter must have exactly one
@@ -181,14 +181,14 @@ impl aws.Xml for AnalyticsFilter {
 pub struct AnalyticsS3BucketDestination {
     /// Specifies the file format used when exporting data to Amazon S3.
     @aws.Xml(name: "Format")
-    pub format: AnalyticsS3ExportFileFormat
+    pub format: Option<AnalyticsS3ExportFileFormat> = .None
     /// The account ID that owns the destination S3 bucket. If no account ID is provided, the owner
     /// is not validated before exporting data.
     @aws.Xml(name: "BucketAccountId")
     pub bucket_account_id: Option<str> = .None
     /// The Amazon Resource Name (ARN) of the bucket to which data is exported.
     @aws.Xml(name: "Bucket")
-    pub bucket: str
+    pub bucket: Option<str> = .None
     /// The prefix to use when exporting data. The prefix is prepended to all results.
     @aws.Xml(name: "Prefix")
     pub prefix: Option<str> = .None
@@ -197,14 +197,14 @@ pub struct AnalyticsS3BucketDestination {
 /// Describes a single annotation attached to an object, including its name, last modified time,
 /// size, ETag, checksum algorithm, and replication status. Returned in the response from
 /// ListObjectAnnotations.
-@derive(aws.Xml)
+@derive(aws.Xml, Default)
 pub struct AnnotationEntry {
     /// The name of the annotation.
     @aws.Xml(name: "AnnotationName")
-    pub annotation_name: str
+    pub annotation_name: Option<str> = .None
     /// The date and time the annotation was last modified.
     @aws.Xml(name: "LastModified")
-    pub last_modified: std.time.Timestamp
+    pub last_modified: Option<std.time.Timestamp> = .None
     /// The entity tag of the annotation.
     @aws.Xml(name: "ETag")
     pub etag: Option<str> = .None
@@ -213,20 +213,10 @@ pub struct AnnotationEntry {
     pub checksum_algorithm: Option<Vec<ChecksumAlgorithm>> = .None
     /// The size of the annotation payload, in bytes.
     @aws.Xml(name: "Size")
-    pub size: i64
+    pub size: Option<i64> = .None
     /// The replication status of the annotation.
     @aws.Xml(name: "ReplicationStatus")
     pub replication_status: Option<ReplicationStatus> = .None
-}
-
-impl std.Default for AnnotationEntry {
-    fn default() -> AnnotationEntry {
-        AnnotationEntry {
-            annotation_name: std.Default.default(),
-            last_modified: std.time.Timestamp { ns: 0 },
-            size: std.Default.default(),
-        }
-    }
 }
 
 /// The request would exceed the maximum number of annotations allowed per object.
@@ -240,7 +230,7 @@ pub struct AnnotationNameTooLong {}
 /// Specifies the configuration for the annotation table associated with a bucket's Amazon S3
 /// Metadata configuration. The annotation table is an Iceberg table that records annotation events
 /// for objects in the bucket.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct AnnotationTableConfiguration {
     /// The state of the annotation table. Valid values are ENABLED and DISABLED.
     @aws.Xml(name: "ConfigurationState")
@@ -258,7 +248,7 @@ pub struct AnnotationTableConfiguration {
 pub struct AnnotationTableConfigurationResult {
     /// The current configuration state of the annotation table.
     @aws.Xml(name: "ConfigurationState")
-    pub configuration_state: AnnotationConfigurationState
+    pub configuration_state: Option<AnnotationConfigurationState> = .None
     /// The provisioning status of the annotation table. Possible values: CREATING, BACKFILLING,
     /// ACTIVE, FAILED.
     @aws.Xml(name: "TableStatus")
@@ -278,7 +268,7 @@ pub struct AnnotationTableConfigurationResult {
 
 /// Specifies updates to apply to the annotation table configuration. Used as the request body for
 /// UpdateBucketMetadataAnnotationTableConfiguration.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct AnnotationTableConfigurationUpdates {
     /// The new configuration state to apply.
     @aws.Xml(name: "ConfigurationState")
@@ -351,7 +341,7 @@ pub struct BucketInfo {
 
 /// Specifies the lifecycle configuration for objects in an Amazon S3 bucket. For more information,
 /// see Object Lifecycle Management in the Amazon S3 User Guide.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct BucketLifecycleConfiguration {
     /// A lifecycle rule for individual objects in an Amazon S3 bucket.
     @aws.Xml(name: "Rule", flattened: true)
@@ -367,7 +357,7 @@ pub struct BucketLoggingStatus {
 
 /// Describes the cross-origin access configuration for objects in an Amazon S3 bucket. For more
 /// information, see Enabling Cross-Origin Resource Sharing in the Amazon S3 User Guide.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct CORSConfiguration {
     /// A set of origins and methods (cross-origin access that you want to allow). You can add up to
     /// 100 rules to the configuration.
@@ -389,10 +379,10 @@ pub struct CORSRule {
     /// An HTTP method that you allow the origin to execute. Valid values are GET, PUT, HEAD, POST,
     /// and DELETE.
     @aws.Xml(name: "AllowedMethod", flattened: true)
-    pub allowed_methods: Vec<str>
+    pub allowed_methods: Option<Vec<str>> = .None
     /// One or more origins you want customers to be able to access the bucket from.
     @aws.Xml(name: "AllowedOrigin", flattened: true)
-    pub allowed_origins: Vec<str>
+    pub allowed_origins: Option<Vec<str>> = .None
     /// One or more headers in the response that you want customers to be able to access from their
     /// applications (for example, from a JavaScript XMLHttpRequest object).
     @aws.Xml(name: "ExposeHeader", flattened: true)
@@ -651,7 +641,7 @@ pub struct CompleteMultipartUploadOutput {
     pub request_charged: Option<RequestCharged> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct CompleteMultipartUploadRequest {
     /// Name of the bucket to which the multipart upload was initiated.
@@ -912,7 +902,7 @@ pub struct CopyObjectOutput {
     pub request_charged: Option<RequestCharged> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct CopyObjectRequest {
     /// The canned access control list (ACL) to apply to the object.
@@ -1268,7 +1258,7 @@ pub struct CreateBucketConfiguration {
     pub tags: Option<Vec<Tag>> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct CreateBucketMetadataConfigurationRequest {
     /// The general purpose bucket that you want to create the metadata configuration for.
@@ -1289,7 +1279,7 @@ pub struct CreateBucketMetadataConfigurationRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct CreateBucketMetadataTableConfigurationRequest {
     /// The general purpose bucket that you want to create the metadata table configuration for.
@@ -1326,7 +1316,7 @@ pub struct CreateBucketOutput {
     pub bucket_arn: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct CreateBucketRequest {
     /// The canned ACL to apply to the bucket.
@@ -1432,7 +1422,7 @@ pub struct CreateMultipartUploadOutput {
     pub version_id: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct CreateMultipartUploadRequest {
     /// The canned ACL to apply to the object. Amazon S3 supports a set of predefined ACLs, known as
@@ -1596,10 +1586,10 @@ pub struct CreateSessionOutput {
     pub bucket_key_enabled: Option<bool> = .None
     /// The established temporary security credentials for the created session.
     @aws.Http(body: "Credentials")
-    pub credentials: SessionCredentials
+    pub credentials: Option<SessionCredentials> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct CreateSessionRequest {
     /// Specifies the mode of the session that will be created, either ReadWrite or ReadOnly. If no
@@ -1672,11 +1662,11 @@ pub struct DefaultStorageClassConfiguration {
     /// The default storage class of the general purpose bucket. Valid values are STANDARD and
     /// INTELLIGENT_TIERING.
     @aws.Xml(name: "DefaultStorageClass")
-    pub default_storage_class: BucketDefaultStorageClass
+    pub default_storage_class: Option<BucketDefaultStorageClass> = .None
 }
 
 /// Container for the objects to delete.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct Delete {
     /// The object to delete.
     @aws.Xml(name: "Object", flattened: true)
@@ -1687,7 +1677,7 @@ pub struct Delete {
     pub quiet: Option<bool> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct DeleteBucketAnalyticsConfigurationRequest {
     /// The name of the bucket from which an analytics configuration is deleted.
@@ -1703,7 +1693,7 @@ pub struct DeleteBucketAnalyticsConfigurationRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct DeleteBucketCorsRequest {
     /// Specifies the bucket whose cors configuration is being deleted.
@@ -1716,7 +1706,7 @@ pub struct DeleteBucketCorsRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct DeleteBucketEncryptionRequest {
     /// The name of the bucket containing the server-side encryption configuration to delete.
@@ -1729,7 +1719,7 @@ pub struct DeleteBucketEncryptionRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct DeleteBucketIntelligentTieringConfigurationRequest {
     /// The name of the Amazon S3 bucket whose configuration you want to modify or retrieve.
@@ -1745,7 +1735,7 @@ pub struct DeleteBucketIntelligentTieringConfigurationRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct DeleteBucketInventoryConfigurationRequest {
     /// The name of the bucket containing the inventory configuration to delete.
@@ -1761,7 +1751,7 @@ pub struct DeleteBucketInventoryConfigurationRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct DeleteBucketLifecycleRequest {
     /// The bucket name of the lifecycle to delete.
@@ -1774,7 +1764,7 @@ pub struct DeleteBucketLifecycleRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct DeleteBucketMetadataConfigurationRequest {
     /// The general purpose bucket that you want to remove the metadata configuration from.
@@ -1786,7 +1776,7 @@ pub struct DeleteBucketMetadataConfigurationRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct DeleteBucketMetadataTableConfigurationRequest {
     /// The general purpose bucket that you want to remove the metadata table configuration from.
@@ -1798,7 +1788,7 @@ pub struct DeleteBucketMetadataTableConfigurationRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct DeleteBucketMetricsConfigurationRequest {
     /// The name of the bucket containing the metrics configuration to delete.
@@ -1815,7 +1805,7 @@ pub struct DeleteBucketMetricsConfigurationRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct DeleteBucketOwnershipControlsRequest {
     /// The Amazon S3 bucket whose OwnershipControls you want to delete.
@@ -1828,7 +1818,7 @@ pub struct DeleteBucketOwnershipControlsRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct DeleteBucketPolicyRequest {
     /// The bucket name.
@@ -1841,7 +1831,7 @@ pub struct DeleteBucketPolicyRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct DeleteBucketReplicationRequest {
     /// The bucket name.
@@ -1854,7 +1844,7 @@ pub struct DeleteBucketReplicationRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct DeleteBucketRequest {
     /// Specifies the bucket being deleted.
@@ -1867,7 +1857,7 @@ pub struct DeleteBucketRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct DeleteBucketTaggingRequest {
     /// The bucket that has the tag set to be removed.
@@ -1880,7 +1870,7 @@ pub struct DeleteBucketTaggingRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct DeleteBucketWebsiteRequest {
     /// The bucket name for which you want to remove the website configuration.
@@ -1935,7 +1925,7 @@ pub struct DeleteObjectAnnotationOutput {
     pub request_charged: Option<RequestCharged> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct DeleteObjectAnnotationRequest {
     /// The name of the bucket that contains the object.
@@ -1977,7 +1967,7 @@ pub struct DeleteObjectOutput {
     pub request_charged: Option<RequestCharged> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct DeleteObjectRequest {
     /// The bucket name of the bucket containing the object.
@@ -2032,7 +2022,7 @@ pub struct DeleteObjectTaggingOutput {
     pub version_id: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct DeleteObjectTaggingRequest {
     /// The bucket name containing the objects from which to remove the tags.
@@ -2066,7 +2056,7 @@ pub struct DeleteObjectsOutput {
     pub errors: Option<Vec<Error>> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct DeleteObjectsRequest {
     /// The bucket name containing the objects to delete.
@@ -2101,7 +2091,7 @@ pub struct DeleteObjectsRequest {
     pub checksum_algorithm: Option<ChecksumAlgorithm> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct DeletePublicAccessBlockRequest {
     /// The Amazon S3 bucket whose PublicAccessBlock configuration you want to delete.
@@ -2142,7 +2132,7 @@ pub struct DeletedObject {
 pub struct Destination {
     /// The Amazon Resource Name (ARN) of the bucket where you want Amazon S3 to store the results.
     @aws.Xml(name: "Bucket")
-    pub bucket: str
+    pub bucket: Option<str> = .None
     /// Destination bucket owner account ID. In a cross-account scenario, if you direct Amazon S3 to
     /// change replica ownership to the Amazon Web Services account that owns the destination bucket
     /// by specifying the AccessControlTranslation property, this is the account ID of the
@@ -2198,7 +2188,7 @@ pub struct DestinationResult {
 }
 
 /// Contains the type of server-side encryption used.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct Encryption {
     /// The server-side encryption algorithm used when storing job results in Amazon S3 (for
     /// example, AES256, aws:kms).
@@ -2286,7 +2276,7 @@ pub struct ErrorDetails {
 pub struct ErrorDocument {
     /// The object key name to use when a 4XX class error occurs.
     @aws.Xml(name: "Key")
-    pub key: str
+    pub key: Option<str> = .None
 }
 
 /// A container for specifying the configuration for Amazon EventBridge.
@@ -2311,7 +2301,7 @@ pub struct EventHoldDuration {
 pub struct ExistingObjectReplication {
     /// Specifies whether Amazon S3 replicates existing source bucket objects.
     @aws.Xml(name: "Status")
-    pub status: ExistingObjectReplicationStatus
+    pub status: Option<ExistingObjectReplicationStatus> = .None
 }
 
 /// Specifies the Amazon S3 object key name to filter on. An object key name is the name assigned to
@@ -2342,7 +2332,7 @@ pub struct GetBucketAbacOutput {
     pub abac_status: Option<AbacStatus> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketAbacRequest {
     /// The name of the general purpose bucket.
@@ -2363,7 +2353,7 @@ pub struct GetBucketAccelerateConfigurationOutput {
     pub request_charged: Option<RequestCharged> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketAccelerateConfigurationRequest {
     /// The name of the bucket for which the accelerate configuration is retrieved.
@@ -2389,7 +2379,7 @@ pub struct GetBucketAclOutput {
     pub grants: Option<Vec<Grant>> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketAclRequest {
     /// Specifies the S3 bucket whose ACL is being requested.
@@ -2410,7 +2400,7 @@ pub struct GetBucketAnalyticsConfigurationOutput {
     pub analytics_configuration: Option<AnalyticsConfiguration> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketAnalyticsConfigurationRequest {
     /// The name of the bucket from which an analytics configuration is retrieved.
@@ -2435,7 +2425,7 @@ pub struct GetBucketCorsOutput {
     pub cors_rules: Option<Vec<CORSRule>> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketCorsRequest {
     /// The bucket name for which to get the cors configuration.
@@ -2456,7 +2446,7 @@ pub struct GetBucketDefaultStorageClassOutput {
     pub default_storage_class_configuration: Option<DefaultStorageClassConfiguration> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketDefaultStorageClassRequest {
     /// The name of the general purpose bucket.
@@ -2474,7 +2464,7 @@ pub struct GetBucketEncryptionOutput {
     pub server_side_encryption_configuration: Option<ServerSideEncryptionConfiguration> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketEncryptionRequest {
     /// The name of the bucket from which the server-side encryption configuration is retrieved.
@@ -2495,7 +2485,7 @@ pub struct GetBucketIntelligentTieringConfigurationOutput {
     pub intelligent_tiering_configuration: Option<IntelligentTieringConfiguration> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketIntelligentTieringConfigurationRequest {
     /// The name of the Amazon S3 bucket whose configuration you want to modify or retrieve.
@@ -2519,7 +2509,7 @@ pub struct GetBucketInventoryConfigurationOutput {
     pub inventory_configuration: Option<InventoryConfiguration> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketInventoryConfigurationRequest {
     /// The name of the bucket containing the inventory configuration to retrieve.
@@ -2547,7 +2537,7 @@ pub struct GetBucketLifecycleConfigurationOutput {
     pub transition_default_minimum_object_size: Option<TransitionDefaultMinimumObjectSize> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketLifecycleConfigurationRequest {
     /// The name of the bucket for which to get the lifecycle information.
@@ -2569,7 +2559,7 @@ pub struct GetBucketLocationOutput {
     pub location_constraint: Option<BucketLocationConstraint> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketLocationRequest {
     /// The name of the bucket for which to get the location.
@@ -2589,7 +2579,7 @@ pub struct GetBucketLoggingOutput {
     pub logging_enabled: Option<LoggingEnabled> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketLoggingRequest {
     /// The bucket name for which to get the logging information.
@@ -2610,7 +2600,7 @@ pub struct GetBucketMetadataConfigurationOutput {
     pub get_bucket_metadata_configuration_result: Option<GetBucketMetadataConfigurationResult> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketMetadataConfigurationRequest {
     /// The general purpose bucket that corresponds to the metadata configuration that you want to
@@ -2628,7 +2618,7 @@ pub struct GetBucketMetadataConfigurationRequest {
 pub struct GetBucketMetadataConfigurationResult {
     /// The metadata configuration for a general purpose bucket.
     @aws.Xml(name: "MetadataConfigurationResult")
-    pub metadata_configuration_result: MetadataConfigurationResult
+    pub metadata_configuration_result: Option<MetadataConfigurationResult> = .None
 }
 
 @derive(aws.RestOutput, Default)
@@ -2639,7 +2629,7 @@ pub struct GetBucketMetadataTableConfigurationOutput {
     pub get_bucket_metadata_table_configuration_result: Option<GetBucketMetadataTableConfigurationResult> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketMetadataTableConfigurationRequest {
     /// The general purpose bucket that corresponds to the metadata table configuration that you
@@ -2657,10 +2647,10 @@ pub struct GetBucketMetadataTableConfigurationRequest {
 pub struct GetBucketMetadataTableConfigurationResult {
     /// The V1 S3 Metadata configuration for a general purpose bucket.
     @aws.Xml(name: "MetadataTableConfigurationResult")
-    pub metadata_table_configuration_result: MetadataTableConfigurationResult
+    pub metadata_table_configuration_result: Option<MetadataTableConfigurationResult> = .None
     /// The status of the metadata table.
     @aws.Xml(name: "Status")
-    pub status: str
+    pub status: Option<str> = .None
     /// If the CreateBucketMetadataTableConfiguration request succeeds, but S3 Metadata was unable
     /// to create the table, this structure contains the error code and error message.
     @aws.Xml(name: "Error")
@@ -2675,7 +2665,7 @@ pub struct GetBucketMetricsConfigurationOutput {
     pub metrics_configuration: Option<MetricsConfiguration> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketMetricsConfigurationRequest {
     /// The name of the bucket containing the metrics configuration to retrieve.
@@ -2692,7 +2682,7 @@ pub struct GetBucketMetricsConfigurationRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketNotificationConfigurationRequest {
     /// The name of the bucket for which to get the notification configuration.
@@ -2714,7 +2704,7 @@ pub struct GetBucketOwnershipControlsOutput {
     pub ownership_controls: Option<OwnershipControls> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketOwnershipControlsRequest {
     /// The name of the Amazon S3 bucket whose OwnershipControls you want to retrieve.
@@ -2735,7 +2725,7 @@ pub struct GetBucketPolicyOutput {
     pub policy: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketPolicyRequest {
     /// The bucket name to get the bucket policy for.
@@ -2756,7 +2746,7 @@ pub struct GetBucketPolicyStatusOutput {
     pub policy_status: Option<PolicyStatus> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketPolicyStatusRequest {
     /// The name of the Amazon S3 bucket whose policy status you want to retrieve.
@@ -2776,7 +2766,7 @@ pub struct GetBucketReplicationOutput {
     pub replication_configuration: Option<ReplicationConfiguration> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketReplicationRequest {
     /// The bucket name for which to get the replication information.
@@ -2797,7 +2787,7 @@ pub struct GetBucketRequestPaymentOutput {
     pub payer: Option<Payer> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketRequestPaymentRequest {
     /// The name of the bucket for which to get the payment request configuration
@@ -2815,10 +2805,10 @@ pub struct GetBucketRequestPaymentRequest {
 pub struct GetBucketTaggingOutput {
     /// Contains the tag set.
     @aws.Http(body: "TagSet", list: "Tag")
-    pub tag_set: Vec<Tag>
+    pub tag_set: Option<Vec<Tag>> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketTaggingRequest {
     /// The name of the bucket for which to get the tagging information.
@@ -2844,7 +2834,7 @@ pub struct GetBucketVersioningOutput {
     pub mfa_delete: Option<MFADeleteStatus> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketVersioningRequest {
     /// The name of the bucket for which to get the versioning information.
@@ -2875,7 +2865,7 @@ pub struct GetBucketWebsiteOutput {
     pub routing_rules: Option<Vec<RoutingRule>> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetBucketWebsiteRequest {
     /// The bucket name for which to get the website configuration.
@@ -2901,7 +2891,7 @@ pub struct GetObjectAclOutput {
     pub request_charged: Option<RequestCharged> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetObjectAclRequest {
     /// The bucket name that contains the object for which to get the ACL information.
@@ -2984,7 +2974,7 @@ pub struct GetObjectAnnotationOutput {
     pub replication_status: Option<ReplicationStatus> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetObjectAnnotationRequest {
     /// The name of the bucket that contains the object.
@@ -3072,7 +3062,7 @@ pub struct GetObjectAttributesParts {
     pub parts: Option<Vec<ObjectPart>> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetObjectAttributesRequest {
     /// The name of the bucket that contains the object.
@@ -3128,7 +3118,7 @@ pub struct GetObjectLegalHoldOutput {
     pub legal_hold: Option<ObjectLockLegalHold> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetObjectLegalHoldRequest {
     /// The bucket name containing the object whose legal hold status you want to retrieve.
@@ -3157,7 +3147,7 @@ pub struct GetObjectLockConfigurationOutput {
     pub object_lock_configuration: Option<ObjectLockConfiguration> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetObjectLockConfigurationRequest {
     /// The bucket whose Object Lock configuration you want to retrieve.
@@ -3355,7 +3345,7 @@ pub struct GetObjectOutput {
     pub object_lock_event_hold_duration_years: Option<i32> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetObjectRequest {
     /// The bucket name containing the object.
@@ -3444,7 +3434,7 @@ pub struct GetObjectRetentionOutput {
     pub retention: Option<ObjectLockRetention> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetObjectRetentionRequest {
     /// The bucket name containing the object whose retention settings you want to retrieve.
@@ -3473,10 +3463,10 @@ pub struct GetObjectTaggingOutput {
     pub version_id: Option<str> = .None
     /// Contains the tag set.
     @aws.Http(body: "TagSet", list: "Tag")
-    pub tag_set: Vec<Tag>
+    pub tag_set: Option<Vec<Tag>> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetObjectTaggingRequest {
     /// The bucket name containing the object for which to get the tagging information.
@@ -3507,7 +3497,7 @@ pub struct GetObjectTorrentOutput {
     pub request_charged: Option<RequestCharged> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetObjectTorrentRequest {
     /// The name of the bucket containing the object for which to get the torrent files.
@@ -3610,7 +3600,7 @@ pub struct GetPartOutput {
     pub request_charged: Option<RequestCharged> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetPartRequest {
     /// The name of the bucket containing the part to retrieve.
@@ -3649,7 +3639,7 @@ pub struct GetPublicAccessBlockOutput {
     pub public_access_block_configuration: Option<PublicAccessBlockConfiguration> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct GetPublicAccessBlockRequest {
     /// The name of the Amazon S3 bucket whose PublicAccessBlock configuration you want to retrieve.
@@ -3663,7 +3653,7 @@ pub struct GetPublicAccessBlockRequest {
 }
 
 /// Container for S3 Glacier job parameters.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct GlacierJobParameters {
     /// Retrieval tier at which the restore will be processed.
     @aws.Xml(name: "Tier")
@@ -3696,7 +3686,7 @@ pub struct Grantee {
     pub uri: Option<str> = .None
     /// Type of grantee
     @aws.Xml(name: "xsi:type", attribute: true)
-    pub r#type: Type
+    pub r#type: Option<Type> = .None
 }
 
 @derive(aws.RestOutput, Default)
@@ -3720,7 +3710,7 @@ pub struct HeadBucketOutput {
     pub access_point_alias: Option<bool> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct HeadBucketRequest {
     /// The bucket name.
@@ -3936,7 +3926,7 @@ pub struct HeadObjectOutput {
     pub object_lock_event_hold_duration_years: Option<i32> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct HeadObjectRequest {
     /// The name of the bucket that contains the object.
@@ -4031,7 +4021,7 @@ pub struct IndexDocument {
     /// data that is returned will be for the object with the key name images/index.html.) The
     /// suffix must not be empty and must not include a slash character.
     @aws.Xml(name: "Suffix")
-    pub suffix: str
+    pub suffix: Option<str> = .None
 }
 
 /// Container element that identifies who initiated the multipart upload.
@@ -4082,17 +4072,17 @@ pub struct IntelligentTieringAndOperator {
 pub struct IntelligentTieringConfiguration {
     /// The ID used to identify the S3 Intelligent-Tiering configuration.
     @aws.Xml(name: "Id")
-    pub id: str
+    pub id: Option<str> = .None
     /// Specifies a bucket filter. The configuration only includes objects that meet the filter's
     /// criteria.
     @aws.Xml(name: "Filter")
     pub filter: Option<IntelligentTieringFilter> = .None
     /// Specifies the status of the configuration.
     @aws.Xml(name: "Status")
-    pub status: IntelligentTieringStatus
+    pub status: Option<IntelligentTieringStatus> = .None
     /// Specifies the S3 Intelligent-Tiering storage class tier of the configuration.
     @aws.Xml(name: "Tiering", flattened: true)
-    pub tierings: Vec<Tiering>
+    pub tierings: Option<Vec<Tiering>> = .None
 }
 
 /// The Filter is used to identify objects that the S3 Intelligent-Tiering configuration applies to.
@@ -4142,29 +4132,29 @@ pub struct InvalidWriteOffset {}
 pub struct InventoryConfiguration {
     /// Contains information about where to publish the inventory results.
     @aws.Xml(name: "Destination")
-    pub destination: InventoryDestination
+    pub destination: Option<InventoryDestination> = .None
     /// Specifies whether the inventory is enabled or disabled. If set to True, an inventory list is
     /// generated. If set to False, no inventory list is generated.
     @aws.Xml(name: "IsEnabled")
-    pub is_enabled: bool
+    pub is_enabled: Option<bool> = .None
     /// Specifies an inventory filter. The inventory only includes objects that meet the filter's
     /// criteria.
     @aws.Xml(name: "Filter")
     pub filter: Option<InventoryFilter> = .None
     /// The ID used to identify the inventory configuration.
     @aws.Xml(name: "Id")
-    pub id: str
+    pub id: Option<str> = .None
     /// Object versions to include in the inventory list. If set to All, the list includes all the
     /// object versions, which adds the version-related fields VersionId, IsLatest, and DeleteMarker
     /// to the list. If set to Current, the list does not contain these version-related fields.
     @aws.Xml(name: "IncludedObjectVersions")
-    pub included_object_versions: InventoryIncludedObjectVersions
+    pub included_object_versions: Option<InventoryIncludedObjectVersions> = .None
     /// Contains the optional fields that are included in the inventory results.
     @aws.Xml(name: "OptionalFields", list: "Field")
     pub optional_fields: Option<Vec<InventoryOptionalField>> = .None
     /// Specifies the schedule for generating inventory results.
     @aws.Xml(name: "Schedule")
-    pub schedule: InventorySchedule
+    pub schedule: Option<InventorySchedule> = .None
 }
 
 /// Specifies the S3 Inventory configuration for an Amazon S3 bucket.
@@ -4173,7 +4163,7 @@ pub struct InventoryDestination {
     /// Contains the bucket name, file format, bucket owner (optional), and prefix (optional) where
     /// inventory results are published.
     @aws.Xml(name: "S3BucketDestination")
-    pub s3_bucket_destination: InventoryS3BucketDestination
+    pub s3_bucket_destination: Option<InventoryS3BucketDestination> = .None
 }
 
 /// Contains the type of server-side encryption used to encrypt the S3 Inventory results.
@@ -4193,7 +4183,7 @@ pub struct InventoryEncryption {
 pub struct InventoryFilter {
     /// The prefix that an object must have to be included in the inventory results.
     @aws.Xml(name: "Prefix")
-    pub prefix: str
+    pub prefix: Option<str> = .None
 }
 
 /// Contains the bucket name, file format, bucket owner (optional), and prefix (optional) where S3
@@ -4206,10 +4196,10 @@ pub struct InventoryS3BucketDestination {
     pub account_id: Option<str> = .None
     /// The Amazon Resource Name (ARN) of the bucket where inventory results will be published.
     @aws.Xml(name: "Bucket")
-    pub bucket: str
+    pub bucket: Option<str> = .None
     /// Specifies the output format of the inventory results.
     @aws.Xml(name: "Format")
-    pub format: InventoryFormat
+    pub format: Option<InventoryFormat> = .None
     /// The prefix that is prepended to all inventory results.
     @aws.Xml(name: "Prefix")
     pub prefix: Option<str> = .None
@@ -4223,11 +4213,11 @@ pub struct InventoryS3BucketDestination {
 pub struct InventorySchedule {
     /// Specifies how frequently inventory results are produced.
     @aws.Xml(name: "Frequency")
-    pub frequency: InventoryFrequency
+    pub frequency: Option<InventoryFrequency> = .None
 }
 
 /// The inventory table configuration for an S3 Metadata configuration.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct InventoryTableConfiguration {
     /// The configuration state of the inventory table, indicating whether the inventory table is
     /// enabled or disabled.
@@ -4244,7 +4234,7 @@ pub struct InventoryTableConfigurationResult {
     /// The configuration state of the inventory table, indicating whether the inventory table is
     /// enabled or disabled.
     @aws.Xml(name: "ConfigurationState")
-    pub configuration_state: InventoryConfigurationState
+    pub configuration_state: Option<InventoryConfigurationState> = .None
     /// The status of the inventory table.
     @aws.Xml(name: "TableStatus")
     pub table_status: Option<str> = .None
@@ -4259,7 +4249,7 @@ pub struct InventoryTableConfigurationResult {
 }
 
 /// The specified updates to the S3 Metadata inventory table configuration.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct InventoryTableConfigurationUpdates {
     /// The configuration state of the inventory table, indicating whether the inventory table is
     /// enabled or disabled.
@@ -4288,7 +4278,7 @@ pub struct JSONOutput {
 }
 
 /// The journal table configuration for an S3 Metadata configuration.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct JournalTableConfiguration {
     /// The journal table record expiration settings for the journal table.
     @aws.Xml(name: "RecordExpiration")
@@ -4303,22 +4293,22 @@ pub struct JournalTableConfiguration {
 pub struct JournalTableConfigurationResult {
     /// The status of the journal table.
     @aws.Xml(name: "TableStatus")
-    pub table_status: str
+    pub table_status: Option<str> = .None
     @aws.Xml(name: "Error")
     pub error: Option<ErrorDetails> = .None
     /// The name of the journal table.
     @aws.Xml(name: "TableName")
-    pub table_name: str
+    pub table_name: Option<str> = .None
     /// The Amazon Resource Name (ARN) for the journal table.
     @aws.Xml(name: "TableArn")
     pub table_arn: Option<str> = .None
     /// The journal table record expiration settings for the journal table.
     @aws.Xml(name: "RecordExpiration")
-    pub record_expiration: RecordExpiration
+    pub record_expiration: Option<RecordExpiration> = .None
 }
 
 /// The specified updates to the S3 Metadata journal table configuration.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct JournalTableConfigurationUpdates {
     /// The journal table record expiration settings for the journal table.
     @aws.Xml(name: "RecordExpiration")
@@ -4333,11 +4323,11 @@ pub struct LambdaFunctionConfiguration {
     /// The Amazon Resource Name (ARN) of the Lambda function that Amazon S3 invokes when the
     /// specified event type occurs.
     @aws.Xml(name: "CloudFunction")
-    pub lambda_function_arn: str
+    pub lambda_function_arn: Option<str> = .None
     /// The Amazon S3 bucket event for which to invoke the Lambda function. For more information,
     /// see Supported Event Types in the Amazon S3 User Guide.
     @aws.Xml(name: "Event", flattened: true)
-    pub events: Vec<Event>
+    pub events: Option<Vec<Event>> = .None
     @aws.Xml(name: "Filter")
     pub filter: Option<NotificationConfigurationFilter> = .None
 }
@@ -4383,7 +4373,7 @@ pub struct LifecycleRule {
     /// If 'Enabled', the rule is currently being applied. If 'Disabled', the rule is not currently
     /// being applied.
     @aws.Xml(name: "Status")
-    pub status: ExpirationStatus
+    pub status: Option<ExpirationStatus> = .None
     /// Specifies when an Amazon S3 object transitions to a specified storage class.
     @aws.Xml(name: "Transition", flattened: true)
     pub transitions: Option<Vec<Transition>> = .None
@@ -4461,7 +4451,7 @@ pub struct ListBucketAnalyticsConfigurationsOutput {
     pub analytics_configuration_list: Option<Vec<AnalyticsConfiguration>> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct ListBucketAnalyticsConfigurationsRequest {
     /// The name of the bucket from which analytics configurations are retrieved.
@@ -4498,7 +4488,7 @@ pub struct ListBucketIntelligentTieringConfigurationsOutput {
     pub intelligent_tiering_configuration_list: Option<Vec<IntelligentTieringConfiguration>> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct ListBucketIntelligentTieringConfigurationsRequest {
     /// The name of the Amazon S3 bucket whose configuration you want to modify or retrieve.
@@ -4536,7 +4526,7 @@ pub struct ListBucketInventoryConfigurationsOutput {
     pub next_continuation_token: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct ListBucketInventoryConfigurationsRequest {
     /// The name of the bucket containing the inventory configurations to retrieve.
@@ -4576,7 +4566,7 @@ pub struct ListBucketMetricsConfigurationsOutput {
     pub metrics_configuration_list: Option<Vec<MetricsConfiguration>> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct ListBucketMetricsConfigurationsRequest {
     /// The name of the bucket containing the metrics configurations to retrieve.
@@ -4720,7 +4710,7 @@ pub struct ListMultipartUploadsOutput {
     pub request_charged: Option<RequestCharged> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct ListMultipartUploadsRequest {
     /// The name of the bucket to which the multipart upload was initiated.
@@ -4792,7 +4782,7 @@ pub struct ListObjectAnnotationsOutput {
     pub request_charged: Option<RequestCharged> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct ListObjectAnnotationsRequest {
     /// The name of the bucket that contains the object.
@@ -4879,7 +4869,7 @@ pub struct ListObjectVersionsOutput {
     pub request_charged: Option<RequestCharged> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct ListObjectVersionsRequest {
     /// The bucket name that contains the objects.
@@ -4975,7 +4965,7 @@ pub struct ListObjectsOutput {
     pub request_charged: Option<RequestCharged> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct ListObjectsRequest {
     /// The name of the bucket containing the objects.
@@ -5068,7 +5058,7 @@ pub struct ListObjectsV2Output {
     pub request_charged: Option<RequestCharged> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct ListObjectsV2Request {
     /// Directory buckets - When you use this operation with a directory bucket, you must use
@@ -5199,7 +5189,7 @@ pub struct ListPartsOutput {
     pub version_id: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct ListPartsRequest {
     /// The name of the bucket to which the parts are being uploaded.
@@ -5263,21 +5253,21 @@ pub struct LoggingEnabled {
     /// this case, you should choose a different TargetPrefix for each source bucket so that the
     /// delivered log files can be distinguished by key.
     @aws.Xml(name: "TargetBucket")
-    pub target_bucket: str
+    pub target_bucket: Option<str> = .None
     /// Container for granting information.
     @aws.Xml(name: "TargetGrants", list: "Grant")
     pub target_grants: Option<Vec<TargetGrant>> = .None
     /// A prefix for all log object keys. If you store log files from multiple Amazon S3 buckets in
     /// a single bucket, you can use a prefix to distinguish which log files came from which bucket.
     @aws.Xml(name: "TargetPrefix")
-    pub target_prefix: str
+    pub target_prefix: Option<str> = .None
     /// Amazon S3 key format for log objects.
     @aws.Xml(name: "TargetObjectKeyFormat")
     pub target_object_key_format: Option<TargetObjectKeyFormat> = .None
 }
 
 /// The S3 Metadata configuration for a general purpose bucket.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct MetadataConfiguration {
     /// The journal table configuration for a metadata configuration.
     @aws.Xml(name: "JournalTableConfiguration")
@@ -5295,7 +5285,7 @@ pub struct MetadataConfiguration {
 pub struct MetadataConfigurationResult {
     /// The destination settings for a metadata configuration.
     @aws.Xml(name: "DestinationResult")
-    pub destination_result: DestinationResult
+    pub destination_result: Option<DestinationResult> = .None
     /// The journal table configuration for a metadata configuration.
     @aws.Xml(name: "JournalTableConfigurationResult")
     pub journal_table_configuration_result: Option<JournalTableConfigurationResult> = .None
@@ -5319,7 +5309,7 @@ pub struct MetadataEntry {
 }
 
 /// The V1 S3 Metadata configuration for a general purpose bucket.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct MetadataTableConfiguration {
     /// The destination information for the metadata table configuration. The destination table
     /// bucket must be in the same Region and Amazon Web Services account as the general purpose
@@ -5340,11 +5330,11 @@ pub struct MetadataTableConfigurationResult {
     /// bucket. The specified metadata table name must be unique within the aws_s3_metadata
     /// namespace in the destination table bucket.
     @aws.Xml(name: "S3TablesDestinationResult")
-    pub s3_tables_destination_result: S3TablesDestinationResult
+    pub s3_tables_destination_result: Option<S3TablesDestinationResult> = .None
 }
 
 /// The encryption settings for an S3 Metadata journal table or inventory table configuration.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct MetadataTableEncryptionConfiguration {
     /// The encryption type specified for a metadata table. To specify server-side encryption with
     /// Key Management Service (KMS) keys (SSE-KMS), use the aws:kms value. To specify server-side
@@ -5365,7 +5355,7 @@ pub struct MetadataTableEncryptionConfiguration {
 pub struct Metrics {
     /// Specifies whether the replication metrics are enabled.
     @aws.Xml(name: "Status")
-    pub status: MetricsStatus
+    pub status: Option<MetricsStatus> = .None
     /// A container specifying the time threshold for emitting the
     /// s3:Replication:OperationMissedThreshold event.
     @aws.Xml(name: "EventThreshold")
@@ -5398,7 +5388,7 @@ pub struct MetricsConfiguration {
     /// The ID used to identify the metrics configuration. The ID has a 64 character limit and can
     /// only contain letters, numbers, periods, dashes, and underscores.
     @aws.Xml(name: "Id")
-    pub id: str
+    pub id: Option<str> = .None
     /// Specifies a metrics configuration filter. The metrics configuration will only include
     /// objects that meet the filter's criteria. A filter must be a prefix, an object tag, an access
     /// point ARN, or a conjunction (MetricsAndOperator).
@@ -5665,7 +5655,7 @@ impl aws.Xml for ObjectEncryption {
 }
 
 /// Object Identifier is unique value to identify objects.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct ObjectIdentifier {
     /// Key name of the object.
     @aws.Xml(name: "Key")
@@ -5880,14 +5870,14 @@ pub struct Owner {
 pub struct OwnershipControls {
     /// The container element for an ownership control rule.
     @aws.Xml(name: "Rule", flattened: true)
-    pub rules: Vec<OwnershipControlsRule>
+    pub rules: Option<Vec<OwnershipControlsRule>> = .None
 }
 
 /// The container element for an ownership control rule.
 @derive(aws.Xml, Default)
 pub struct OwnershipControlsRule {
     @aws.Xml(name: "ObjectOwnership")
-    pub object_ownership: ObjectOwnership
+    pub object_ownership: Option<ObjectOwnership> = .None
 }
 
 /// Container for Parquet.
@@ -6031,7 +6021,7 @@ pub struct PublicAccessBlockConfiguration {
     pub restrict_public_buckets: Option<bool> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutBucketAbacRequest {
     /// The name of the general purpose bucket.
@@ -6056,7 +6046,7 @@ pub struct PutBucketAbacRequest {
     pub abac_status: AbacStatus
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutBucketAccelerateConfigurationRequest {
     /// The name of the bucket for which the accelerate configuration is set.
@@ -6079,7 +6069,7 @@ pub struct PutBucketAccelerateConfigurationRequest {
     pub checksum_algorithm: Option<ChecksumAlgorithm> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutBucketAclRequest {
     /// The canned ACL to apply to the bucket.
@@ -6125,7 +6115,7 @@ pub struct PutBucketAclRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutBucketAnalyticsConfigurationRequest {
     /// The name of the bucket to which an analytics configuration is stored.
@@ -6144,7 +6134,7 @@ pub struct PutBucketAnalyticsConfigurationRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutBucketCorsRequest {
     /// Specifies the bucket impacted by the corsconfiguration.
@@ -6173,7 +6163,7 @@ pub struct PutBucketCorsRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutBucketDefaultStorageClassRequest {
     /// The name of the general purpose bucket.
@@ -6194,7 +6184,7 @@ pub struct PutBucketDefaultStorageClassRequest {
     pub default_storage_class_configuration: DefaultStorageClassConfiguration
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutBucketEncryptionRequest {
     /// Specifies default encryption for a bucket using server-side encryption with different key
@@ -6220,7 +6210,7 @@ pub struct PutBucketEncryptionRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutBucketIntelligentTieringConfigurationRequest {
     /// The name of the Amazon S3 bucket whose configuration you want to modify or retrieve.
@@ -6239,7 +6229,7 @@ pub struct PutBucketIntelligentTieringConfigurationRequest {
     pub intelligent_tiering_configuration: IntelligentTieringConfiguration
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutBucketInventoryConfigurationRequest {
     /// The name of the bucket where the inventory configuration will be stored.
@@ -6267,7 +6257,7 @@ pub struct PutBucketLifecycleConfigurationOutput {
     pub transition_default_minimum_object_size: Option<TransitionDefaultMinimumObjectSize> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutBucketLifecycleConfigurationRequest {
     /// The name of the bucket for which to set the configuration.
@@ -6294,7 +6284,7 @@ pub struct PutBucketLifecycleConfigurationRequest {
     pub transition_default_minimum_object_size: Option<TransitionDefaultMinimumObjectSize> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutBucketLoggingRequest {
     /// The name of the bucket for which to set the logging parameters.
@@ -6320,7 +6310,7 @@ pub struct PutBucketLoggingRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutBucketMetricsConfigurationRequest {
     /// The name of the bucket for which the metrics configuration is set.
@@ -6340,7 +6330,7 @@ pub struct PutBucketMetricsConfigurationRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutBucketNotificationConfigurationRequest {
     /// The name of the bucket.
@@ -6358,7 +6348,7 @@ pub struct PutBucketNotificationConfigurationRequest {
     pub skip_destination_validation: Option<bool> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutBucketOwnershipControlsRequest {
     /// The name of the Amazon S3 bucket whose OwnershipControls you want to set.
@@ -6385,7 +6375,7 @@ pub struct PutBucketOwnershipControlsRequest {
     pub checksum_algorithm: Option<ChecksumAlgorithm> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutBucketPolicyRequest {
     /// The name of the bucket.
@@ -6415,7 +6405,7 @@ pub struct PutBucketPolicyRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutBucketReplicationRequest {
     /// The name of the bucket
@@ -6445,7 +6435,7 @@ pub struct PutBucketReplicationRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutBucketRequestPaymentRequest {
     /// The bucket name.
@@ -6473,7 +6463,7 @@ pub struct PutBucketRequestPaymentRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutBucketTaggingRequest {
     /// The bucket name.
@@ -6501,7 +6491,7 @@ pub struct PutBucketTaggingRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutBucketVersioningRequest {
     /// The bucket name.
@@ -6537,7 +6527,7 @@ pub struct PutBucketVersioningRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutBucketWebsiteRequest {
     /// The bucket name.
@@ -6572,7 +6562,7 @@ pub struct PutObjectAclOutput {
     pub request_charged: Option<RequestCharged> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutObjectAclRequest {
     /// The canned ACL to apply to the object. For more information, see Canned ACL.
@@ -6681,7 +6671,7 @@ pub struct PutObjectAnnotationOutput {
     pub request_charged: Option<RequestCharged> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutObjectAnnotationRequest {
     /// The name of the bucket that contains the object.
@@ -6757,7 +6747,7 @@ pub struct PutObjectLegalHoldOutput {
     pub request_charged: Option<RequestCharged> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutObjectLegalHoldRequest {
     /// The bucket name containing the object that you want to place a legal hold on.
@@ -6799,7 +6789,7 @@ pub struct PutObjectLockConfigurationOutput {
     pub request_charged: Option<RequestCharged> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutObjectLockConfigurationRequest {
     /// The bucket whose Object Lock configuration you want to create or replace.
@@ -6951,7 +6941,7 @@ pub struct PutObjectOutput {
     pub request_charged: Option<RequestCharged> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutObjectRequest {
     /// The canned ACL to apply to the object. For more information, see Canned ACL in the Amazon S3
@@ -7192,7 +7182,7 @@ pub struct PutObjectRetentionOutput {
     pub request_charged: Option<RequestCharged> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutObjectRetentionRequest {
     /// The bucket name that contains the object you want to apply this Object Retention
@@ -7238,7 +7228,7 @@ pub struct PutObjectTaggingOutput {
     pub version_id: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutObjectTaggingRequest {
     /// The bucket name containing the object.
@@ -7274,7 +7264,7 @@ pub struct PutObjectTaggingRequest {
     pub request_payer: Option<RequestPayer> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct PutPublicAccessBlockRequest {
     /// The name of the Amazon S3 bucket whose PublicAccessBlock configuration you want to set.
@@ -7312,10 +7302,10 @@ pub struct QueueConfiguration {
     /// The Amazon Resource Name (ARN) of the Amazon SQS queue to which Amazon S3 publishes a
     /// message when it detects events of the specified type.
     @aws.Xml(name: "Queue")
-    pub queue_arn: str
+    pub queue_arn: Option<str> = .None
     /// A collection of bucket events for which to send notifications
     @aws.Xml(name: "Event", flattened: true)
-    pub events: Vec<Event>
+    pub events: Option<Vec<Event>> = .None
     @aws.Xml(name: "Filter")
     pub filter: Option<NotificationConfigurationFilter> = .None
 }
@@ -7326,7 +7316,7 @@ pub struct QueueConfiguration {
 pub struct RecordExpiration {
     /// Specifies whether journal table record expiration is enabled or disabled.
     @aws.Xml(name: "Expiration")
-    pub expiration: ExpirationState
+    pub expiration: Option<ExpirationState> = .None
     /// If you enable journal table record expiration, you can set the number of days to retain your
     /// journal table records. Journal table records must be retained for a minimum of 7 days. To
     /// set this value, specify any whole number from 7 to 2147483647. For example, to retain your
@@ -7383,7 +7373,7 @@ pub struct Redirect {
 pub struct RedirectAllRequestsTo {
     /// Name of the host where requests are redirected.
     @aws.Xml(name: "HostName")
-    pub host_name: str
+    pub host_name: Option<str> = .None
     /// Protocol to use when redirecting requests. The default is the protocol that is used in the
     /// original request.
     @aws.Xml(name: "Protocol")
@@ -7394,7 +7384,7 @@ pub struct RedirectAllRequestsTo {
 @aws.Http(format: "xml")
 pub struct RenameObjectOutput {}
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct RenameObjectRequest {
     /// The bucket name of the directory bucket containing the object.
@@ -7455,7 +7445,7 @@ pub struct RenameObjectRequest {
 pub struct ReplicaModifications {
     /// Specifies whether Amazon S3 replicates modifications on replicas.
     @aws.Xml(name: "Status")
-    pub status: ReplicaModificationsStatus
+    pub status: Option<ReplicaModificationsStatus> = .None
 }
 
 /// A container for replication rules. You can add up to 1,000 rules. The maximum size of a
@@ -7466,11 +7456,11 @@ pub struct ReplicationConfiguration {
     /// S3 assumes when replicating objects. For more information, see How to Set Up Replication in
     /// the Amazon S3 User Guide.
     @aws.Xml(name: "Role")
-    pub role: str
+    pub role: Option<str> = .None
     /// A container for one or more replication rules. A replication configuration must have at
     /// least one rule and can contain a maximum of 1,000 rules.
     @aws.Xml(name: "Rule", flattened: true)
-    pub rules: Vec<ReplicationRule>
+    pub rules: Option<Vec<ReplicationRule>> = .None
 }
 
 /// Specifies which Amazon S3 objects to replicate and where to store the replicas.
@@ -7495,7 +7485,7 @@ pub struct ReplicationRule {
     pub filter: Option<ReplicationRuleFilter> = .None
     /// Specifies whether the rule is enabled.
     @aws.Xml(name: "Status")
-    pub status: ReplicationRuleStatus
+    pub status: Option<ReplicationRuleStatus> = .None
     /// A container that describes additional filters for identifying the source objects that you
     /// want to replicate. You can choose to enable or disable the replication of these objects.
     /// Currently, Amazon S3 supports only the filter that you can specify for objects created with
@@ -7509,7 +7499,7 @@ pub struct ReplicationRule {
     /// A container for information about the replication destination and its configurations
     /// including enabling the S3 Replication Time Control (S3 RTC).
     @aws.Xml(name: "Destination")
-    pub destination: Destination
+    pub destination: Option<Destination> = .None
     @aws.Xml(name: "DeleteMarkerReplication")
     pub delete_marker_replication: Option<DeleteMarkerReplication> = .None
 }
@@ -7582,11 +7572,11 @@ pub struct ReplicationRuleOrOperator {
 pub struct ReplicationTime {
     /// Specifies whether the replication time is enabled.
     @aws.Xml(name: "Status")
-    pub status: ReplicationTimeStatus
+    pub status: Option<ReplicationTimeStatus> = .None
     /// A container specifying the time by which replication should be complete for all objects and
     /// operations on objects.
     @aws.Xml(name: "Time")
-    pub time: ReplicationTimeValue
+    pub time: Option<ReplicationTimeValue> = .None
 }
 
 /// A container specifying the time value for S3 Replication Time Control (S3 RTC) and replication
@@ -7599,7 +7589,7 @@ pub struct ReplicationTimeValue {
 }
 
 /// Container for Payer.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct RequestPaymentConfiguration {
     /// Specifies who pays for the download and request fees.
     @aws.Xml(name: "Payer")
@@ -7626,7 +7616,7 @@ pub struct RestoreObjectOutput {
     pub restore_output_path: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct RestoreObjectRequest {
     /// The bucket name containing the object to restore.
@@ -7712,7 +7702,7 @@ pub struct RoutingRule {
     /// page, or with another protocol. In the event of an error, you can specify a different error
     /// code to return.
     @aws.Xml(name: "Redirect")
-    pub redirect: Redirect
+    pub redirect: Option<Redirect> = .None
 }
 
 /// A container for object key name prefix and suffix filtering rules.
@@ -7723,7 +7713,7 @@ pub struct S3KeyFilter {
 }
 
 /// Describes an Amazon S3 location that will receive the results of the restore request.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct S3Location {
     /// The name of the bucket where the restore results will be placed.
     @aws.Xml(name: "BucketName")
@@ -7754,7 +7744,7 @@ pub struct S3Location {
 /// must be in the same Region and Amazon Web Services account as the general purpose bucket. The
 /// specified metadata table name must be unique within the aws_s3_metadata namespace in the
 /// destination table bucket.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct S3TablesDestination {
     /// The Amazon Resource Name (ARN) for the table bucket that's specified as the destination in
     /// the metadata table configuration. The destination table bucket must be in the same Region
@@ -7778,21 +7768,21 @@ pub struct S3TablesDestinationResult {
     /// the metadata table configuration. The destination table bucket must be in the same Region
     /// and Amazon Web Services account as the general purpose bucket.
     @aws.Xml(name: "TableBucketArn")
-    pub table_bucket_arn: str
+    pub table_bucket_arn: Option<str> = .None
     /// The name for the metadata table in your metadata table configuration. The specified metadata
     /// table name must be unique within the aws_s3_metadata namespace in the destination table
     /// bucket.
     @aws.Xml(name: "TableName")
-    pub table_name: str
+    pub table_name: Option<str> = .None
     /// The Amazon Resource Name (ARN) for the metadata table in the metadata table configuration.
     /// The specified metadata table name must be unique within the aws_s3_metadata namespace in the
     /// destination table bucket.
     @aws.Xml(name: "TableArn")
-    pub table_arn: str
+    pub table_arn: Option<str> = .None
     /// The table bucket namespace for the metadata table in your metadata table configuration. This
     /// value is always aws_s3_metadata.
     @aws.Xml(name: "TableNamespace")
-    pub table_namespace: str
+    pub table_namespace: Option<str> = .None
 }
 
 /// Specifies the use of SSE-KMS to encrypt delivered inventory reports.
@@ -7801,13 +7791,13 @@ pub struct SSEKMS {
     /// Specifies the ID of the Key Management Service (KMS) symmetric encryption customer managed
     /// key to use for encrypting inventory reports.
     @aws.Xml(name: "KeyId")
-    pub key_id: str
+    pub key_id: Option<str> = .None
 }
 
 /// If SSEKMS is specified for ObjectEncryption, this data type specifies the Amazon Web Services
 /// KMS key Amazon Resource Name (ARN) to use and whether to use an S3 Bucket Key for server-side
 /// encryption using Key Management Service (KMS) keys (SSE-KMS).
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct SSEKMSEncryption {
     /// Specifies the Amazon Web Services KMS key Amazon Resource Name (ARN) to use for the updated
     /// server-side encryption type. Required if ObjectEncryption specifies SSEKMS.
@@ -7898,7 +7888,7 @@ pub struct SelectObjectContentOutput {}
 /// records. It returns only records that match the specified SQL expression. You must also specify
 /// the data serialization format for the response. For more information, see S3Select API
 /// Documentation.
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml", root: "SelectObjectContentRequest")
 pub struct SelectObjectContentRequest {
     /// The S3 bucket.
@@ -7951,7 +7941,7 @@ pub struct SelectObjectContentRequest {
 }
 
 /// Describes the parameters for Select job types.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct SelectParameters {
     /// Describes the serialization format of the object.
     @aws.Xml(name: "InputSerialization")
@@ -7974,7 +7964,7 @@ pub struct SelectParameters {
 pub struct ServerSideEncryptionByDefault {
     /// Server-side encryption algorithm to use for the default encryption.
     @aws.Xml(name: "SSEAlgorithm")
-    pub sse_algorithm: ServerSideEncryption
+    pub sse_algorithm: Option<ServerSideEncryption> = .None
     /// Amazon Web Services Key Management Service (KMS) customer managed key ID to use for the
     /// default encryption.
     @aws.Xml(name: "KMSMasterKeyID")
@@ -7986,7 +7976,7 @@ pub struct ServerSideEncryptionByDefault {
 pub struct ServerSideEncryptionConfiguration {
     /// Container for information about a particular server-side encryption configuration rule.
     @aws.Xml(name: "Rule", flattened: true)
-    pub rules: Vec<ServerSideEncryptionRule>
+    pub rules: Option<Vec<ServerSideEncryptionRule>> = .None
 }
 
 /// Specifies the default server-side encryption configuration.
@@ -8014,39 +8004,28 @@ pub struct ServerSideEncryptionRule {
 }
 
 /// The established temporary security credentials of the session.
-@derive(aws.Xml)
+@derive(aws.Xml, Default)
 pub struct SessionCredentials {
     /// A unique identifier that's associated with a secret access key. The access key ID and the
     /// secret access key are used together to sign programmatic Amazon Web Services requests
     /// cryptographically.
     @aws.Xml(name: "AccessKeyId")
-    pub access_key_id: str
+    pub access_key_id: Option<str> = .None
     /// A key that's used with the access key ID to cryptographically sign programmatic Amazon Web
     /// Services requests. Signing a request identifies the sender and prevents the request from
     /// being altered.
     @aws.Xml(name: "SecretAccessKey")
-    pub secret_access_key: str
+    pub secret_access_key: Option<str> = .None
     /// A part of the temporary security credentials. The session token is used to validate the
     /// temporary security credentials.
     @aws.Xml(name: "SessionToken")
-    pub session_token: str
+    pub session_token: Option<str> = .None
     /// Temporary security credentials expire after a specified interval. After temporary
     /// credentials expire, any calls that you make with those credentials will fail. So you must
     /// generate a new set of temporary credentials. Temporary credentials cannot be extended or
     /// refreshed beyond the original specified interval.
     @aws.Xml(name: "Expiration")
-    pub expiration: std.time.Timestamp
-}
-
-impl std.Default for SessionCredentials {
-    fn default() -> SessionCredentials {
-        SessionCredentials {
-            access_key_id: std.Default.default(),
-            secret_access_key: std.Default.default(),
-            session_token: std.Default.default(),
-            expiration: std.time.Timestamp { ns: 0 },
-        }
-    }
+    pub expiration: Option<std.time.Timestamp> = .None
 }
 
 /// To use simple format for S3 keys for log objects, set SimplePrefix to an empty object.
@@ -8080,7 +8059,7 @@ pub struct SseKmsEncryptedObjects {
     /// Specifies whether Amazon S3 replicates objects created with server-side encryption using an
     /// Amazon Web Services KMS key stored in Amazon Web Services Key Management Service.
     @aws.Xml(name: "Status")
-    pub status: SseKmsEncryptedObjectsStatus
+    pub status: Option<SseKmsEncryptedObjectsStatus> = .None
 }
 
 /// Container for the stats details.
@@ -8120,10 +8099,10 @@ pub struct StorageClassAnalysis {
 pub struct StorageClassAnalysisDataExport {
     /// The version of the output schema to use when exporting data. Must be V_1.
     @aws.Xml(name: "OutputSchemaVersion")
-    pub output_schema_version: StorageClassAnalysisSchemaVersion
+    pub output_schema_version: Option<StorageClassAnalysisSchemaVersion> = .None
     /// The place to store the data for an analysis.
     @aws.Xml(name: "Destination")
-    pub destination: AnalyticsExportDestination
+    pub destination: Option<AnalyticsExportDestination> = .None
 }
 
 /// A container of a key value name pair.
@@ -8131,14 +8110,14 @@ pub struct StorageClassAnalysisDataExport {
 pub struct Tag {
     /// Name of the object key.
     @aws.Xml(name: "Key")
-    pub key: str
+    pub key: Option<str> = .None
     /// Value of the tag.
     @aws.Xml(name: "Value")
-    pub value: str
+    pub value: Option<str> = .None
 }
 
 /// Container for TagSet elements.
-@derive(aws.Xml, Default)
+@derive(aws.Xml)
 pub struct Tagging {
     /// A collection for a set of tags
     @aws.Xml(name: "TagSet", list: "Tag")
@@ -8179,12 +8158,12 @@ pub struct Tiering {
     /// Access tier must be at least 90 days and Deep Archive Access tier must be at least 180 days.
     /// The maximum can be up to 2 years (730 days).
     @aws.Xml(name: "Days")
-    pub days: i32
+    pub days: Option<i32> = .None
     /// S3 Intelligent-Tiering access tier. See Storage class for automatically optimizing
     /// frequently and infrequently accessed objects for a list of access tiers in the S3
     /// Intelligent-Tiering storage class.
     @aws.Xml(name: "AccessTier")
-    pub access_tier: IntelligentTieringAccessTier
+    pub access_tier: Option<IntelligentTieringAccessTier> = .None
 }
 
 /// You have attempted to add more parts than the maximum of 10000 that are allowed for this object.
@@ -8202,11 +8181,11 @@ pub struct TopicConfiguration {
     /// The Amazon Resource Name (ARN) of the Amazon SNS topic to which Amazon S3 publishes a
     /// message when it detects events of the specified type.
     @aws.Xml(name: "Topic")
-    pub topic_arn: str
+    pub topic_arn: Option<str> = .None
     /// The Amazon S3 bucket event about which to send notifications. For more information, see
     /// Supported Event Types in the Amazon S3 User Guide.
     @aws.Xml(name: "Event", flattened: true)
-    pub events: Vec<Event>
+    pub events: Option<Vec<Event>> = .None
     @aws.Xml(name: "Filter")
     pub filter: Option<NotificationConfigurationFilter> = .None
 }
@@ -8236,7 +8215,7 @@ pub struct Transition {
 @derive(aws.Xml, Default)
 pub struct UnsupportedMediaType {}
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct UpdateBucketMetadataAnnotationTableConfigurationRequest {
     /// The name of the bucket whose annotation table configuration to update.
@@ -8256,7 +8235,7 @@ pub struct UpdateBucketMetadataAnnotationTableConfigurationRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct UpdateBucketMetadataInventoryTableConfigurationRequest {
     /// The general purpose bucket that corresponds to the metadata configuration that you want to
@@ -8278,7 +8257,7 @@ pub struct UpdateBucketMetadataInventoryTableConfigurationRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct UpdateBucketMetadataJournalTableConfigurationRequest {
     /// The general purpose bucket that corresponds to the metadata configuration that you want to
@@ -8300,7 +8279,7 @@ pub struct UpdateBucketMetadataJournalTableConfigurationRequest {
     pub expected_bucket_owner: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct UpdateObjectEncryptionRequest {
     /// The name of the general purpose bucket that contains the specified object key name.
@@ -8381,7 +8360,7 @@ pub struct UploadPartCopyOutput {
     pub version_id: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct UploadPartCopyRequest {
     /// The bucket name.
@@ -8542,7 +8521,7 @@ pub struct UploadPartOutput {
     pub version_id: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct UploadPartRequest {
     /// Object data.
@@ -8667,7 +8646,7 @@ pub struct UseSourceMultiRegionKey {
     /// Specifies whether Amazon S3 uses the related multi-Region KMS key in the destination Amazon
     /// Web Services Region to encrypt the replica.
     @aws.Xml(name: "Status")
-    pub status: UseSourceMultiRegionKeyStatus
+    pub status: Option<UseSourceMultiRegionKeyStatus> = .None
 }
 
 /// Describes the versioning state of an Amazon S3 bucket. For more information, see PUT Bucket
@@ -8701,7 +8680,7 @@ pub struct WebsiteConfiguration {
     pub routing_rules: Option<Vec<RoutingRule>> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 @aws.Http(format: "xml")
 pub struct WriteGetObjectResponseRequest {
     /// Route prefix to the HTTP URL generated.

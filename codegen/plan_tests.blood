@@ -130,18 +130,18 @@ test "members take the type of the shape they target" {
     let p = sample_plan()
     assert field_of(p, "Numbers", "AByte") == "?a_byte: i8"
     assert field_of(p, "Numbers", "AShort") == "?a_short: i16"
-    assert field_of(p, "Numbers", "AnInteger") == "an_integer: i32"
+    assert field_of(p, "Numbers", "AnInteger") == "?an_integer: i32"
     assert field_of(p, "Numbers", "ALong") == "?a_long: i64"
     assert field_of(p, "Numbers", "AFloat") == "?a_float: f32"
-    assert field_of(p, "Numbers", "ADouble") == "a_double: f64"
+    assert field_of(p, "Numbers", "ADouble") == "?a_double: f64"
     assert field_of(p, "Numbers", "ABigInteger") == "?a_big_integer: i64"
     assert field_of(p, "Numbers", "ABigDecimal") == "?a_big_decimal: f64"
-    assert field_of(p, "Numbers", "ABoolean") == "a_boolean: bool"
+    assert field_of(p, "Numbers", "ABoolean") == "?a_boolean: bool"
     assert field_of(p, "Numbers", "ATimestamp") == "?a_timestamp: std.time.Timestamp as aws.internal.WireTime"
     // A named simple shape is its underlying type.
-    assert field_of(p, "Numbers", "ABlob") == "a_blob: aws.Blob"
+    assert field_of(p, "Numbers", "ABlob") == "?a_blob: aws.Blob"
     assert field_of(p, "SendThingRequest", "QueueUrl") == "queue_url: str"
-    assert field_of(p, "SendThingResult", "SentAt") == "sent_at: std.time.Timestamp as aws.internal.WireTime"
+    assert field_of(p, "SendThingResult", "SentAt") == "?sent_at: std.time.Timestamp as aws.internal.WireTime"
     assert field_of(p, "SendThingRequest", "Extra") == "?extra: std.json.Value"
     // Structures, unions and enums are their own types.
     assert field_of(p, "PurgeRequest", "Numbers") == "numbers: Numbers"
@@ -161,7 +161,7 @@ priv fn timestamp_type_text(format: str, rest: bool) -> str {
 test "a timestamp takes the format its member or its shape asks for" {
     // Without a format, the awsJson protocols send epoch seconds.
     let p = sample_plan()
-    assert field_of(p, "SendThingResult", "SentAt") == "sent_at: std.time.Timestamp as aws.internal.WireTime"
+    assert field_of(p, "SendThingResult", "SentAt") == "?sent_at: std.time.Timestamp as aws.internal.WireTime"
     assert timestamp_type_text("", false) == "aws.internal.WireTime"
     assert timestamp_type_text("epoch-seconds", false) == "aws.internal.WireTime"
     assert timestamp_type_text("date-time", false) == "aws.internal.WireDateTime"
@@ -180,7 +180,7 @@ test "a timestamp takes the format its member or its shape asks for" {
         assert false
         return
     }
-    assert field_of(shaped, "SendThingResult", "SentAt") == "sent_at: std.time.Timestamp as aws.internal.WireDateTime"
+    assert field_of(shaped, "SendThingResult", "SentAt") == "?sent_at: std.time.Timestamp as aws.internal.WireDateTime"
     assert field_of(shaped, "Numbers", "ATimestamp") == "?a_timestamp: std.time.Timestamp as aws.internal.WireTime"
 
     // A format on the member.
@@ -198,7 +198,7 @@ test "a timestamp takes the format its member or its shape asks for" {
         assert false
         return
     }
-    assert field_of(overridden, "SendThingResult", "SentAt") == "sent_at: std.time.Timestamp as aws.internal.WireTime"
+    assert field_of(overridden, "SendThingResult", "SentAt") == "?sent_at: std.time.Timestamp as aws.internal.WireTime"
 
     // A format on the member of a list, and on the value of a map.
     let tags = "\"member\": {\"target\": \"smithy.api#String\"},\n            \"traits\": {\"smithy.api#sparse\": {}}"
@@ -237,7 +237,7 @@ test "lists and maps become Vec and Map, sparse ones of options" {
     assert field_of(p, "GetThingResult", "Sparse") == "?sparse: Map<str, Option<i32>>"
     // A map's keys are `str` whatever the key shape is, and a set is a list.
     assert field_of(p, "GetThingResult", "ByType") == "?by_type: Map<str, Numbers>"
-    assert field_of(p, "GetThingResult", "Types") == "types: Vec<ThingType>"
+    assert field_of(p, "GetThingResult", "Types") == "?types: Vec<ThingType>"
 }
 
 test "a member is required unless the client may leave it out" {
@@ -289,7 +289,7 @@ test "members that close a cycle of structures are boxed" {
     assert field_of(p, "Wrapper", "Value") == "value: Value"
     // A cycle of required members has no finite value: one of them becomes optional.
     assert field_of(p, "Node", "Pair") == "?pair: aws.Boxed<Pair>"
-    assert field_of(p, "Pair", "Left") == "left: Node"
+    assert field_of(p, "Pair", "Left") == "?left: Node"
     // A list or a map is a break already, and a member that is on no cycle is left alone.
     assert field_of(p, "Value", "L") == "?l: Vec<Value>"
     assert field_of(p, "Value", "M") == "?m: Map<str, Value>"

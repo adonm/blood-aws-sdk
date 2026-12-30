@@ -2,10 +2,10 @@ namespace aws
 
 @derive(std.Json, Default)
 pub struct RestTag {
-    @std.Json(rename: "Key", default: true)
-    pub key: str
-    @std.Json(rename: "Value", default: true)
-    pub value: str
+    @std.Json(rename: "Key", omit_empty: true)
+    pub key: Option<str> = .None
+    @std.Json(rename: "Value", omit_empty: true)
+    pub value: Option<str> = .None
 }
 
 /// A structure that travels as its one field, as a generated enum does.
@@ -47,9 +47,9 @@ pub struct PutThingInput {
 @derive(aws.RestInput, aws.RestOutput, Default)
 pub struct ThingRef {
     @aws.Http(label: "Shelf")
-    pub shelf: str
+    pub shelf: Option<str> = .None
     @aws.Http(label: "Name")
-    pub name: str
+    pub name: Option<str> = .None
     @aws.Http(query: "at")
     pub at: Option<std.time.Timestamp> = .None
     @aws.Http(query: "since", time: "epoch-seconds")
@@ -65,9 +65,9 @@ pub struct ThingOutput {
     @aws.Http(header: "Last-Modified")
     pub modified: Option<std.time.Timestamp> = .None
     @aws.Http(header: "x-count")
-    pub count: i64 = 0
+    pub count: Option<i64> = .None
     @aws.Http(header: "x-modes")
-    pub modes: Vec<RestMode> = []
+    pub modes: Option<Vec<RestMode>> = .None
     @aws.Http(header: "x-archived")
     pub archived: Option<bool> = .None
     @aws.Http(prefix_headers: true, prefix: "x-meta-")
@@ -75,10 +75,26 @@ pub struct ThingOutput {
     @aws.Http(body: "Description")
     pub description: Option<str> = .None
     @aws.Http(body: "Tags")
-    pub labels: Vec<RestTag> = []
+    pub labels: Option<Vec<RestTag>> = .None
+    @aws.Http(body: "Owner")
+    pub owner: Option<RestTag> = .None
+    pub plain: Option<i64> = .None
+}
+
+/// An output with members that are no `Option`: what a member known for sure to be in every
+/// answer is. A response without one of them is refused by the name of the member.
+@derive(aws.RestOutput)
+pub struct SureOutput {
+    @aws.Http(header: "x-count")
+    pub count: i64
+    @aws.Http(header: "x-modes")
+    pub modes: Vec<RestMode>
+    @aws.Http(body: "Tags")
+    pub labels: Vec<RestTag>
     @aws.Http(body: "Owner")
     pub owner: RestTag
-    pub plain: i64 = 0
+    @aws.Http(body: "Since")
+    pub since: std.time.Timestamp
 }
 
 @derive(aws.RestInput, Default)
@@ -108,7 +124,7 @@ pub struct DownloadOutput {
 @derive(aws.RestInput, aws.RestOutput, Default)
 pub struct NoteDocument {
     @aws.Http(label: "Id", host_label: "Id")
-    pub id: str
+    pub id: Option<str> = .None
     @aws.Http(payload: "text")
     pub text: Option<str> = .None
 }
@@ -140,7 +156,7 @@ pub struct MediaHeaders {
     @aws.Http(header: "X-Json", base64: true)
     pub json: Option<str> = .None
     @aws.Http(header: "x-always-json", base64: true)
-    pub always: str
+    pub always: Option<str> = .None
 }
 
 /// An idempotency token in each place one travels: the body, the query, a header, the path.
@@ -192,6 +208,9 @@ pub shareable service Shelves {
 
     @aws.op(name: "Describe", method: "GET", uri: "/")
     fn describe() -> ThingOutput fails { Error }
+
+    @aws.op(name: "Sure", method: "GET", uri: "/sure")
+    fn sure() -> SureOutput fails { Error }
 
     @aws.op(name: "Reset", method: "POST", uri: "/reset", host_prefix: "control-")
     fn reset() fails { Error }
@@ -310,7 +329,7 @@ test "an input goes to the path, the query, the headers and the body" {
             flags: ["plain", "with, comma"],
             meta: .Some(meta),
             description: .Some("said \"hi\""),
-            labels: .Some([RestTag { key: "k", value: "v" }]),
+            labels: .Some([RestTag { key: .Some("k"), value: .Some("v") }]),
         })?
         let req = RestSeen.last()
         assert req.operation == "PutThing"
@@ -366,7 +385,7 @@ test "an idempotency token the caller gives is sent as it is, and none is made" 
         assert RestSeen.last().path == "/runs/run%207"
         assert RestSeen.tokens() == 0
         // An input without a token asks for none either.
-        let _ = Shelves.get_thing(ThingRef { shelf: "s", name: "n" })?
+        let _ = Shelves.get_thing(ThingRef { shelf: .Some("s"), name: .Some("n") })?
         assert RestSeen.tokens() == 0
     }
 }
@@ -374,8 +393,8 @@ test "an idempotency token the caller gives is sent as it is, and none is made" 
 test "an input without body members sends no body" {
     provide { Answering(ok()), Shelves.Live } {
         let _ = Shelves.get_thing(ThingRef {
-            shelf: "s",
-            name: "deep/er",
+            shelf: .Some("s"),
+            name: .Some("deep/er"),
             at: .Some(std.time.Timestamp { ns: 1_700_000_000_250_000_000 }),
             since: .Some(from_epoch_seconds(1_700_000_000)),
         })?
@@ -389,7 +408,7 @@ test "an input without body members sends no body" {
 
 test "a label that is not greedy is one path segment" {
     provide { Answering(ok()), Shelves.Live } {
-        Shelves.delete_thing(ThingRef { shelf: "s", name: "deep/er" })?
+        Shelves.delete_thing(ThingRef { shelf: .Some("s"), name: .Some("deep/er") })?
         assert RestSeen.last().path == "/shelves/s/things/deep%2Fer"
         assert RestSeen.last().method == "DELETE"
     }
@@ -397,7 +416,7 @@ test "a label that is not greedy is one path segment" {
 
 test "an empty label is refused before anything is sent" {
     provide { Answering(ok()), Shelves.Live } {
-        let outcome = try Shelves.delete_thing(ThingRef { shelf: "s", name: "" })
+        let outcome = try Shelves.delete_thing(ThingRef { shelf: .Some("s"), name: .Some("") })
         let .Err(e) = outcome else {
             assert false
             return
@@ -439,34 +458,72 @@ test "an output is read from the status, the headers and the body" {
         body: std.bytes.of_str("{\"Tags\":[{\"Key\":\"k\",\"Value\":\"v\"}],\"Description\":null,\"Owner\":{\"Key\":\"o\"},\"plain\":7,\"Unknown\":{\"a\":[1,2]}}"),
     }
     provide { Answering(answer), Shelves.Live } {
-        let out = Shelves.get_thing(ThingRef { shelf: "s", name: "n" })?
+        let out = Shelves.get_thing(ThingRef { shelf: .Some("s"), name: .Some("n") })?
         assert out.status == 201
         assert out.etag == .Some("\"abc\"")
         assert (out.modified ?? std.time.Timestamp { ns: 0 }).ns == 1_700_000_000_000_000_000
-        assert out.count == 42
-        assert out.modes.len() == 3
-        assert out.modes[0].value == "FAST" && out.modes[1].value == "SLOW, STEADY" && out.modes[2].value == "NEW"
+        assert out.count == .Some(42)
+        let modes = out.modes ?? []
+        assert modes.len() == 3
+        assert modes[0].value == "FAST" && modes[1].value == "SLOW, STEADY" && modes[2].value == "NEW"
         assert out.archived == .Some(true)
         let meta = out.meta ?? []
         assert meta.len() == 2
         assert meta.get_cloned("owner") == .Some("me")
         assert meta.get_cloned("team") == .Some("blue")
         assert out.description == .None
-        assert out.labels.len() == 1 && out.labels[0].key == "k"
-        assert out.owner.key == "o" && out.owner.value == ""
-        assert out.plain == 7
+        assert out.labels is .Some(labels) && labels.len() == 1 && labels[0].key == .Some("k")
+        // What the service left out of a structure is unset there too: it is not the empty text.
+        assert out.owner is .Some(owner) && owner.key == .Some("o") && owner.value is .None
+        assert out.plain == .Some(7)
     }
 }
 
-test "an output with nothing to read is all defaults" {
+test "an output with nothing to read has every member unset" {
     provide { Answering(HttpResponse { status: 204 }), Shelves.Live } {
         let out = Shelves.describe()?
         assert out.status == 204
         assert out.etag == .None && out.modified == .None && out.archived == .None
-        assert out.count == 0 && out.modes.is_empty() && out.labels.is_empty()
+        // No zero, no empty list and no empty structure stand in for what was not sent.
+        assert out.count is .None && out.modes is .None && out.labels is .None
         assert out.meta == .None
-        assert out.owner.key == "" && out.plain == 0
+        assert out.owner is .None && out.plain is .None
     }
+    // A list that is there and empty is a list: it is not a list left out.
+    let empty = HttpResponse { status: 200, headers: [Header { name: "x-modes", value: "" }], body: std.bytes.of_str("{\"Tags\":[]}") }
+    provide { Answering(empty), Shelves.Live } {
+        let out = Shelves.describe()?
+        assert out.modes is .Some(modes) && modes.is_empty()
+        assert out.labels is .Some(labels) && labels.is_empty()
+    }
+}
+
+/// What `Shelves.sure` fails with when it is answered with `headers` and `body`.
+priv fn unsure(headers: Vec<Header>, body: str) -> str {
+    provide { Answering(HttpResponse { status: 200, headers: headers.clone(), body: std.bytes.of_str(body) }), Shelves.Live } {
+        match try Shelves.sure() {
+            .Ok(_) => "read",
+            .Err(e) => "${e.code}: ${e.message}",
+        }
+    }
+}
+
+test "a member that is no Option and is not in the response fails the call by its name" {
+    let headers: Vec<Header> = [Header { name: "x-count", value: "0" }, Header { name: "x-modes", value: "" }]
+    let body = "{\"Tags\":[],\"Owner\":{},\"Since\":0}"
+    // Every member is there, each as little as it can be: zero, empty, 1970. They are read.
+    provide { Answering(HttpResponse { status: 200, headers: headers.clone(), body: std.bytes.of_str(body) }), Shelves.Live } {
+        let out = Shelves.sure()?
+        assert out.count == 0 && out.modes.is_empty() && out.labels.is_empty() && out.owner.key is .None && out.since.ns == 0
+    }
+    // Without one of them the response is refused: nothing stands in for the member.
+    assert unsure([headers[1].clone()], body) == "MalformedResponse: header `x-count`: it is missing"
+    assert unsure([headers[0].clone()], body) == "MalformedResponse: header `x-modes`: it is missing"
+    assert unsure(headers, "{\"Owner\":{},\"Since\":0}") == "MalformedResponse: member `Tags` of the response body is missing"
+    assert unsure(headers, "{\"Tags\":[],\"Since\":0}") == "MalformedResponse: member `Owner` of the response body is missing"
+    assert unsure(headers, "{\"Tags\":[],\"Owner\":{}}") == "MalformedResponse: member `Since` of the response body is missing"
+    assert unsure(headers, "{\"Tags\":[],\"Owner\":null,\"Since\":0}") == "MalformedResponse: member `Owner` of the response body is missing"
+    assert unsure(headers, "") == "MalformedResponse: member `Tags` of the response body is missing"
 }
 
 test "a header or a body that is not what the model says fails the call" {
@@ -498,25 +555,27 @@ test "a header that carries a document travels in base64" {
     // `dHJ1ZQ==` in the header `X-Json`.
     let answer = HttpResponse { status: 200, headers: [Header { name: "x-json", value: "dHJ1ZQ==" }, Header { name: "X-Always-Json", value: " eyJhIjpbMSwyXX0= " }] }
     provide { Answering(answer), Shelves.Live } {
-        let out = Shelves.media_type_header(MediaHeaders { json: .Some("true"), always: "{\"k\":\"é\"}" })?
+        let out = Shelves.media_type_header(MediaHeaders { json: .Some("true"), always: .Some("{\"k\":\"é\"}") })?
         let sent = RestSeen.last()
         assert sent.method == "GET" && sent.path == "/MediaTypeHeader" && sent.body.is_empty()
         assert pairs(sent.headers) == "X-Json: dHJ1ZQ== | x-always-json: eyJrIjoiw6kifQ=="
         // The member holds the document, not what the header looks like.
         assert out.json == .Some("true")
-        assert out.always == "{\"a\":[1,2]}"
+        assert out.always == .Some("{\"a\":[1,2]}")
     }
     // An unset member is no header, and a header that is not there is an unset member.
     provide { Answering(ok()), Shelves.Live } {
-        let out = Shelves.media_type_header(MediaHeaders { always: "" })?
+        let out = Shelves.media_type_header(MediaHeaders { always: .Some("") })?
         assert pairs(RestSeen.last().headers) == "x-always-json: "
-        assert out.json is .None && out.always == ""
+        assert out.json is .None && out.always is .None
+        let _ = Shelves.media_type_header(MediaHeaders {})?
+        assert RestSeen.last().headers.is_empty()
     }
     // What is not base64, or is the base64 of bytes that are no text, is not read as anything.
     for sent in ["{\"a\":1}", "/w=="] {
         let bad = HttpResponse { status: 200, headers: [Header { name: "X-Json", value: sent.clone() }] }
         provide { Answering(bad), Shelves.Live } {
-            let .Err(e) = try Shelves.media_type_header(MediaHeaders { always: "1" }) else {
+            let .Err(e) = try Shelves.media_type_header(MediaHeaders { always: .Some("1") }) else {
                 assert false
                 return
             }
@@ -588,16 +647,16 @@ test "a payload output is the body as it is" {
 test "a text payload and a label of the host prefix" {
     let answer = HttpResponse { status: 200, body: std.bytes.of_str("stored") }
     provide { Answering(answer), Shelves.Live } {
-        let out = Shelves.put_note(NoteDocument { id: "n-1", text: .Some("remember") })?
+        let out = Shelves.put_note(NoteDocument { id: .Some("n-1"), text: .Some("remember") })?
         let req = RestSeen.last()
         assert req.host_prefix == "n-1.notes."
         assert req.path == "/notes/n-1"
         assert std.text.from_utf8_lossy(req.body) == "remember"
         assert pairs(req.headers) == "content-type: text/plain"
         assert out.text == .Some("stored")
-        assert out.id == ""
+        assert out.id is .None
 
-        let .Err(e) = try Shelves.put_note(NoteDocument { id: "not/a/host" }) else {
+        let .Err(e) = try Shelves.put_note(NoteDocument { id: .Some("not/a/host") }) else {
             assert false
             return
         }
@@ -608,12 +667,12 @@ test "a text payload and a label of the host prefix" {
 test "a structure payload is the whole JSON body" {
     let answer = HttpResponse { status: 200, headers: [Header { name: "x-revision", value: "8" }], body: std.bytes.of_str("{\"Key\":\"a\",\"Value\":\"b\"}") }
     provide { Answering(answer), Shelves.Live } {
-        let out = Shelves.put_config(ConfigDocument { revision: .Some(7), owner: .Some(RestTag { key: "k", value: "v" }) })?
+        let out = Shelves.put_config(ConfigDocument { revision: .Some(7), owner: .Some(RestTag { key: .Some("k"), value: .Some("v") }) })?
         let req = RestSeen.last()
         assert std.text.from_utf8_lossy(req.body) == "{\"Key\":\"k\",\"Value\":\"v\"}"
         assert pairs(req.headers) == "x-revision: 7 | content-type: application/json"
         assert out.revision == .Some(8)
-        assert (out.owner ?? RestTag { key: "", value: "" }).value == "b"
+        assert (out.owner ?? RestTag {}).value == .Some("b")
 
         // A structure that is not set is still the empty object: Smithy's
         // RestJsonHttpWithHeadersButNoPayload.
@@ -742,9 +801,16 @@ test "values are read back from any form a service sends" {
     let back = read<Vec<str>>(sent, .Header)?
     assert back.len() == 4
     assert back[0] == odd[0] && back[1] == odd[1] && back[2] == "" && back[3] == odd[3]
+    // Nothing under the name of a member is `.None`, and is no value of anything else: no
+    // zero, no empty text and no empty list stand in for it.
     assert read_nothing<Option<i64>>()? == .None
-    assert read_nothing<i64>()? == 0
-    assert read_nothing<Vec<str>>()?.is_empty()
+    assert read_nothing<Option<Vec<str>>>()? is .None
+    assert (try read_nothing<i64>()) is .Err(e) && e.message == "it is missing"
+    assert (try read_nothing<str>()) is .Err(e) && e.message == "it is missing"
+    assert (try read_nothing<bool>()) is .Err(e) && e.message == "it is missing"
+    assert (try read_nothing<f64>()) is .Err(e) && e.message == "it is missing"
+    assert (try read_nothing<aws.internal.WireTime>()) is .Err(e) && e.message == "it is missing"
+    assert (try read_nothing<Vec<str>>()) is .Err(e) && e.message == "it is missing"
     // A header with no value is a list with no element.
     assert read<Vec<str>>("", .Header)?.is_empty()
     assert (read<Option<Vec<i32>>>("", .Header)? ?? [7]).is_empty()

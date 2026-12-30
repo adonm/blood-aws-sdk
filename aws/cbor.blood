@@ -721,11 +721,13 @@ priv fn cbor_member<T: aws.Cbor>(v: aws.cbor.Value, name: str) -> Option<T> fail
     }
 }
 
-/// The member the pair `name` carries; one that is missing is the default value.
-pub fn get_cbor<T: aws.Cbor + std.Default>(v: aws.cbor.Value, name: str) -> T fails { aws.Error } {
+/// The member the pair `name` carries, for a member the structure has without an `Option`:
+/// a map without the pair, or with `null` for it, is refused by the member's name. Nothing
+/// stands in for a member that is missing.
+pub fn get_cbor<T: aws.Cbor>(v: aws.cbor.Value, name: str) -> T fails { aws.Error } {
     match cbor_member<T>(v, name)? {
         .Some(one) => one,
-        .None => std.Default.default(),
+        .None => fail aws.Error { kind: .Serialization, code: aws.error.MALFORMED_RESPONSE, message: "member `${name}` is missing" },
     }
 }
 

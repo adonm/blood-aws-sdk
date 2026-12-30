@@ -68,7 +68,7 @@ priv fn run(topic_arn: str, queue_url: str) needs { aws.sns.Sns, aws.sqs.Sqs, st
 
     match delivered(queue_url)? {
         .Some(message) => {
-            let origin = (message.message_attributes ?? []).get("origin") ?? aws.sqs.MessageAttributeValue { data_type: "String" }
+            let origin = (message.message_attributes ?? []).get("origin") ?? aws.sqs.MessageAttributeValue {}
             examples.say("the queue received: ${message.body ?? ""} (origin: ${origin.string_value ?? "?"})")
             aws.sqs.Sqs.delete_message(aws.sqs.DeleteMessageRequest { queue_url: queue_url.clone(), receipt_handle: message.receipt_handle ?? "" })?
         },
@@ -108,7 +108,7 @@ priv fn with_topic() needs { aws.sns.Sns, aws.sqs.Sqs, std.sys.Stdio } fails { a
     let topic = aws.sns.Sns.create_topic(aws.sns.CreateTopicInput {
         name: NAME,
         attributes: .Some(named),
-        tags: .Some([aws.sns.Tag { key: "made-by", value: "blood-aws" }]),
+        tags: .Some([aws.sns.Tag { key: .Some("made-by"), value: .Some("blood-aws") }]),
     })?
     let topic_arn = topic.topic_arn ?? ""
     examples.say("created ${topic_arn}")

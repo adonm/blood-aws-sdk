@@ -15,8 +15,8 @@ priv const MOST_TOKENS: i32 = 200
 
 priv fn question() -> Vec<aws.bedrockruntime.Message> {
     [aws.bedrockruntime.Message {
-        role: aws.bedrockruntime.ConversationRole.USER,
-        content: [aws.bedrockruntime.ContentBlock.Text(QUESTION)],
+        role: .Some(aws.bedrockruntime.ConversationRole.USER),
+        content: .Some([aws.bedrockruntime.ContentBlock.Text(QUESTION)]),
     }]
 }
 
@@ -39,15 +39,15 @@ priv fn converse(model: str) needs { aws.bedrockruntime.BedrockRuntime, aws.Call
         let .Some(event) = answer.next()? else { break }
         events = events + 1
         match event {
-            .MessageStart(start) => examples.say("${start.role.value}:"),
+            .MessageStart(start) => examples.say("${examples.need(start.role, "MessageStartEvent.role")?.value}:"),
             .ContentBlockDelta(block) => {
-                let piece = if block.delta is .Text(piece) { piece.clone() } else { "" }
+                let piece = if block.delta is .Some(.Text(piece)) { piece.clone() } else { "" }
                 // Written as it comes: this is what a reader of the answer sees.
                 std.sys.Stdio.write_out(piece) ?? ()
                 text.push(piece)
             },
-            .MessageStop(stop) => stopped = stop.stop_reason.value.clone(),
-            .Metadata(told) => tokens = told.usage.output_tokens,
+            .MessageStop(stop) => stopped = examples.need(stop.stop_reason, "MessageStopEvent.stopReason")?.value.clone(),
+            .Metadata(told) => tokens = examples.need(examples.need(told.usage, "ConverseStreamMetadataEvent.usage")?.output_tokens, "TokenUsage.outputTokens")?,
             _ => (),
         }
     }

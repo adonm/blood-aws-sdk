@@ -80,14 +80,15 @@ priv fn tag_and_copy(bucket: str) needs { aws.s3.S3, std.sys.Stdio } fails { aws
         key: HELLO,
         tagging: aws.s3.Tagging {
             tag_set: [
-                aws.s3.Tag { key: "language", value: "Blood" },
-                aws.s3.Tag { key: "note", value: "1 + 1 = 2" },
+                aws.s3.Tag { key: .Some("language"), value: .Some("Blood") },
+                aws.s3.Tag { key: .Some("note"), value: .Some("1 + 1 = 2") },
             ],
         },
     })?
     let tags = aws.s3.S3.get_object_tagging(aws.s3.GetObjectTaggingRequest { bucket: bucket.clone(), key: HELLO })?
-    for tag in tags.tag_set {
-        examples.say("tag ${tag.key}=${tag.value}")
+    // Every member of an answer is an `Option`: a tag set S3 left out is not an empty one.
+    for tag in examples.need(tags.tag_set, "TagSet")? {
+        examples.say("tag ${examples.need(tag.key.clone(), "Tag.Key")?}=${examples.need(tag.value.clone(), "Tag.Value")?}")
     }
 
     // The source of a copy is `bucket/key`, percent-encoded like a path. A key may hold

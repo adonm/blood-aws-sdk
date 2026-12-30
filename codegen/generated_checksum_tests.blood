@@ -109,7 +109,7 @@ test "S3 operations that have to carry a checksum are given a CRC32 whatever the
         }
     }
     provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(sum_keys()), aws.Signer.SigV4, SumFake(s3_answer([], "")), aws.Call.Live(in_region("eu-west-1")), aws.s3.S3.Live } {
-        let tags = aws.s3.Tagging { tag_set: [aws.s3.Tag { key: "a", value: "b" }] }
+        let tags = aws.s3.Tagging { tag_set: [aws.s3.Tag { key: .Some("a"), value: .Some("b") }] }
         aws.s3.S3.put_bucket_tagging(aws.s3.PutBucketTaggingRequest { bucket: "my-bucket", tagging: tags.clone() })?
         let sent = SumSeenCtl.sent()
         assert sum_headers() == "x-amz-sdk-checksum-algorithm: CRC32 | x-amz-checksum-crc32: ${aws.checksum.of("CRC32", sent[0].body) ?? ""}"

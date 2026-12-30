@@ -120,9 +120,9 @@ priv fn tables() needs { aws.dynamodb.DynamoDb, examples.Tries, std.sys.Clock, s
             aws.dynamodb.DynamoDb.create_table(aws.dynamodb.CreateTableInput {
                 table_name: table(n),
                 attribute_definitions: .Some([
-                    aws.dynamodb.AttributeDefinition { attribute_name: "pk", attribute_type: aws.dynamodb.ScalarAttributeType.S },
+                    aws.dynamodb.AttributeDefinition { attribute_name: .Some("pk"), attribute_type: .Some(aws.dynamodb.ScalarAttributeType.S) },
                 ]),
-                key_schema: .Some([aws.dynamodb.KeySchemaElement { attribute_name: "pk", key_type: aws.dynamodb.KeyType.HASH }]),
+                key_schema: .Some([aws.dynamodb.KeySchemaElement { attribute_name: .Some("pk"), key_type: .Some(aws.dynamodb.KeyType.HASH) }]),
                 billing_mode: .Some(aws.dynamodb.BillingMode.PAY_PER_REQUEST),
             })?
         }
@@ -222,7 +222,7 @@ priv fn roles_run() needs { aws.iam.Iam, examples.Tries, std.sys.Clock, std.sys.
     let pages = aws.Pages.new(aws.iam.ListRolesRequest { path_prefix: .Some(IAM_PATH), max_items: .Some(1) })
     while aws.iam.pages.list_roles(mut pages)? is .Some(page) {
         count += 1
-        found += page.roles.len()
+        found += examples.need(page.roles, "Roles")?.len()
     }
     paged("IAM ListRoles", found, 2, count)?
 
@@ -344,7 +344,7 @@ priv fn groups_run() needs { aws.scheduler.Scheduler, std.sys.Stdio } fails { aw
     let pages = aws.Pages.new(aws.scheduler.ListScheduleGroupsInput { name_prefix: .Some(NAME), max_results: .Some(1) })
     while aws.scheduler.pages.list_schedule_groups(mut pages)? is .Some(page) {
         count += 1
-        found += page.schedule_groups.len()
+        found += examples.need(page.schedule_groups, "ScheduleGroups")?.len()
     }
     paged("Scheduler ListScheduleGroups", found, 2, count)?
 }

@@ -273,7 +273,9 @@ pub fn import_table(input: aws.dynamodb.ImportTableInput) -> Vec<aws.rules.Param
     let out: Vec<aws.rules.Param> = []
     let o0 = aws.jmespath.Members {}
     let o1 = aws.jmespath.Members {}
-    o1.put("TableName", .Text(input.table_creation_parameters.table_name.clone()))
+    if input.table_creation_parameters.table_name is .Some(m2) {
+        o1.put("TableName", .Text(m2.clone()))
+    }
     o0.put("TableCreationParameters", o1.done())
     let seen = o0.done()
     aws.internal.endpoint_param_at(mut out, "ResourceArn", "TableCreationParameters.TableName", seen)

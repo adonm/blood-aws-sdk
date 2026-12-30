@@ -23,21 +23,21 @@ priv fn create_rule(rule: str, service_name: str) needs { aws.xray.XRay, std.sys
     let made = aws.xray.XRay.create_sampling_rule(aws.xray.CreateSamplingRuleRequest {
         sampling_rule: aws.xray.SamplingRule {
             rule_name: .Some(rule.clone()),
-            resource_arn: "*",
-            priority: 1,
-            fixed_rate: 1.0,
-            reservoir_size: 1,
-            service_name: service_name.clone(),
-            service_type: "*",
-            host: "*",
-            http_method: "*",
-            url_path: "*",
-            version: 1,
+            resource_arn: .Some("*"),
+            priority: .Some(1),
+            fixed_rate: .Some(1.0),
+            reservoir_size: .Some(1),
+            service_name: .Some(service_name.clone()),
+            service_type: .Some("*"),
+            host: .Some("*"),
+            http_method: .Some("*"),
+            url_path: .Some("*"),
+            version: .Some(1),
         },
     })?
     let .Some(record) = made.sampling_rule_record else { fail proof.unexpected("CreateSamplingRule answered without the rule") }
     let .Some(saved) = record.sampling_rule else { fail proof.unexpected("CreateSamplingRule answered without the rule") }
-    proof.say("created the sampling rule ${saved.rule_name ?? "?"} for the service ${service_name}, with the rate ${saved.fixed_rate}")
+    proof.say("created the sampling rule ${saved.rule_name ?? "?"} for the service ${service_name}, with the rate ${proof.need(saved.fixed_rate, "SamplingRule.FixedRate")?}")
 }
 
 priv fn delete_rule(rule: str) needs { aws.xray.XRay, std.sys.Stdio } fails { aws.Error } {

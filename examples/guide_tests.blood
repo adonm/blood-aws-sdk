@@ -477,7 +477,7 @@ test "an unset idempotency token is a UUID made from std.sys.Random" {
         aws.scheduler.Scheduler.Live,
     } {
         let arn = make_group("nightly")?
-        assert arn == "arn:aws:scheduler:eu-west-1:123456789012:schedule-group/nightly"
+        assert arn == .Some("arn:aws:scheduler:eu-west-1:123456789012:schedule-group/nightly")
 
         let sent = Wire.requests()
         assert sent.len() == 1
@@ -625,8 +625,8 @@ test "parallel calls: one request for each body" {
 
 test "a token of the caller's is sent as it is" {
     provide { Scripted([ok("{\"ScheduleGroupArn\":\"arn\"}")]), aws.scheduler.Scheduler.Live } {
-        assert make_group("a")? == "arn"
-        assert make_group_once("a", "42")? == "arn"
+        assert make_group("a")? == .Some("arn")
+        assert make_group_once("a", "42")? == .Some("arn")
         let sent = Sent.requests()
         assert sent[0].method == "POST" && sent[0].path == "/schedule-groups/a"
         assert std.text.from_utf8_lossy(sent[0].body) == "{\"ClientToken\":\"token-1\"}"

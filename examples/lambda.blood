@@ -188,8 +188,8 @@ priv fn with_function(role_arn: str) needs { aws.lambda.Lambda, aws.Call, exampl
 }
 
 priv fn with_role() needs { aws.lambda.Lambda, aws.iam.Iam, aws.Call, examples.Tries, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
-    let role = aws.iam.Iam.create_role(aws.iam.CreateRoleRequest { role_name: NAME, assume_role_policy_document: TRUST })?.role
-    let outcome = try with_function(role.arn)
+    let role = examples.need(aws.iam.Iam.create_role(aws.iam.CreateRoleRequest { role_name: NAME, assume_role_policy_document: TRUST })?.role, "Role")?
+    let outcome = try with_function(examples.need(role.arn, "Role.Arn")?)
     let deleted = try aws.iam.Iam.delete_role(aws.iam.DeleteRoleRequest { role_name: NAME })
     examples.finish(outcome, deleted, "the role")?
 }

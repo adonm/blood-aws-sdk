@@ -467,7 +467,7 @@ priv fn send_all(queue_url: str, bodies: Vec<str>) -> u64 needs { aws.sqs.Sqs, s
 // #region token-unset
 /// `client_token` is left unset: the client asks `aws.Call.token` for one, once, and every
 /// try of the call carries it.
-priv fn make_group(name: str) -> str needs { aws.scheduler.Scheduler } fails { aws.Error } {
+priv fn make_group(name: str) -> Option<str> needs { aws.scheduler.Scheduler } fails { aws.Error } {
     let created = aws.scheduler.Scheduler.create_schedule_group(aws.scheduler.CreateScheduleGroupInput { name: name.clone() })?
     created.schedule_group_arn.clone()
 }
@@ -476,7 +476,7 @@ priv fn make_group(name: str) -> str needs { aws.scheduler.Scheduler } fails { a
 // #region token-own
 /// A token of your own is sent as it is: the same token on a second call makes that call a
 /// retry of the first, as far as the service is concerned.
-priv fn make_group_once(name: str, order_id: str) -> str needs { aws.scheduler.Scheduler } fails { aws.Error } {
+priv fn make_group_once(name: str, order_id: str) -> Option<str> needs { aws.scheduler.Scheduler } fails { aws.Error } {
     let created = aws.scheduler.Scheduler.create_schedule_group(aws.scheduler.CreateScheduleGroupInput {
         name: name.clone(),
         client_token: .Some("group-for-${order_id}"),
@@ -712,8 +712,8 @@ priv fn ask(model: str, question: str) -> i32 needs { aws.bedrockruntime.Bedrock
     let answer = aws.bedrockruntime.BedrockRuntime.converse_stream(aws.bedrockruntime.ConverseStreamRequest {
         model_id: model.clone(),
         messages: .Some([aws.bedrockruntime.Message {
-            role: aws.bedrockruntime.ConversationRole.USER,
-            content: [aws.bedrockruntime.ContentBlock.Text(question.clone())],
+            role: .Some(aws.bedrockruntime.ConversationRole.USER),
+            content: .Some([aws.bedrockruntime.ContentBlock.Text(question.clone())]),
         }]),
     })?
     defer answer.close()
@@ -723,9 +723,10 @@ priv fn ask(model: str, question: str) -> i32 needs { aws.bedrockruntime.Bedrock
         let .Some(event) = answer.next()? else { break }
         match event {
             .ContentBlockDelta(block) => {
-                if block.delta is .Text(piece) { std.sys.Stdio.write_out(piece) ?? () }
+                if block.delta is .Some(.Text(piece)) { std.sys.Stdio.write_out(piece) ?? () }
             },
-            .Metadata(told) => tokens = told.usage.output_tokens,
+            // Every member of an event is an `Option`: what the service left out is `.None`.
+            .Metadata(told) => if told.usage is .Some(usage) && usage.output_tokens is .Some(count) { tokens = count },
             _ => (),
         }
     }

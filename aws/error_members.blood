@@ -11,18 +11,13 @@
 /// leaves every member of the body unset. The members that travel in headers are read
 /// apart from it (`error_rest`).
 ///
-/// "Unset" is what `std.Default` gives, and for a member the model gives a default value
-/// that is this value, not zero. It is Smithy's rule for a member the answer does not have,
-/// and a body that cannot be read is taken as a body without members: that is accepted, not
-/// an oversight. So such a member says what the service sent only when the body was read;
-/// where that matters, look at `aws.Error.body`.
-///
-/// A REST error is the exception, as a REST output is (`docs/project/limits.md`, defaults):
-/// its body is read one member at a time, and a member the body does not have is the zero
-/// value of its type, whatever the model's default. The `reason` of the
-/// `ValidationException` of agentregistry, whose default is `"FieldValidationFailed"`, is
-/// empty when the answer has none and when its body cannot be read; it is that default
-/// only when not even the headers could be read.
+/// "Unset" is `.None`: every member of the structure of an error is an `Option`, as every
+/// member of an answer is, and `std.Default` gives the structure with none of them set. A
+/// body that cannot be read leaves them all `.None`, and `aws.Error.code` and
+/// `aws.Error.body` still hold the code and the bytes the service sent. The AWS SDK for Java
+/// v2 does the same: `JsonContent.parseJsonContent` reads an error body that does not parse
+/// as an empty object and keeps the raw bytes, so the exception has its code, its raw
+/// response, and members that are `null`.
 namespace aws.internal
 
 /// An error of an awsJson service: its members are those of the JSON object the body is.
@@ -97,9 +92,4 @@ pub fn error_cbor<T: aws.Cbor + std.Default>(e: aws.Error) -> T {
 pub fn error_message(read: Option<str>, e: aws.Error) -> Option<str> {
     if read is .Some(_) || e.message.is_empty() { return read.clone() }
     .Some(e.message.clone())
-}
-
-/// The same for a member the model requires, which is empty when it was not read.
-pub fn error_message_text(read: str, e: aws.Error) -> str {
-    if read.is_empty() { e.message.clone() } else { read.clone() }
 }

@@ -271,7 +271,7 @@ test "fuzz events.headers: a header is read as the member of its own type and as
             let other: Option<aws.internal.WireEpoch> = (try aws.internal.event_header<aws.internal.WireEpoch>(over, "e")).ok() ?? .None
             run.check((other ?? aws.internal.WireEpoch { ns: 1 }).ns == came, "an instant is read from a header as two, by the form of its member")
             run.check((try aws.internal.event_header<i64>(over, "none")).ok() == .Some(.None), "a header that was not sent is read")
-            run.check((try aws.internal.event_header_req<i64>(over, "none")).ok() == .Some(0) && (try aws.internal.event_header_req<str>(over, "none")).ok() == .Some(""), "a member whose header was not sent is not the zero of its type")
+            run.check((try aws.internal.event_header_req<i64>(over, "none")) is .Err(_) && (try aws.internal.event_header_req<str>(over, "none")) is .Err(_), "a member whose header was not sent was read as a value")
             // Any milliseconds a header may carry are an instant, the nearest end for those
             // the nanoseconds have no room for, and what fits is written as it came.
             let held = aws.internal.ns_of_header(aws.eventstream.Value.Timestamp { millis: n })

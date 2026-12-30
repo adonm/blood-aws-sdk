@@ -340,12 +340,12 @@ test "S3 access control lists carry an attribute and the namespace it comes from
         assert owner.display_name == .Some("CustomersName@amazon.com")
         let grants = acl.grants ?? []
         assert grants.len() == 2
-        let first = grants[0].grantee ?? aws.s3.Grantee { r#type: aws.s3.Type { value: "" } }
-        assert first.r#type == aws.s3.Type.CANONICAL_USER
+        let first = grants[0].grantee ?? aws.s3.Grantee {}
+        assert first.r#type == .Some(aws.s3.Type.CANONICAL_USER)
         assert first.id == .Some("75aa57f09aa0c8caeab4f8c24e99d10f8e7faeebf76c078efc7c6caea54ba06a")
         assert grants[0].permission == .Some(aws.s3.Permission.FULL_CONTROL)
-        let second = grants[1].grantee ?? aws.s3.Grantee { r#type: aws.s3.Type { value: "" } }
-        assert second.r#type == aws.s3.Type.GROUP
+        let second = grants[1].grantee ?? aws.s3.Grantee {}
+        assert second.r#type == .Some(aws.s3.Type.GROUP)
         assert second.uri == .Some("http://acs.amazonaws.com/groups/global/AllUsers")
         assert grants[1].permission == .Some(aws.s3.Permission.READ)
 
@@ -399,13 +399,13 @@ test "S3 create_bucket sends where the bucket goes, and a rule set its rules one
                     aws.s3.LifecycleRule {
                         id: .Some("expire-tmp"),
                         filter: .Some(aws.s3.LifecycleRuleFilter { prefix: .Some("tmp/") }),
-                        status: aws.s3.ExpirationStatus.ENABLED,
+                        status: .Some(aws.s3.ExpirationStatus.ENABLED),
                         expiration: .Some(aws.s3.LifecycleExpiration { days: .Some(30) }),
                     },
                     aws.s3.LifecycleRule {
                         id: .Some("archive"),
-                        filter: .Some(aws.s3.LifecycleRuleFilter { tag: .Some(aws.s3.Tag { key: "tier", value: "cold" }) }),
-                        status: aws.s3.ExpirationStatus.DISABLED,
+                        filter: .Some(aws.s3.LifecycleRuleFilter { tag: .Some(aws.s3.Tag { key: .Some("tier"), value: .Some("cold") }) }),
+                        status: .Some(aws.s3.ExpirationStatus.DISABLED),
                         transitions: .Some([aws.s3.Transition { days: .Some(90), storage_class: .Some(aws.s3.TransitionStorageClass.GLACIER) }]),
                     },
                 ],
@@ -425,13 +425,15 @@ test "S3 tags are a list inside an element of its own" {
     defer rest_hang_up(move w)
     provide { RestFake(w), aws.s3.S3.Live } {
         let out = aws.s3.S3.get_object_tagging(aws.s3.GetObjectTaggingRequest { bucket: "my-bucket", key: "a/b.txt" })?
-        assert out.tag_set.len() == 2
-        assert out.tag_set[0].key == "team" && out.tag_set[0].value == "storage"
-        assert out.tag_set[1].key == "note" && out.tag_set[1].value == ""
+        let .Some(tag_set) = out.tag_set else { fail aws.Error { kind: .Serialization, code: "Test", message: "no tag set" } }
+        assert tag_set.len() == 2
+        assert tag_set[0].key == .Some("team") && tag_set[0].value == .Some("storage")
+        // An element that is there and empty is the empty text, not a member left out.
+        assert tag_set[1].key == .Some("note") && tag_set[1].value == .Some("")
         let _ = aws.s3.S3.put_object_tagging(aws.s3.PutObjectTaggingRequest {
             bucket: "my-bucket",
             key: "a/b.txt",
-            tagging: aws.s3.Tagging { tag_set: [aws.s3.Tag { key: "team", value: "storage & more" }] },
+            tagging: aws.s3.Tagging { tag_set: [aws.s3.Tag { key: .Some("team"), value: .Some("storage & more") }] },
         })?
         // No tags at all is still a document: the list's element stays.
         let _ = aws.s3.S3.put_object_tagging(aws.s3.PutObjectTaggingRequest { bucket: "my-bucket", key: "a/b.txt", tagging: aws.s3.Tagging { tag_set: [] } })?
@@ -450,19 +452,19 @@ test "an S3 union is the element of the member that is set" {
     defer rest_hang_up(move w)
     provide { RestFake(w), aws.s3.S3.Live } {
         let out = aws.s3.S3.get_bucket_metrics_configuration(aws.s3.GetBucketMetricsConfigurationRequest { bucket: "my-bucket", id: "all" })?
-        let read = out.metrics_configuration ?? aws.s3.MetricsConfiguration { id: "" }
-        assert read.id == "all"
+        let read = out.metrics_configuration ?? aws.s3.MetricsConfiguration {}
+        assert read.id == .Some("all")
         assert read.filter is .Some(.And(both)) && both.prefix == .Some("logs/") && (both.tags ?? []).len() == 1
         let _ = aws.s3.S3.put_bucket_metrics_configuration(aws.s3.PutBucketMetricsConfigurationRequest {
             bucket: "my-bucket",
             id: "logs",
-            metrics_configuration: aws.s3.MetricsConfiguration { id: "logs", filter: .Some(.Prefix("logs/")) },
+            metrics_configuration: aws.s3.MetricsConfiguration { id: .Some("logs"), filter: .Some(.Prefix("logs/")) },
         })?
         // A filter this client does not know is read by its name, and is not sent back.
         let refused = try aws.s3.S3.put_bucket_metrics_configuration(aws.s3.PutBucketMetricsConfigurationRequest {
             bucket: "my-bucket",
             id: "logs",
-            metrics_configuration: aws.s3.MetricsConfiguration { id: "logs", filter: .Some(.Unknown(aws.UnknownMember { name: "Size" })) },
+            metrics_configuration: aws.s3.MetricsConfiguration { id: .Some("logs"), filter: .Some(.Unknown(aws.UnknownMember { name: "Size" })) },
         })
         assert refused is .Err(e) && e.code == "InvalidRequest" && e.message == "the member `Size` of the union `MetricsFilter` is one this client does not know: it cannot be sent"
     }

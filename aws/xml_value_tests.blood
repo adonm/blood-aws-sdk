@@ -124,22 +124,49 @@ test "a structure reads back what it wrote" {
     assert thing.limits.get_cloned("parts") == .Some(10000)
 }
 
+/// The elements of the members `XmlThing` has without an `Option`, which a document has to
+/// have.
+priv const XML_SURE: str = "<Name>n</Name><Size>1</Size><TagSet/>"
+
+/// What reading an `XmlThing` from `doc` fails with.
+priv fn unread(doc: str) -> str {
+    match try read_back<XmlThing>(doc) {
+        .Ok(_) => "read",
+        .Err(e) => "${e.code}: ${e.message}",
+    }
+}
+
 test "what is absent is not written, and what is not there reads as absent" {
     let bare = XmlThing { name: "n", size: 0, limits: no_limits() }
     // Members that are not optional are always there: a text, a number, a wrapped list.
     assert written<XmlThing>("Thing", bare) == "<Thing><Name>n</Name><Size>0</Size><TagSet></TagSet></Thing>"
 
-    let thing = read_back<XmlThing>("<Thing/>")?
+    // Elements that are there and empty are read as the empty values they are.
+    let thing = read_back<XmlThing>("<Thing><Name/><Size>0</Size><TagSet/></Thing>")?
     assert thing.name == "" && thing.size == 0
     assert thing.ratio is .None && thing.public is .None && thing.last_modified is .None
     assert thing.checksum is .None && thing.kind is .None && thing.owner is .None
     assert thing.tags.is_empty() && thing.aliases is .None
+    // A flattened list or map has no element of its own: none of its items is an empty one.
     assert thing.parts.is_empty() && thing.prefixes is .None
     assert thing.labels is .None && thing.limits.len() == 0 && thing.plain is .None
 }
 
+test "a member that is no Option and has no element fails by the name of the element" {
+    // No empty text, no zero and no empty list stand in for an element that is not there.
+    assert unread("<Thing/>") == "MalformedResponse: element `Name` is missing"
+    assert unread("<Thing><Size>1</Size><TagSet/></Thing>") == "MalformedResponse: element `Name` is missing"
+    assert unread("<Thing><Name>n</Name><TagSet/></Thing>") == "MalformedResponse: element `Size` is missing"
+    assert unread("<Thing><Name>n</Name><Size>1</Size></Thing>") == "MalformedResponse: element `TagSet` is missing"
+    assert unread("<Thing>${XML_SURE}</Thing>") == "read"
+    // The same inside an item of a list, and for the value of an entry of a map.
+    assert unread("<Thing><Name>n</Name><Size>1</Size><TagSet><Tag><Key>k</Key></Tag></TagSet></Thing>") == "MalformedResponse: element `Tag`: element `Value` is missing"
+    assert unread("<Thing>${XML_SURE}<Limit><Name>y</Name></Limit></Thing>") == "MalformedResponse: element `Max` is missing"
+    assert unread("<Thing>${XML_SURE}<Limit><Max>1</Max></Limit></Thing>") == "MalformedResponse: element `Name` is missing"
+}
+
 test "an optional list that is empty is still a list when its element is there" {
-    let thing = read_back<XmlThing>("<Thing><Aliases/><TagSet></TagSet></Thing>")?
+    let thing = read_back<XmlThing>("<Thing><Name/><Size>1</Size><Aliases/><TagSet></TagSet></Thing>")?
     assert thing.aliases == .Some([])
     assert thing.tags.is_empty()
     assert written<XmlThing>("Thing", XmlThing { name: "", size: 1, aliases: .Some([]), limits: no_limits() }) == "<Thing><Name></Name><Size>1</Size><TagSet></TagSet><Aliases></Aliases></Thing>"
@@ -172,14 +199,14 @@ test "elements are found by name wherever they stand, and unknown ones are skipp
 }
 
 test "a timestamp is read in whichever form it is written" {
-    let http_date = read_back<XmlThing>("<Thing><LastModified>Tue, 14 Nov 2023 22:13:20 GMT</LastModified></Thing>")?
+    let http_date = read_back<XmlThing>("<Thing>${XML_SURE}<LastModified>Tue, 14 Nov 2023 22:13:20 GMT</LastModified></Thing>")?
     assert (http_date.last_modified ?? std.time.Timestamp { ns: 0 }).ns == 1_700_000_000_000_000_000
-    let seconds = read_back<XmlThing>("<Thing><LastModified>1700000000.5</LastModified></Thing>")?
+    let seconds = read_back<XmlThing>("<Thing>${XML_SURE}<LastModified>1700000000.5</LastModified></Thing>")?
     assert (seconds.last_modified ?? std.time.Timestamp { ns: 0 }).ns == 1_700_000_000_500_000_000
 }
 
 test "a value that cannot be read says where it stands" {
-    let size = try read_back<XmlThing>("<Thing><Size>big</Size></Thing>")
+    let size = try read_back<XmlThing>("<Thing><Name>n</Name><Size>big</Size></Thing>")
     let .Err(e) = size else {
         assert false
         return
@@ -188,21 +215,21 @@ test "a value that cannot be read says where it stands" {
     assert e.code == "MalformedResponse"
     assert e.message == "element `Size`: `big` is not a whole number"
 
-    let nested = try read_back<XmlThing>("<Thing><Part>1</Part><Part>1.5</Part></Thing>")
+    let nested = try read_back<XmlThing>("<Thing>${XML_SURE}<Part>1</Part><Part>1.5</Part></Thing>")
     let .Err(e) = nested else {
         assert false
         return
     }
     assert e.message == "element `Part`: `1.5` is not a whole number"
 
-    let blob = try read_back<XmlThing>("<Thing><Checksum>!!</Checksum></Thing>")
+    let blob = try read_back<XmlThing>("<Thing>${XML_SURE}<Checksum>!!</Checksum></Thing>")
     let .Err(e) = blob else {
         assert false
         return
     }
     assert e.message == "element `Checksum`: `!!` is not base64"
 
-    let limit = try read_back<XmlThing>("<Thing><Limit><Name>parts</Name><Max>many</Max></Limit></Thing>")
+    let limit = try read_back<XmlThing>("<Thing>${XML_SURE}<Limit><Name>parts</Name><Max>many</Max></Limit></Thing>")
     let .Err(e) = limit else {
         assert false
         return
@@ -219,13 +246,13 @@ test "an attribute is found with or without its prefix, and a missing one is abs
 }
 
 test "a map keeps one value for each key" {
-    let thing = read_back<XmlThing>("<Thing><Labels><entry><key>a</key><value>1</value></entry><entry><key>b</key><value>2</value></entry><entry><key>a</key><value>3</value></entry></Labels><Limit><Name>x</Name><Max>1</Max></Limit><Limit><Name>y</Name></Limit></Thing>")?
+    let thing = read_back<XmlThing>("<Thing>${XML_SURE}<Labels><entry><key>a</key><value>1</value></entry><entry><key>b</key><value>2</value></entry><entry><key>a</key><value>3</value></entry></Labels><Limit><Name>x</Name><Max>1</Max></Limit><Limit><Name>y</Name><Max>0</Max></Limit></Thing>")?
     let labels = thing.labels ?? []
     assert labels.len() == 2
     assert labels.get_cloned("a") == .Some("3")
     assert labels.get_cloned("b") == .Some("2")
     assert thing.limits.len() == 2
     assert thing.limits.get_cloned("x") == .Some(1)
-    // An entry without a value has the default one.
+    // An entry whose value is zero has it; one without a value is refused (see above).
     assert thing.limits.get_cloned("y") == .Some(0)
 }

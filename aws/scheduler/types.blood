@@ -8,8 +8,8 @@ namespace aws.scheduler
 pub struct AwsVpcConfiguration {
     /// Specifies the subnets associated with the task. These subnets must all be in the same VPC.
     /// You can specify as many as 16 subnets.
-    @std.Json(rename: "Subnets", default: true)
-    pub subnets: Vec<str>
+    @std.Json(rename: "Subnets", omit_empty: true)
+    pub subnets: Option<Vec<str>> = .None
     /// Specifies the security groups associated with the task. These security groups must all be in
     /// the same VPC. You can specify as many as five security groups. If you do not specify a
     /// security group, the default security group for the VPC is used.
@@ -25,8 +25,8 @@ pub struct AwsVpcConfiguration {
 @derive(std.Json, Default)
 pub struct CapacityProviderStrategyItem {
     /// The short name of the capacity provider.
-    @std.Json(rename: "capacityProvider", default: true)
-    pub capacity_provider: str
+    @std.Json(rename: "capacityProvider", omit_empty: true)
+    pub capacity_provider: Option<str> = .None
     /// The weight value designates the relative percentage of the total number of tasks launched
     /// that should use the specified capacity provider. The weight value is taken into
     /// consideration after the base value, if defined, is satisfied.
@@ -43,10 +43,10 @@ pub struct CapacityProviderStrategyItem {
 @derive(aws.RestOutput, Default)
 pub struct ConflictException {
     @aws.Http(body: "Message")
-    pub message: str
+    pub message: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct CreateScheduleGroupInput {
     /// The name of the schedule group that you are creating.
     @aws.Http(label: "Name")
@@ -65,10 +65,10 @@ pub struct CreateScheduleGroupInput {
 pub struct CreateScheduleGroupOutput {
     /// The Amazon Resource Name (ARN) of the schedule group.
     @aws.Http(body: "ScheduleGroupArn")
-    pub schedule_group_arn: str
+    pub schedule_group_arn: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct CreateScheduleInput {
     /// The name of the schedule that you are creating.
     @aws.Http(label: "Name")
@@ -125,7 +125,7 @@ pub struct CreateScheduleInput {
 pub struct CreateScheduleOutput {
     /// The Amazon Resource Name (ARN) of the schedule.
     @aws.Http(body: "ScheduleArn")
-    pub schedule_arn: str
+    pub schedule_arn: Option<str> = .None
 }
 
 /// An object that contains information about an Amazon SQS queue that EventBridge Scheduler uses as
@@ -139,7 +139,7 @@ pub struct DeadLetterConfig {
     pub arn: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct DeleteScheduleGroupInput {
     /// The name of the schedule group to delete.
     @aws.Http(label: "Name")
@@ -154,7 +154,7 @@ pub struct DeleteScheduleGroupInput {
 @derive(aws.RestOutput, Default)
 pub struct DeleteScheduleGroupOutput {}
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct DeleteScheduleInput {
     /// The name of the schedule to delete.
     @aws.Http(label: "Name")
@@ -178,8 +178,8 @@ pub struct DeleteScheduleOutput {}
 pub struct EcsParameters {
     /// The Amazon Resource Name (ARN) of the task definition to use if the event target is an
     /// Amazon ECS task.
-    @std.Json(rename: "TaskDefinitionArn", default: true)
-    pub task_definition_arn: str
+    @std.Json(rename: "TaskDefinitionArn", omit_empty: true)
+    pub task_definition_arn: Option<str> = .None
     /// The number of tasks to create based on TaskDefinition. The default is 1.
     @std.Json(rename: "TaskCount", omit_empty: true)
     pub task_count: Option<i32> = .None
@@ -240,11 +240,11 @@ pub struct EcsParameters {
 pub struct EventBridgeParameters {
     /// A free-form string, with a maximum of 128 characters, used to decide what fields to expect
     /// in the event detail.
-    @std.Json(rename: "DetailType", default: true)
-    pub detail_type: str
+    @std.Json(rename: "DetailType", omit_empty: true)
+    pub detail_type: Option<str> = .None
     /// The source of the event.
-    @std.Json(rename: "Source", default: true)
-    pub source: str
+    @std.Json(rename: "Source", omit_empty: true)
+    pub source: Option<str> = .None
 }
 
 /// The templated target type for the EventBridge event bus v2 PutEvents API operation.
@@ -252,11 +252,11 @@ pub struct EventBridgeParameters {
 pub struct EventBridgePutEventsV2Parameters {
     /// A free-form string, with a maximum of 128 characters, used to decide what fields to expect
     /// in the event detail.
-    @std.Json(rename: "DetailType", default: true)
-    pub detail_type: str
+    @std.Json(rename: "DetailType", omit_empty: true)
+    pub detail_type: Option<str> = .None
     /// The source of the event. The source can't start with the aws. prefix.
-    @std.Json(rename: "Source", default: true)
-    pub source: str
+    @std.Json(rename: "Source", omit_empty: true)
+    pub source: Option<str> = .None
 }
 
 /// The templated target type for the EventBridge event bus v2 PutRawEvents API operation.
@@ -272,14 +272,14 @@ pub struct EventBridgePutRawEventsParameters {
 @derive(std.Json, Default)
 pub struct FlexibleTimeWindow {
     /// Determines whether the schedule is invoked within a flexible time window.
-    @std.Json(rename: "Mode", default: true)
-    pub mode: FlexibleTimeWindowMode
+    @std.Json(rename: "Mode", omit_empty: true)
+    pub mode: Option<FlexibleTimeWindowMode> = .None
     /// The maximum time window during which a schedule can be invoked.
     @std.Json(rename: "MaximumWindowInMinutes", omit_empty: true)
     pub maximum_window_in_minutes: Option<i32> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct GetScheduleGroupInput {
     /// The name of the schedule group to retrieve.
     @aws.Http(label: "Name")
@@ -305,7 +305,7 @@ pub struct GetScheduleGroupOutput {
     pub last_modification_date: Option<std.time.Timestamp> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct GetScheduleInput {
     /// The name of the schedule to retrieve.
     @aws.Http(label: "Name")
@@ -375,7 +375,7 @@ pub struct GetScheduleOutput {
 @derive(aws.RestOutput, Default)
 pub struct InternalServerException {
     @aws.Http(body: "Message")
-    pub message: str
+    pub message: Option<str> = .None
 }
 
 /// The templated target type for the Amazon Kinesis PutRecord API operation.
@@ -384,8 +384,8 @@ pub struct KinesisParameters {
     /// Specifies the shard to which EventBridge Scheduler sends the event. For more information,
     /// see Amazon Kinesis Data Streams terminology and concepts in the Amazon Kinesis Streams
     /// Developer Guide.
-    @std.Json(rename: "PartitionKey", default: true)
-    pub partition_key: str
+    @std.Json(rename: "PartitionKey", omit_empty: true)
+    pub partition_key: Option<str> = .None
 }
 
 @derive(aws.RestInput, Default)
@@ -411,7 +411,7 @@ pub struct ListScheduleGroupsOutput {
     pub next_token: Option<str> = .None
     /// The schedule groups that match the specified criteria.
     @aws.Http(body: "ScheduleGroups")
-    pub schedule_groups: Vec<ScheduleGroupSummary>
+    pub schedule_groups: Option<Vec<ScheduleGroupSummary>> = .None
 }
 
 @derive(aws.RestInput, Default)
@@ -444,10 +444,10 @@ pub struct ListSchedulesOutput {
     pub next_token: Option<str> = .None
     /// The schedules that match the specified criteria.
     @aws.Http(body: "Schedules")
-    pub schedules: Vec<ScheduleSummary>
+    pub schedules: Option<Vec<ScheduleSummary>> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct ListTagsForResourceInput {
     /// The ARN of the EventBridge Scheduler resource for which you want to view tags.
     @aws.Http(label: "ResourceArn")
@@ -510,7 +510,7 @@ pub struct PlacementStrategy {
 @derive(aws.RestOutput, Default)
 pub struct ResourceNotFoundException {
     @aws.Http(body: "Message")
-    pub message: str
+    pub message: Option<str> = .None
 }
 
 /// A RetryPolicy object that includes information about the retry policy settings, including the
@@ -533,11 +533,11 @@ pub struct RetryPolicy {
 @derive(std.Json, Default)
 pub struct SageMakerPipelineParameter {
     /// Name of parameter to start execution of a SageMaker Model Building Pipeline.
-    @std.Json(rename: "Name", default: true)
-    pub name: str
+    @std.Json(rename: "Name", omit_empty: true)
+    pub name: Option<str> = .None
     /// Value of parameter to start execution of a SageMaker Model Building Pipeline.
-    @std.Json(rename: "Value", default: true)
-    pub value: str
+    @std.Json(rename: "Value", omit_empty: true)
+    pub value: Option<str> = .None
 }
 
 /// The templated target type for the Amazon SageMaker StartPipelineExecution API operation.
@@ -675,7 +675,7 @@ impl std.Json for ScheduleSummary {
 @derive(aws.RestOutput, Default)
 pub struct ServiceQuotaExceededException {
     @aws.Http(body: "Message")
-    pub message: str
+    pub message: Option<str> = .None
 }
 
 /// The templated target type for the Amazon SQS SendMessage API operation. Contains the message
@@ -693,14 +693,14 @@ pub struct SqsParameters {
 @derive(std.Json, Default)
 pub struct Tag {
     /// The key for the tag.
-    @std.Json(rename: "Key", default: true)
-    pub key: str
+    @std.Json(rename: "Key", omit_empty: true)
+    pub key: Option<str> = .None
     /// The value for the tag.
-    @std.Json(rename: "Value", default: true)
-    pub value: str
+    @std.Json(rename: "Value", omit_empty: true)
+    pub value: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct TagResourceInput {
     /// The Amazon Resource Name (ARN) of the schedule group that you are adding tags to.
     @aws.Http(label: "ResourceArn")
@@ -720,12 +720,12 @@ pub struct TagResourceOutput {}
 @derive(std.Json, Default)
 pub struct Target {
     /// The Amazon Resource Name (ARN) of the target.
-    @std.Json(rename: "Arn", default: true)
-    pub arn: str
+    @std.Json(rename: "Arn", omit_empty: true)
+    pub arn: Option<str> = .None
     /// The Amazon Resource Name (ARN) of the IAM role that EventBridge Scheduler will use for this
     /// target when the schedule is invoked.
-    @std.Json(rename: "RoleArn", default: true)
-    pub role_arn: str
+    @std.Json(rename: "RoleArn", omit_empty: true)
+    pub role_arn: Option<str> = .None
     /// An object that contains information about an Amazon SQS queue that EventBridge Scheduler
     /// uses as a dead-letter queue for your schedule. If specified, EventBridge Scheduler delivers
     /// failed events that could not be successfully delivered to a target to the queue.
@@ -773,18 +773,18 @@ pub struct Target {
 @derive(std.Json, Default)
 pub struct TargetSummary {
     /// The Amazon Resource Name (ARN) of the target.
-    @std.Json(rename: "Arn", default: true)
-    pub arn: str
+    @std.Json(rename: "Arn", omit_empty: true)
+    pub arn: Option<str> = .None
 }
 
 /// The request was denied due to request throttling.
 @derive(aws.RestOutput, Default)
 pub struct ThrottlingException {
     @aws.Http(body: "Message")
-    pub message: str
+    pub message: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct UntagResourceInput {
     /// The Amazon Resource Name (ARN) of the schedule group from which you are removing tags.
     @aws.Http(label: "ResourceArn")
@@ -797,7 +797,7 @@ pub struct UntagResourceInput {
 @derive(aws.RestOutput, Default)
 pub struct UntagResourceOutput {}
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct UpdateScheduleInput {
     /// The name of the schedule that you are updating.
     @aws.Http(label: "Name")
@@ -856,12 +856,12 @@ pub struct UpdateScheduleInput {
 pub struct UpdateScheduleOutput {
     /// The Amazon Resource Name (ARN) of the schedule that you updated.
     @aws.Http(body: "ScheduleArn")
-    pub schedule_arn: str
+    pub schedule_arn: Option<str> = .None
 }
 
 /// The input fails to satisfy the constraints specified by an Amazon Web Services service.
 @derive(aws.RestOutput, Default)
 pub struct ValidationException {
     @aws.Http(body: "Message")
-    pub message: str
+    pub message: Option<str> = .None
 }

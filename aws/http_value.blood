@@ -13,7 +13,8 @@ pub enum Place {
 ///
 /// `to_http` appends the texts `x` stands for: none for an absent value, one for a scalar,
 /// one for each element of a list. `from_http` reads a value back from the texts a message
-/// carries under one name; no text at all is the absent value.
+/// carries under one name. No text at all is `.None` for an `Option`, and a failure for
+/// anything else: a message that does not carry a value has none, and nothing stands in for it.
 ///
 /// `@derive(aws.HttpValue)` on a structure with one `str` field, which is what a generated
 /// enum is, makes it travel as that string.
@@ -30,6 +31,11 @@ pub fn unreadable(text: str, what: str) -> aws.Error {
     aws.Error { kind: .Serialization, code: aws.error.MALFORMED_RESPONSE, message: "`${text}` is not ${what}" }
 }
 
+/// The failure of reading a value that is no `Option` from a message that does not carry it.
+pub fn no_text() -> aws.Error {
+    aws.Error { kind: .Serialization, code: aws.error.MALFORMED_RESPONSE, message: "it is missing" }
+}
+
 /// The one text a scalar is read from. Several values under one header name are one list.
 priv fn one_text(texts: Vec<str>) -> str {
     if texts.len() == 1 { return texts[0].clone() }
@@ -37,7 +43,7 @@ priv fn one_text(texts: Vec<str>) -> str {
 }
 
 priv fn integer(texts: Vec<str>) -> i64 fails { aws.Error } {
-    if texts.is_empty() { return 0 }
+    if texts.is_empty() { fail no_text() }
     let text = one_text(texts).trim()
     try { std.num.parse_i64(text)? } catch {
         std.Malformed { .. } => fail unreadable(text, "a whole number"),
@@ -51,7 +57,7 @@ priv fn narrow(value: i64, low: i64, high: i64) -> i64 fails { aws.Error } {
 }
 
 priv fn float(texts: Vec<str>) -> f64 fails { aws.Error } {
-    if texts.is_empty() { return 0.0 }
+    if texts.is_empty() { fail no_text() }
     let text = one_text(texts).trim()
     // The three values a number cannot be have names.
     if text == "NaN" { return std.f64.NAN }
@@ -167,7 +173,7 @@ pub fn instant(text: str) -> i64 fails { aws.Error } {
 }
 
 priv fn instant_of(texts: Vec<str>) -> i64 fails { aws.Error } {
-    if texts.is_empty() { return 0 }
+    if texts.is_empty() { fail no_text() }
     instant(one_text(texts))?
 }
 
@@ -224,7 +230,7 @@ impl HttpValue for str {
     }
 
     fn from_http(texts: Vec<str>, _at: Place) -> str fails { Error } {
-        if texts.is_empty() { return "" }
+        if texts.is_empty() { fail aws.internal.no_text() }
         aws.internal.one_text(texts)
     }
 }
@@ -235,7 +241,7 @@ impl HttpValue for bool {
     }
 
     fn from_http(texts: Vec<str>, _at: Place) -> bool fails { Error } {
-        if texts.is_empty() { return false }
+        if texts.is_empty() { fail aws.internal.no_text() }
         let text = aws.internal.one_text(texts).trim()
         if std.text.eq_ignore_ascii_case(text, "true") { return true }
         if std.text.eq_ignore_ascii_case(text, "false") { return false }
@@ -379,6 +385,9 @@ impl<T: HttpValue> HttpValue for Vec<T> {
     }
 
     fn from_http(texts: Vec<str>, at: Place) -> Vec<T> fails { Error } {
+        // A list that is set has at least a header, whose value may be empty: no text at all
+        // is no list.
+        if texts.is_empty() { fail aws.internal.no_text() }
         let out: Vec<T> = []
         for text in texts {
             if at != .Header {

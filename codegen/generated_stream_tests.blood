@@ -314,10 +314,18 @@ priv fn bedrock_asks(question: str) -> aws.bedrockruntime.ConverseStreamRequest 
     aws.bedrockruntime.ConverseStreamRequest {
         model_id: "amazon.nova-lite-v1:0",
         messages: .Some([aws.bedrockruntime.Message {
-            role: aws.bedrockruntime.ConversationRole.USER,
-            content: [aws.bedrockruntime.ContentBlock.Text(question.clone())],
+            role: .Some(aws.bedrockruntime.ConversationRole.USER),
+            content: .Some([aws.bedrockruntime.ContentBlock.Text(question.clone())]),
         }]),
         inference_config: .Some(aws.bedrockruntime.InferenceConfiguration { max_tokens: .Some(64) }),
+    }
+}
+
+/// A member of an event as a test shows it: `unset` when the service did not send it.
+priv fn shown<T: std.Show>(member: Option<T>) -> str {
+    match member {
+        .Some(value) => "${value}",
+        .None => "unset",
     }
 }
 
@@ -329,14 +337,18 @@ priv fn bedrock_told(mut answer: aws.Events<aws.bedrockruntime.ConverseStreamRes
         match next {
             .Ok(.Some(event)) => {
                 match event {
-                    .MessageStart(start) => out.push("start ${start.role.value}|"),
+                    .MessageStart(start) => out.push("start ${if start.role is .Some(role) { role.value.clone() } else { "unset" }}|"),
                     .ContentBlockDelta(block) => {
-                        let text = if block.delta is .Text(text) { text.clone() } else { "-" }
-                        out.push("delta ${block.content_block_index} ${text}|")
+                        let text = if block.delta is .Some(.Text(text)) { text.clone() } else { "-" }
+                        out.push("delta ${shown(block.content_block_index)} ${text}|")
                     },
-                    .ContentBlockStop(block) => out.push("stop ${block.content_block_index}|"),
-                    .MessageStop(stop) => out.push("end ${stop.stop_reason.value}|"),
-                    .Metadata(told) => out.push("usage ${told.usage.input_tokens}+${told.usage.output_tokens}=${told.usage.total_tokens} in ${told.metrics.latency_ms} ms|"),
+                    .ContentBlockStop(block) => out.push("stop ${shown(block.content_block_index)}|"),
+                    .MessageStop(stop) => out.push("end ${if stop.stop_reason is .Some(reason) { reason.value.clone() } else { "unset" }}|"),
+                    .Metadata(told) => {
+                        let usage = told.usage ?? aws.bedrockruntime.TokenUsage {}
+                        let metrics = told.metrics ?? aws.bedrockruntime.ConverseStreamMetrics {}
+                        out.push("usage ${shown(usage.input_tokens)}+${shown(usage.output_tokens)}=${shown(usage.total_tokens)} in ${shown(metrics.latency_ms)} ms|")
+                    },
                     _ => out.push("nothing|"),
                 }
             },
@@ -455,7 +467,7 @@ test "Bedrock invoke_model_with_response_stream hands the model's own answer ove
         })?
         defer answer.close()
         // What the headers say of the chunks is there before the first of them.
-        assert answer.output.content_type == "application/json"
+        assert answer.output.content_type == .Some("application/json")
         assert answer.output.performance_config_latency == .Some(aws.bedrockruntime.PerformanceConfigLatency.STANDARD)
         let told = ""
         loop {

@@ -25,7 +25,11 @@ pub fn request_id(resp: aws.HttpResponse) -> str {
 
 priv fn decode_body<O: std.Json>(resp: aws.HttpResponse) -> O fails { aws.Error } {
     try {
-        // An empty body stands for an empty structure.
+        // A body with nothing in it says no member, as the object `{}` does: an output whose
+        // members are all `Option`s is then read with none of them set, and one with a
+        // member that has to be there is refused by that member's name. The AWS SDK for
+        // Java v2 reads a response without content the same way, into an output with no
+        // member set (`JsonProtocolUnmarshaller.hasJsonPayload`).
         if resp.body.is_empty() { std.json.decode<O>("{}")? } else { std.json.decode_bytes<O>(resp.body)? }
     } catch {
         std.json.Bad { at, expected, .. } => fail aws.Error {

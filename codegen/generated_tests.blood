@@ -47,7 +47,7 @@ priv layer Fake(w: std.sync.Shared<std.sync.Mutex<Wire>>): aws.Call {
 }
 
 priv fn text_attribute(value: str) -> aws.sqs.MessageAttributeValue {
-    aws.sqs.MessageAttributeValue { data_type: "String", string_value: .Some(value.clone()) }
+    aws.sqs.MessageAttributeValue { data_type: .Some("String"), string_value: .Some(value.clone()) }
 }
 
 test "SQS send_message sends the request as awsJson1.0 and decodes the result" {
@@ -55,7 +55,7 @@ test "SQS send_message sends the request as awsJson1.0 and decodes the result" {
     defer hang_up(move w)
     provide { Fake(w), aws.sqs.Sqs.Live } {
         let attributes: Map<str, aws.sqs.MessageAttributeValue> = []
-        attributes.insert("trace", aws.sqs.MessageAttributeValue { data_type: "Binary", binary_value: .Some(aws.Blob.from_text("hi")) })
+        attributes.insert("trace", aws.sqs.MessageAttributeValue { data_type: .Some("Binary"), binary_value: .Some(aws.Blob.from_text("hi")) })
         let out = aws.sqs.Sqs.send_message(aws.sqs.SendMessageRequest {
             queue_url: "https://sqs.eu-west-1.amazonaws.com/123456789012/jobs",
             message_body: "hello",
@@ -111,7 +111,7 @@ test "SQS receive_message decodes nested messages" {
         assert system.lookup(aws.sqs.MessageSystemAttributeName.SENT_TIMESTAMP.value) == .Some("1700000000000")
         let attributes: Map<str, aws.sqs.MessageAttributeValue> = messages[0].message_attributes ?? []
         let kind = attributes.lookup("kind") ?? text_attribute("")
-        assert kind.data_type == "String"
+        assert kind.data_type == .Some("String")
         assert kind.string_value == .Some("job")
         assert kind.binary_value is .None
         let raw = attributes.lookup("raw") ?? text_attribute("")
@@ -243,8 +243,8 @@ test "DynamoDB describe_table decodes timestamps, numbers and enums" {
         assert table.item_count == .Some(12_345_678_901)
         let schema: Vec<aws.dynamodb.KeySchemaElement> = table.key_schema ?? []
         assert schema.len() == 1
-        assert schema[0].attribute_name == "pk"
-        assert schema[0].key_type == aws.dynamodb.KeyType.HASH
+        assert schema[0].attribute_name == .Some("pk")
+        assert schema[0].key_type == .Some(aws.dynamodb.KeyType.HASH)
         // A value this version of the model does not know is kept as it came.
         let billing = table.billing_mode_summary ?? aws.dynamodb.BillingModeSummary {}
         assert (billing.billing_mode ?? aws.dynamodb.BillingMode.PROVISIONED).value == "SOMETHING_NEW"
@@ -350,15 +350,22 @@ test "generated structures have defaults and survive a JSON round trip" {
     let empty: aws.dynamodb.AttributeValue = std.Default.default()
     assert empty is .Unknown(aws.UnknownMember { name: "" })
     assert std.json.decode<aws.dynamodb.AttributeValue>("{}")? is .Unknown(aws.UnknownMember { name: "" })
-    let request: aws.sqs.SendMessageRequest = std.Default.default()
-    assert request.queue_url == ""
+    // A request has no default: `aws.sqs.SendMessageRequest {}` does not compile, since the
+    // two members SQS requires have to be given. Given as the empty text, they are sent so.
+    let request = aws.sqs.SendMessageRequest { queue_url: "", message_body: "" }
     assert request.delay_seconds is .None
-    // Required members are always written; a missing one decodes to its default.
     assert std.json.encode(request) == "{\"QueueUrl\":\"\",\"MessageBody\":\"\"}"
-    let decoded = std.json.decode<aws.sqs.SendMessageRequest>("{\"MessageBody\":\"x\",\"DelaySeconds\":null}")?
+    // Read back, a required member that is missing is refused by its name: nothing stands
+    // in for it.
+    let missing = try std.json.decode<aws.sqs.SendMessageRequest>("{\"MessageBody\":\"x\",\"DelaySeconds\":null}")
+    assert missing is .Err(bad) && bad.field == .Some("QueueUrl") && bad.found == .Missing
+    let decoded = std.json.decode<aws.sqs.SendMessageRequest>("{\"QueueUrl\":\"\",\"MessageBody\":\"x\",\"DelaySeconds\":null}")?
     assert decoded.queue_url == ""
     assert decoded.message_body == "x"
     assert decoded.delay_seconds is .None
+    // A structure the service answers with has every member unset until the service sets it.
+    let answer: aws.sqs.SendMessageResult = std.Default.default()
+    assert answer.message_id is .None && std.json.encode(answer) == "{}"
     let name = std.json.decode<aws.sqs.QueueAttributeName>("\"Policy\"")?
     assert name == aws.sqs.QueueAttributeName.POLICY
     assert std.json.encode(aws.dynamodb.KeyType.RANGE) == "\"RANGE\""

@@ -390,7 +390,7 @@ test "a member's place and name come from its binding" {
     assert the_field(p, "Thing", "label").name == "label"
     // A payload is named after what it is.
     let data = the_field(p, "ThingData", "Data")
-    assert data.place == "payload" && data.place_name == "blob" && data.ty == "aws.Blob" && data.required
+    assert data.place == "payload" && data.place_name == "blob" && data.ty == "aws.Blob" && !data.required
     let text = the_field(p, "Note", "Text")
     assert text.place == "payload" && text.place_name == "text" && text.media_type == "text/markdown"
     let config = the_field(p, "ConfigRequest", "Config")
@@ -417,12 +417,13 @@ test "a timestamp of a REST service keeps the format its member asks for" {
     assert the_field(p, "PutThingRequest", "Due").wire_ty == "aws.internal.WireDateTime"
 }
 
-test "a required document of an input or an output is generated as optional" {
+test "a required document of an input has to be given, as any required member has" {
+    // `std.json.Value` has no default, and none is asked of it: the member has no initializer.
     let p = rest_plan()
     let spec = the_field(p, "PutThingRequest", "Spec")
-    assert spec.document && !spec.required
+    assert spec.document && spec.required
     assert render_field(spec, the_struct(p, "PutThingRequest")) == r#"    @aws.Http(body: "Spec")
-    pub spec: Option<std.json.Value> = .None
+    pub spec: std.json.Value
 "#
 }
 
@@ -484,7 +485,7 @@ test "a header whose string is a document of its own is marked to travel in base
     let asked = the_field(p, "ThingRef", "Range")
     assert asked.base64 && asked.ty == "str" && asked.place == "header"
     // `ThingRef` is also a member of a JSON body, where the string is the text it is.
-    assert render_field(asked, the_struct(p, "ThingRef")) == "    @aws.Http(header: \"x-range\", base64: true)\n    @std.Json(rename: \"Range\", default: true)\n    pub range: str\n"
+    assert render_field(asked, the_struct(p, "ThingRef")) == "    @aws.Http(header: \"x-range\", base64: true)\n    @std.Json(rename: \"Range\", omit_empty: true)\n    pub range: Option<str> = .None\n"
     let answered = the_field(p, "PutThingResult", "ETag")
     assert answered.base64
     assert render_field(answered, the_struct(p, "PutThingResult")) == "    @aws.Http(header: \"x-etag\", base64: true)\n    pub etag: Option<str> = .None\n"
@@ -519,8 +520,8 @@ pub shareable service ShelfStore {
     fn get_thing_data(input: ThingRef) -> ThingData fails { aws.Error } { fail aws.internal.not_provided("aws.shelfstore.ShelfStore.get_thing_data") }
 
     /// `get_thing_data` with its answer as it arrives, an `aws.Streamed`: the payload is read piece
-    /// by piece and is not kept in memory, and `data` is empty in the output. The answer has to be
-    /// closed.
+    /// by piece and is not kept in memory, and `data` stays unset in the output. The answer has to
+    /// be closed.
     ///
     /// Errors: `Gone`, `NoSuchThing`.
     @aws.op(name: "GetThingData", method: "GET", uri: "/shelves/{Shelf}/things/{Name+}/data")
@@ -606,7 +607,7 @@ impl aws.EventUnion for Events {
         match name {
             "Tick" => .Some(.Tick(aws.internal.event_json<Tick>(payload)?)),
             "chunk" => .Some(.Chunk(Chunk { bytes: .Some(aws.Blob.from_bytes(payload)) })),
-            "Line" => .Some(.Line(Line { text: std.text.from_utf8_lossy(payload) })),
+            "Line" => .Some(.Line(Line { text: .Some(std.text.from_utf8_lossy(payload)) })),
             "Detail" => .Some(.Detail(Detail { thing: .Some(aws.internal.event_json<Thing>(payload)?) })),
             "Idle" => .Some(.Idle(Unit {})),
             _ => .None,
@@ -635,8 +636,8 @@ pub struct Gone {}
 
 @derive(std.Json, Default)
 pub struct Line {
-    @std.Json(rename: "Text", default: true)
-    pub text: str
+    @std.Json(rename: "Text", omit_empty: true)
+    pub text: Option<str> = .None
 }
 
 @derive(aws.RestOutput, Default)
@@ -660,12 +661,12 @@ pub struct NoSuchThing {
 @derive(aws.RestInput, aws.RestOutput, Default)
 pub struct Note {
     @aws.Http(label: "Id", host_label: "Id")
-    pub id: str
+    pub id: Option<str> = .None
     @aws.Http(payload: "text", media_type: "text/markdown")
     pub text: Option<str> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct PutThingRequest {
     @aws.Http(label: "Shelf")
     pub shelf: str
@@ -690,7 +691,7 @@ pub struct PutThingRequest {
     @aws.Http(body: "Thing")
     pub thing: Thing
     @aws.Http(body: "Spec")
-    pub spec: Option<std.json.Value> = .None
+    pub spec: std.json.Value
     @aws.Http(body: "Due", time: "date-time")
     pub due: Option<std.time.Timestamp> = .None
 }
@@ -707,7 +708,7 @@ pub struct PutThingResult {
     pub previous: Option<ThingRef> = .None
 }
 
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct ShelfRef {
     @aws.Http(label: "Shelf")
     pub shelf: str
@@ -715,7 +716,7 @@ pub struct ShelfRef {
 
 @derive(Default)
 pub struct Thing {
-    pub label: str
+    pub label: Option<str> = .None
     pub mode: Option<Mode> = .None
     pub made: Option<std.time.Timestamp> = .None
 }
@@ -725,7 +726,7 @@ impl std.Json for Thing {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
         let more = false
         std.json.put(mut out, mut at, "{")
-        aws.internal.json_member<str>(mut out, mut at, mut more, "label", x.label)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "label", x.label)
         aws.internal.json_member_opt<Mode>(mut out, mut at, mut more, "Mode", x.mode)
         aws.internal.json_member_opt<aws.internal.WireTime>(mut out, mut at, mut more, "Made", aws.internal.Wire.of(x.made))
         std.json.put(mut out, mut at, "}")
@@ -744,7 +745,7 @@ impl std.Json for Thing {
         loop {
             let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
             match key {
-                "label" => out.label = aws.internal.json_field<str>(bytes, mut at, depth, key, found, mut seen0, 0)?,
+                "label" => out.label = aws.internal.json_field<Option<str>>(bytes, mut at, depth, key, found, mut seen0, 0)?,
                 "Mode" => out.mode = aws.internal.json_field<Option<Mode>>(bytes, mut at, depth, key, found, mut seen0, 1)?,
                 "Made" => out.made = aws.internal.Wire.plain(aws.internal.json_field<Option<aws.internal.WireTime>>(bytes, mut at, depth, key, found, mut seen0, 2)?),
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
@@ -761,7 +762,7 @@ impl std.Json for Thing {
 @derive(aws.RestOutput, Default)
 pub struct ThingData {
     @aws.Http(payload: "blob")
-    pub data: aws.Blob
+    pub data: Option<aws.Blob> = .None
     @aws.Http(header: "Content-Type")
     pub content_type: Option<str> = .None
 }
@@ -769,11 +770,11 @@ pub struct ThingData {
 @derive(std.Json, aws.RestInput, Default)
 pub struct ThingRef {
     @aws.Http(label: "Shelf")
-    @std.Json(rename: "Shelf", default: true)
-    pub shelf: str
+    @std.Json(rename: "Shelf", omit_empty: true)
+    pub shelf: Option<str> = .None
     @aws.Http(label: "Name")
-    @std.Json(rename: "Name", default: true)
-    pub name: str
+    @std.Json(rename: "Name", omit_empty: true)
+    pub name: Option<str> = .None
     @aws.Http(header: "Range")
     @std.Json(rename: "Range", omit_empty: true)
     pub range: Option<str> = .None

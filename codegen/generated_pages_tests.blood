@@ -315,8 +315,8 @@ test "IAM list_users pages send the marker of one answer in the form of the next
         let names: Vec<str> = []
         let pages = aws.Pages.new(aws.iam.ListUsersRequest { path_prefix: .Some("/") })
         while aws.iam.pages.list_users(mut pages)? is .Some(page) {
-            for user in page.users {
-                names.push(user.user_name.clone())
+            for user in page.users ?? [] {
+                if user.user_name is .Some(name) { names.push(name.clone()) }
             }
         }
         assert names == ["Andrew", "Jackie", "Zoe"]

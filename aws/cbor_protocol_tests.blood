@@ -181,10 +181,20 @@ test "rpcv2Cbor reads the output from the map the answer is" {
         assert RpcV2Protocol.float16()?.value == .Some(0.00000476837158203125)
     }
     // RpcV2CborDateTimeWithFractionalSeconds.
-    provide { Answering(cbor_answer(200, "bf686461746574696d65c1fb41cc37db380fbe77ff")), RpcV2Protocol.Live } {
+    // With the member `CborDated` has without an `Option`, which the answer has to have.
+    provide { Answering(cbor_answer(200, "bf686461746574696d65c1fb41cc37db380fbe77687265717569726564c100ff")), RpcV2Protocol.Live } {
         let out = RpcV2Protocol.fractional_seconds()?
         assert (out.datetime ?? std.time.Timestamp { ns: 0 }).ns == 946845296123000000
         assert epoch_seconds(out.datetime ?? std.time.Timestamp { ns: 0 }) == 946845296
+        assert out.required.ns == 0
+    }
+    // Without it, and without a body, the answer is refused by the name of the member: the
+    // timestamp is not read as 1970.
+    for body in ["bf686461746574696d65c1fb41cc37db380fbe77ff", "a0", ""] {
+        provide { Answering(cbor_answer(200, body)), RpcV2Protocol.Live } {
+            let read = try RpcV2Protocol.fractional_seconds()
+            assert read is .Err(e) && e.code == "MalformedResponse" && e.message == "the response body is not the CBOR the model describes: member `required` is missing"
+        }
     }
 }
 

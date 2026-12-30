@@ -48,7 +48,8 @@ pub struct XmlAttrs {
 ///     }
 ///
 /// is `<TagSet><Tag>...</Tag><Tag>...</Tag></TagSet>` inside its element. An `Option` that is
-/// `None` is left out, and reading leaves a member that is missing at its default. Elements
+/// `None` is left out, and read as `None` when its element is missing. A member without an
+/// `Option` whose element is missing is refused by its name: nothing stands in for it. Elements
 /// that no member names are skipped, and elements may arrive in any order.
 @deriver(
     aws.internal.derive_xml,
@@ -313,12 +314,19 @@ priv fn read_xml<T: aws.Xml>(node: aws.xml.Node, name: str) -> T fails { aws.Err
     }
 }
 
-/// The member the child element `name` carries; one that is missing is the default value.
-pub fn get_xml<T: aws.Xml + std.Default>(node: aws.xml.Node, name: str) -> T fails { aws.Error } {
+/// The failure of reading a structure whose element `name`, the one of a member it has
+/// without an `Option`, is not in the document.
+priv fn no_element(name: str) -> aws.Error {
+    aws.Error { kind: .Serialization, code: aws.error.MALFORMED_RESPONSE, message: "element `${name}` is missing" }
+}
+
+/// The member the child element `name` carries, for a member the structure has without an
+/// `Option`: a document without the element is refused by its name.
+pub fn get_xml<T: aws.Xml>(node: aws.xml.Node, name: str) -> T fails { aws.Error } {
     for child in node.children {
         if child.name == name { return read_xml<T>(child, name)? }
     }
-    std.Default.default()
+    fail no_element(name)
 }
 
 pub fn get_xml_opt<T: aws.Xml>(node: aws.xml.Node, name: str) -> Option<T> fails { aws.Error } {
@@ -328,7 +336,10 @@ pub fn get_xml_opt<T: aws.Xml>(node: aws.xml.Node, name: str) -> Option<T> fails
     .None
 }
 
-/// Every child element called `name`, in the order of the document.
+/// Every child element called `name`, in the order of the document. A flattened list has no
+/// element of its own, so one without items and one that is not there are the same document:
+/// no element called `name`. For a member without an `Option` that is the empty list, which is
+/// exactly what `put_xml_flat` writes for one.
 pub fn get_xml_flat<T: aws.Xml>(node: aws.xml.Node, name: str) -> Vec<T> fails { aws.Error } {
     let out: Vec<T> = []
     for child in node.children {
@@ -344,12 +355,14 @@ pub fn get_xml_opt_flat<T: aws.Xml>(node: aws.xml.Node, name: str) -> Option<Vec
     .Some(items)
 }
 
-/// The `item` elements inside the child element `name`.
+/// The `item` elements inside the child element `name`, for a member the structure has
+/// without an `Option`: a document without the element is refused by its name. An element
+/// with no item in it is the empty list.
 pub fn get_xml_list<T: aws.Xml>(node: aws.xml.Node, name: str, item: str) -> Vec<T> fails { aws.Error } {
     for child in node.children {
         if child.name == name { return get_xml_flat<T>(child, item)? }
     }
-    []
+    fail no_element(name)
 }
 
 pub fn get_xml_opt_list<T: aws.Xml>(node: aws.xml.Node, name: str, item: str) -> Option<Vec<T>> fails { aws.Error } {
@@ -359,13 +372,14 @@ pub fn get_xml_opt_list<T: aws.Xml>(node: aws.xml.Node, name: str, item: str) ->
     .None
 }
 
-/// Reads one entry of a map into `out`; a later entry with the same key replaces an earlier one.
-priv fn read_entry<V: aws.Xml + std.Default>(entry: aws.xml.Node, key: str, value_name: str, mut out: Map<str, V>) fails { aws.Error } {
-    let name = entry.child_text(key) ?? ""
+/// Reads one entry of a map into `out`; a later entry with the same key replaces an earlier
+/// one. An entry without its key or without its value is refused: neither has a stand-in.
+priv fn read_entry<V: aws.Xml>(entry: aws.xml.Node, key: str, value_name: str, mut out: Map<str, V>) fails { aws.Error } {
+    let .Some(name) = entry.child_text(key) else { fail no_element(key) }
     out.insert(name, get_xml<V>(entry, value_name)?)
 }
 
-priv fn read_map<V: aws.Xml + std.Default>(node: aws.xml.Node, name: str, key: str, value_name: str, flattened: bool, mut out: Map<str, V>) -> bool fails { aws.Error } {
+priv fn read_map<V: aws.Xml>(node: aws.xml.Node, name: str, key: str, value_name: str, flattened: bool, mut out: Map<str, V>) -> bool fails { aws.Error } {
     let found = false
     for child in node.children {
         if child.name != name { continue }
@@ -381,13 +395,17 @@ priv fn read_map<V: aws.Xml + std.Default>(node: aws.xml.Node, name: str, key: s
     found
 }
 
-pub fn get_xml_map<V: aws.Xml + std.Default>(node: aws.xml.Node, name: str, key: str, value_name: str, flattened: bool) -> Map<str, V> fails { aws.Error } {
+/// A map, for a member the structure has without an `Option`: a document without the
+/// element `name` is refused by that name. A flattened map has no element of its own, so
+/// one without entries is no element at all, and is read as the empty map, which is what
+/// `put_xml_map` writes for one.
+pub fn get_xml_map<V: aws.Xml>(node: aws.xml.Node, name: str, key: str, value_name: str, flattened: bool) -> Map<str, V> fails { aws.Error } {
     let out: Map<str, V> = []
-    let _ = read_map<V>(node, name, key, value_name, flattened, mut out)?
+    if !read_map<V>(node, name, key, value_name, flattened, mut out)? && !flattened { fail no_element(name) }
     out
 }
 
-pub fn get_xml_opt_map<V: aws.Xml + std.Default>(node: aws.xml.Node, name: str, key: str, value_name: str, flattened: bool) -> Option<Map<str, V>> fails { aws.Error } {
+pub fn get_xml_opt_map<V: aws.Xml>(node: aws.xml.Node, name: str, key: str, value_name: str, flattened: bool) -> Option<Map<str, V>> fails { aws.Error } {
     let out: Map<str, V> = []
     if !read_map<V>(node, name, key, value_name, flattened, mut out)? { return .None }
     .Some(out)

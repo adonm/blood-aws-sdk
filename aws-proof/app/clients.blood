@@ -15,6 +15,16 @@ pub fn unexpected(what: str) -> aws.Error {
     aws.Error { kind: .Service, code: "Unexpected", message: what.clone() }
 }
 
+/// A member of an answer that has to be there for the program to go on: every member of an
+/// answer is an `Option`, and one the service left out fails here, by `what` names it,
+/// with nothing put in its place.
+pub fn need<T: std.Clone>(value: Option<T>, what: str) -> T fails { aws.Error } {
+    match value {
+        .Some(present) => present.clone(),
+        .None => fail unexpected("the answer has no ${what}"),
+    }
+}
+
 /// The variable `name` of the environment, which has to be set.
 pub fn setting(name: str) -> str needs { std.sys.Env } fails { aws.Error } {
     let .Some(value) = std.sys.Env.var_non_empty(name) else {

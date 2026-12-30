@@ -572,7 +572,7 @@ priv fn dynamodb_batch(config: aws.Config, account: str, tables: Vec<str>) -> st
     defer net_hang_up(move w)
     let items: Map<str, aws.dynamodb.KeysAndAttributes> = Map.new()
     for table in tables {
-        items.insert(table.clone(), aws.dynamodb.KeysAndAttributes { keys: [] })
+        items.insert(table.clone(), aws.dynamodb.KeysAndAttributes { keys: .Some([]) })
     }
     let failure = provide { OwnedNetFake(w, account), aws.Call.Live(config), aws.dynamodb.DynamoDb.Live } {
         failure_of<aws.dynamodb.BatchGetItemOutput>(try aws.dynamodb.DynamoDb.batch_get_item(aws.dynamodb.BatchGetItemInput { request_items: items }))
@@ -629,7 +629,7 @@ priv fn dynamodb_batch_write(config: aws.Config, account: str, tables: Vec<str>)
     defer net_hang_up(move w)
     let items: Map<str, Vec<aws.dynamodb.WriteRequest>> = Map.new()
     for table in tables {
-        items.insert(table.clone(), [aws.dynamodb.WriteRequest { put_request: .Some(aws.dynamodb.PutRequest { item: Map.new() }) }])
+        items.insert(table.clone(), [aws.dynamodb.WriteRequest { put_request: .Some(aws.dynamodb.PutRequest { item: .Some(Map.new()) }) }])
     }
     let failure = provide { OwnedNetFake(w, account), aws.Call.Live(config), aws.dynamodb.DynamoDb.Live } {
         failure_of<aws.dynamodb.BatchWriteItemOutput>(try aws.dynamodb.DynamoDb.batch_write_item(aws.dynamodb.BatchWriteItemInput { request_items: items }))

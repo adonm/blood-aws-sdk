@@ -102,15 +102,17 @@ priv fn assume(asked: Asked) -> aws.sts.AssumeRoleResponse needs { aws.sts.Sts }
 /// The credentials of an answer of AssumeRole, which has to hold a session token.
 priv fn temporary(answer: aws.sts.AssumeRoleResponse) -> aws.sts.Credentials fails { aws.Error } {
     let .Some(got) = answer.credentials else { fail proof.unexpected("AssumeRole answered without credentials") }
-    if got.session_token.is_empty() { fail proof.unexpected("AssumeRole answered without a session token") }
+    if got.session_token is .None { fail proof.unexpected("AssumeRole answered without a session token") }
     got.clone()
 }
 
-priv fn static_of(got: aws.sts.Credentials) -> aws.Credentials {
+/// The credentials AssumeRole answered with, as the runtime signs with them. An answer
+/// without one of the three is no credentials: nothing is put in its place.
+priv fn static_of(got: aws.sts.Credentials) -> aws.Credentials fails { aws.Error } {
     aws.Credentials {
-        access_key_id: got.access_key_id.clone(),
-        secret_access_key: got.secret_access_key.clone(),
-        session_token: got.session_token.clone(),
+        access_key_id: proof.need(got.access_key_id.clone(), "Credentials.AccessKeyId")?,
+        secret_access_key: proof.need(got.secret_access_key.clone(), "Credentials.SecretAccessKey")?,
+        session_token: proof.need(got.session_token.clone(), "Credentials.SessionToken")?,
     }
 }
 
@@ -149,8 +151,10 @@ priv fn assume_as(held: aws.Credentials, config: aws.Config, asked: Asked) -> Re
 /// https://docs.aws.amazon.com/sdkref/latest/guide/feature-process-credentials.html
 priv fn process(role_arn: str, session: str, external_id: str) needs { aws.sts.Sts, std.sys.Stdio } fails { aws.Error } {
     let got = temporary(assume(Asked { role_arn: role_arn.clone(), session: session.clone(), external_id: external_id.clone() })?)?
-    let out = "{\"Version\":1,\"AccessKeyId\":\"${got.access_key_id}\",\"SecretAccessKey\":\"${got.secret_access_key}\","
-    out.push("\"SessionToken\":\"${got.session_token}\",\"Expiration\":\"${std.time.format_rfc3339(got.expiration)}\"}\n")
+    let held = static_of(got)?
+    let ends = proof.need(got.expiration, "Credentials.Expiration")?
+    let out = "{\"Version\":1,\"AccessKeyId\":\"${held.access_key_id}\",\"SecretAccessKey\":\"${held.secret_access_key}\","
+    out.push("\"SessionToken\":\"${held.session_token}\",\"Expiration\":\"${std.time.format_rfc3339(ends)}\"}\n")
     std.sys.Stdio.write_out(out) ?? ()
 }
 
@@ -173,7 +177,7 @@ priv fn refused(role_arn: str, external_id: str) needs { aws.sts.Sts, std.sys.St
     let none = try assume(Asked { role_arn: role_arn.clone(), session: "blood-aws-proof-no-id" })
     is_refused("AssumeRole without an external id", none, "AccessDenied", 403)?
     let right = assume(Asked { role_arn: role_arn.clone(), session: "blood-aws-proof-right-id", external_id: external_id.clone() })?
-    let arn = if right.assumed_role_user is .Some(user) { user.arn.clone() } else { "" }
+    let arn = proof.need(proof.need(right.assumed_role_user, "AssumedRoleUser")?.arn, "AssumedRoleUser.Arn")?
     if !std.text.contains(arn, "/blood-aws-proof-right-id") { fail proof.unexpected("AssumeRole with the right external id answered with the user `${scrubbed(arn)}`") }
     proof.say("AssumeRole with the right external id: ${scrubbed(arn)}")
 }
@@ -184,21 +188,21 @@ priv fn refused(role_arn: str, external_id: str) needs { aws.sts.Sts, std.sys.St
 priv fn tags(config: aws.Config, role_arn: str, external_id: str, tagged: str) needs { aws.sts.Sts, aws.Transport, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { aws.Error } {
     let with_tag = assume(Asked { role_arn: role_arn.clone(), session: "blood-aws-proof-tagged", external_id: external_id.clone(), tagged: true })?
     let held = temporary(with_tag)?
-    let left_s = std.time.between(std.sys.Clock.wall(), held.expiration).ns / 1_000_000_000
+    let left_s = std.time.between(std.sys.Clock.wall(), proof.need(held.expiration, "Credentials.Expiration")?).ns / 1_000_000_000
     proof.say("AssumeRole with a session tag and 900 seconds: credentials that end in ${left_s} seconds, a packed size of ${with_tag.packed_policy_size ?? -1} percent")
     if left_s < 600 || left_s > 960 { fail proof.unexpected("900 seconds were asked for, and the credentials end in ${left_s}") }
 
-    let opened = assume_as(static_of(held), config, Asked { role_arn: tagged.clone(), session: "blood-aws-proof-by-tag" })
+    let opened = assume_as(static_of(held)?, config, Asked { role_arn: tagged.clone(), session: "blood-aws-proof-by-tag" })
     match opened {
         .Ok(answer) => {
-            let arn = if answer.assumed_role_user is .Some(user) { user.arn.clone() } else { "" }
+            let arn = proof.need(proof.need(answer.assumed_role_user, "AssumedRoleUser")?.arn, "AssumedRoleUser.Arn")?
             proof.say("the session with the tag assumed the role that asks for it: ${scrubbed(arn)}")
         },
         .Err(e) => fail proof.unexpected("the session with the tag was not let into the role that asks for it: ${e.describe()}"),
     }
 
     let without_tag = temporary(assume(Asked { role_arn: role_arn.clone(), session: "blood-aws-proof-untagged", external_id: external_id.clone() })?)?
-    let closed = assume_as(static_of(without_tag), config, Asked { role_arn: tagged.clone(), session: "blood-aws-proof-by-no-tag" })
+    let closed = assume_as(static_of(without_tag)?, config, Asked { role_arn: tagged.clone(), session: "blood-aws-proof-by-no-tag" })
     is_refused("the same role, asked by a session without the tag", closed, "AccessDenied", 403)?
 
     let too_long = try assume(Asked { role_arn: role_arn.clone(), session: "blood-aws-proof-too-long", external_id: external_id.clone(), duration_s: 7200 })
@@ -228,7 +232,7 @@ priv fn session_token(config: aws.Config) needs { aws.CredentialsProvider, aws.s
         .Err(e) => fail e.clone(),
         .Ok(got) => {
             let .Some(session) = got.credentials else { fail proof.unexpected("GetSessionToken answered without credentials") }
-            let arn = caller_as(static_of(session), config)
+            let arn = caller_as(static_of(session)?, config)
             match arn {
                 .Ok(text) => proof.say("GetSessionToken, asked with the key of a user: a session that signs as ${scrubbed(text)}"),
                 .Err(e) => fail e.clone(),
@@ -462,7 +466,7 @@ priv fn long(config: aws.Config, role_arn: str) needs { aws.CredentialsProvider,
     // The credentials that are left to end: of a session of their own, of a role the
     // caller may assume, held by nothing that renews them.
     let held = temporary(assume(Asked { role_arn: role_arn.clone(), session: "blood-aws-proof-to-expire" })?)?
-    let ends = held.expiration
+    let ends = proof.need(held.expiration, "Credentials.Expiration")?
     proof.say("a session of 900 seconds is held aside: it ends in ${std.time.between(std.sys.Clock.wall(), ends).ns / 1_000_000_000} seconds")
 
     let timer = std.time.Timer.start()
@@ -485,7 +489,7 @@ priv fn long(config: aws.Config, role_arn: str) needs { aws.CredentialsProvider,
         proof.say("waiting ${wait_s} seconds for the session held aside to end")
         std.time.sleep(std.time.seconds(wait_s))
     }
-    let late = caller_as(static_of(held), config)
+    let late = caller_as(static_of(held)?, config)
     is_refused("a call signed with credentials that ended", late, "ExpiredToken", 403)?
     let still = who()?.arn ?? ""
     if still != me { fail proof.unexpected("after the wait the chain signs as ${scrubbed(still)}") }

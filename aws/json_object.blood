@@ -103,6 +103,17 @@ pub fn json_field<T: std.Json>(bytes: [u8], mut at: u64, depth: u64, key: str, f
     json_value<T>(bytes, mut at, depth, key)?
 }
 
+/// The member `key` of a structure whose JSON is written out, once its object has been read
+/// to the end at `at`: `read` is what the object gave it. A member the structure has without
+/// an `Option` and the object does not have is refused by its name, as `@derive(std.Json)`
+/// refuses it: nothing stands in for it.
+pub fn json_required<T>(move read: Option<T>, at: u64, key: str) -> T fails { std.json.Bad } {
+    match read {
+        .Some(value) => value,
+        .None => fail std.json.Bad { at, field: .Some(key.clone()), expected: "the member `${key}`", found: .Missing },
+    }
+}
+
 /// The value of the member `key`, read from `at` inside an object that `depth` containers
 /// enclose. What cannot be read is reported with the member's name.
 pub fn json_value<T: std.Json>(bytes: [u8], mut at: u64, depth: u64, key: str) -> T fails { std.json.Bad } {

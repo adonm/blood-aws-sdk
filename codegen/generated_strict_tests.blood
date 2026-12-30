@@ -1,0 +1,241 @@
+/// What a generated client does with a member that is not there, on the checked-in clients
+/// and without a network: nothing stands in for what the service did not send, and nothing
+/// is sent that the caller did not set.
+///
+/// An answer: every member of a structure the service answers with is an `Option`, so a
+/// member the answer does not have is `.None`, whatever the model says of it. The AWS SDK
+/// for Java v2 reads it as `null` the same way. A request: a required member of a structure
+/// that is only ever sent has no value to start from, so the structure cannot be built
+/// without it, and the value it is given is sent as it stands, the empty text, zero and
+/// `false` too.
+namespace aws.codegen
+
+test "STS assume_role without credentials in its answer has none, and an expiration that is not there is no date" {
+    // `Credentials` is required by the model of STS, and so are its four members.
+    let w = xml_answer("""
+        <AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+          <AssumeRoleResult>
+            <AssumedRoleUser>
+              <AssumedRoleId>ARO123EXAMPLE123:s</AssumedRoleId>
+            </AssumedRoleUser>
+            <PackedPolicySize>6</PackedPolicySize>
+          </AssumeRoleResult>
+          <ResponseMetadata><RequestId>c6104cbe-af31-11e0-8154-cbc7ccf896c7</RequestId></ResponseMetadata>
+        </AssumeRoleResponse>
+        """)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.sts.Sts.Live } {
+        let out = aws.sts.Sts.assume_role(aws.sts.AssumeRoleRequest { role_arn: "arn:aws:iam::123456789012:role/demo", role_session_name: "s" })?
+        assert out.credentials is .None
+        assert out.packed_policy_size == .Some(6)
+        // A member of a nested structure the answer left out, required by the model too.
+        let .Some(user) = out.assumed_role_user else { fail went_through() }
+        assert user.assumed_role_id == .Some("ARO123EXAMPLE123:s") && user.arn is .None
+    }
+
+    let partial = xml_answer("""
+        <AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+          <AssumeRoleResult>
+            <Credentials>
+              <AccessKeyId>AKIAIOSFODNN7EXAMPLE</AccessKeyId>
+              <SecretAccessKey></SecretAccessKey>
+            </Credentials>
+          </AssumeRoleResult>
+        </AssumeRoleResponse>
+        """)
+    defer rest_hang_up(move partial)
+    provide { RestFake(partial), aws.sts.Sts.Live } {
+        let out = aws.sts.Sts.assume_role(aws.sts.AssumeRoleRequest { role_arn: "arn:aws:iam::123456789012:role/demo", role_session_name: "s" })?
+        let .Some(creds) = out.credentials else { fail went_through() }
+        assert creds.access_key_id == .Some("AKIAIOSFODNN7EXAMPLE")
+        // Not 1970-01-01, and not the empty text: the answer did not say.
+        assert creds.expiration is .None && creds.session_token is .None
+        // An element that is there and empty is the empty text, which is not the same.
+        assert creds.secret_access_key == .Some("")
+    }
+}
+
+test "an awsQuery answer without its result element has no member set" {
+    // `QueryProtocolUnmarshaller.unmarshall` of the AWS SDK for Java v2 reads the members
+    // from the result element when the document has one, and leaves them `null` when not.
+    let w = xml_answer("""
+        <AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+          <ResponseMetadata><RequestId>c6104cbe-af31-11e0-8154-cbc7ccf896c7</RequestId></ResponseMetadata>
+        </AssumeRoleResponse>
+        """)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.sts.Sts.Live } {
+        let out = aws.sts.Sts.assume_role(aws.sts.AssumeRoleRequest { role_arn: "arn:aws:iam::123456789012:role/demo", role_session_name: "s" })?
+        assert out.credentials is .None && out.assumed_role_user is .None && out.packed_policy_size is .None && out.source_identity is .None
+    }
+    // And so when the one member of the result is required by the model, as the `Role` of
+    // IAM's GetRole is.
+    let i = xml_answer("<GetRoleResponse xmlns=\"https://iam.amazonaws.com/doc/2010-05-08/\"><ResponseMetadata><RequestId>r-1</RequestId></ResponseMetadata></GetRoleResponse>")
+    defer rest_hang_up(move i)
+    provide { RestFake(i), aws.iam.Iam.Live } {
+        assert aws.iam.Iam.get_role(aws.iam.GetRoleRequest { role_name: "demo" })?.role is .None
+    }
+    // An answer without a body at all says no more.
+    let silent = xml_answer("")
+    defer rest_hang_up(move silent)
+    provide { RestFake(silent), aws.iam.Iam.Live } {
+        assert aws.iam.Iam.get_role(aws.iam.GetRoleRequest { role_name: "demo" })?.role is .None
+    }
+}
+
+test "an SQS message without a body has none, and a list that is not there is not an empty one" {
+    let w = wire(200, "{\"Messages\":[{\"MessageId\":\"m-1\",\"ReceiptHandle\":\"r-1\"},{\"MessageId\":\"m-2\",\"Body\":\"\"}]}")
+    defer hang_up(move w)
+    provide { Fake(w), aws.sqs.Sqs.Live } {
+        let out = aws.sqs.Sqs.receive_message(aws.sqs.ReceiveMessageRequest { queue_url: "q" })?
+        let .Some(messages) = out.messages else { fail went_through() }
+        assert messages.len() == 2
+        assert messages[0].message_id == .Some("m-1") && messages[0].body is .None && messages[0].md5_of_body is .None
+        // A body the service sent empty is the empty text.
+        assert messages[1].body == .Some("") && messages[1].receipt_handle is .None
+    }
+
+    let none = wire(200, "{}")
+    defer hang_up(move none)
+    provide { Fake(none), aws.sqs.Sqs.Live } {
+        assert aws.sqs.Sqs.receive_message(aws.sqs.ReceiveMessageRequest { queue_url: "q" })?.messages is .None
+    }
+    let empty = wire(200, "{\"Messages\":[]}")
+    defer hang_up(move empty)
+    provide { Fake(empty), aws.sqs.Sqs.Live } {
+        let out = aws.sqs.Sqs.receive_message(aws.sqs.ReceiveMessageRequest { queue_url: "q" })?
+        assert out.messages is .Some(listed) && listed.is_empty()
+    }
+    // An answer without a body says no member at all.
+    let silent = wire(200, "")
+    defer hang_up(move silent)
+    provide { Fake(silent), aws.sqs.Sqs.Live } {
+        assert aws.sqs.Sqs.receive_message(aws.sqs.ReceiveMessageRequest { queue_url: "q" })?.messages is .None
+    }
+
+    // The two lists of a batch are required by the model of SQS: one the answer does not
+    // have is still not an empty one.
+    let half = wire(200, "{\"Successful\":[]}")
+    defer hang_up(move half)
+    provide { Fake(half), aws.sqs.Sqs.Live } {
+        let out = aws.sqs.Sqs.send_message_batch(aws.sqs.SendMessageBatchRequest { queue_url: "q", entries: [aws.sqs.SendMessageBatchRequestEntry { id: "1", message_body: "b" }] })?
+        assert out.successful is .Some(done) && done.is_empty()
+        assert out.failed is .None
+    }
+}
+
+test "a list of an XML answer that is not there is not an empty one either" {
+    let none = xml_answer("<ListSubscriptionsResponse><ListSubscriptionsResult></ListSubscriptionsResult></ListSubscriptionsResponse>")
+    defer rest_hang_up(move none)
+    provide { RestFake(none), aws.sns.Sns.Live } {
+        assert aws.sns.Sns.list_subscriptions(aws.sns.ListSubscriptionsInput {})?.subscriptions is .None
+    }
+    let empty = xml_answer("<ListSubscriptionsResponse><ListSubscriptionsResult><Subscriptions/></ListSubscriptionsResult></ListSubscriptionsResponse>")
+    defer rest_hang_up(move empty)
+    provide { RestFake(empty), aws.sns.Sns.Live } {
+        let out = aws.sns.Sns.list_subscriptions(aws.sns.ListSubscriptionsInput {})?
+        assert out.subscriptions is .Some(listed) && listed.is_empty()
+    }
+    // `TagSet` is required by the model of S3.
+    let untold = xml_answer("<Tagging xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"></Tagging>")
+    defer rest_hang_up(move untold)
+    provide { RestFake(untold), aws.s3.S3.Live } {
+        assert aws.s3.S3.get_object_tagging(aws.s3.GetObjectTaggingRequest { bucket: "my-bucket", key: "a/b.txt" })?.tag_set is .None
+    }
+    let untagged = xml_answer("<Tagging xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><TagSet/></Tagging>")
+    defer rest_hang_up(move untagged)
+    provide { RestFake(untagged), aws.s3.S3.Live } {
+        let out = aws.s3.S3.get_object_tagging(aws.s3.GetObjectTaggingRequest { bucket: "my-bucket", key: "a/b.txt" })?
+        assert out.tag_set is .Some(tags) && tags.is_empty()
+    }
+}
+
+test "a timestamp and a number a JSON answer does not have are unset, not 1970 and not zero" {
+    // `TableName`, `CreationDateTime` and `ItemCount` are left out; `KeySchema` has an
+    // element without its `KeyType`, which the model requires.
+    let w = wire(200, "{\"Table\":{\"TableStatus\":\"ACTIVE\",\"KeySchema\":[{\"AttributeName\":\"pk\"}],\"TableSizeBytes\":0}}")
+    defer hang_up(move w)
+    provide { Fake(w), aws.dynamodb.DynamoDb.Live } {
+        let out = aws.dynamodb.DynamoDb.describe_table(aws.dynamodb.DescribeTableInput { table_name: "users" })?
+        let .Some(table) = out.table else { fail went_through() }
+        assert table.table_status == .Some(aws.dynamodb.TableStatus.ACTIVE)
+        assert table.creation_date_time is .None && table.item_count is .None && table.table_name is .None
+        // A zero the service sent is a zero.
+        assert table.table_size_bytes == .Some(0)
+        let .Some(schema) = table.key_schema else { fail went_through() }
+        assert schema.len() == 1 && schema[0].attribute_name == .Some("pk") && schema[0].key_type is .None
+    }
+}
+
+test "a required member of a request set to the empty text, to zero or to false is sent as that" {
+    // None of these structures can be written without the members below: `aws.sqs.
+    // ChangeMessageVisibilityRequest { queue_url: "q" }` is refused by the compiler, which
+    // names the members that are missing.
+    let w = wire(200, "{}")
+    defer hang_up(move w)
+    provide { Fake(w), aws.sqs.Sqs.Live } {
+        aws.sqs.Sqs.change_message_visibility(aws.sqs.ChangeMessageVisibilityRequest { queue_url: "", receipt_handle: "", visibility_timeout: 0 })?
+    }
+    assert sent(w) == ["POST / AmazonSQS.ChangeMessageVisibility application/x-amz-json-1.0 {\"QueueUrl\":\"\",\"ReceiptHandle\":\"\",\"VisibilityTimeout\":0}"]
+
+    let d = wire(200, "{}")
+    defer hang_up(move d)
+    provide { Fake(d), aws.dynamodb.DynamoDb.Live } {
+        let out = aws.dynamodb.DynamoDb.update_continuous_backups(aws.dynamodb.UpdateContinuousBackupsInput {
+            table_name: "users",
+            point_in_time_recovery_specification: aws.dynamodb.PointInTimeRecoverySpecification { point_in_time_recovery_enabled: false },
+        })?
+        assert out.continuous_backups_description is .None
+    }
+    assert sent(d) == ["POST / DynamoDB_20120810.UpdateContinuousBackups application/x-amz-json-1.0 {\"TableName\":\"users\",\"PointInTimeRecoverySpecification\":{\"PointInTimeRecoveryEnabled\":false}}"]
+}
+
+test "an optional member of a request that is not set is not sent, and one set to zero is" {
+    let w = wire(200, "{}")
+    defer hang_up(move w)
+    provide { Fake(w), aws.sqs.Sqs.Live } {
+        aws.sqs.Sqs.receive_message(aws.sqs.ReceiveMessageRequest { queue_url: "q" })?
+        aws.sqs.Sqs.receive_message(aws.sqs.ReceiveMessageRequest { queue_url: "q", wait_time_seconds: .Some(0), visibility_timeout: .Some(0) })?
+        // A structure that is sent and read has every member an `Option`: one left unset is
+        // not sent, and the service answers for it.
+        let attributes: Map<str, aws.sqs.MessageAttributeValue> = []
+        attributes.insert("kind", aws.sqs.MessageAttributeValue { string_value: .Some("job") })
+        aws.sqs.Sqs.send_message(aws.sqs.SendMessageRequest { queue_url: "q", message_body: "b", message_attributes: .Some(attributes) })?
+    }
+    assert sent(w) == [
+        "POST / AmazonSQS.ReceiveMessage application/x-amz-json-1.0 {\"QueueUrl\":\"q\"}",
+        "POST / AmazonSQS.ReceiveMessage application/x-amz-json-1.0 {\"QueueUrl\":\"q\",\"VisibilityTimeout\":0,\"WaitTimeSeconds\":0}",
+        "POST / AmazonSQS.SendMessage application/x-amz-json-1.0 {\"QueueUrl\":\"q\",\"MessageBody\":\"b\",\"MessageAttributes\":{\"kind\":{\"StringValue\":\"job\"}}}",
+    ]
+}
+
+test "an error whose body cannot be read keeps its code and the bytes it came with, and has no member set" {
+    let page = "<html><body><h1>429 Too Many Requests</h1></body></html>"
+    let w = rest_wire(429, [aws.Header { name: "x-amzn-ErrorType", value: "TooManyRequestsException" }], page)
+    defer rest_hang_up(move w)
+    provide { RestFake(w), aws.lambda.Lambda.Live } {
+        let failed = try aws.lambda.Lambda.invoke(aws.lambda.InvocationRequest { function_name: "resize" })
+        let .Err(e) = failed else { fail went_through() }
+        assert e.code == aws.lambda.error.TOO_MANY_REQUESTS_EXCEPTION && e.status == 429
+        assert std.text.from_utf8_lossy(e.body) == page
+        match aws.lambda.error.of(e) {
+            .TooManyRequestsException(failure) => assert failure.retry_after_seconds is .None && failure.r#type is .None && failure.message is .None && failure.reason is .None,
+            _ => assert false,
+        }
+    }
+
+    // The same in awsJson: the body says which error it is and then is not what the model
+    // describes.
+    let j = wire(400, "{\"__type\":\"com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException\",\"Item\":7}")
+    defer hang_up(move j)
+    provide { Fake(j), aws.dynamodb.DynamoDb.Live } {
+        let failed = try aws.dynamodb.DynamoDb.describe_table(aws.dynamodb.DescribeTableInput { table_name: "users" })
+        let .Err(e) = failed else { fail went_through() }
+        assert e.code == aws.dynamodb.error.CONDITIONAL_CHECK_FAILED_EXCEPTION
+        assert std.text.from_utf8_lossy(e.body) == "{\"__type\":\"com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException\",\"Item\":7}"
+        match aws.dynamodb.error.of(e) {
+            .ConditionalCheckFailedException(failure) => assert failure.item is .None && failure.message is .None,
+            _ => assert false,
+        }
+    }
+}

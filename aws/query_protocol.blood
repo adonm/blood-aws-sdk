@@ -36,7 +36,11 @@ priv fn query_body<I: aws.Query>(api: aws.Api, operation: str, token: str, input
 
 /// The output an answer carries. Its members are the children of one element: in ec2Query
 /// the root of the document, in awsQuery the `<{Operation}Result>` inside the root. An
-/// answer without that element, or without a body, says no member at all.
+/// answer without that element, or without a body, says no member at all: an output whose
+/// members are all `Option`s is read with none of them set, and one with a member that has
+/// to be there is refused by that member's name. The AWS SDK for Java v2 does the same
+/// (`QueryProtocolUnmarshaller.unmarshall`: no content is an empty element, and a document
+/// without a result element leaves every member `null`).
 priv fn query_output<O: aws.Xml>(api: aws.Api, operation: str, resp: aws.HttpResponse) -> O fails { aws.Error } {
     if blank(resp.body) { return get_xml_inner<O>(aws.xml.Node { name: "" })? }
     let root = xml_document(resp)?

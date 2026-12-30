@@ -53,40 +53,42 @@ priv fn assume(role_arn: str) -> aws.sts.AssumeRoleResponse needs { aws.sts.Sts,
 
 priv fn run(role_arn: str, policy: str) needs { aws.iam.Iam, aws.sts.Sts, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
     // A structure in an answer: `<GetRoleResult><Role><Arn>…</Arn><CreateDate>…`.
-    let found = aws.iam.Iam.get_role(aws.iam.GetRoleRequest { role_name: ROLE })?.role
-    examples.say("it is ${found.role_id}, made at ${std.time.format_rfc3339(found.create_date)}: ${found.description ?? ""}")
+    let found = examples.need(aws.iam.Iam.get_role(aws.iam.GetRoleRequest { role_name: ROLE })?.role, "Role")?
+    let made = examples.need(found.create_date, "Role.CreateDate")?
+    examples.say("it is ${examples.need(found.role_id.clone(), "Role.RoleId")?}, made at ${std.time.format_rfc3339(made)}: ${found.description ?? ""}")
     examples.say("its sessions last up to ${found.max_session_duration ?? 0} s, and it trusts ${decoded(found.assume_role_policy_document ?? "")}")
 
     // A list of structures in a form: `Tags.member.1.Key=stage&Tags.member.1.Value=example&…`.
     let _ = aws.iam.Iam.tag_role(aws.iam.TagRoleRequest {
         role_name: ROLE,
-        tags: [aws.iam.Tag { key: "stage", value: "example" }, aws.iam.Tag { key: "cost center", value: "R+D / 42 @ eu:1" }],
+        tags: [aws.iam.Tag { key: .Some("stage"), value: .Some("example") }, aws.iam.Tag { key: .Some("cost center"), value: .Some("R+D / 42 @ eu:1") }],
     })?
     let tagged = aws.iam.Iam.list_role_tags(aws.iam.ListRoleTagsRequest { role_name: ROLE })?
-    for tag in tagged.tags {
-        examples.say("tag ${tag.key}=${tag.value}")
+    // Every member of an answer is an `Option`: a list IAM left out is not an empty one.
+    for tag in examples.need(tagged.tags, "Tags")? {
+        examples.say("tag ${examples.need(tag.key.clone(), "Tag.Key")?}=${examples.need(tag.value.clone(), "Tag.Value")?}")
     }
 
     aws.iam.Iam.put_role_policy(aws.iam.PutRolePolicyRequest { role_name: ROLE, policy_name: POLICY, policy_document: policy.clone() })?
     let inline = aws.iam.Iam.list_role_policies(aws.iam.ListRolePoliciesRequest { role_name: ROLE })?
-    for name in inline.policy_names {
+    for name in examples.need(inline.policy_names, "PolicyNames")? {
         let document = aws.iam.Iam.get_role_policy(aws.iam.GetRolePolicyRequest { role_name: ROLE, policy_name: name.clone() })?
-        examples.say("policy ${document.policy_name}: ${decoded(document.policy_document)}")
+        examples.say("policy ${examples.need(document.policy_name, "PolicyName")?}: ${decoded(examples.need(document.policy_document, "PolicyDocument")?)}")
     }
 
     let listed = aws.iam.Iam.list_roles(aws.iam.ListRolesRequest { path_prefix: .Some(PATH), max_items: .Some(10) })?
-    for role in listed.roles {
-        examples.say("listed ${role.path}${role.role_name}")
+    for role in examples.need(listed.roles, "Roles")? {
+        examples.say("listed ${examples.need(role.path.clone(), "Role.Path")?}${examples.need(role.role_name.clone(), "Role.RoleName")?}")
     }
 
     // STS, the other awsQuery service: temporary credentials for the role.
     let session = assume(role_arn)?
-    if session.assumed_role_user is .Some(user) {
-        examples.say("assumed as ${user.arn}")
+    if session.assumed_role_user is .Some(user) && user.arn is .Some(arn) {
+        examples.say("assumed as ${arn}")
     }
-    if session.credentials is .Some(credentials) {
+    if session.credentials is .Some(credentials) && credentials.expiration is .Some(ends) {
         // The credentials themselves are nobody's business; when they end is.
-        examples.say("its credentials are good until ${std.time.format_rfc3339(credentials.expiration)}")
+        examples.say("its credentials are good until ${std.time.format_rfc3339(ends)}")
     }
 
     // A failure is a value: match it by the error codes the generator took from the model.
@@ -117,14 +119,15 @@ priv fn with_role() needs { aws.iam.Iam, aws.sts.Sts, std.sys.Clock, std.sys.Std
         assume_role_policy_document: trust(me.arn ?? "", account),
         description: .Some("made by examples.iam"),
         max_session_duration: .Some(3600),
-        tags: .Some([aws.iam.Tag { key: "made-by", value: "blood-aws" }]),
+        tags: .Some([aws.iam.Tag { key: .Some("made-by"), value: .Some("blood-aws") }]),
     })?
-    examples.say("created ${created.role.arn}")
+    let role_arn = examples.need(examples.need(created.role, "Role")?.arn, "Role.Arn")?
+    examples.say("created ${role_arn}")
 
     // The role goes away whether or not the middle part worked, and so does its policy: IAM
     // deletes no role that still has one. The policy is not there if the middle part failed
     // before making it, and that alone is no failure.
-    let outcome = try run(created.role.arn, ALLOWS)
+    let outcome = try run(role_arn, ALLOWS)
     let cleared = try aws.iam.Iam.delete_role_policy(aws.iam.DeleteRolePolicyRequest { role_name: ROLE, policy_name: POLICY })
     if cleared is .Err(e) {
         if !e.is(aws.iam.error.NO_SUCH_ENTITY_EXCEPTION) { examples.say("the policy is still there: ${e.describe()}") }

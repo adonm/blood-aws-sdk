@@ -147,14 +147,24 @@ pub fn attributes_match(rule: Map<str, str>, attributes: Map<str, str>) -> bool 
 
 /// Whether `request` matches `rule`: its attributes, and then each of the six fields against
 /// the pattern of the rule, in the order `_SamplingRuleApplier.matches` has them.
+///
+/// Every member of a rule X-Ray answers with is an `Option`. A rule that names no attributes
+/// asks nothing of them. A rule without one of the six patterns matches no request: no
+/// pattern is made up for it (`Rules.update` leaves such a rule out).
 pub fn rule_matches(rule: aws.xray.SamplingRule, request: Request) -> bool {
-    attributes_match(rule.attributes ?? Map.new(), request.attributes)
-        && wildcard_match(rule.url_path, request.url_path)
-        && wildcard_match(rule.http_method, request.http_method)
-        && wildcard_match(rule.host, request.host)
-        && wildcard_match(rule.service_name, request.service_name)
-        && wildcard_match(rule.service_type, request.service_type)
-        && wildcard_match(rule.resource_arn, request.resource_arn)
+    if rule.attributes is .Some(named) && !attributes_match(named, request.attributes) { return false }
+    let .Some(url_path) = rule.url_path else { return false }
+    let .Some(http_method) = rule.http_method else { return false }
+    let .Some(host) = rule.host else { return false }
+    let .Some(service_name) = rule.service_name else { return false }
+    let .Some(service_type) = rule.service_type else { return false }
+    let .Some(resource_arn) = rule.resource_arn else { return false }
+    wildcard_match(url_path, request.url_path)
+        && wildcard_match(http_method, request.http_method)
+        && wildcard_match(host, request.host)
+        && wildcard_match(service_name, request.service_name)
+        && wildcard_match(service_type, request.service_type)
+        && wildcard_match(resource_arn, request.resource_arn)
 }
 
 /// The origin X-Ray names for a value of the resource attribute `cloud.platform` of the
@@ -330,17 +340,21 @@ priv struct Counted {
 
 /// A rule as it is before X-Ray said anything of it: its own fixed rate, and, if it has a
 /// reservoir at all, one request a second borrowed from it "until X-Ray assigns a quota"
-/// (xray-api-sampling.html).
-priv fn Applied.new(rule: aws.xray.SamplingRule, now_ns: u64) -> Applied {
-    let borrowing = rule.reservoir_size > 0
-    Applied {
+/// (xray-api-sampling.html). `.None` for a rule without a name, a fixed rate or the size of
+/// its reservoir: there is nothing to decide by, and no value is made up for them.
+priv fn Applied.new(rule: aws.xray.SamplingRule, now_ns: u64) -> Option<Applied> {
+    let .Some(name) = rule.rule_name else { return .None }
+    let .Some(fixed_rate) = rule.fixed_rate else { return .None }
+    let .Some(reservoir_size) = rule.reservoir_size else { return .None }
+    let borrowing = reservoir_size > 0
+    .Some(Applied {
         rule: rule.clone(),
-        name: rule.rule_name.clone() ?? "",
-        fixed_rate: rule.fixed_rate,
+        name: name.clone(),
+        fixed_rate,
         reservoir: if borrowing { Reservoir.full(1, now_ns) } else { Reservoir.empty(0, now_ns) },
         borrowing,
         expires_ns: std.u64.MAX,
-    }
+    })
 }
 
 priv fn bump(n: i32) -> i32 {
@@ -385,8 +399,10 @@ priv fn Applied.assign(mut a: Applied, target: aws.xray.SamplingTargetDocument, 
 }
 
 priv fn same_attributes(a: Option<Map<str, str>>, b: Option<Map<str, str>>) -> bool {
-    let left = a ?? Map.new()
-    let right = b ?? Map.new()
+    // A rule that names no attributes and one that names an empty set of them decide alike.
+    let none: Map<str, str> = []
+    let left = if a is .Some(named) { named } else { none.clone() }
+    let right = if b is .Some(named) { named } else { none }
     if left.len() != right.len() { return false }
     for key in left.keys_view() {
         if left.lookup(key) != right.lookup(key) { return false }
@@ -416,12 +432,19 @@ priv fn bytes_order(a: str, b: str) -> Ordering {
     .Equal
 }
 
+/// A rule with what it is ordered by, which `Rules.update` found it to have.
+priv struct Ranked {
+    priv priority: i32
+    priv name: str
+    priv rule: aws.xray.SamplingRule
+}
+
 /// The order rules are tried in: "in ascending order of priority" (xray-api-sampling.html),
 /// and two of one priority by their names (`_SamplingRule.__lt__`).
-priv fn rule_order(a: aws.xray.SamplingRule, b: aws.xray.SamplingRule) -> Ordering {
+priv fn rule_order(a: Ranked, b: Ranked) -> Ordering {
     if a.priority < b.priority { return .Less }
     if a.priority > b.priority { return .Greater }
-    bytes_order(a.rule_name ?? "", b.rule_name ?? "")
+    bytes_order(a.name, b.name)
 }
 
 /// What `Rules.assign` found in an answer of `GetSamplingTargets`.
@@ -504,25 +527,31 @@ pub fn Rules.decide(mut r: Rules, request: Request, draw: u64, now_ns: u64) -> D
 /// what was counted for it; one that is new or changed starts over, and one that is gone is
 /// dropped. A rule without a name, or of a version other than 1, is left out, as the
 /// OpenTelemetry sampler leaves it out (`_RuleCache.update_sampling_rules`).
+///
+/// Every member of a rule X-Ray answers with is an `Option`. A rule that lacks a member the
+/// sampler decides by (its priority, its fixed rate, the size of its reservoir) is left out
+/// as well: nothing is made up for a member X-Ray did not send.
 pub fn Rules.update(mut r: Rules, rules: Vec<aws.xray.SamplingRule>, now_ns: u64) {
-    let sorted: Vec<aws.xray.SamplingRule> = []
+    let sorted: Vec<Ranked> = []
     for rule in rules {
-        if (rule.rule_name ?? "").is_empty() || rule.version != 1 { continue }
-        sorted.push(rule.clone())
+        let .Some(name) = rule.rule_name else { continue }
+        let .Some(priority) = rule.priority else { continue }
+        if name.is_empty() || rule.version != .Some(1) { continue }
+        sorted.push(Ranked { priority, name: name.clone(), rule: rule.clone() })
     }
     sorted.sort_by { a, b => rule_order(a, b) }
     let before = std.mem.take(mut r.applied)
     let next: Vec<Applied> = []
-    for rule in sorted {
+    for ranked in sorted {
         let kept = for i in 0..before.len() {
-            if before[i].name == (rule.rule_name ?? "") && same_rule(before[i].rule, rule) {
+            if before[i].name == ranked.name && same_rule(before[i].rule, ranked.rule) {
                 next.push(before[i].clone())
                 break true
             }
         } else {
             false
         }
-        if !kept { next.push(Applied.new(rule, now_ns)) }
+        if !kept && Applied.new(ranked.rule, now_ns) is .Some(fresh) { next.push(fresh) }
     }
     r.applied = next
     r.fetched_ns = .Some(now_ns)
@@ -544,8 +573,10 @@ pub fn Rules.report(mut r: Rules, now_ns: u64) -> Vec<aws.xray.SamplingStatistic
             rule_name: r.applied[i].name.clone(),
             client_id: r.client_id.clone(),
             timestamp: at,
-            request_count: r.applied[i].requests.saturating_add(again.requests),
-            sampled_count: r.applied[i].sampled.saturating_add(again.sampled),
+            // The model gives the two counts a default, so they are optional members: they
+            // are set here, and sent, whatever they count.
+            request_count: .Some(r.applied[i].requests.saturating_add(again.requests)),
+            sampled_count: .Some(r.applied[i].sampled.saturating_add(again.sampled)),
             borrow_count: .Some(r.applied[i].borrowed.saturating_add(again.borrowed)),
         })
         r.applied[i].sent = Counted { requests: r.applied[i].requests, sampled: r.applied[i].sampled, borrowed: r.applied[i].borrowed }

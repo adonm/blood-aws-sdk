@@ -182,7 +182,7 @@ test "the pages of an operation take the tokens the operation names, or else the
     let keys = paged_op(p, "ListKeys")
     assert keys.next_token == "page.last_key" && keys.last_page == "last_page_of"
     // A token the answer always has.
-    assert paged_op(p, "ListSure").next_token == ".Some(page.next_token.clone())"
+    assert paged_op(p, "ListSure").next_token == "page.next_token"
     assert paged_op(p, "ListMixed").pages_skipped == "the token is a `str` in the input and a `i32` in the answer"
     assert paged_op(p, "ListNowhere").pages_skipped == "the answer has no member `Result`"
     assert !paged_op(p, "GetThing").paginated
@@ -197,7 +197,7 @@ test "a boolean IsTruncated beside the token ends the pages too, and nothing els
     let made = plan_text(text)
     let .Ok(p) = made else { fail refuse("the model is refused") }
     assert paged_op(p, "ListThings").truncated == "page.is_truncated"
-    assert paged_op(p, "ListParts").truncated == "if page.result is .Some(inner0) { .Some(inner0.is_truncated) } else { .None }"
+    assert paged_op(p, "ListParts").truncated == "if page.result is .Some(inner0) { inner0.is_truncated } else { .None }"
     assert paged_op(p, "ListSure").truncated == "" && paged_op(p, "ListSure").pages_skipped == ""
     assert paged_op(p, "ListKeys").truncated == ""
     // A flag at the top of the answer is not the flag of a token inside a member.
@@ -218,8 +218,8 @@ pub fn list_things(mut pages: aws.Pages<aws.pager.ListThingsInput>) -> Option<aw
     .Some(page)
 }
 "#)
-    assert pages.contains("    let more: Option<bool> = if page.result is .Some(inner0) { .Some(inner0.is_truncated) } else { .None }\n    pages.done = more == .Some(false) || aws.internal.last_page(mut pages.input.marker, if page.result is .Some(inner0) { inner0.next_marker.clone() } else { .None })\n")
-    assert pages.contains("    pages.done = aws.internal.last_page(mut pages.input.next_token, .Some(page.next_token.clone()))\n")
+    assert pages.contains("    let more: Option<bool> = if page.result is .Some(inner0) { inner0.is_truncated } else { .None }\n    pages.done = more == .Some(false) || aws.internal.last_page(mut pages.input.marker, if page.result is .Some(inner0) { inner0.next_marker.clone() } else { .None })\n")
+    assert pages.contains("    pages.done = aws.internal.last_page(mut pages.input.next_token, page.next_token)\n")
 }
 
 test "a token that is no string has no pages where the service does not speak JSON" {
@@ -266,7 +266,7 @@ test "a waiter is written when its paths can be followed in the answer, and says
     for m in get.view[0].inner {
         members.push("${m.key} ${m.field} ${m.kind} ${m.required}")
     }
-    assert members == ["Status status enum false", "Parts parts list false", "Labels labels map false", "Sealed sealed bool true"]
+    assert members == ["Status status enum false", "Parts parts list false", "Labels labels map false", "Sealed sealed bool false"]
     let part: Vec<str> = []
     for m in get.view[0].inner[1].inner[0].inner {
         part.push("${m.key} ${m.kind}")
@@ -306,7 +306,7 @@ pub fn list_parts(mut pages: aws.Pages<aws.pager.ListPartsInput>) -> Option<aws.
 pub fn list_sure(mut pages: aws.Pages<aws.pager.ListThingsInput>) -> Option<aws.pager.ListSureOutput> needs { aws.pager.Pager } fails { aws.Error } {
     if pages.done { return .None }
     let page = aws.pager.Pager.list_sure(pages.input)?
-    pages.done = aws.internal.last_page(mut pages.input.next_token, .Some(page.next_token.clone()))
+    pages.done = aws.internal.last_page(mut pages.input.next_token, page.next_token)
     .Some(page)
 }
 
@@ -364,7 +364,9 @@ priv fn answer_of_get_thing(out: aws.pager.GetThingOutput) -> aws.jmespath.Value
             }
             o2.put("Labels", o11.done())
         }
-        o2.put("Sealed", .Bool(m1.sealed))
+        if m1.sealed is .Some(m12) {
+            o2.put("Sealed", .Bool(m12))
+        }
         o0.put("Thing", o2.done())
     }
     o0.done()

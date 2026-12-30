@@ -139,14 +139,21 @@ priv layer EvNumbered(body: str): Call {
     }
 }
 
-test "a payload the model requires is empty in the output of a streamed answer" {
+test "a payload that is no Option cannot be the output of a streamed answer" {
     provide { EvNumbered("12345"), EvRestDemo.Live } {
-        let answer = EvRestDemo.count_stream(EvRestAsk { feed: "f" })?
-        defer answer.close()
-        assert answer.output.session == .Some(7)
-        // The member has to hold something, and holds nothing: the payload is the body.
-        assert answer.output.body.bytes.is_empty()
-        assert ev_pieces<EvCounted>(mut answer)? == "12345"
+        // The payload is the body, which is read as it arrives: the member would have to hold
+        // something, and nothing is made up for it. The generator writes such a member as an
+        // `Option`, which is `.None` there (`EvFetched`, above).
+        match try EvRestDemo.count_stream(EvRestAsk { feed: "f" }) {
+            .Ok(answer) => {
+                answer.close()
+                assert false
+            },
+            .Err(e) => {
+                assert e.kind == .Serialization && e.code == "MalformedResponse"
+                assert e.message == "the payload, which is read from the response as it arrives, is missing"
+            },
+        }
     }
 }
 

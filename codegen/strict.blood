@@ -1,0 +1,35 @@
+/// The members of answers that are known for sure to be there.
+///
+/// Every member of a structure the service answers with is generated as an `Option`: a member
+/// the answer leaves out is `.None`. That is what the AWS SDK for Java v2 does, where every
+/// member of a response is a nullable reference and a missing one is `null`, whether or not
+/// the model marks it `smithy.api#required`. The mark alone is no proof: models have required
+/// members a service leaves out.
+///
+/// A member listed here is the exception: it is generated without an `Option`, and an answer
+/// without it fails as `MalformedResponse`, naming the member. An entry needs evidence that
+/// the service always sends the member, beyond the model's `required`, and says where that
+/// evidence is. The list is reviewed by hand and stays short; a guess does not belong in it.
+namespace aws.codegen
+
+/// One such member: the service by its `sdkId`, the structure and the member by their names
+/// in the model, and where the evidence is.
+priv struct StrictMember {
+    priv sdk_id: str
+    priv structure: str
+    priv member: str
+    priv source: str
+}
+
+/// The list. It is empty: no member has been approved yet.
+priv fn strict_members() -> Vec<StrictMember> {
+    []
+}
+
+/// Whether the member `member` of the structure `structure` of the service `sdk_id` is listed.
+priv fn is_strict_member(sdk_id: str, structure: str, member: str) -> bool {
+    for m in strict_members() {
+        if m.sdk_id == sdk_id && m.structure == structure && m.member == member { return true }
+    }
+    false
+}

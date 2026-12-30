@@ -171,10 +171,11 @@ pub trait RestInput {
     aws.internal.derive_rest_output,
     attr_owner: aws.Http,
     uses: [
-        aws.internal.absent, aws.internal.get_header, aws.internal.get_prefix_headers,
+        aws.internal.unbound, aws.internal.get_header, aws.internal.get_prefix_headers,
         aws.internal.get_header_base64, aws.internal.get_header_base64_opt,
-        aws.internal.get_status, aws.internal.get_json, aws.internal.get_json_float, aws.internal.get_payload_raw,
-        aws.internal.get_payload_json, aws.xml.Node, aws.internal.xml_body,
+        aws.internal.get_status, aws.internal.get_json, aws.internal.get_json_opt, aws.internal.get_json_float,
+        aws.internal.get_json_float_opt, aws.internal.get_payload_raw, aws.internal.get_payload_raw_opt,
+        aws.internal.get_payload_json, aws.internal.get_payload_json_opt, aws.xml.Node, aws.internal.xml_body,
         aws.internal.get_payload_xml, aws.internal.get_payload_xml_opt, aws.internal.get_xml,
         aws.internal.get_xml_opt, aws.internal.get_xml_list, aws.internal.get_xml_opt_list,
         aws.internal.get_xml_flat, aws.internal.get_xml_opt_flat, aws.internal.get_xml_map,
@@ -468,9 +469,17 @@ pub fn put_payload_xml_opt<T: aws.Xml>(mut parts: aws.HttpParts, root: str, valu
     if value is .Some(present) { put_payload_xml<T>(mut parts, root, present) }
 }
 
-/// The value of a member that the response has no place for.
-pub fn absent<T: std.Default>() -> T {
-    std.Default.default()
+/// The value of a member that a response has no place for, a label or a query parameter of
+/// the request: it is not in the answer, and `.None` says so. `@derive(aws.RestOutput)`
+/// refuses such a member that is no `Option`.
+pub fn unbound<T>() -> Option<T> {
+    .None
+}
+
+/// The failure of reading a member the output has without an `Option` when the response
+/// does not have it. Nothing stands in for a member that is missing.
+priv fn no_member(place: str) -> aws.Error {
+    aws.Error { kind: .Serialization, code: aws.error.MALFORMED_RESPONSE, message: "${place} is missing" }
 }
 
 /// The failure of reading the member at `place` ("header `ETag`") of a response.
@@ -501,8 +510,13 @@ pub fn get_header_base64_opt(resp: aws.HttpResponse, name: str) -> Option<str> f
     .None
 }
 
+/// The same for a member the output has without an `Option`: a response without the header
+/// is refused by the header's name.
 pub fn get_header_base64(resp: aws.HttpResponse, name: str) -> str fails { aws.Error } {
-    get_header_base64_opt(resp, name)? ?? ""
+    match get_header_base64_opt(resp, name)? {
+        .Some(text) => text,
+        .None => fail no_member("header `${name}`"),
+    }
 }
 
 pub fn get_prefix_headers<M: aws.HttpMap>(resp: aws.HttpResponse, prefix: str) -> M fails { aws.Error } {
@@ -535,15 +549,44 @@ priv fn bad_json(place: str, at: u64, expected: str) -> aws.Error {
     aws.Error { kind: .Serialization, code: aws.error.MALFORMED_RESPONSE, message: "${place} is not the JSON the model describes: expected ${expected} at byte ${at}" }
 }
 
-/// The member `name` of the JSON object the response's body is; a missing or `null` member is
-/// the default value.
-pub fn get_json<T: std.Json + std.Default>(resp: aws.HttpResponse, name: str) -> T fails { aws.Error } {
-    if blank(resp.body) { return std.Default.default() }
+/// The member `name` of the JSON object the response's body is, for a member the output has
+/// as an `Option`. An object without the member, or with `null` for it, and a body with
+/// nothing in it, which has no member at all, give `.None`: the AWS SDK for Java v2 reads
+/// such a response into an output with no member set (`JsonProtocolUnmarshaller.hasJsonPayload`).
+pub fn get_json_opt<T: std.Json>(resp: aws.HttpResponse, name: str) -> Option<T> fails { aws.Error } {
+    if blank(resp.body) { return .None }
     try {
         let c = std.json.Cursor.new(resp.body)
         match c.opt_field(name)? {
-            .Some(member) => member.decode<T>()?,
-            .None => std.Default.default(),
+            .Some(member) => member.decode<Option<T>>()?,
+            .None => .None,
+        }
+    } catch {
+        std.json.Bad { at, expected, .. } => fail bad_json("member `${name}` of the response body", at, expected),
+    }
+}
+
+/// The same for a member the output has without an `Option`: a response that does not have
+/// it is refused by the name of the member. No zero, no empty text and no empty list stand in
+/// for it.
+pub fn get_json<T: std.Json>(resp: aws.HttpResponse, name: str) -> T fails { aws.Error } {
+    match get_json_opt<T>(resp, name)? {
+        .Some(value) => value,
+        .None => fail no_member("member `${name}` of the response body"),
+    }
+}
+
+/// `get_json_opt` for a member that is a float, or a list or a map of floats.
+pub fn get_json_float_opt<T: aws.JsonFloat>(resp: aws.HttpResponse, name: str) -> Option<T> fails { aws.Error } {
+    if blank(resp.body) { return .None }
+    try {
+        let c = std.json.Cursor.new(resp.body)
+        match c.opt_field(name)? {
+            .Some(member) => {
+                let at = member.offset()
+                aws.JsonFloat.from_float_json<Option<T>>(resp.body, mut at, 1)?
+            },
+            .None => .None,
         }
     } catch {
         std.json.Bad { at, expected, .. } => fail bad_json("member `${name}` of the response body", at, expected),
@@ -551,33 +594,43 @@ pub fn get_json<T: std.Json + std.Default>(resp: aws.HttpResponse, name: str) ->
 }
 
 /// `get_json` for a member that is a float, or a list or a map of floats.
-pub fn get_json_float<T: aws.JsonFloat + std.Default>(resp: aws.HttpResponse, name: str) -> T fails { aws.Error } {
-    if blank(resp.body) { return std.Default.default() }
-    try {
-        let c = std.json.Cursor.new(resp.body)
-        match c.opt_field(name)? {
-            .Some(member) => {
-                let at = member.offset()
-                aws.JsonFloat.from_float_json<T>(resp.body, mut at, 1)?
-            },
-            .None => std.Default.default(),
-        }
-    } catch {
-        std.json.Bad { at, expected, .. } => fail bad_json("member `${name}` of the response body", at, expected),
+pub fn get_json_float<T: aws.JsonFloat>(resp: aws.HttpResponse, name: str) -> T fails { aws.Error } {
+    match get_json_float_opt<T>(resp, name)? {
+        .Some(value) => value,
+        .None => fail no_member("member `${name}` of the response body"),
     }
 }
 
-/// A member that is the body as it is. The body of an open response is still on the wire: the
-/// member is then left as a new structure has it, and the bytes are read from the response.
-pub fn get_payload_raw<P: aws.Payload + std.Default>(resp: aws.HttpResponse) -> P {
-    if resp.stream != 0 { return std.Default.default() }
+/// A member that is the body as it is, for a member the output has without an `Option`. The
+/// body of an open response is still on the wire and is read from the response: such an
+/// output has nothing to put in the member, so the member has to be an `Option`.
+pub fn get_payload_raw<P: aws.Payload>(resp: aws.HttpResponse) -> P fails { aws.Error } {
+    if resp.stream != 0 { fail no_member("the payload, which is read from the response as it arrives,") }
     aws.Payload.from_payload<P>(resp.body)
 }
 
-pub fn get_payload_json<T: std.Json + std.Default>(resp: aws.HttpResponse) -> T fails { aws.Error } {
-    if blank(resp.body) { return std.Default.default() }
-    try { std.json.decode_bytes<T>(resp.body)? } catch {
+/// The same for a member that is an `Option`: the bytes of the body, which may be none, or
+/// `.None` for an open response, whose body is still on the wire.
+pub fn get_payload_raw_opt<P: aws.Payload>(resp: aws.HttpResponse) -> Option<P> {
+    if resp.stream != 0 { return .None }
+    .Some(aws.Payload.from_payload<P>(resp.body))
+}
+
+/// A member that is the body, a JSON document, for a member the output has as an `Option`.
+/// A body with nothing in it has no document: the member is `.None`.
+pub fn get_payload_json_opt<T: std.Json>(resp: aws.HttpResponse) -> Option<T> fails { aws.Error } {
+    if blank(resp.body) { return .None }
+    try { std.json.decode_bytes<Option<T>>(resp.body)? } catch {
         std.json.Bad { at, expected, .. } => fail bad_json("the response body", at, expected),
+    }
+}
+
+/// The same for a member the output has without an `Option`: a response without the
+/// document is refused.
+pub fn get_payload_json<T: std.Json>(resp: aws.HttpResponse) -> T fails { aws.Error } {
+    match get_payload_json_opt<T>(resp)? {
+        .Some(value) => value,
+        .None => fail no_member("the response body"),
     }
 }
 
@@ -663,9 +716,11 @@ pub fn xml_body(resp: aws.HttpResponse, unwrapped: bool) -> aws.xml.Node fails {
     root
 }
 
-/// A structure that is the whole body, whatever its root element is called.
-pub fn get_payload_xml<T: aws.Xml + std.Default>(resp: aws.HttpResponse) -> T fails { aws.Error } {
-    if blank(resp.body) { return std.Default.default() }
+/// A structure that is the whole body, whatever its root element is called, for a member the
+/// output has without an `Option`: a body with nothing in it has no document, and the
+/// response is refused.
+pub fn get_payload_xml<T: aws.Xml>(resp: aws.HttpResponse) -> T fails { aws.Error } {
+    if blank(resp.body) { fail no_member("the response body") }
     get_xml_inner<T>(xml_document(resp)?)?
 }
 

@@ -11,7 +11,9 @@ priv fn bad_event(message: str) -> aws.Error {
 }
 
 /// A structure that is the payload of an event of a JSON protocol. A payload with nothing in
-/// it is a structure with no member set.
+/// it says no member, as the object `{}` does: a structure whose members are all `Option`s is
+/// then read with none of them set, and one with a member that has to be there is refused by
+/// that member's name. Nothing is made up for it either way.
 pub fn event_json<T: std.Json>(payload: [u8]) -> T fails { aws.Error } {
     try {
         if blank(payload) { std.json.decode<T>("{}")? } else { std.json.decode_bytes<T>(payload)? }
@@ -20,7 +22,8 @@ pub fn event_json<T: std.Json>(payload: [u8]) -> T fails { aws.Error } {
     }
 }
 
-/// A structure that is the payload of an event of the rpcv2Cbor protocol.
+/// A structure that is the payload of an event of the rpcv2Cbor protocol. A payload with
+/// nothing in it says no member, as an empty map does (see `event_json`).
 pub fn event_cbor<T: aws.Cbor>(payload: [u8]) -> T fails { aws.Error } {
     let value = aws.cbor.Value.Map { entries: [] }
     if !payload.is_empty() {
@@ -34,11 +37,13 @@ pub fn event_cbor<T: aws.Cbor>(payload: [u8]) -> T fails { aws.Error } {
 }
 
 /// A structure that is the payload of an event of the restXml protocol, whatever its root
-/// element is called.
-pub fn event_xml<T: aws.Xml + std.Default>(payload: [u8]) -> T fails { aws.Error } {
-    if blank(payload) { return std.Default.default() }
-    let root = try { aws.xml.parse(payload)? } catch {
-        aws.xml.Bad { at, reason } => fail bad_event("its payload is not XML: ${reason} at byte ${at}"),
+/// element is called. A payload with nothing in it says no member, as an element without
+/// children does (see `event_json`).
+pub fn event_xml<T: aws.Xml>(payload: [u8]) -> T fails { aws.Error } {
+    let root = if blank(payload) { aws.xml.Node { name: "" } } else {
+        try { aws.xml.parse(payload)? } catch {
+            aws.xml.Bad { at, reason } => fail bad_event("its payload is not XML: ${reason} at byte ${at}"),
+        }
     }
     try { get_xml_inner<T>(root)? } catch {
         aws.Error { message, .. } => fail bad_event("its payload is not the XML the model describes: ${message}"),
@@ -121,12 +126,12 @@ pub fn event_header<T: aws.EventHeader>(m: aws.eventstream.Message, name: str) -
     .None
 }
 
-/// The same for a member the event has without an `Option`: a message without the header
-/// leaves the zero value of its type, as a payload without a required member does.
-pub fn event_header_req<T: aws.EventHeader + std.Default>(m: aws.eventstream.Message, name: str) -> T fails { aws.Error } {
+/// The same for a member the event has without an `Option`: a message without the header is
+/// a message the model does not describe, and fails as `MalformedEvent`, naming the header.
+pub fn event_header_req<T: aws.EventHeader>(m: aws.eventstream.Message, name: str) -> T fails { aws.Error } {
     match event_header<T>(m, name)? {
         .Some(value) => value,
-        .None => std.Default.default(),
+        .None => fail bad_event("its header `${name}` is missing"),
     }
 }
 

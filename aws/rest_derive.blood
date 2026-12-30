@@ -297,15 +297,19 @@ pub fn derive_rest_input(s: std.meta.Schema) -> std.meta.DerivePlan {
 }
 
 priv fn build_rest_output(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
-    let absent = std.meta.declared_use(s, "aws.internal.absent")?
+    let unbound = std.meta.declared_use(s, "aws.internal.unbound")?
     let get_header = std.meta.declared_use(s, "aws.internal.get_header")?
     let get_header_base64 = std.meta.declared_use(s, "aws.internal.get_header_base64")?
     let get_header_base64_opt = std.meta.declared_use(s, "aws.internal.get_header_base64_opt")?
     let get_prefix_headers = std.meta.declared_use(s, "aws.internal.get_prefix_headers")?
     let get_status = std.meta.declared_use(s, "aws.internal.get_status")?
     let get_json = std.meta.declared_use(s, "aws.internal.get_json")?
+    let get_json_opt = std.meta.declared_use(s, "aws.internal.get_json_opt")?
     let get_json_float = std.meta.declared_use(s, "aws.internal.get_json_float")?
+    let get_json_float_opt = std.meta.declared_use(s, "aws.internal.get_json_float_opt")?
+    let get_payload_json_opt = std.meta.declared_use(s, "aws.internal.get_payload_json_opt")?
     let get_payload_raw = std.meta.declared_use(s, "aws.internal.get_payload_raw")?
+    let get_payload_raw_opt = std.meta.declared_use(s, "aws.internal.get_payload_raw_opt")?
     let get_payload_json = std.meta.declared_use(s, "aws.internal.get_payload_json")?
 
     let xml_body = std.meta.declared_use(s, "aws.internal.xml_body")?
@@ -330,6 +334,12 @@ priv fn build_rest_output(s: std.meta.Schema) -> std.meta.DerivePlan fails { std
         // body `xml_get` does it.
         let timed = holds_time(s, plain) && !(bound.place == "body" && xml)
         let ty = if timed { wire_ty(s, mut b, plain, wire_time(s, time, f.name)?) } else { plain }
+        // What the member holds when it is an `Option`, as the type it is read as: a member
+        // of the JSON body that is not there is `.None` for one, and a failure for any other.
+        let held: Option<std.meta.Ty> = match std.meta.instance_item(s, plain, "std.Option") {
+            .Some(inner) => .Some(if timed { wire_ty(s, mut b, inner, wire_time(s, time, f.name)?) } else { inner }),
+            .None => .None,
+        }
         let name = std.meta.str_lit(mut b, bound.name)
         let value: std.meta.Expr = if bound.place == "header" && bound.base64 {
             if base64_optional(s, f)? {
@@ -351,23 +361,39 @@ priv fn build_rest_output(s: std.meta.Schema) -> std.meta.DerivePlan fails { std
                     quote { $get_payload_xml::<$(ty)>($resp)? }
                 }
             } else if bound.name == "data" {
-                quote { $get_payload_json::<$(ty)>($resp)? }
+                match held {
+                    .Some(inner) => quote { $get_payload_json_opt::<$(inner)>($resp)? },
+                    .None => quote { $get_payload_json::<$(ty)>($resp)? },
+                }
+            } else if std.meta.instance_item(s, ty, "std.Option") is .Some(inner) {
+                quote { $get_payload_raw_opt::<$(inner)>($resp) }
             } else {
-                quote { $get_payload_raw::<$(ty)>($resp) }
+                quote { $get_payload_raw::<$(ty)>($resp)? }
             }
         } else if bound.place == "body" && xml {
             // The body is read once, into `root`, which the members then share.
             let root = std.meta.local(mut b, "root")
             xml_get(s, mut b, xml_body_member(s, f, bound.name)?, root)?
         } else if bound.place == "body" && std.meta.attr_bool(f.attrs, "float")? {
-            quote { $get_json_float::<$(ty)>($resp, $name)? }
+            match held {
+                .Some(inner) => quote { $get_json_float_opt::<$(inner)>($resp, $name)? },
+                .None => quote { $get_json_float::<$(ty)>($resp, $name)? },
+            }
         } else if bound.place == "body" {
-            quote { $get_json::<$(ty)>($resp, $name)? }
+            match held {
+                .Some(inner) => quote { $get_json_opt::<$(inner)>($resp, $name)? },
+                .None => quote { $get_json::<$(ty)>($resp, $name)? },
+            }
         } else {
-            // A label or a query parameter: a response has neither.
-            quote { $absent::<$(ty)>() }
+            // A label or a query parameter: a response has neither, so the member is unset.
+            // It is unset as the type the member has: there is no wire form to turn back.
+            let .Some(inner) = std.meta.instance_item(s, plain, "std.Option") else {
+                fail refused(f.name, "a response has no label and no query parameter: in an output such a member is an `Option`, which stays `.None`")
+            }
+            quote { $unbound::<$(inner)>() }
         }
-        if timed { value = timed_get(s, mut b, plain, time, f.name, value)? }
+        let read = bound.place != "label" && bound.place != "query" && bound.place != "query_map"
+        if timed && read { value = timed_get(s, mut b, plain, time, f.name, value)? }
         inits.push(std.meta.FieldInit { name: f.name.clone(), value })
     }
     let target = s.target

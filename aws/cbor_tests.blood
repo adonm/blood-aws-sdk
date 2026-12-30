@@ -670,10 +670,12 @@ test "a timestamp is the seconds since the epoch under tag 1" {
     assert cbor_of<aws.internal.WireTime>(aws.internal.WireTime { ns: -1 }) == "c1fbbf50624dd2f1a9fc"
 
     // RpcV2CborDateTimeWithFractionalSeconds.
-    let read = read_cbor<CborDated>("bf 68 6461746574696d65 c1 fb 41cc37db380fbe77 ff")?
+    let read = read_cbor<CborDated>("bf 68 6461746574696d65 c1 fb 41cc37db380fbe77 68 7265717569726564 c1 00 ff")?
     assert (read.datetime ?? std.time.Timestamp { ns: 0 }).ns == 946845296123000000
-    // A member that is required and missing is the epoch, as every missing member is its default.
     assert read.required.ns == 0
+    // A member the structure has without an `Option` and that is missing is refused by its
+    // name: it is not read as 1970.
+    assert misread_cbor<CborDated>("bf 68 6461746574696d65 c1 fb 41cc37db380fbe77 ff") == "member `required` is missing"
     // An integer, a single and a half are read too, and so is an instant without its tag.
     assert read_cbor<aws.internal.WireTime>("c1 1a 514b67b0")?.ns == 1363896240000000000
     assert read_cbor<aws.internal.WireTime>("c1 00")?.ns == 0
@@ -694,7 +696,7 @@ test "a timestamp is the seconds since the epoch under tag 1" {
     assert misread_cbor<aws.internal.WireTime>("c1 63 666f6f") == "expected a timestamp, found a text"
     assert misread_cbor<aws.internal.WireTime>("c0 74 323031332d30332d32315432303a30343a30305a") == "expected a timestamp, found a tagged item"
     assert misread_cbor<aws.internal.WireTime>("63 666f6f") == "expected a timestamp, found a text"
-    assert misread_cbor<CborDated>("a1 68 6461746574696d65 f5") == "member `datetime`: expected a timestamp, found a boolean"
+    assert misread_cbor<CborDated>("a2 68 7265717569726564 c1 00 68 6461746574696d65 f5") == "member `datetime`: expected a timestamp, found a boolean"
 }
 
 test "an enum is its value, and a member that is not optional is always sent" {
