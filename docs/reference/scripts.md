@@ -1517,15 +1517,21 @@ the files of the checkout (`--try`) or in the checkout (`--apply`):
 |---|---|
 | `.github/actions/setup/blood-toolchain.sha256` | The sums of the four archives, from `SHA256SUMS.txt`, and of the two installers, computed over what is served at the tag |
 | `.github/actions/setup/blood-earlier.sha256` | Gains the sum of the old archive for Linux, which [`check-generator-compat.sh`](#check-generator-compat) installs |
+| `telemetry/package.lock` | [`telemetry.sh pkg update`](#telemetry), then `pkg fetch`: Blood's own packages at the new tag. Before the rules, since 1.8.0: the `blood rewrite` of 0.0.27 refuses a workspace whose lock file is behind |
 | Whatever Blood's migration rules change | `blood rewrite --to NEW --from OLD --apply`, in the telemetry workspace and then at the root |
 | `workspace.blood`, `telemetry/workspace.blood` | The pin |
 | `baws/main.blood`, `README.md` | The version `baws doctor` is written for, the badge and the install lines |
-| `telemetry/package.lock` | [`telemetry.sh pkg update`](#telemetry): Blood's own packages at the new tag |
 
 With `--try`, `blood check` then runs in the copy. A step that fails is a finding and not an
 error: the text says it, with the end of what was printed inside a code block, and the rest of
 the move is made. That Blood is one this repository pins no sum for, so `--try` belongs where
 nothing can be written.
+
+The move writes no manifest. When the new Blood refuses a `workspace.blood` as it is, which
+0.0.27 did for a `Grant` without a `source`, no `blood` command runs in that workspace, the
+lock file and the rules among them. The text then says that Blood's migration rules could not
+run, in which workspace, and the lines in which Blood says why; `--apply` prints the same. A
+person changes the manifest and runs `--apply` again.
 
 With `--out DIR`, the directory holds `state` (`current`, `moved`, or `waiting` when the release
 has no archive yet), and for `moved` the `versions`, the `title` (`Blood: <pinned> → <latest>`),

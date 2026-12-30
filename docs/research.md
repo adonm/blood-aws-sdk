@@ -969,7 +969,7 @@ manifests, one test, one function of `baws` and the example of the telemetry pac
   kinds, of which the TLS above is the only one that asked for a change. It does not run on
   a workspace it cannot load, so the grants were changed before it, and in `telemetry/` it
   wanted `blood pkg update` and `blood pkg fetch` first: `scripts/watch-blood.sh --apply`
-  runs it before them and stopped there.
+  ran it before them and stopped there, and runs them first since.
 - **Two things Blood's exporter of spans does otherwise at run time.** The `timeout` of an
   `otel.http.Config` bounds a whole export, every try and every pause together, and its
   pauses have jitter unless the settings say `jitter: false`. `aws.otlp` reads the same

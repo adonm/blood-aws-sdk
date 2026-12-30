@@ -40,13 +40,26 @@
 #       against these.
 #   .github/actions/setup/blood-earlier.sha256     gains the sum of the old archive for
 #       Linux, for the releases of api/generator-compat.txt that were written for it
+#   telemetry/package.lock                         `scripts/telemetry.sh pkg update`, then
+#       `pkg fetch`: Blood's own packages at the tag of the new release. Before the rules:
+#       since 0.0.27, `blood rewrite` refuses a workspace whose lock file is behind ("the
+#       ref pin ... run blood pkg update"), and one whose packages are not fetched.
 #   `blood rewrite --to NEW --from OLD --apply`    Blood's own migration rules, in the
 #       telemetry workspace and then at the root. What they change is whatever they change.
 #   workspace.blood, telemetry/workspace.blood     the pin, where the rules did not raise it
 #   baws/main.blood                                `BLOOD`, the version `baws` is written for
 #   README.md                                      the badge and the three install lines
-#   telemetry/package.lock                         `scripts/telemetry.sh pkg update`: Blood's
-#       own packages at the tag of the new release
+#
+# The lock file comes first, and the two rewrites after it, while both workspaces still pin
+# the old Blood: scripts/telemetry.sh runs nothing once the two pins differ, and the rules
+# raise the pin of the workspace they run in.
+#
+# What the move does not write: a manifest. When the new Blood refuses the manifest of a
+# workspace (0.0.27 wanted a `source` in every `Grant`, and no grant on the way to a direct
+# dependency), no `blood` command runs there, the lock file and the rules among them. The
+# text then says that the rules could not run, in which workspace, and the lines in which
+# Blood says why; a person changes the manifest and runs --apply again, or the three
+# commands by hand.
 #
 # and, with --try, `blood check` runs. A step that fails (a rule that cannot be applied, a
 # package that cannot be fetched, a type check that refuses the code) is a finding: the text
@@ -70,6 +83,8 @@
 #   try.log    with --try: what the type check printed
 #   move/files, move/tree/...   with --try: the paths the move changed, and those files
 #   move/rewrite, move/lock     `ok`, `failed` or `nothing`; move/*.log: what was printed
+#   move/rewrite.where          where the rules could not run, a line each: `the telemetry
+#       workspace`, `the workspace at the root`
 #
 # --pr takes from DIR the two versions and the files of move/tree, and holds each first:
 # versions are digits and dots; a path is one git tracks in the checkout, of a kind the
@@ -210,15 +225,33 @@ move() {
         printf '%s\n' "$kept" >> "$tree/$EARLIER"
     fi
     cat "$work/sums" > "$tree/$SUMS"
+    # Blood's own packages, at the tag of the new release. First: the rules below run on
+    # no workspace whose lock file is behind or whose packages are not fetched, and
+    # scripts/telemetry.sh runs nothing once the rules raised one pin of the two.
+    status=0
+    {
+        echo "\$ scripts/telemetry.sh pkg update"
+        (cd "$tree" && with_new "$new" sh scripts/telemetry.sh pkg update) || status=$?
+        echo "\$ scripts/telemetry.sh pkg fetch"
+        (cd "$tree" && with_new "$new" sh scripts/telemetry.sh pkg fetch) || status=$?
+    } > "$notes/lock.log" 2>&1
+    if [ "$status" -eq 0 ]; then echo ok > "$notes/lock"; else echo failed > "$notes/lock"; fi
     # Blood's own rules: the telemetry workspace first, while both workspaces still pin the
-    # same Blood, which scripts/telemetry.sh asks for.
+    # same Blood, which scripts/telemetry.sh asks for. Where they could not run is kept.
     echo nothing > "$notes/rewrite"
+    : > "$notes/rewrite.where"
     status=0
     {
         echo "\$ scripts/telemetry.sh rewrite --to $new --from $old --apply --allow-dirty"
-        (cd "$tree" && with_new "$new" sh scripts/telemetry.sh rewrite --to "$new" --from "$old" --apply --allow-dirty) || status=$?
+        (cd "$tree" && with_new "$new" sh scripts/telemetry.sh rewrite --to "$new" --from "$old" --apply --allow-dirty) || {
+            status=$?
+            echo 'the telemetry workspace' >> "$notes/rewrite.where"
+        }
         echo "\$ blood rewrite --to $new --from $old --apply --allow-dirty"
-        (cd "$tree" && with_new "$new" blood rewrite --to "$new" --from "$old" --apply --allow-dirty) || status=$?
+        (cd "$tree" && with_new "$new" blood rewrite --to "$new" --from "$old" --apply --allow-dirty) || {
+            status=$?
+            echo 'the workspace at the root' >> "$notes/rewrite.where"
+        }
     } > "$notes/rewrite.log" 2>&1
     if [ "$status" -ne 0 ]; then echo failed > "$notes/rewrite"; fi
     # The pin, where the rules left it; the two workspaces have one Blood.
@@ -230,7 +263,8 @@ move() {
     if [ "$(cat "$notes/rewrite")" != failed ]; then
         git -C "$tree" status --porcelain > "$work/after" 2> /dev/null || true
         # More than the two pins and the sums, and the rules changed a source.
-        if grep -v -e ' workspace\.blood$' -e ' telemetry/workspace\.blood$' -e " $SUMS\$" -e " $EARLIER\$" "$work/after" |
+        if grep -v -e ' workspace\.blood$' -e ' telemetry/workspace\.blood$' -e " $SUMS\$" -e " $EARLIER\$" \
+            -e ' telemetry/package\.lock$' "$work/after" |
             grep -q .; then echo ok > "$notes/rewrite"; fi
     fi
     sed "s/^\(priv const BLOOD: str = \"\)$old_re\"/\1$new\"/" "$tree/baws/main.blood" > "$work/edited"
@@ -242,13 +276,6 @@ move() {
         -e "s/^sh install\.sh --version $old_re\$/sh install.sh --version $new/" \
         -e "s/blood toolchain use $old_re\$/blood toolchain use $new/" "$tree/README.md" > "$work/edited"
     cat "$work/edited" > "$tree/README.md"
-    # Blood's own packages, at the tag of the new release.
-    status=0
-    {
-        echo "\$ scripts/telemetry.sh pkg update"
-        (cd "$tree" && with_new "$new" sh scripts/telemetry.sh pkg update) || status=$?
-    } > "$notes/lock.log" 2>&1
-    if [ "$status" -eq 0 ]; then echo ok > "$notes/lock"; else echo failed > "$notes/lock"; fi
 }
 
 # ---- try NEW: fills $out/try, $out/try.log and $out/move. Uses $work and $pinned.
@@ -365,7 +392,17 @@ text() {
                     fenced 60 < "$out/move/stat"
                     ;;
                 failed)
-                    echo "- **Blood's migration rules could not be applied**: \`blood rewrite --to $new --from $old --apply\` ended with an error, in the telemetry workspace or at the root. What it wrote before that, if anything, is in the commit. The end of what it printed:"
+                    where=$(paste -s -d , "$out/move/rewrite.where" 2> /dev/null | sed 's/,/ and /')
+                    echo "- **Blood's migration rules could not run** in ${where:-one of the two workspaces}: \`blood rewrite --to $new --from $old --apply\` ended with an error there, so nothing says what the rules would have changed in it. That is no finding about the code: it is what Blood does with a workspace it cannot load, one whose manifest it refuses or whose lock file it could not move. This job writes no manifest. Once what stops Blood is changed by hand on this branch, \`scripts/telemetry.sh pkg update\`, \`scripts/telemetry.sh rewrite --to $new --from $old --apply\` and the same \`blood rewrite\` at the root run the rules. What a workspace where they did run had rewritten is in the commit."
+                    echo
+                    # The lines in which Blood, or scripts/telemetry.sh, says what stopped it.
+                    if grep -E '^(rewrite|pkg|error|telemetry\.sh):' "$out/move/rewrite.log" > "$out/move/rewrite.why" 2> /dev/null; then
+                        echo "  Why, in Blood's words:"
+                        echo
+                        fenced 10 < "$out/move/rewrite.why"
+                        echo
+                    fi
+                    echo "  The end of what it printed:"
                     echo
                     fenced 40 < "$out/move/rewrite.log"
                     ;;
@@ -375,9 +412,9 @@ text() {
             esac
             echo "- **The pin**: \`toolchain:\` in \`workspace.blood\` and \`telemetry/workspace.blood\`, \`BLOOD\` in \`baws/main.blood\`, which is the version \`baws\` says it is written for, and the badge and the three install lines of \`README.md\`."
             if [ "$(note lock)" = ok ]; then
-                echo "- **\`telemetry/package.lock\`**, by \`scripts/telemetry.sh pkg update\`: Blood's own packages at the tag \`v$new\`."
+                echo "- **\`telemetry/package.lock\`**, by \`scripts/telemetry.sh pkg update\`, before the rules ran: Blood's own packages at the tag \`v$new\`."
             else
-                echo "- **\`telemetry/package.lock\` is not moved**: \`scripts/telemetry.sh pkg update\` failed, so the job \"Telemetry workspace\" of CI fails until it is run on this branch. The end of what it printed:"
+                echo "- **\`telemetry/package.lock\` is not moved**: \`scripts/telemetry.sh pkg update\` or \`pkg fetch\` failed, so the job \"Telemetry workspace\" of CI fails until both are run on this branch, and Blood's rules do not run in a workspace whose lock file is behind. The end of what it printed:"
                 echo
                 fenced 20 < "$out/move/lock.log"
             fi
@@ -580,9 +617,16 @@ EOF
     quiet git init -b main "$tree"
     mkdir -p "$tree/scripts" "$tree/baws" "$tree/telemetry" "$tree/.github/actions/setup" "$tree/.github/workflows" "$tree/aws"
     cp "$root/scripts/watch-blood.sh" "$root/scripts/watch-lib.sh" "$root/scripts/watch-pr-lib.sh" "$tree/scripts/"
+    # As the real one, it runs nothing once the two workspaces pin two Bloods.
     cat > "$tree/scripts/telemetry.sh" << 'EOF'
 #!/bin/sh
-cd "$(dirname "$0")/../telemetry" && exec blood "$@"
+cd "$(dirname "$0")/../telemetry" || exit 1
+pin() { sed -n 's/.*toolchain: *"\([0-9][0-9.]*\)".*/\1/p' "$1"; }
+if [ "$(pin ../workspace.blood)" != "$(pin workspace.blood)" ]; then
+    echo "telemetry.sh: workspace.blood pins Blood $(pin ../workspace.blood) and telemetry/workspace.blood pins Blood $(pin workspace.blood)" >&2
+    exit 1
+fi
+exec blood "$@"
 EOF
     echo 'Workspace { members: ["aws"], toolchain: "0.0.10" }' > "$tree/workspace.blood"
     printf 'Workspace {\n    members: ["otel"]\n    toolchain: "0.0.10"\n}\n' > "$tree/telemetry/workspace.blood"
@@ -603,12 +647,48 @@ EOF
     (cd "$tree" && git add . && git -c user.name=somebody -c user.email=somebody@example.com commit -q -m first &&
         git remote add origin "$dir/origin.git" && quiet git push origin main)
     mkdir -p "$dir/toolchain"
+    # A `blood` that does what 0.0.27 does about the order: its rules refuse a workspace
+    # whose lock file is behind or whose packages are not fetched, and raise the pin of the
+    # workspace they ran in. It keeps what it was asked, in order.
     cat > "$dir/toolchain/blood" << 'EOF'
 #!/bin/sh
 echo "blood $*"
-case "$1 $(basename "$PWD")" in
-    "rewrite tree") sed 's/old/new/' aws/a.blood > aws/a.new && cat aws/a.new > aws/a.blood && rm aws/a.new ;;
-    "pkg telemetry") echo "Lock { ref: \"refs/tags/v$BLOOD_TOOLCHAIN\" }" > package.lock ;;
+here=$(basename "$PWD")
+echo "$here: $1 $2" >> "$BLOOD_FAKE_ASKED"
+raise() {
+    sed "s/\\(toolchain: *\"\\)[0-9.]*\"/\\1$BLOOD_TOOLCHAIN\"/" workspace.blood > workspace.new &&
+        cat workspace.new > workspace.blood && rm workspace.new
+}
+refused() {
+    [ -n "${BLOOD_FAKE_REFUSES:-}" ] || return 1
+    echo "$1: workspace.blood: $BLOOD_FAKE_REFUSES"
+}
+case "$1 $2 $here" in
+    "rewrite --to tree")
+        if refused rewrite; then exit 1; fi
+        sed 's/old/new/' aws/a.blood > aws/a.new && cat aws/a.new > aws/a.blood && rm aws/a.new
+        raise
+        ;;
+    "rewrite --to telemetry")
+        if refused rewrite; then exit 1; fi
+        if ! grep -q "refs/tags/v$BLOOD_TOOLCHAIN\"" package.lock; then
+            echo "rewrite: package.lock: 'http' exceeds its package.blood edge: the ref pin (expected refs/tags/v$BLOOD_TOOLCHAIN for toolchain $BLOOD_TOOLCHAIN; run blood pkg update)"
+            exit 1
+        fi
+        if [ ! -f "$BLOOD_FAKE_ASKED.fetched" ]; then
+            echo "rewrite: missing or invalid package provenance receipt; run blood pkg fetch"
+            exit 1
+        fi
+        raise
+        ;;
+    "pkg update telemetry")
+        if refused pkg; then exit 1; fi
+        echo "Lock { ref: \"refs/tags/v$BLOOD_TOOLCHAIN\" }" > package.lock
+        ;;
+    "pkg fetch telemetry")
+        if refused pkg; then exit 1; fi
+        : > "$BLOOD_FAKE_ASKED.fetched"
+        ;;
 esac
 EOF
     chmod 755 "$dir/toolchain/blood"
@@ -618,11 +698,55 @@ EOF
         echo "$f  blood-0.0.26-$name"
     done > "$work/sums"
     mkdir -p "$work/home"
+    BLOOD_FAKE_ASKED=$dir/asked
+    export BLOOD_FAKE_ASKED
+    # A new Blood that refuses the manifests: nothing runs, the move says where and is made
+    # as far as it goes, and the text says that the rules could not run, with Blood's reason.
+    BLOOD_FAKE_REFUSES="Grant needs a field 'source'"
+    export BLOOD_FAKE_REFUSES
+    move "$tree" 0.0.10 0.0.26 "$dir/refused" > "$dir/said" 2>&1 || {
+        echo "self-test: the move failed where Blood refuses the manifest" >&2
+        sed 's/^/    /' "$dir/said" >&2
+        failed=1
+    }
+    unset BLOOD_FAKE_REFUSES
+    check "what the move says of rules that could not run" "$dir/refused/rewrite" failed
+    check "what the move says of a lock file that could not be moved" "$dir/refused/lock" failed
+    check "where the rules could not run" "$dir/refused/rewrite.where" 'the telemetry workspace' 'the workspace at the root'
+    check "the pin after a move without the rules" "$tree/telemetry/workspace.blood" 'toolchain: "0.0.26"'
+    check "the lock file after a move without the rules" "$tree/telemetry/package.lock" 'refs/tags/v0.0.10'
+    mkdir -p "$out/move"
+    cp "$dir/refused/rewrite" "$dir/refused/lock" "$dir/refused/rewrite.where" "$dir/refused/rewrite.log" "$dir/refused/lock.log" "$out/move/"
+    echo workspace.blood > "$out/move/files"
+    : > "$out/move/others"
+    echo failed > "$out/try"
+    : > "$out/try.log"
+    text 0.0.10 0.0.26 "$work/newer"
+    # shellcheck disable=SC2016
+    check "the text of rules that could not run" "$out/body.md" \
+        "**Blood's migration rules could not run** in the telemetry workspace and the workspace at the root" \
+        "Why, in Blood's words:" "rewrite: workspace.blood: Grant needs a field 'source'" 'This job writes no manifest' \
+        '**`telemetry/package.lock` is not moved**' "pkg: workspace.blood: Grant needs a field 'source'"
+    rm -rf "$out/move" "$out/try" "$out/try.log" "$out/body.md"
+    (cd "$tree" && quiet git checkout .)
+    rm -f "$dir/asked" "$dir/asked.fetched"
     move "$tree" 0.0.10 0.0.26 "$dir/notes" > "$dir/said" 2>&1 || {
         echo "self-test: the move failed" >&2
         sed 's/^/    /' "$dir/said" >&2
         failed=1
     }
+    # The order: the lock file and the packages before the rules, the telemetry workspace
+    # before the root, and nothing asked of the telemetry workspace once a pin is raised.
+    printf '%s\n' 'telemetry: pkg update' 'telemetry: pkg fetch' 'telemetry: rewrite --to' 'tree: rewrite --to' > "$dir/order"
+    if ! cmp -s "$dir/order" "$dir/asked"; then
+        echo "self-test: the move asked this of blood, in this order:" >&2
+        sed 's/^/    /' "$dir/asked" >&2
+        echo "  and not:" >&2
+        sed 's/^/    /' "$dir/order" >&2
+        failed=1
+    fi
+    [ ! -s "$dir/notes/rewrite.where" ] || { echo "self-test: the rules ran and the move says they did not" >&2; failed=1; }
+    check "what the move says of the lock file" "$dir/notes/lock" ok
     check "workspace.blood after the move" "$tree/workspace.blood" 'toolchain: "0.0.26"'
     check "telemetry/workspace.blood after the move" "$tree/telemetry/workspace.blood" 'toolchain: "0.0.26"'
     check "baws/main.blood after the move" "$tree/baws/main.blood" 'priv const BLOOD: str = "0.0.26"'
@@ -900,9 +1024,13 @@ if [ "$mode" = apply ]; then
     fetch "$latest" || cannot "Blood $latest could not be fetched: $why"
     move "$root" "$pinned" "$latest" "$work/notes"
     echo "moved this checkout from Blood $pinned to $latest: the sums, the pin, baws/main.blood and the README"
+    if [ -s "$work/notes/rewrite.where" ]; then
+        echo "Blood's migration rules could not run in: $(paste -s -d , "$work/notes/rewrite.where" | sed 's/,/, /')."
+        echo "This script writes no manifest: change by hand what Blood names below, then run it again."
+    fi
     echo "blood rewrite: $(cat "$work/notes/rewrite"). What it printed:"
     sed 's/^/    /' "$work/notes/rewrite.log"
-    echo "scripts/telemetry.sh pkg update: $(cat "$work/notes/lock")"
+    echo "scripts/telemetry.sh pkg update and pkg fetch, before the rules: $(cat "$work/notes/lock")"
     if [ "$(cat "$work/notes/lock")" != ok ]; then sed 's/^/    /' "$work/notes/lock.log"; fi
     echo "left to do: install Blood $latest, then blood check && blood test && blood lint, and the sentences that name $pinned"
     exit 0
