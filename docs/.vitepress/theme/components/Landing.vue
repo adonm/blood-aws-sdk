@@ -155,6 +155,11 @@ const mapping = [
             Call AWS from Blood, and run Blood on AWS Lambda. One client for each AWS service, generated from AWS's Smithy
             models on top of the AWS Common Runtime, and the runtime with which a Blood program is a Lambda function.
           </p>
+          <p class="hero-state">
+            Blood is pre-alpha, and this has been run against AWS itself in part:
+            <a href="#read-this-first">read this first</a>. 1.7.0 is the
+            <a :href="withBase('/project/roadmap#after-1-7-0')">last feature release that is planned</a>.
+          </p>
           <div class="actions">
             <a class="btn primary" :href="withBase('/guide/getting-started')">Get started</a>
             <a class="btn" :href="withBase('/services/')">Browse {{ n(totals.services) }} services</a>
@@ -371,7 +376,7 @@ const mapping = [
       </div>
     </section>
 
-    <section class="band alt">
+    <section id="read-this-first" class="band alt">
       <div class="wrap">
         <div class="honest">
           <div>
@@ -385,9 +390,9 @@ const mapping = [
               within a major version, for the Blood a release names: a minor version follows Blood when it moves.
             </li>
             <li>
-              <b>Calls that go both ways have met one service.</b> The {{ n(twoWay) }} operations that are sent events while
-              they answer are generated, and go over HTTP/2. On every push that runs against peers the tests play, without
-              TLS, and against no emulator. On AWS, Amazon Transcribe has answered one of them, over TLS; the others have
+              <b>Calls that go both ways have met one service.</b> The {{ n(twoWay) }} operations that take a stream of
+              events while they answer with one are generated, and go over HTTP/2. On every push they run against peers
+              the tests play, without TLS, and against no emulator. On AWS, Amazon Transcribe has answered one of them, over TLS; the others have
               been answered by nothing.
             </li>
             <li v-if="missing.length > 0">
@@ -397,7 +402,7 @@ const mapping = [
             <li>
               <b>Run against AWS itself since 1.7.0, in part.</b> A workflow makes real things in a real account and asks
               them through the library: each of its seventeen parts has passed, over three runs, in one account and one
-              region. What no part calls has met AWS Emulator or scripted peers alone, and on every push it is still
+              region, and five of them again in a fourth run, on the code of the release. What no part calls has met AWS Emulator or scripted peers alone, and on every push it is still
               the emulator that stands in for AWS.
             </li>
             <li><b>Only the latest release gets fixes.</b></li>
@@ -664,6 +669,20 @@ h1 .blood {
   color: var(--vp-c-text-2);
   font-size: clamp(1.05rem, 1.6vw, 1.22rem);
   line-height: 1.6;
+}
+
+.hero-state {
+  max-width: 34rem;
+  margin: 14px 0 0;
+  color: var(--vp-c-text-3);
+  font-size: 0.88rem;
+  line-height: 1.6;
+}
+
+.hero-state a {
+  color: var(--vp-c-text-2);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .actions {
