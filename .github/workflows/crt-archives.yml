@@ -26,6 +26,8 @@ name: CRT archives
 #          no action of this repository, and, for a release (cache: false), no cache.
 #   check  takes the artifact on another machine and does everything else: it installs
 #          Blood, which is fetched by a tag of another repository, and builds programs.
+#          For a release (cache: false) Blood is installed afresh there too, and no cache
+#          is read.
 #
 # What is attached to a release is therefore made before, and apart from, anything that
 # runs code this repository does not pin by its hash. An artifact can be replaced by a later
@@ -232,9 +234,13 @@ jobs:
         with:
           persist-credentials: false
       # Blood alone: the CRT of this job is the archive, and nothing else may be found.
+      # For a release not from a cache, as in the job `baws`: a cache is written by any
+      # run of the repository, so Blood is then installed afresh and held against the
+      # SHA-256 sums of this commit.
       - uses: ./.github/actions/setup
         with:
           crt: "false"
+          cache: ${{ inputs.cache }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: crt-${{ matrix.platform }}
