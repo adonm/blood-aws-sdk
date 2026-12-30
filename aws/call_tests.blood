@@ -350,6 +350,42 @@ priv fn marked_done() -> Result<HttpResponse, Error> {
     reply(200, "{}")
 }
 
+priv fn sts_api() -> Api {
+    Api { sdk_id: "STS", endpoint_prefix: "sts", signing_name: "sts", protocol: "awsQuery", version: "2011-06-15" }
+}
+
+/// What AWS STS answers when it could not reach the identity provider: a 400.
+priv fn idp_unreachable() -> Result<HttpResponse, Error> {
+    reply(400, "<ErrorResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\"><Error><Type>Sender</Type><Code>IDPCommunicationError</Code><Message>Connection to the identity provider failed</Message></Error><RequestId>r-idp</RequestId></ErrorResponse>")
+}
+
+priv fn sts_call(api: Api) -> Request {
+    Request { api: api.clone(), operation: "AssumeRoleWithWebIdentity", method: "POST", path: "/", headers: [], body: std.bytes.of_str("Action=AssumeRoleWithWebIdentity&Version=2011-06-15") }
+}
+
+test "IDPCommunicationError of AWS STS is sent again, as the AWS SDKs send it, and of no other service" {
+    let .Ok(answer) = idp_unreachable() else { fail std.NotFound {} }
+    let e = aws.internal.error_for(sts_api(), answer.clone())
+    assert e.is("IDPCommunicationError") && e.status == 400 && e.retryable && e.message == "Connection to the identity provider failed"
+    // The same answer to another service, and another 400 of STS.
+    let other = Api { sdk_id: "IAM", endpoint_prefix: "iam", signing_name: "iam", protocol: "awsQuery", version: "2010-05-08" }
+    assert !aws.internal.error_for(other, answer.clone()).retryable
+    let .Ok(expired) = reply(400, "<ErrorResponse><Error><Type>Sender</Type><Code>ExpiredTokenException</Code><Message>m</Message></Error></ErrorResponse>") else { fail std.NotFound {} }
+    assert !aws.internal.error_for(sts_api(), expired).retryable
+    // It is no throttling.
+    assert !aws.internal.throttling(sts_api(), e)
+
+    provide { std.sys.Clock.Test, Taped([idp_unreachable(), idp_unreachable(), reply(200, "<AssumeRoleWithWebIdentityResponse/>")]), std.sys.Random.Fixed, Call.Live(eu()), Call.Retry(RetryPolicy {}) } {
+        assert Call.send(sts_call(sts_api()))?.status == 200
+        assert TapeCtl.sent().len() == 3
+    }
+    provide { std.sys.Clock.Test, Taped([idp_unreachable(), reply(200, "<Done/>")]), std.sys.Random.Fixed, Call.Live(eu()), Call.Retry(RetryPolicy {}) } {
+        let out = try Call.send(sts_call(Api { sdk_id: "IAM", endpoint_prefix: "iam", signing_name: "iam", protocol: "awsQuery", version: "2010-05-08" }))
+        assert out is .Err(e) && e.is("IDPCommunicationError") && !e.retryable
+        assert TapeCtl.sent().len() == 1
+    }
+}
+
 test "an error the model marks as retryable is sent again, whatever its status and its code" {
     let api = Marked.api()
     assert api.retryable == "WriteConflictException TooBusyException" && api.throttling == "TooBusyException"

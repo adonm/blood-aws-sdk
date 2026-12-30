@@ -138,12 +138,24 @@ pub fn marked(codes: str, code: str) -> bool {
     false
 }
 
+/// Whether `code`, answered to a call of `api`, is an error the AWS SDKs send again although
+/// neither its status nor its model says so. There is one: `IDPCommunicationError` of AWS STS,
+/// a 400 that says the identity provider of `AssumeRoleWithWebIdentity` or
+/// `AssumeRoleWithSAML` could not be reached. The model of STS has no `smithy.api#retryable`
+/// on it, so no generated client lists it; botocore names it for STS alone in the code of
+/// its standard mode (`botocore/retries/special.py`, `RetryIDPCommunicationError`) and in
+/// its legacy table (`botocore/data/_retry.json`, `sts`: `idp_unreachable_error`).
+priv fn retried_unmarked(api: aws.Api, code: str) -> bool {
+    api.sdk_id == "STS" && code == "IDPCommunicationError"
+}
+
 /// The failure of a call of `api` that was answered with an error. An error the model marks
 /// as one another try can get past is retryable even when no status and no code known here
-/// says so, as it is for the AWS SDKs.
+/// says so, as it is for the AWS SDKs, and so is the one they send again without a mark
+/// (`retried_unmarked`).
 pub fn error_for(api: aws.Api, move resp: aws.HttpResponse) -> aws.Error {
     let e = error_of(api.protocol, move resp)
-    if !e.retryable && marked(api.retryable, e.code) { e.retryable = true }
+    if !e.retryable && (marked(api.retryable, e.code) || retried_unmarked(api, e.code)) { e.retryable = true }
     e
 }
 
