@@ -16,7 +16,8 @@ nothing of the code either and has [two things to read](#behaviour-1-5-0), [from
 [removes one script](#behaviour-1-7-0), and [from 1.7.0 to 1.7.1](#to-1-7-1), a patch
 release, which asks for nothing and has [six things to read](#behaviour-1-7-1), and
 [from 1.7.1 to 1.8.0](#to-1-8-0), which asks for Blood 0.0.27 and, of a project with
-telemetry, for [three changes](#telemetry-1-8-0). A program on
+telemetry, for [three changes](#telemetry-1-8-0), and [from 1.8.0 to 1.8.1](#to-1-8-1), a
+patch release for Blood 0.0.28, which asks for nothing. A program on
 [a release before 0.7.0](#before-0-7) has more to read, at the end.
 
 1.0.0 is the first version that [promises to keep programs compiling](/project/compatibility).
@@ -1352,6 +1353,59 @@ check shows:
 - **`otel.resource_from_env` puts what the environment says over the standard resource**,
   which has `service.name=unknown_service` and three `telemetry.sdk.*` attributes. A program
   that used it without naming its service now sends that name.
+
+## From 1.8.0 to 1.8.1 {#to-1-8-1}
+
+1.8.1 is 1.8.0 on Blood 0.0.28, and nothing else. It is a patch release because Blood 0.0.28
+asks nothing of a program's source or of its manifest:
+[When Blood moves](/project/compatibility#blood). No line of code changed for it, comments
+aside, and <SourceLink path="api/surface.txt" /> is the file of 1.7.1: no public declaration
+was added, changed or removed. 1.7.0 remains the last feature release that is planned.
+
+1. Install Blood 0.0.28, and give the project its pin.
+2. Write `v1.8.1` where `package.blood` says `v1.8.0`, in the line of every package of blood-aws.
+3. Fetch, and check.
+
+```sh
+blood toolchain use 0.0.28
+blood pkg update
+blood check
+```
+
+`blood pkg update` and not `blood pkg lock`: Blood's own packages, where a project has some,
+move to the tag of the new compiler, and `blood check` refuses the lock file until they
+have. That is all, for a project with telemetry too: its manifest, its grants and its
+program stay as 1.8.0 has them.
+
+There is no hurry. 1.8.0 was tried on Blood 0.0.28 as it is published: a new project there
+fetches the tag `v1.8.0`, builds and runs, with the telemetry packages that `baws add` adds
+and without them, and a project on `v1.8.0` that was given the pin of 0.0.28 kept its lock
+file byte for byte, type-checked and was built. That is no promise for `v1.8.0` on 0.0.28,
+which [is for the Blood a release names](/project/compatibility#blood).
+
+**A project that uses Blood's `crypto.openssl` or `tls.openssl` itself has something to
+change, and not for this library.** Blood 0.0.28 removed the two packages and has
+`crypto.awslc` and `tls.awslc` in their place: the dependencies, the grants on the way to
+them and the `provide` that names their layers change, as Blood's notes on 0.0.28 say.
+blood-aws depends on none of the four, and the telemetry packages are used with a layer of
+Blood's `tls`, `tls.Unaudited` or `tls.Disabled`, as in 1.8.0.
+
+What stays as it was: AWS's models, the commit of 28 December 2026, with 458 services and
+20,866 operations; the checked-in clients, but for the line that records the generator;
+clients you generated into your project, which compile as they are; the nine libraries of
+the CRT, their pins and the patch, and `aws/crt/shim.c`, byte for byte, so an installed CRT
+of 1.7.0, 1.7.1 or 1.8.0 serves a program on 1.8.1; and every command and option of `baws`.
+
+**Nothing of 1.8.1 was run against AWS.** It is tested offline, and
+[the proof on AWS](/project/aws-proof#ran) was not run again: what has run on AWS is the code
+of 1.7.0, on Blood 0.0.26.
+
+### What behaves differently {#behaviour-1-8-1}
+
+Nothing in this library. One thing in Blood's own packages, by Blood's notes on 0.0.28:
+its exporters, `otel.http` and `otel.grpc`, send a `User-Agent`,
+`OTel-OTLP-Exporter-blood/0.0.28`, where the program gives none. `aws.otlp.Exporter`, which
+sends the metrics, builds its own request and did not change.
 
 ## From a release before 0.7.0 {#before-0-7}
 

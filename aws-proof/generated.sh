@@ -66,7 +66,7 @@ proof_package() {
   {
     echo 'Package {'
     echo '    name: "proof"'
-    echo '    version: "1.8.0"'
+    echo '    version: "1.8.1"'
     echo '    deps: ['
     echo '        Dep { name: "aws", caps: [.Clock, .Env, .Random] }'
     echo '        Dep { name: "aws.crt", allow_ffi: true, caps: [.Clock, .Env, .Random] }'

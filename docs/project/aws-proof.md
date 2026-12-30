@@ -50,6 +50,9 @@ of the table were built by Blood 0.0.26, and the proof was not run again with th
 compiler. No code of the runtime, of the binding or of a generated client changed for it,
 comments aside, and it is tested offline.
 
+**Nor was anything of 1.8.1**, which is 1.8.0 on Blood 0.0.28: no line of code changed for
+it, comments aside, and the proof was not run again with that compiler either.
+
 What those passes showed, with figures of the run of 29 December 2026 in which each part
 passed:
 

@@ -292,7 +292,7 @@ These may change in any release:
 ## When Blood moves {#blood}
 
 Each release names one version of Blood, in <SourceLink path="workspace.blood" />, and is built
-and tested with that one. 1.8.0 is written for Blood {{ $facts.blood_version }}. A release is
+and tested with that one. 1.8.1 is written for Blood {{ $facts.blood_version }}. A release is
 promised for the Blood it names and for no other.
 
 <table>
@@ -321,6 +321,10 @@ change: <SourceLink path="api/surface.txt" /> is the file of 1.7.1, and 1.8.0 ad
 feature. What it asks is of the project, and for one with telemetry of its manifest:
 [From 1.7.1 to 1.8.0](/guide/upgrading#to-1-8-0) and
 [Moving your project to Blood 0.0.27](/guide/your-project#blood-0-0-27).
+
+Blood 0.0.28 is the fourth, in 1.8.1, and the first that asked nothing: no line of code
+changed for it, comments aside, and a program changes its pin and its tag.
+[From 1.8.0 to 1.8.1](/guide/upgrading#to-1-8-1). So 1.8.1 is a patch.
 
 Blood is pre-alpha. A new version of it can refuse code the last one took.
 
@@ -520,7 +524,8 @@ release carries a `baws`, is as its page says: the promise adds no system.
 when a new Blood breaks source or when AWS's models bring something worth having, a patch for a
 bug or for a new Blood that breaks nothing, and a new feature only when a user asks for one.
 [After 1.7.0](/project/roadmap#after-1-7-0) says it in full. 1.7.1 was such a patch, and
-1.8.0 is such a minor: it follows Blood to 0.0.27 and adds no feature.
+1.8.0 is such a minor: it follows Blood to 0.0.27 and adds no feature. 1.8.1 is such a patch:
+it follows Blood to 0.0.28, which breaks nothing.
 
 - A fix goes into a new release on top of the latest one. No earlier release gets one, a security
   fix included, and there is no window during which an older line is kept.

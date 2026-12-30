@@ -49,7 +49,8 @@ that corrects the clock, an error whose body is not XML, an internal extension a
 `Connection: close`, an event with a whole number written as `1.0`, what `baws` reads of a
 program). 1.8.0, which is 1.7.1 on Blood 0.0.27, has 1,764: one test of `baws add otel` on a
 project that still has the grants of Blood 0.0.26, and one that the end of the block of
-`aws.crt.Live` closes the runtime, which Blood 0.0.27 no longer lets a task see.
+`aws.crt.Live` closes the runtime, which Blood 0.0.27 no longer lets a task see. 1.8.1, which
+is 1.8.0 on Blood 0.0.28, has the same 1,764.
 
 With the other checks:
 
