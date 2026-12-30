@@ -144,8 +144,9 @@
 # Run it in Git Bash, as scripts/build-crt.sh is. Only two things exist there: --prebuilt
 # with --vendor, and --provenance. Nothing is installed outside a clone, because a program
 # that depends on aws.crt from Git cannot link on Windows wherever the libraries are put:
-# Blood 0.0.25 resolves /usr/local/include/blood-aws-crt to the drive (C:/usr/local/...),
-# no longer counts it among the system directories a package may name, and stops with
+# Blood, as of 0.0.25, resolves /usr/local/include/blood-aws-crt to the drive
+# (C:/usr/local/...), no longer counts it among the system directories a package may name,
+# and stops with
 # "include directory C:/usr/local/include/blood-aws-crt resolves outside package root". So
 # on Windows a program is built in a clone of this repository, as a package of its
 # workspace, against aws/crt/vendor.
@@ -219,7 +220,7 @@ case "$(uname -s)" in
       echo "install-crt.sh: on Windows only --prebuilt --version vX.Y.Z --vendor exists: it unpacks the archive" \
         "into aws/crt/vendor of this clone, for programs built in the clone." >&2
       echo "    Nothing is installed outside a clone there, because a program that depends on aws.crt from Git" \
-        "cannot link on Windows: Blood 0.0.25 refuses a directory outside the package" \
+        "cannot link on Windows: Blood, as of 0.0.25, refuses a directory outside the package" \
         "(\"include directory C:/usr/local/include/blood-aws-crt resolves outside package root\")." >&2
       exit 1
     fi
@@ -668,6 +669,12 @@ prebuilt() {
   # Plain files under the archive's own directory, and nothing else: no link of either
   # kind, no device, no pipe, no directory with modes of its own, no name that leads out.
   if [ "$(cut -c1 "$work/listing" | sort -u)" != "-" ]; then
+    refuse "$archive holds something that is not a plain file"
+  fi
+  # A hard link by what is written behind its name, " link to " and the name it shares
+  # its bytes with: GNU tar and bsdtar both write that, and a bsdtar may start the line of
+  # one with the "-" of a plain file. (A symbolic link has " -> " there and an "l" in front.)
+  if grep -q ' link to ' "$work/listing"; then
     refuse "$archive holds something that is not a plain file"
   fi
   # The sizes the entries claim, which GNU tar prints third and bsdtar fifth.
