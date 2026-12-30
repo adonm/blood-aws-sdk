@@ -951,8 +951,10 @@ manifests, one test, one function of `baws` and the example of the telemetry pac
   outside a `scope` is refused too, so no test can be written that way any more. The test
   now opens a runtime by hand, closes it while a task waits, and has the task call the five
   operations: what the shim answers for a runtime that is gone is tested as before. That the
-  end of the block of `Live` is what closes the runtime is no longer tested: it is one line,
-  `defer close_handle(handle)`, and no test that Blood takes can outlive the block to see it.
+  end of the block of `Live` is what closes the runtime, one line, `defer close_handle(handle)`,
+  is tested from the other side, since no task can outlive the block to see it: a server of
+  the test sees the connection the runtime kept stay open while the block is, and closed
+  once it is over.
 - **A local that starts as a literal and is assigned later is owned.** `baws crt provenance`
   kept one text in a second local in two places, and Blood wants `.clone()` in both:
   `baws/crt.blood`.

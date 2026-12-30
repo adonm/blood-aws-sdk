@@ -806,6 +806,86 @@ test "a task that is still running when its runtime is closed is told that the r
     }
 }
 
+/// Accepts one connection, answers two requests on it, and then looks, every 20 ms, whether the
+/// other side closed it. Sets `gone` when it did, and gives up when `stop` is set. Says how
+/// many requests it answered.
+priv fn serve_two_then_watch(listener: std.os.Fd, gone: std.sync.WaitFlag, stop: std.sync.WaitFlag) -> u64 needs { std.sys.Net } {
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            let answered: u64 = 0
+            if (try echo_request(conn)) is .Ok(_) { answered = answered + 1 }
+            if answered == 1 && (try echo_request(conn)) is .Ok(_) { answered = answered + 1 }
+            // No third request comes. A read that does not block says whether the connection is
+            // still open (nothing to read yet) or closed (the end: no byte, and no error).
+            let rest = std.bytes.Bytes.new()
+            if (try std.sys.Net.set_nonblocking(conn, true)) is .Ok(_) {
+                loop {
+                    let more = try std.sys.Net.recv_upto(conn, mut rest, 4096)
+                    if more is .Ok(n) && n == 0 {
+                        gone.notify_all()
+                        break
+                    }
+                    if !(more is .Err(e) && e.kind == .WouldBlock) { break }
+                    if stop.wait_timeout(20_000_000) { break }
+                }
+            }
+            std.sys.Net.close(move conn) ?? ()
+            answered
+        },
+        .Err(_) => 0,
+    }
+}
+
+// What Blood 0.0.27 no longer lets a test see from a task: a `fork` may not use `Live` when the
+// block of the layer can end before the task is joined. So it is seen from the other side. A
+// runtime keeps the connection of a request that was answered, for the next one, and closing
+// the runtime closes it: the server of this test sees its one connection stay open for as long
+// as the block of the layer is, and closed once the block is over, by `defer close_handle`.
+test "the end of the block of Live closes the runtime, and with it the connection the runtime kept" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+    } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = aws.HttpRequest { method: "GET", url: "http://127.0.0.1:${port}/" }
+
+        let gone = std.sync.WaitFlag.new()
+        let stop = std.sync.WaitFlag.new()
+        let open_in_block = std.sync.Atomic.new<u64>(0)
+        let answered = scope {
+            // The server uses no layer of this package, so it may outlive the block below.
+            let server: std.tasks.Task<u64, std.tasks.NoError> = fork { serve_two_then_watch(listener, gone, stop) }
+            let statuses: Result<Vec<u16>, aws.Error> = try {
+                provide { Live(Options { proxy_from_env: false, request_timeout_ms: 5_000, credentials_timeout_ms: 5_000 }) } {
+                    // Two requests, and the server accepts once: the second went out on the
+                    // connection the runtime kept, or it would wait out its five seconds.
+                    let first = aws.Transport.send(req)?
+                    let second = aws.Transport.send(req)?
+                    // Nothing closes that connection while the block is open.
+                    if !gone.wait_timeout(300_000_000) { open_in_block.store(1, std.sync.Ordering.SeqCst) }
+                    let both: Vec<u16> = [first.status, second.status]
+                    both
+                }
+            }
+            // The block is over. Nothing here closes anything: the layer did, or nobody.
+            let closed_after = gone.wait_timeout(10_000_000_000)
+            stop.notify_all()
+            let served = std.tasks.Task.join_ok(move server)
+            assert statuses is .Ok(codes) && codes == [201, 201]
+            assert closed_after
+            served
+        }
+        assert answered == 2
+        assert open_in_block.load(std.sync.Ordering.SeqCst) == 1
+    }
+}
+
 /// A listener nobody accepts on: the system makes the connection, and no request is ever read.
 priv fn quiet_listener() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
     std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
