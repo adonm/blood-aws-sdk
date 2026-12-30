@@ -480,6 +480,7 @@ from one runner, and is no benchmark.
 | `.github/workflows/aws-proof.yml` | The workflow |
 | `.github/workflows/aws-proof-deploy.yml` | The workflow that updates the stack of the role, for an account whose owner lets `main` do that |
 | `aws-proof/compact.py` | The template as compact JSON, which is what is deployed: CloudFormation takes 51,200 bytes from a command |
+| `aws-proof/requirements.txt` | What `compact.py` needs, `cfn-flip` and what it depends on, each at one version and by its SHA-256: CI installs it with `pip install --require-hashes` |
 | `aws-proof/run.sh`, `aws-proof/parts/` | A part: what it makes, and its checks |
 | `aws-proof/teardown.sh` | Deletes by the prefix, and lists what is left and what it could not ask |
 | `aws-proof/programs/` | The package `proof`: the programs that ask AWS through the library (`proof.signing.main`, `proof.invoke.main`, `proof.cloudfront.main`, `proof.tokens.main`, `proof.xray.main`, `proof.creds.main`, `proof.transfer.main`, `proof.load.main`), and `proof.buses.main`, with which teardown lists and deletes the event bus the example of EventBridgeV2 makes |
