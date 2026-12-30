@@ -106,9 +106,127 @@ test "what a refused signature says of the clock" {
     assert skew_found(undated, skew_wall(0), 0) is .None
     let odd = Error { kind: .Service, code: "RequestTimeTooSkewed", message: "", headers: [Header { name: "Date", value: "half past midnight" }] }
     assert skew_found(odd, skew_wall(0), 0) is .None
-    // The other forms a date travels in are read too.
+    // A `Date` header holds an HTTP date. The other forms an instant travels in are none.
     let iso = Error { kind: .Service, code: "RequestTimeTooSkewed", message: "", headers: [Header { name: "Date", value: "2026-01-01T00:30:00Z" }] }
-    assert (skew_found(iso, skew_wall(0), 0) ?? 0) == 1800
+    assert skew_found(iso, skew_wall(0), 0) is .None
+}
+
+priv fn skewed_at(date: str) -> Error {
+    Error { kind: .Service, code: "RequestTimeTooSkewed", message: "", status: 403, headers: [Header { name: "Date", value: date.clone() }] }
+}
+
+test "a date no service of AWS can say corrects nothing" {
+    // Numbers, which are seconds since 1970 where a member of a response is read: the one that
+    // would move every signature before 1970, and the very time of the service.
+    for date in ["-5", "0", "1767227400", "1767227400.5", "-62135596800", "1e300", "NaN"] {
+        assert skew_found(skewed_at(date), skew_wall(0), 0) is .None
+    }
+    // HTTP dates of a time before 2020 or after 2199, and dates beyond what a clock holds.
+    for date in ["Thu, 01 Jan 1970 00:00:00 GMT", "Wed, 31 Dec 1969 23:59:55 GMT", "Mon, 01 Jan 1900 00:00:00 GMT", "Tue, 31 Dec 2019 23:59:59 GMT", "Wed, 01 Jan 2200 00:00:00 GMT", "Fri, 31 Dec 9999 23:59:59 GMT", "Mon, 01 Jan 0001 00:00:00 GMT"] {
+        assert skew_found(skewed_at(date), skew_wall(0), 0) is .None
+    }
+    // An HTTP date as no server is to write it: another zone, the wrong day of the week, a
+    // day of one digit, the two forms of before 1997.
+    for date in ["Thu, 01 Jan 2026 00:30:00 +0000", "Thu, 01 Jan 2026 00:30:00 UTC", "Fri, 01 Jan 2026 00:30:00 GMT", "Thu, 1 Jan 2026 00:30:00 GMT", "Thursday, 01-Jan-26 00:30:00 GMT", "Thu Jan  1 00:30:00 2026"] {
+        assert skew_found(skewed_at(date), skew_wall(0), 0) is .None
+    }
+    // The first and the last second that are believed, and spaces around the value.
+    assert (skew_found(skewed_at("Wed, 01 Jan 2020 00:00:00 GMT"), skew_wall(0), 0) ?? 0) == SKEW_SERVED_MIN_S - SKEW_WALL_S
+    assert (skew_found(skewed_at("Tue, 31 Dec 2199 23:59:59 GMT"), skew_wall(0), 0) ?? 0) == SKEW_SERVED_MAX_S - 1 - SKEW_WALL_S
+    assert (skew_found(skewed_at(" Thu, 01 Jan 2026 00:30:00 GMT "), skew_wall(0), 0) ?? 0) == 1800
+}
+
+test "a clock that is hours or years off is corrected, whichever way" {
+    let served = skewed_at("Thu, 01 Jan 2026 00:00:00 GMT")
+    // Seven hours behind and seven ahead.
+    assert (skew_found(served, skew_wall(-25_200), 0) ?? 0) == 25_200
+    assert (skew_found(served, skew_wall(25_200), 0) ?? 0) == -25_200
+    // A machine that woke up on 1970-01-01, and one before it.
+    assert (skew_found(served, std.time.Timestamp { ns: 0 }, 0) ?? 0) == SKEW_WALL_S
+    assert (skew_found(served, std.time.Timestamp { ns: -86_400_000_000_000 }, 0) ?? 0) == SKEW_WALL_S + 86_400
+    // One whose clock says 2100, and the clocks at the two ends of what a clock holds.
+    assert (skew_found(served, std.time.Timestamp { ns: 4_102_444_800_000_000_000 }, 0) ?? 0) == SKEW_WALL_S - 4_102_444_800
+    assert skew_found(served, std.time.Timestamp { ns: std.i64.MAX }, 0) is .Some(_)
+    assert skew_found(served, std.time.Timestamp { ns: std.i64.MIN }, 0) is .Some(_)
+    // A correction nobody made is no reason to trap.
+    assert skew_found(served, skew_wall(0), std.i64.MIN) is .Some(_)
+    assert skew_found(served, skew_wall(0), std.i64.MAX) is .Some(_)
+}
+
+test "a correction is kept while the time it gives is one a service can have" {
+    assert skew_kept(skew_wall(0), 0) == 0
+    assert skew_kept(skew_wall(0), 1800) == 1800
+    assert skew_kept(skew_wall(0), -25_200) == -25_200
+    // A clock at 1970 with the correction that was found for it.
+    assert skew_kept(std.time.Timestamp { ns: 0 }, SKEW_WALL_S) == SKEW_WALL_S
+    // The correction of a clock that was at 2100, once the clock is right: 1951.
+    assert skew_kept(skew_wall(0), SKEW_WALL_S - 4_102_444_800) == 0
+    // Before 1970, which no signer signs by, and the ends of the range.
+    assert skew_kept(skew_wall(0), -SKEW_WALL_S - 5) == 0
+    assert skew_kept(skew_wall(0), SKEW_SERVED_MIN_S - SKEW_WALL_S) == SKEW_SERVED_MIN_S - SKEW_WALL_S
+    assert skew_kept(skew_wall(0), SKEW_SERVED_MIN_S - SKEW_WALL_S - 1) == 0
+    assert skew_kept(skew_wall(0), SKEW_SERVED_MAX_S - SKEW_WALL_S - 1) == SKEW_SERVED_MAX_S - SKEW_WALL_S - 1
+    assert skew_kept(skew_wall(0), SKEW_SERVED_MAX_S - SKEW_WALL_S) == 0
+    assert skew_kept(skew_wall(0), std.i64.MIN) == 0
+    assert skew_kept(skew_wall(0), std.i64.MAX) == 0
+    // A clock that is itself outside those years and was never corrected is left alone.
+    assert skew_kept(std.time.Timestamp { ns: 0 }, 0) == 0
+}
+
+/// A clock whose time of day stands still at `SKEW_WALL_S` plus what `ahead_s` holds, which
+/// the test sets as it goes.
+priv layer SkewClockSet(ahead_s: std.sync.Shared<std.sync.Mutex<i64>>): std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp {
+        skew_wall(std.sync.Shared.with_mutex<i64, i64>(ahead_s, |mut a: i64| -> i64 { a }))
+    }
+    ..
+}
+
+test "an answer with a date no service can say is not sent again, and the next call is signed by the clock" {
+    for date in ["-5", "0", "Wed, 31 Dec 1969 23:59:55 GMT", "Fri, 31 Dec 9999 23:59:59 GMT", "2026-01-01T00:30:00Z"] {
+        let script: Vec<Result<HttpResponse, Error>> = [refused_at("RequestTimeTooSkewed", date), reply(200, "{\"Message\":\"pong\"}")]
+        provide { std.sys.Random.Fixed, std.sys.Clock.Test, SkewClock(0), SkewWire(script), CredentialsProvider.Static(skew_keys()), Signer.SigV4, Call.Live(eu()), Call.Retry(skew_policy(3)), Demo.Live } {
+            let out = try Demo.echo(EchoInput { message: "ping" })
+            assert out is .Err(e) && e.code == "RequestTimeTooSkewed" && !e.retryable
+            assert Demo.echo(EchoInput { message: "ping" })?.message == "pong"
+            assert signed_at() == ["20260101T000000Z", "20260101T000000Z"]
+        }
+    }
+}
+
+test "a clock that says 1970 is corrected by the fifty-six years it is behind" {
+    let script: Vec<Result<HttpResponse, Error>> = [refused_at("RequestTimeTooSkewed", "Thu, 01 Jan 2026 00:30:00 GMT"), reply(200, "{\"Message\":\"pong\"}")]
+    // 1970-01-02T00:00:00Z.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, SkewClock(86_400 - SKEW_WALL_S), SkewWire(script), CredentialsProvider.Static(skew_keys()), Signer.SigV4, Call.Live(eu()), Call.Retry(skew_policy(3)), Demo.Live } {
+        assert Demo.echo(EchoInput { message: "ping" })?.message == "pong"
+        assert Demo.echo(EchoInput { message: "ping" })?.message == "pong"
+        assert signed_at() == ["19700102T000000Z", "20260101T003000Z", "20260101T003000Z"]
+    }
+}
+
+test "a correction that no longer gives a time a service can have is dropped, and the clock is found wrong again" {
+    // The clock says 2100 and is corrected by seventy-four years. Then it is set right: the
+    // correction would sign as of 1951, so the request is signed by the clock as it is. Then
+    // it is set to an hour ahead, and that is found like any difference.
+    let script: Vec<Result<HttpResponse, Error>> = [
+        refused_at("RequestTimeTooSkewed", "Thu, 01 Jan 2026 00:00:00 GMT"),
+        reply(200, "{\"Message\":\"pong\"}"),
+        reply(200, "{\"Message\":\"pong\"}"),
+        refused_at("RequestTimeTooSkewed", "Thu, 01 Jan 2026 00:00:00 GMT"),
+        reply(200, "{\"Message\":\"pong\"}"),
+    ]
+    let ahead_s = std.sync.Shared.new_mutex<i64>(4_102_444_800 - SKEW_WALL_S)
+    defer std.sync.Shared.release_mutex<i64>(move ahead_s)
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, SkewClockSet(ahead_s), SkewWire(script), CredentialsProvider.Static(skew_keys()), Signer.SigV4, Call.Live(eu()), Call.Retry(skew_policy(3)), Demo.Live } {
+        assert Demo.echo(EchoInput { message: "ping" })?.message == "pong"
+        assert signed_at() == ["21000101T000000Z", "20260101T000000Z"]
+        std.sync.Shared.with_mutex<i64, ()>(ahead_s, |mut a: i64| { a = 0 })
+        assert Demo.echo(EchoInput { message: "ping" })?.message == "pong"
+        assert signed_at() == ["21000101T000000Z", "20260101T000000Z", "20260101T000000Z"]
+        std.sync.Shared.with_mutex<i64, ()>(ahead_s, |mut a: i64| { a = 3600 })
+        assert Demo.echo(EchoInput { message: "ping" })?.message == "pong"
+        assert signed_at() == ["21000101T000000Z", "20260101T000000Z", "20260101T000000Z", "20260101T010000Z", "20260101T000000Z"]
+    }
 }
 
 test "a call refused for the time of its signature is sent again, signed by the time of the service" {

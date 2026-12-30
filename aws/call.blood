@@ -812,6 +812,22 @@ priv const SKEW_CODES: [str; 6] = ["RequestTimeTooSkewed", "RequestExpired", "Re
 /// five minutes off, so a smaller difference refused nothing.
 priv const SKEW_MIN_S: i64 = 240
 
+/// The times a service can plausibly say it is, in seconds since 1970: from 2020-01-01T00:00:00Z
+/// to 2200-01-01T00:00:00Z. The `Date` of an answer is believed only inside them, and a
+/// correction is kept only while the time it gives is inside them (`skew_kept`).
+///
+/// Why a bound at all: the date is read before anything proves who answered, and a time that
+/// is kept is the time of every signature after it. One before 1970 cannot be signed by at
+/// all, so no later answer would be there to take it away. Why these two: this library was
+/// first released in 2026 and the clocks of AWS run forward, so a service that says an
+/// earlier year is no service of AWS, and 2020 leaves years of room for an emulator or a
+/// recorded answer; 2200 is far from the end of what the nanoseconds of a
+/// `std.time.Timestamp` hold (2262). The bound is on the time of the service and not on how
+/// far this machine is from it: the AWS SDKs correct a clock by any distance, and a machine
+/// that woke up in 1970 is corrected by fifty-six years here too.
+priv const SKEW_SERVED_MIN_S: i64 = 1_577_836_800
+priv const SKEW_SERVED_MAX_S: i64 = 7_258_118_400
+
 /// What `Call.Live` knows of the clock of this machine.
 priv struct Skew {
     /// What the clock is behind the clocks of AWS, in seconds; negative where it is ahead.
@@ -822,14 +838,24 @@ priv fn new_skew() -> std.sync.Mutex<Skew> {
     std.sync.Mutex.new(Skew {})
 }
 
+/// The seconds since 1970 of the reading `wall` of a clock.
+priv fn wall_s(wall: std.time.Timestamp) -> i64 {
+    std.i64.div_floor(wall.ns, 1_000_000_000)
+}
+
 /// What the clock of this machine is off by, when the error `e` says so: the answer to a
 /// request that was signed as of `offset_s` seconds after the clock's reading, at a moment
 /// the clock reads as `wall`. `.Some` with the seconds to add to the clock from now on where
 /// the code of the error is one of `SKEW_CODES` and the `Date` header of the answer, the time
 /// of the service, is `SKEW_MIN_S` or more from the time the request was signed by. `.None`
-/// for any other error, for an answer without a date that can be read, and for a request that
-/// was signed by the right time already: its signature was refused for something else, and
-/// correcting again would change nothing.
+/// for any other error, for an answer without a date that can be believed, and for a request
+/// that was signed by the right time already: its signature was refused for something else,
+/// and correcting again would change nothing.
+///
+/// A date that can be believed is an HTTP date as a server is to write it (the IMF-fixdate of
+/// RFC 9110, `Thu, 01 Jan 2026 00:30:00 GMT`, with the day of the week that date has), which
+/// is what AWS sends and what the AWS SDKs read of a `Date` header, of a time a service can
+/// have (`SKEW_SERVED_MIN_S`). A bare number or an RFC 3339 date is no `Date` header.
 priv fn skew_found(e: Error, wall: std.time.Timestamp, offset_s: i64) -> Option<i64> {
     if e.kind != .Service { return .None }
     let named = false
@@ -838,11 +864,42 @@ priv fn skew_found(e: Error, wall: std.time.Timestamp, offset_s: i64) -> Option<
     }
     if !named { return .None }
     let .Some(date) = find_header(e.headers, "date") else { return .None }
-    let .Some(served_ns) = (try aws.internal.instant(date)).ok() else { return .None }
-    let found = std.i64.div_floor(served_ns, 1_000_000_000) - std.i64.div_floor(wall.ns, 1_000_000_000)
-    let apart = found - offset_s
+    let written = date.trim()
+    let .Some(served_ns) = (try aws.internal.instant(written)).ok() else { return .None }
+    // `instant` reads the three forms a member of a response travels in. A `Date` header has
+    // one, and it is the one this instant is written back as.
+    if aws.internal.http_date(served_ns) != written { return .None }
+    let served_s = std.i64.div_floor(served_ns, 1_000_000_000)
+    if served_s < SKEW_SERVED_MIN_S || served_s >= SKEW_SERVED_MAX_S { return .None }
+    // Both are seconds a clock can hold, so neither difference leaves an `i64`.
+    let found = served_s - wall_s(wall)
+    let apart = std.i64.saturating_sub(found, offset_s)
     if apart > -SKEW_MIN_S && apart < SKEW_MIN_S { return .None }
     .Some(found)
+}
+
+/// What is left of the correction `offset_s` at a moment the clock reads as `wall`: itself
+/// while the time it gives is one a service can have (`SKEW_SERVED_MIN_S`), else 0. A
+/// correction is right for the clock it was found on. Once that clock has been set, by hand
+/// or by NTP, the correction of a clock that was decades ahead gives a time decades ago, and
+/// one before 1970 is signed by no signer: the request would fail before it is sent, and no
+/// answer would be there to correct by. Signed by the clock as it is, the request is sent,
+/// and a clock that is still wrong is found wrong again.
+priv fn skew_kept(wall: std.time.Timestamp, offset_s: i64) -> i64 {
+    if offset_s == 0 { return 0 }
+    let signed_s = std.i64.saturating_add(wall_s(wall), offset_s)
+    if signed_s < SKEW_SERVED_MIN_S || signed_s >= SKEW_SERVED_MAX_S { return 0 }
+    offset_s
+}
+
+/// The correction the requests of this moment are signed with: the one `skew` holds, or
+/// none, and none from now on, where it no longer gives a time a service can have
+/// (`skew_kept`).
+priv fn skew_now(skew: std.sync.Mutex<Skew>, wall: std.time.Timestamp) -> i64 {
+    skew.with { mut s =>
+        s.offset_s = skew_kept(wall, s.offset_s)
+        s.offset_s
+    }
 }
 
 /// Whether `headers` state a checksum of the body: an `x-amz-checksum-...` or a `Content-MD5`.
@@ -1173,6 +1230,11 @@ priv fn last_chunk_of(ended: Option<Trailer>) -> Option<Vec<u8>> {
 /// again when the clock is set right. Without a retry layer the first call fails as before,
 /// and the next is signed by the right time.
 ///
+/// The date is believed only where it is an HTTP date of a time from 2020 to 2199: an answer
+/// that says another corrects nothing, whoever sent it. A difference that was kept is dropped
+/// once the clock's reading plus it is outside those years, as it is after a clock that was
+/// decades off has been set: the request is signed by the clock as it is.
+///
 /// What is not corrected: a presigned URL and the policy of a presigned POST, and a call that
 /// sends a stream of events, whose events carry their own time. They are signed by the clock
 /// as it is. A signer of the program's own that does not read `HttpRequest.signing_time` signs
@@ -1196,7 +1258,7 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         let whole = with_copy_url(rule_sets, config, req)?
         whole.payload = ""
         add_checksums(config, mut whole)?
-        let offset_s = skew.with { mut s => s.offset_s }
+        let offset_s = skew_now(skew, std.sys.Clock.wall())
         let signed = authenticated(config, target_for(rule_sets, config, whole)?, whole, streamed, offset_s)?
         let resp = Transport.send(signed)?
         if resp.status >= 200 && resp.status < 300 {
@@ -1258,7 +1320,7 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         let streamed = req.streamed && Transport.streams()
         let target = target_for(rule_sets, config, req)?
         let algorithm = trailer_wanted(config, target, req)?
-        let offset_s = skew.with { mut s => s.offset_s }
+        let offset_s = skew_now(skew, std.sys.Clock.wall())
         if algorithm.is_empty() {
             let signed = authenticated(config, target, req, streamed, offset_s)?
             signed.body = []
