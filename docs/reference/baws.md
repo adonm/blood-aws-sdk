@@ -529,8 +529,11 @@ script's other text the same way, and takes both directories away.
 
 Asks GitHub who built one archive, a file you name, and installs nothing: the question an install
 asks, required. Status 0 says the workflow of the repository built it from the tag; 1 that GitHub
-has no such proof, that `gh` is missing, or that it is not logged in; its last line is then
-`baws: not verified.`, where an install says that nothing was installed. It is the script's
+has no such proof, that `gh` could not verify it, that `gh` is missing, or that it is not logged
+in; its last line is then `baws: not verified.`, where an install says that nothing was installed.
+"GitHub has no proof that ..." is said only when `gh` answers that it found no attestation. Any
+other failure of `gh attestation verify`, one that could not reach GitHub among them, is said as
+"... could not be verified as built by ...", under what `gh` itself said. It is the script's
 `--provenance`, and it is there on Windows too.
 
 ### What `crt` runs {#crt-programs}

@@ -408,6 +408,20 @@ priv fn gh_verify_args(file: str, of: Release) -> Vec<str> {
 
 priv const HOW_LOGIN: str = "run gh auth login, and run this again; --attestation require stops instead of installing unchecked"
 
+/// Whether what `gh attestation verify` said, `log`, says that GitHub holds no attestation
+/// of the file: "no attestations found" in the words of gh (2.89 says it so, in either
+/// case), or the 404 an earlier gh showed as GitHub answered the question for the
+/// attestations of a digest. Anything else is no such answer: a gh that could not reach
+/// GitHub, or could not make its verifier, has asked nothing.
+priv fn finds_no_attestation(log: str) -> bool {
+    let said = std.text.lower(log)
+    if std.text.contains(said, "no attestations found") { return true }
+    for line in std.text.lines(said) {
+        if std.text.contains(line, "http 404") && std.text.contains(line, "/attestations/") { return true }
+    }
+    false
+}
+
 /// Asks `gh attestation verify` about the archive `file`, called `name`, as `attestation`
 /// says: `skip` never asks, `require` stops when it cannot be asked, `auto` asks when `gh`
 /// is installed and logged in. An answer that is no proof stops it whichever it is.
@@ -451,9 +465,16 @@ priv fn check_provenance(file: str, name: str, attestation: str, of: Release, as
             if !passed(Tools.run(ToolCall { program: "gh", args: ["auth", "status"] })) {
                 std.sys.Stdio.eprintln("baws: `gh auth status` fails too: gh may not be logged in (gh auth login).")
             }
-            let no_proof = "GitHub has no proof that ${name} was built by ${CRT_WORKFLOW} of ${repository} from the tag ${version}${at}."
-            if asked { fail unverified([no_proof]) }
-            fail refuse([no_proof, "    (--attestation skip installs an archive on its SHA-256 alone.)"])
+            // That GitHub has no proof is said only when gh says so. A gh that could not
+            // ask, or whose answer is another, has not verified it, and that is what is said.
+            let built = "built by ${CRT_WORKFLOW} of ${repository} from the tag ${version}${at}"
+            let refusal = if finds_no_attestation(log) {
+                "GitHub has no proof that ${name} was ${built}."
+            } else {
+                "${name} could not be verified as ${built}: `gh attestation verify` failed, and ${if log.is_empty() { "said nothing" } else { "what it said is above" }}."
+            }
+            if asked { fail unverified([refusal]) }
+            fail refuse([refusal, "    (--attestation skip installs an archive on its SHA-256 alone.)"])
         } else {
             let said = "built by ${CRT_WORKFLOW} of ${repository} from the tag ${version}${at} (gh attestation verify)"
             say("== build provenance: ${said}")

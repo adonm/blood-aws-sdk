@@ -722,7 +722,7 @@ test "a gh that is not logged in: nothing is checked and what it said is shown, 
         // Asked to require it, the answer of gh is the refusal, and that it is not logged in is said beside it.
         let required = ask("require", "")
         assert required.code == 1
-        assert required.said == "GitHub has no proof that a.tar.gz was built by .github/workflows/release-crt.yml of r/n from the tag v1.0.0.\nbaws:     (--attestation skip installs an archive on its SHA-256 alone.)\nbaws: nothing was installed."
+        assert required.said == "a.tar.gz could not be verified as built by .github/workflows/release-crt.yml of r/n from the tag v1.0.0: `gh attestation verify` failed, and what it said is above.\nbaws:     (--attestation skip installs an archive on its SHA-256 alone.)\nbaws: nothing was installed."
         assert required.err == "the answer of a gh that is played\nbaws: `gh auth status` fails too: gh may not be logged in (gh auth login).\n"
         assert ToolLog.calls() == ["gh auth status", ASKED, "gh auth status"]
         ()
@@ -757,6 +757,35 @@ test "a gh that finds no attestation stops the install, whatever was said about 
     }
 }
 
+test "that GitHub has no proof is said only when gh says it found no attestation: a gh that could not ask has not verified" {
+    // The words of gh 2.89, read in its program, and the 404 an earlier one showed.
+    assert finds_no_attestation("no attestations found")
+    assert finds_no_attestation("Loaded digest sha256:ab for file://a.tar.gz\n\u{2717} No attestations found for subject sha256:ab\n")
+    assert finds_no_attestation("\u{2717} Loading attestations from GitHub API failed\n\nError: failed to fetch attestations from r/n: HTTP 404: Not Found (https://api.github.com/repos/r/n/attestations/sha256:ab?per_page=30)\n")
+    // No network, no token, another 404, an attestation that says another workflow: not that.
+    let offline = "Loaded digest sha256:ab for file://a.tar.gz\nerror creating Sigstore verifier: failed to create TUF client: tuf refresh failed\n"
+    assert !finds_no_attestation(offline) && !finds_no_attestation("")
+    assert !finds_no_attestation("HTTP 401: Bad credentials (https://api.github.com/repos/r/n/attestations/sha256:ab)")
+    assert !finds_no_attestation("HTTP 404: Not Found (https://api.github.com/repos/r/n)")
+    assert !finds_no_attestation("Loaded 1 attestation from GitHub API\n\u{2717} Sigstore verification failed\n")
+    provide { std.sys.Stdio.Capture, FakeTools([answers("gh", "auth status", ""), fails_with("gh", "attestation verify", 1, offline)]) } {
+        for attestation in ["auto", "require"] {
+            let got = ask(attestation, SOME_COMMIT)
+            // The same status, and the words of gh above what baws says of them.
+            assert got.code == 1 && got.err == offline
+            assert got.said == "a.tar.gz could not be verified as built by .github/workflows/release-crt.yml of r/n from the tag v1.0.0 at commit ${SOME_COMMIT}: `gh attestation verify` failed, and what it said is above.\nbaws:     (--attestation skip installs an archive on its SHA-256 alone.)\nbaws: nothing was installed."
+            assert !std.text.contains(got.said, "no proof")
+        }
+        ()
+    }
+    // A gh that fails without a word.
+    provide { std.sys.Stdio.Capture, FakeTools([answers("gh", "auth status", ""), fails_with("gh", "attestation verify", 1, "")]) } {
+        let got = ask("require", "")
+        assert got.code == 1 && got.said.starts_with("a.tar.gz could not be verified as built by .github/workflows/release-crt.yml of r/n from the tag v1.0.0: `gh attestation verify` failed, and said nothing.\n")
+        ()
+    }
+}
+
 test "a gh that verifies: the provenance is said, nothing says NOT CHECKED, and the commit is asked for when one is given" {
     provide { std.sys.Stdio.Capture, FakeTools([answers("gh", "", "Verification succeeded!\n")]) } {
         let got = ask("auto", "")
@@ -787,11 +816,11 @@ test "crt install asks gh about the archive it checked, in the repository CRT_RE
         assert calls_of("gh") == ["gh attestation verify ${work}/got/${archive_named(LINUX)} --repo someone/somewhere --signer-workflow someone/somewhere/.github/workflows/release-crt.yml --source-ref refs/tags/v1.0.0 --deny-self-hosted-runners --source-digest ${SOME_COMMIT}"]
         ()
     }
-    // A gh that finds nothing: refused before the archive is even unpacked, and nothing is prepared.
+    // A gh that does not verify: refused before the archive is even unpacked, and nothing is prepared.
     provide { std.sim.SimDisk(), std.sys.SimFs, std.sys.Stdio.Capture, std.sys.Process.Test, std.sys.Env.Empty, std.sys.Random.Fixed, CrtTools(linux(), crt_tools([answers("gh", "auth status", ""), fails_with("gh", "attestation", 1, "none\n")]), no_files()) } {
         lay_release(LINUX, gz(good_items(V, LINUX)))?
         let got = run_captured(["crt", "install", "--version", V, "--from", "/rel"])
-        assert got.code == 1 && std.text.contains(got.err, "baws: GitHub has no proof that blood-aws-crt-v1.0.0-linux-x86_64.tar.gz was built by .github/workflows/release-crt.yml of guizmaii-opensource/blood-aws from the tag v1.0.0.\n")
+        assert got.code == 1 && std.text.contains(got.err, "baws: blood-aws-crt-v1.0.0-linux-x86_64.tar.gz could not be verified as built by .github/workflows/release-crt.yml of guizmaii-opensource/blood-aws from the tag v1.0.0: `gh attestation verify` failed, and what it said is above.\n")
         assert calls_of("/bin/sh").is_empty() && calls_of("prepared").is_empty() && names_in("/tmp").is_empty()
         ()
     }
@@ -818,7 +847,7 @@ test "crt verify asks gh what an install asks, about any archive, and installs n
         std.sys.Fs.write_atomic("a.tar.gz", "x")?
         let got = run_captured(["crt", "verify", "a.tar.gz", "--version", V])
         assert got.code == 1
-        assert got.err == "none\nbaws: `gh auth status` fails too: gh may not be logged in (gh auth login).\nbaws: GitHub has no proof that a.tar.gz was built by .github/workflows/release-crt.yml of guizmaii-opensource/blood-aws from the tag v1.0.0.\nbaws: not verified.\n"
+        assert got.err == "none\nbaws: `gh auth status` fails too: gh may not be logged in (gh auth login).\nbaws: a.tar.gz could not be verified as built by .github/workflows/release-crt.yml of guizmaii-opensource/blood-aws from the tag v1.0.0: `gh attestation verify` failed, and what it said is above.\nbaws: not verified.\n"
         // It installs nothing, and says nothing of an install or of an option of one.
         assert !std.text.contains(got.err, "installed") && !std.text.contains(got.err, "--attestation")
         assert ToolLog.calls()[0].starts_with("gh attestation verify ./a.tar.gz --repo ")

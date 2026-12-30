@@ -513,7 +513,17 @@ check_provenance() {
     if ! gh auth status >/dev/null 2>&1; then
       echo "install-crt.sh: \`gh auth status\` fails too: gh may not be logged in (gh auth login)." >&2
     fi
-    refuse "GitHub has no proof that $2 was built by $WORKFLOW of $REPOSITORY from the tag $version${source_digest:+ at commit $source_digest}." \
+    built="built by $WORKFLOW of $REPOSITORY from the tag $version${source_digest:+ at commit $source_digest}"
+    # That GitHub has no proof is said only when gh says so: "no attestations found" in its
+    # words, or the 404 an earlier gh showed as GitHub answered for the attestations of a
+    # digest. A gh that could not ask (no network, no verifier) has not verified, and that
+    # is what is said of it.
+    if tr '[:upper:]' '[:lower:]' <"$work/attestation.log" | grep -q -e 'no attestations found' -e 'http 404.*/attestations/'; then
+      refuse "GitHub has no proof that $2 was $built." \
+        "    (--attestation skip installs an archive on its SHA-256 alone.)"
+    fi
+    if [ -s "$work/attestation.log" ]; then said="what it said is above"; else said="said nothing"; fi
+    refuse "$2 could not be verified as $built: \`gh attestation verify\` failed, and $said." \
       "    (--attestation skip installs an archive on its SHA-256 alone.)"
   fi
   provenance="built by $WORKFLOW of $REPOSITORY from the tag $version${source_digest:+ at commit $source_digest} (gh attestation verify)"

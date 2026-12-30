@@ -223,7 +223,9 @@ system, and the system check (5), end with status 3:
 2. **The build provenance.** `gh attestation verify` is run with `--repo`, with `--signer-workflow`
    naming `.github/workflows/release-crt.yml` of this repository, with
    `--source-ref refs/tags/VERSION` and with `--deny-self-hosted-runners`, and with
-   `--source-digest` when one was given. When GitHub has no such proof the script stops.
+   `--source-digest` when one was given. When `gh` does not confirm it the script stops: it says
+   that GitHub has no such proof where `gh` found no attestation, and that the archive could not
+   be verified for any other failure, one that could not reach GitHub among them.
 3. **The shape of the archive.** At most 64 MiB, at most 200 MiB unpacked, at most 2,000 entries.
    Only plain files, under the archive's own directory, with names of letters, digits, `.`, `_`,
    `+`, `-` and `/`. No link, no device, no name through `..`, no name twice. From 1.1.0 the

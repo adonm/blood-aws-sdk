@@ -41,6 +41,7 @@
 #   - provenance: `gh` is played by a script here, so what is checked is what this installer
 #     asks it and does with its answer, not GitHub. A gh that is not there (also where a
 #     real one is installed), one that is not logged in, one that finds nothing, one that
+#     could not ask (it has not verified, and GitHub is not said to have no proof), one that
 #     verifies; and that the last line says in capitals when nothing was checked;
 #   - --vendor: aws/crt/vendor of the copy becomes what the archive holds and nothing else,
 #     over what was there; a directory with a build of the machine in it, an archive of
@@ -546,15 +547,18 @@ echo "$good  blood-aws-crt-$version-plan9-mips.tar.gz" >"$work/other/SHA256SUMS"
 attempt 3 "there is no archive for this system" "sums that name no archive for this system" -- --version "$version" --from "$work/other" --attestation skip
 
 # 11. Provenance. Each `gh` below is a script that answers as said and writes down what it
-# was asked (for baws on Windows, the same as a program: see below).
+# was asked (for baws on Windows, the same as a program: see below). Its fourth argument is
+# what it says of an attestation, where that is to be more than the words of a play: letters
+# and spaces.
 gh_that() {
+  answer=${4:-the answer of a gh that is played}
   mkdir -p "$work/gh-$1"
   {
     echo '#!/bin/sh'
     echo "echo \"\$*\" >>'$work/gh-$1/asked'"
     echo "case \$1 in"
     echo "  auth) echo 'You are not logged into any GitHub hosts, says a gh that is played' >&2; exit $2 ;;"
-    echo "  attestation) echo 'the answer of a gh that is played'; exit $3 ;;"
+    echo "  attestation) echo '$answer'; exit $3 ;;"
     echo "esac"
   } >"$work/gh-$1/gh"
   chmod +x "$work/gh-$1/gh"
@@ -579,7 +583,7 @@ gh_that() {
       echo "    return $2;"
       echo '  }'
       echo '  if (argc > 1 && strcmp(argv[1], "attestation") == 0) {'
-      echo '    puts("the answer of a gh that is played");'
+      echo "    puts(\"$answer\");"
       echo "    return $3;"
       echo '  }'
       echo '  return 0;'
@@ -615,7 +619,10 @@ last() {
   esac
 }
 gh_that out 1 1
-gh_that no 0 1
+# The one that finds no attestation says so as gh does; the one that is not logged in says
+# something else, and so does one that could not ask at all.
+gh_that no 0 1 'No attestations found for subject'
+gh_that cannot 0 1 'error creating Sigstore verifier'
 gh_that yes 0 0
 commit=0123456789abcdef0123456789abcdef01234567
 (
@@ -627,11 +634,23 @@ commit=0123456789abcdef0123456789abcdef01234567
   last "a gh that is not logged in"
   grep -q 'gh auth status. fails, and says' "$work/out" && grep -q 'says a gh that is played' "$work/out" ||
     fail "a gh that is not logged in: what gh auth status said was not shown"
-  attempt 1 "GitHub has no proof" "--source-digest, which makes the check required, and that gh" -- --version "$version" --from "$dir" --source-digest "$commit"
+  attempt 1 "could not be verified as built by" "--source-digest, which makes the check required, and that gh" -- --version "$version" --from "$dir" --source-digest "$commit"
+  if grep -q 'GitHub has no proof' "$work/out"; then fail "a gh that is not logged in and says nothing of attestations: and yet GitHub is said to have no proof"; fi
 )
 (
   PATH="$work/gh-no:$PATH"
   attempt 1 "GitHub has no proof" "a gh that finds no attestation" -- --version "$version" --from "$dir"
+)
+(
+  # A gh that could not ask: the archive is not verified, the status is the same, and
+  # nothing is said of what GitHub has.
+  PATH="$work/gh-cannot:$PATH"
+  attempt 1 "could not be verified as built by" "a gh that could not make its verifier" -- --version "$version" --from "$dir"
+  grep -q 'error creating Sigstore verifier' "$work/out" || fail "a gh that could not make its verifier: what it said was not shown"
+  if grep -q 'GitHub has no proof' "$work/out"; then fail "a gh that could not make its verifier: and yet GitHub is said to have no proof"; fi
+  # shellcheck disable=SC2086
+  run "$tool" $provenance "$dir/$archive" --version "$version"
+  expect 1 "could not be verified as built by" "--provenance, with a gh that could not make its verifier"
 )
 (
   PATH="$work/gh-yes:$PATH"
