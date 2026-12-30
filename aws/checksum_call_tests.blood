@@ -1194,3 +1194,25 @@ test "a call that ends with a checksum is written by one task at a time, and one
         assert SumGateCtl.body() == "10000\r\n${chunk}\r\n"
     }
 }
+
+test "an upload that ends with a checksum is sent neither a chunk nor the checksum after a write the transport fails" {
+    // `Faller` is the transport of `upload_tests.blood` that fails one write. Two chunks of 64
+    // KiB: the first is taken and the second fails, with `again` still to come.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4, Faller(2, "Cancelled"), Call.Live(sum_config()), Sums.Live } {
+        let chunk = std.text.from_utf8_lossy(std.Vec.filled<u8>(65_536, 104u8))
+        let upload = Sums.put_unsigned_upload(SumPut { key: "a" }, BodyOptions {})?
+        defer upload.close()
+        upload.write(std.bytes.of_str(chunk))?
+        let failed = try upload.write(std.bytes.of_str(chunk))
+        assert failed is .Err(e) && e.code == "Cancelled"
+        let later = try upload.write("again")
+        assert later is .Err(e) && e.code == "InvalidRequest" && std.text.contains(e.message, "a write of its body failed before")
+        let done = try upload.finish_response()
+        assert done is .Err(e) && e.code == "InvalidRequest" && std.text.contains(e.message, "a write of its body failed before")
+        // The first chunk and nothing behind it: no last chunk, no trailer, no end.
+        assert FallerCtl.writes() == 2
+        assert sum_chunks_cut(FallerCtl.body())? == 65_536
+        assert !std.text.contains(std.text.from_utf8_lossy(FallerCtl.body()), "x-amz-checksum")
+        assert FallerCtl.finished() == 0 && FallerCtl.closed() == [TAKEN]
+    }
+}

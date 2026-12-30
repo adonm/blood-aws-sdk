@@ -76,6 +76,11 @@ priv const MOST_KEPT: u64 = MOST_AT_ONCE
 /// the bytes that went out are not kept. A failure of `write` or `finish` says whether another
 /// upload can get past it (`Error.retryable`), and starting that one is the caller's.
 ///
+/// A `write` the transport fails ends the upload: what the service has of that piece is not
+/// known, so the request is given up there and then, without the end of its body, and the
+/// service stores nothing. Every later `write` and `finish` is refused as `InvalidRequest`,
+/// whatever made the write fail, a cancellation and a timeout around it included.
+///
 /// It is linear: a request under way holds a connection, so it is closed on every path, which
 /// `defer upload.close()` does. Closing before `finish` gives the upload up: the service gets
 /// no end of the body, and stores nothing. Writing needs `aws.Call`, as reading an `aws.Body`
@@ -93,6 +98,9 @@ pub linear struct Upload<O> {
     priv written: u64
     /// `finish` was called: nothing more is written.
     priv finished: bool
+    /// A write failed: what the service has of the body is not known, so the request was
+    /// given up, and nothing more is written or finished.
+    priv broken: bool = false
     /// On no wire: what is written is counted and dropped (`Upload.discarding`), or counted
     /// and kept on `tape` (`Upload.scripted`).
     priv discards: bool = false
@@ -217,6 +225,11 @@ pub fn Upload.scripted<O>(move output: Option<O>, refusal: Option<Error>, option
     }
 }
 
+/// What `write` and `finish` are refused with after a write that the transport failed.
+priv fn upload_broken<O>(u: Upload<O>) -> Error {
+    upload_misuse(u.request, u.tape.is_some(), "a write of its body failed before: what the service has of the body is not known, so the request was given up and nothing is stored. Start another upload")
+}
+
 /// What an upload fails as when its exchange ended before its body: the error the service
 /// answered with, or what broke.
 priv fn ended_early(request: Request, id: u64) -> Error needs { Call } {
@@ -249,7 +262,12 @@ priv fn ended_early(request: Request, id: u64) -> Error needs { Call } {
 /// body, as one that refuses the upload does; as `Timeout` when the service took nothing for as
 /// long as the transport waits; and as `InvalidRequest` for bytes past the length that was
 /// said, or after `finish`. After a failure the upload is over: `close` is what is left.
+///
+/// A failure of the transport, whichever it is (`Timeout`, `Cancelled`, a connection that
+/// broke), gives the request up at once: the service gets no end of the body and stores
+/// nothing, and a later `write` or `finish` fails as `InvalidRequest` and sends nothing.
 pub fn Upload.write<O>(mut u: Upload<O>, piece: [u8]) needs { Call } fails { Error } {
+    if u.broken { fail upload_broken<O>(u) }
     if u.finished { fail upload_misuse(u.request, u.tape.is_some(), "its body was finished: nothing is written behind the end") }
     if u.length is .Some(n) && u.written + piece.len() > n {
         fail upload_misuse(u.request, u.tape.is_some(), "its body is longer than the ${n} bytes it said")
@@ -270,9 +288,22 @@ pub fn Upload.write<O>(mut u: Upload<O>, piece: [u8]) needs { Call } fails { Err
     let at: u64 = 0
     while at < piece.len() {
         let end = if piece.len() - at > WRITE_PIECE { at + WRITE_PIECE } else { piece.len() }
-        if !Call.write(u.id, piece[at..end].to_vec())? {
-            u.finished = true
-            fail ended_early(u.request, u.id)
+        let taken = try Call.write(u.id, piece[at..end].to_vec())
+        match taken {
+            .Ok(true) => {},
+            .Ok(false) => {
+                u.finished = true
+                fail ended_early(u.request, u.id)
+            },
+            .Err(e) => {
+                // Some of the piece may be out and some not: a body that went on from here
+                // would have a hole or a repeat in it, and one that was ended would pass for
+                // whole. The request ends here instead, unfinished, and its number with it.
+                u.broken = true
+                Call.close(u.id)
+                u.id = 0
+                fail same(e)
+            },
         }
         u.written += end - at
         at = end
@@ -282,6 +313,7 @@ pub fn Upload.write<O>(mut u: Upload<O>, piece: [u8]) needs { Call } fails { Err
 /// The response of a finished upload: of the exchange, or of the whole request that takes its
 /// place where the transport takes a body whole. An error response is the failure.
 priv fn upload_answer<O>(mut u: Upload<O>) -> HttpResponse needs { Call } fails { Error } {
+    if u.broken { fail upload_broken<O>(u) }
     if u.finished { fail upload_misuse(u.request, u.tape.is_some(), "its body was finished before: an upload answers once") }
     let said = u.length ?? u.written
     if u.written != said {

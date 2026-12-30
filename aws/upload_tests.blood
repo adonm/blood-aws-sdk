@@ -442,3 +442,128 @@ test "a layer that stands in for a client answers an upload operation with one t
         }
     }
 }
+
+// A write that the transport fails: the upload ends there, and its body is never ended.
+
+priv struct Fallen {
+    body: Vec<u8>
+    writes: u64
+    finished: u64
+    closed: Vec<u64>
+}
+
+priv shareable service FallerCtl {
+    fn body() -> Vec<u8>
+    fn writes() -> u64
+    fn finished() -> u64
+    fn closed() -> Vec<u64>
+}
+
+priv fn new_fallen() -> std.sync.Mutex<Fallen> {
+    std.sync.Mutex.new(Fallen { body: [], writes: 0, finished: 0, closed: [] })
+}
+
+/// Takes `piece`, unless it is the write number `fail_at`, counted from 1.
+priv fn fall_take(mut t: Fallen, piece: Vec<u8>, fail_at: u64) -> bool {
+    t.writes += 1
+    if t.writes == fail_at { return false }
+    t.body.push_bytes(piece)
+    true
+}
+
+/// A transport that takes the body of a request piece by piece, fails its write number
+/// `fail_at` once, as `code`, and takes every write before and after it: what a write does
+/// that is cancelled, or whose connection broke. It answers 200 at the end of a body.
+priv layer Faller(fail_at: u64, code: str): Transport, FallerCtl {
+    let state: std.sync.Mutex<Fallen> = new_fallen()
+
+    fn send(req: HttpRequest) -> HttpResponse fails { Error } {
+        HttpResponse { status: 200, headers: [], body: [] }
+    }
+
+    fn uploads() -> bool { true }
+
+    fn begin(req: HttpRequest) -> u64 fails { Error } { TAKEN }
+
+    fn write(upload: u64, piece: Vec<u8>) -> bool fails { Error } {
+        let taken = state.with { mut t => fall_take(mut t, piece, fail_at) }
+        if !taken { fail Error { kind: .Transport, code: code.clone(), message: "the write of ${piece.len()} bytes to the request ${upload} failed" } }
+        true
+    }
+
+    fn finish(upload: u64) -> HttpResponse fails { Error } {
+        state.with { mut t => { t.finished += 1 } }
+        HttpResponse { status: 200, headers: [Header { name: "x-stored", value: "yes" }], body: [] }
+    }
+
+    fn end(upload: u64) fails { Error } {
+        state.with { mut t => { t.finished += 1 } }
+    }
+
+    fn close(stream: u64) {
+        state.with { mut t => t.closed.push(stream) }
+    }
+
+    fn body() -> Vec<u8> { state.with { mut t => t.body.clone() } }
+    fn writes() -> u64 { state.with { mut t => t.writes } }
+    fn finished() -> u64 { state.with { mut t => t.finished } }
+    fn closed() -> Vec<u64> { state.with { mut t => t.closed.clone() } }
+}
+
+priv fn fall_creds() -> Credentials {
+    Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY" }
+}
+
+test "an upload ends at a write the transport fails: nothing more is written, and its body is never ended" {
+    // A body of no stated length, which goes out in chunks: ended after the hole, it would pass
+    // for whole, and the service would store `aaaacccc`.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(fall_creds()), Signer.SigV4, Faller(2, "Cancelled"), Call.Live(here()) } {
+        let upload = begin_store("s3", false, StoreAsk { bucket: "logs", key: "a" }, BodyOptions {})?
+        defer upload.close()
+        upload.write("aaaa")?
+        let failed = try upload.write("bbbb")
+        // The failure of the transport, as it is.
+        assert failed is .Err(e) && e.kind == .Transport && e.code == "Cancelled"
+        // The request was given up there and then.
+        assert FallerCtl.closed() == [TAKEN]
+        let later = try upload.write("cccc")
+        assert later is .Err(e) && e.kind == .Config && e.code == "InvalidRequest" && std.text.contains(e.message, "a write of its body failed before")
+        let done = try upload.finish()
+        assert done is .Err(e) && e.kind == .Config && e.code == "InvalidRequest" && std.text.contains(e.message, "a write of its body failed before")
+        let again = try upload.finish()
+        assert again is .Err(e) && std.text.contains(e.message, "a write of its body failed before")
+        // The transport was asked for the failed write and for nothing behind it: no piece, and
+        // no end of the body.
+        assert FallerCtl.writes() == 2
+        assert std.text.from_utf8_lossy(FallerCtl.body()) == "aaaa"
+        assert FallerCtl.finished() == 0
+        // What was written counts what the transport took.
+        assert upload.written() == 4
+    }
+    // Closing it afterwards closes nothing twice.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(fall_creds()), Signer.SigV4, Faller(1, "ConnectionError"), Call.Live(here()) } {
+        let out = try store("s3", false, StoreAsk { bucket: "logs", key: "a" }, BodyOptions {}, ["aaaa", "bbbb"])
+        assert out is .Err(e) && e.code == "ConnectionError"
+        assert FallerCtl.closed() == [TAKEN]
+        assert FallerCtl.writes() == 1 && FallerCtl.finished() == 0 && FallerCtl.body().is_empty()
+    }
+}
+
+test "a piece that fails half way ends the upload too, whether or not the body said its length" {
+    // One piece of 300,000 bytes is handed over in two: the first is taken, the second fails.
+    // Written again, the piece would be in the body one and a half times.
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(fall_creds()), Signer.SigV4, Faller(2, "Timeout"), Call.Live(here()) } {
+        let piece = std.Vec.filled<u8>(300_000, 104u8)
+        let upload = begin_store("s3", false, StoreAsk { bucket: "logs", key: "a" }, BodyOptions { length: .Some(300_000) })?
+        defer upload.close()
+        let failed = try upload.write(piece)
+        assert failed is .Err(e) && e.code == "Timeout"
+        assert upload.written() == 262_128
+        let retried = try upload.write(piece)
+        assert retried is .Err(e) && e.code == "InvalidRequest" && std.text.contains(e.message, "a write of its body failed before")
+        let done = try upload.finish()
+        assert done is .Err(e) && e.code == "InvalidRequest" && std.text.contains(e.message, "a write of its body failed before")
+        assert FallerCtl.writes() == 2 && FallerCtl.body().len() == 262_128
+        assert FallerCtl.finished() == 0 && FallerCtl.closed() == [TAKEN]
+    }
+}

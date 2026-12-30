@@ -187,6 +187,12 @@ pub shareable service Transport {
     ///
     /// It fails as `Timeout` when the transport waited as long as it waits and the service took
     /// nothing, and as `InvalidRequest` for more bytes than the `content-length` said.
+    ///
+    /// A write that failed leaves a body nobody can vouch for: some of `piece` may be out and
+    /// some not. Whoever writes gives the request up then, with `close`, and neither writes on
+    /// nor ends the body, which in chunks would pass for whole: `aws.Upload` does so, and the
+    /// transport of `aws.crt` closes the request itself with a write that failed on its way
+    /// (not with one it refused as `InvalidRequest`, which changed nothing).
     fn write(upload: u64, piece: Vec<u8>) -> bool fails { Error } {
         fail Error { kind: .Config, code: aws.error.UPLOAD_CLOSED, message: "this transport has no request ${upload} to write ${piece.len()} bytes to: it takes the body of a request whole" }
     }
