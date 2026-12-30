@@ -378,3 +378,98 @@ test "the window of this transport is the one an upload cuts its pieces for" {
     // checksum behind it would be handed to the CRT in two.
     assert STREAM_WINDOW == aws.TRANSPORT_WINDOW
 }
+
+/// Writes pieces of 256 KiB to the request `upload` until a write fails, and says as what:
+/// to a server that reads nothing, the write that finds the buffers of the socket full waits.
+priv fn write_until_it_fails(upload: u64) -> str needs { aws.Transport } {
+    let piece = std.Vec.filled<u8>(262_144, 104u8)
+    loop {
+        let wrote = try aws.Transport.write(upload, piece)
+        match wrote {
+            .Ok(true) => {},
+            .Ok(false) => return "answered",
+            .Err(e) => return e.code.clone(),
+        }
+    }
+}
+
+/// What waiting for the answer of the request `upload` fails as.
+priv fn answer_fails_as(upload: u64) -> str needs { aws.Transport } {
+    let answered = try aws.Transport.answer(upload)
+    match answered {
+        .Ok(resp) => "answered ${resp.status}",
+        .Err(e) => e.code.clone(),
+    }
+}
+
+test "a write that fails gives its request up, and a request that is closed under a write or a wait says that it is closed" {
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        std.sys.Clock.Live,
+        Native,
+        aws.CredentialsProvider.Static(example_creds()),
+        Live.WithProvider(Options { proxy_from_env: false, request_timeout_ms: 60_000 }),
+    } {
+        // A server that accepts nothing and reads nothing: a body in chunks, of no length that
+        // was said, is taken until the buffers of the socket are full.
+        let listener = quiet_listener()?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = aws.HttpRequest { method: "PUT", url: "http://127.0.0.1:${port}/a", headers: [] }
+
+        // A timeout around the writes, long before the transport's own. The write it finds
+        // waiting fails as `Cancelled`, with megabytes out and a piece that is not.
+        let upload = aws.Transport.begin(req)?
+        defer aws.Transport.close(upload)
+        let cancelled = std.sync.Atomic.new<u64>(0)
+        let cut = try {
+            with_timeout(std.time.millis(300)) {
+                if write_until_it_fails(upload) == "Cancelled" { cancelled.store(1, std.sync.Ordering.SeqCst) }
+            }
+            false
+        } catch {
+            std.tasks.Timeout {} => true,
+        }
+        assert cut
+        assert cancelled.load(std.sync.Ordering.SeqCst) == 1
+        // The request went with that write: a body in chunks that was ended now would pass for
+        // whole, so there is nothing left to write to or to end.
+        let more = try aws.Transport.write(upload, std.bytes.of_str("abc"))
+        assert more is .Err(e) && e.kind == .Config && e.code == "UploadClosed"
+        let ended = try aws.Transport.finish(upload)
+        assert ended is .Err(e) && e.kind == .Config && e.code == "UploadClosed"
+
+        // Closed by one task while another writes: the writer is told that the request is
+        // closed, whether the close found it inside a write or between two. Not that the
+        // runtime is, which is still there.
+        let second = aws.Transport.begin(req)?
+        let said = scope {
+            let writer: std.tasks.Task<str, std.tasks.NoError> = fork { write_until_it_fails(second) }
+            // The request is under way once its connection is here.
+            let accepted = try std.sys.Net.accept(listener)
+            aws.Transport.close(second)
+            match accepted {
+                .Ok(conn) => std.sys.Net.close(move conn) ?? (),
+                .Err(_) => {},
+            }
+            std.tasks.Task.join(move writer)
+        }
+        assert said is .Ok(code) && code == "UploadClosed"
+
+        // And while another waits for its answer.
+        let third = aws.Transport.begin(req)?
+        let waited = scope {
+            let waiter: std.tasks.Task<str, std.tasks.NoError> = fork { answer_fails_as(third) }
+            let accepted = try std.sys.Net.accept(listener)
+            aws.Transport.close(third)
+            match accepted {
+                .Ok(conn) => std.sys.Net.close(move conn) ?? (),
+                .Err(_) => {},
+            }
+            std.tasks.Task.join(move waiter)
+        }
+        assert waited is .Ok(code) && code == "UploadClosed"
+    }
+}

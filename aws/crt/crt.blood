@@ -722,7 +722,6 @@ pub fn Runtime.close_response(rt: Runtime, stream: u64) needs { Native } {
     Native.stream_close(rt.handle.id, stream)
 }
 
-/// What a write to, or the end of, a request that is no longer there fails as.
 /// What the shim is told of an exchange: bit 0, the response of a success is wanted as it
 /// arrives; bit 1, the exchange is one of HTTP/2 or fails.
 priv fn how_of(req: aws.HttpRequest) -> u32 {
@@ -730,6 +729,8 @@ priv fn how_of(req: aws.HttpRequest) -> u32 {
     if req.http2 { how + 2u32 } else { how }
 }
 
+/// What a write to, or the end or the answer of, a request that is no longer there fails as:
+/// one that was closed before, or is closed while the write or the wait is under way.
 priv fn upload_closed(upload: u64) -> aws.Error {
     aws.Error {
         kind: .Config,
@@ -807,13 +808,16 @@ priv enum Handed {
 
 /// Hands `piece` to the exchange behind `entered`, or with `end` the end of its body, waiting
 /// while the shim takes nothing.
-priv fn hand_over(entered: std.ffi.MutPtr<u8>, fd: i32, piece: [u8], end: bool, how: Waiting) -> Handed needs { Native, std.sys.Poll } fails { aws.Error } {
+priv fn hand_over(entered: std.ffi.MutPtr<u8>, upload: u64, fd: i32, piece: [u8], end: bool, how: Waiting) -> Handed needs { Native, std.sys.Poll } fails { aws.Error } {
     let err_buf = std.Vec.zeroed_u8(ERR_CAP)
     let err_len = std.ffi.CSize.from_u64(0)
     loop {
         let code = Native.exchange_write(entered, piece, if end { 1u32 } else { 0u32 }, mut err_buf.slice_mut(0, ERR_CAP), mut err_len)
         if code == 0 { return .Taken }
         if code == ANSWERED { return .Answered }
+        // Closed under the writer, by another task or with its transport: the same failure as
+        // a write that comes after the close, and not the runtime's.
+        if code == ERR_CLOSED { fail upload_closed(upload) }
         if code != PENDING {
             fail failure(code, err_text(err_buf, err_len.to_u64(), "the body was not written"), false)
         }
@@ -837,15 +841,25 @@ priv fn write_on(h: Handle, upload: u64, piece: [u8], how: Waiting) -> bool need
     let at: u64 = 0
     while at < piece.len() {
         let end = if piece.len() - at > STREAM_WINDOW { at + STREAM_WINDOW } else { piece.len() }
-        match hand_over(entered, fd, piece[at..end], false, how)? {
-            .Taken => {}
-            .Answered => { return false }
-            .TimeUp => {
+        let handed = try hand_over(entered, upload, fd, piece[at..end], false, how)
+        match handed {
+            .Ok(.Taken) => {},
+            .Ok(.Answered) => { return false },
+            .Ok(.TimeUp) => {
                 // The request ends here, unfinished: a body in chunks that was ended now would
                 // pass for whole.
                 Native.stream_close(h.id, upload)
                 fail failure(ERR_TIMEOUT, "timed out writing the body of the request: the service took nothing for as long as this transport waits", false)
-            }
+            },
+            .Err(e) => {
+                // So it does after any other failure on the way: a cancellation, a connection
+                // that broke. Part of `piece` may be out and the rest not, and no caller can
+                // tell which. A piece the shim refused is the caller's mistake and changed
+                // nothing: past the length that was said, or behind the end. The request stays
+                // as it was then, and a body of a length that was said cannot end short.
+                if !e.failed_as(aws.error.INVALID_REQUEST) { Native.stream_close(h.id, upload) }
+                fail e.clone()
+            },
         }
         at = end
     }
@@ -862,7 +876,7 @@ priv fn end_on(h: Handle, upload: u64, how: Waiting) needs { Native, std.sys.Pol
     }
     defer Native.stream_leave(entered)
     let none: Vec<u8> = []
-    let _ = hand_over(entered, Native.exchange_write_fd(entered), none, true, how)?
+    let _ = hand_over(entered, upload, Native.exchange_write_fd(entered), none, true, how)?
 }
 
 priv fn finish_on(h: Handle, upload: u64, how: Waiting) -> aws.HttpResponse needs { Native, std.sys.Poll } fails { aws.Error } {
@@ -890,6 +904,8 @@ priv fn answer_on(h: Handle, upload: u64, how: Waiting) -> aws.HttpResponse need
         // What ended without an answer holds nothing more: its number goes now. An answer that
         // was taken before ended nothing, and whoever reads it keeps it.
         if open != 2 { Native.stream_close(h.id, upload) }
+        // Closed under the wait, as in `hand_over`.
+        if code == ERR_CLOSED { fail upload_closed(upload) }
         fail failure(code, err_text(err_buf, err_len.to_u64(), "the request failed"), false)
     }
     defer Native.result_free(result)
