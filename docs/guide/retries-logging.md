@@ -222,8 +222,14 @@ succeed.
   `InvalidSignatureException`, `SignatureDoesNotMatch` or `AuthFailure`, whose `Date` header is
   four minutes or more from the time the request was signed by. The last three are said of any
   signature that does not hold, so the date beside them decides; it is asked beside the first three
-  as well, since nothing else says what to correct by. An answer without a `Date` that can be read
-  corrects nothing.
+  as well, since nothing else says what to correct by. An answer without a `Date` that can be
+  believed corrects nothing.
+- **Which date is believed.** *Since 1.7.1.* An HTTP date as a server writes it,
+  `Thu, 01 Jan 2026 00:30:00 GMT`, of a time from 2020-01-01 to the end of 2199. A number, an
+  RFC 3339 date and a date outside those years correct nothing, whoever sent them: the date is read
+  before anything proves who answered, and a time that is kept is the time of every signature after
+  it. The bound is on the time the service says, not on how far this machine is from it. A machine
+  whose clock says 1970 is corrected by the fifty-six years it is behind.
 - **What happens then.** The difference between the service's time and this machine's is kept in
   the layer, and the error is handed up with `retryable: true`. The retry layer above sends the
   call again like any other, with its pause and against its quota, and that try is signed as of the
@@ -237,6 +243,12 @@ succeed.
   `provide` of `aws.Call.Live`, in memory, gone with the block. When the clock is set right while
   the program runs, the next refusal shows a date that is the clock's own, and the difference is
   taken away again.
+- **A difference that no longer holds is dropped.** *Since 1.7.1.* Where the clock's reading plus
+  the difference is outside 2020 to 2199, the difference is forgotten and the request is signed by
+  the clock as it is. That is the case after a clock that was decades ahead has been set right: its
+  correction would give a time decades ago, and a time before 1970 is signed by no signer, so no
+  request would be sent and no answer could correct it. In 1.7.0 such a layer, over a signer of the CRT, could
+  not sign until it was provided again. A clock that is still wrong after that is found wrong again.
 
 A signer reads the time it is to sign by with `HttpRequest.signing_time`, as `aws.crt.Live`,
 `aws.crt.Live.WithProvider` and `aws.Signer.SigV4` do. A signer of your own that reads its clock
@@ -288,6 +300,11 @@ reads the trait. On today's models 276 errors in 125 services carry it, 81 of th
   nothing away.
 - 27 errors in 21 services have neither a status nor a code that says so, and are retried for
   their mark alone. DynamoDB's `ReplicatedWriteConflictException`, a 400, is one of them.
+- One error is retried without a mark, a status or a code that says so, since 1.7.1:
+  `IDPCommunicationError` of AWS STS, a 400 that says the identity provider of
+  `AssumeRoleWithWebIdentity` or `AssumeRoleWithSAML` could not be reached. The model of STS does
+  not mark it, and botocore names it for STS alone (`RetryIDPCommunicationError`). The same code
+  from another service is not retried.
 - An error that ends [a stream of events](/guide/errors#in-a-stream) is marked through the union
   of the events: `aws.EventUnion.error_retryable`.
 - [An error after a 200](#late-errors) is retried by the codes the runtime knows. The mark

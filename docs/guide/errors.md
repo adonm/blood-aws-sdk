@@ -249,6 +249,9 @@ the service's protocol writes it:
   `__type` or `code` of the body, without its namespace: `com.amazonaws.sqs#QueueDoesNotExist` is
   `QueueDoesNotExist`. The message is the body's `message`, `Message` or `errorMessage`.
 - **XML protocols** (restXml, awsQuery, ec2Query): the `Code` and `Message` of the `Error` element.
+  A body that is not XML, as the page of a proxy is, is the message itself under a code that names
+  the status: its first 4096 bytes since 1.7.1, with `... (cut: the first 4096 of N bytes)` after
+  them where it is longer.
 - **rpcv2Cbor**: the `__type` of the CBOR body, without its namespace, and its `message`. The header
   and the `code` member that name an error in the JSON protocols are not read here.
 - **A response with no body to read**, as the answer to a `HEAD` request is: a code that names the
@@ -274,7 +277,8 @@ error document. Quote it when you ask AWS about a failed call.
   [A clock that is wrong](/guide/retries-logging#clock-skew) has the rule. *New in 1.7.0.*
 
 It is also `true` for an error the model of the service marks as one another try can
-get past (`smithy.api#retryable`), whatever its status: see
+get past (`smithy.api#retryable`), whatever its status, and since 1.7.1 for
+`IDPCommunicationError` of AWS STS, which the AWS SDKs retry without a mark: see
 [What a model marks retryable](/guide/retries-logging#model-marks).
 
 `ChecksumMismatch` is retryable when the answer came whole. `aws.Call.Live` checks such an answer
