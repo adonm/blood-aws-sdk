@@ -413,6 +413,8 @@ test "a project set up for Blood 0.0.26 is not added to: add otel and add otlp s
             assert got.code == 2 && got.out == ""
             assert got.err.starts_with("baws: the project was set up for Blood 0.0.26, and Blood 0.0.27 refuses what that left in `/p/package.blood`. `add` adds, and rewrites no grant that is there. Nothing was changed. To be changed by hand first, as ${BLOOD_0_0_27_GUIDE} says:\n    the grant `Grant { via: [\"http\", \"schedule\"], caps: [.Clock] }`, which lacks `source: .Blood` after its `via`")
             assert std.text.contains(got.err, "\n    the grant `Grant { via: [\"http\", \"tls\"], caps: [.Fs] }`, to be removed: `add` makes `tls` a dependency of the project itself\n")
+            // And what comes after the grants, so that the message is enough without the page.
+            assert got.err.ends_with("caps: [.Clock, .Env, .Fs, .Stdio] }`, which lacks `source: .Blood` after its `via` (or `source: .Git { url: \"...\" }` for a package that is not Blood's)\nThen `blood toolchain use 0.0.27`, and this command again: it adds `tls` first, as a dependency with the capability `.Fs`, and moves `package.lock`.\nIn the program, the `provide` that has `http.ClientFetch` gets a layer of `tls.Tls` beside it: `tls.Unaudited`, the TLS the client used before, or `tls.Disabled` for a collector reached without TLS.\n")
             assert std.sys.Fs.read_text("/p/package.blood")? == MANIFEST_OF_1_7
         }
         assert ToolLog.calls().is_empty()

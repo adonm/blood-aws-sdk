@@ -667,6 +667,13 @@ priv fn left_of_0_0_25(grants: str, manifest: str) -> Vec<str> {
     out
 }
 
+/// What follows the lines `left_of_0_0_26` names, so that the message is enough without the
+/// page it links: the pin, this command again, and the one line of the program. Tried on a
+/// project of Blood 0.0.26 with the four grants: with the grants changed and the pin moved,
+/// `add otel` adds `tls` and leaves `package.lock` at the tag of 0.0.27; with the pin still
+/// at 0.0.26, Blood refuses the manifest ("Grant has no field 'source'").
+priv const AFTER_0_0_26: str = "Then `blood toolchain use 0.0.27`, and this command again: it adds `tls` first, as a dependency with the capability `.Fs`, and moves `package.lock`.\nIn the program, the `provide` that has `http.ClientFetch` gets a layer of `tls.Tls` beside it: `tls.Unaudited`, the TLS the client used before, or `tls.Disabled` for a collector reached without TLS."
+
 /// What a project still has of Blood 0.0.26, and Blood 0.0.27 refuses: a grant that does not
 /// say where its package comes from (0.0.27: "Grant needs a field 'source'"), and the grant
 /// on the way from `http` to `tls`, which Blood does not take beside a `tls` the project
@@ -871,7 +878,7 @@ priv fn add_telemetry(plan: TelemetryPlan) -> u8 needs { std.sys.Stdio, std.sys.
         }
         let older = left_of_0_0_26((try std.sys.Fs.read_text(home.0)).ok() ?? "")
         if !older.is_empty() {
-            fail halt(EXIT_USAGE, "the project was set up for Blood 0.0.26, and Blood 0.0.27 refuses what that left in `${home.0}`. `add` adds, and rewrites no grant that is there. Nothing was changed. To be changed by hand first, as ${BLOOD_0_0_27_GUIDE} says:\n    ${std.text.join(older, "\n    ")}")
+            fail halt(EXIT_USAGE, "the project was set up for Blood 0.0.26, and Blood 0.0.27 refuses what that left in `${home.0}`. `add` adds, and rewrites no grant that is there. Nothing was changed. To be changed by hand first, as ${BLOOD_0_0_27_GUIDE} says:\n    ${std.text.join(older, "\n    ")}\n${AFTER_0_0_26}")
         }
     }
     if plan.dry_run {

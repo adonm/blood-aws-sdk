@@ -268,9 +268,11 @@ does, in this order:
 - **A project set up for Blood 0.0.26 is not added to.** Blood 0.0.27 refuses a grant that does
   not say where its package comes from, and refuses `tls` as a dependency of a project that
   grants on the way from `http` to it. `baws add otel` and `baws add otlp` stop with status 2
-  before Blood is asked, name each such grant, and change nothing.
-  [Moving your project to Blood 0.0.27](/guide/your-project#blood-0-0-27-telemetry) says what
-  to change by hand.
+  before Blood is asked, name each such grant with what to do about it, and change nothing.
+  The message says the rest too: `blood toolchain use 0.0.27`, the same command again, which
+  adds `tls` first, and the layer of `tls.Tls` the program gets beside `http.ClientFetch`.
+  [Moving your project to Blood 0.0.27](/guide/your-project#blood-0-0-27-telemetry) has it
+  in full.
 - **A project set up for Blood 0.0.25 is not added to.** There `otel` had the exporters that are
   `otel.http` from Blood 0.0.26, and what that left is refused by Blood 0.0.26: the four grants
   on the way from `otel` to `http`, an `otel` with the capabilities of the exporters, an
