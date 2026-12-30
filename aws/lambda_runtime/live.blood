@@ -152,13 +152,21 @@ priv fn failure_body(f: Failure) -> Vec<u8> {
     std.bytes.of_str(std.json.encode(f))
 }
 
-/// True when the Runtime API says it closes the connection after this answer
-/// (`Connection: close`), as a server does that answered before it read the request whole.
+/// True when the Runtime API closes the connection after this answer: it says so
+/// (`Connection: close`), as a server does that answered before it read the request whole,
+/// or, new in 1.7.1, the answer is of HTTP/1.0 and does not say `Connection: keep-alive`,
+/// which is how that version asks for a connection to be kept.
 priv fn says_close(a: Answer) -> bool {
-    for part in header_of(a, "Connection").split(",") {
-        if std.text.eq_ignore_ascii_case(part.trim(), "close") { return true }
+    let keeps = false
+    // Every `Connection` header the answer has: a server may say it in more than one.
+    for h in a.headers {
+        if !std.text.eq_ignore_ascii_case(h.name, "Connection") { continue }
+        for part in h.value.split(",") {
+            if std.text.eq_ignore_ascii_case(part.trim(), "close") { return true }
+            if std.text.eq_ignore_ascii_case(part.trim(), "keep-alive") { keeps = true }
+        }
     }
-    false
+    a.http10 && !keeps
 }
 
 /// One request and its answer on the connection `l`. The connection is opened anew when

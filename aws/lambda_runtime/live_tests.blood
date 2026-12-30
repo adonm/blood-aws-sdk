@@ -11,6 +11,8 @@ priv struct Reply {
     /// `Content-Length` and `body`, in writes of `raw_piece` bytes each (0: in one).
     priv raw: str = ""
     priv raw_piece: u64 = 0
+    /// The status line says HTTP/1.0 in place of HTTP/1.1.
+    priv http10: bool = false
 }
 
 priv fn length_in(head: str) -> u64 {
@@ -43,7 +45,7 @@ priv fn read_request(conn: std.os.Fd) -> Option<str> needs { std.sys.Net } fails
 }
 
 priv fn send_reply(conn: std.os.Fd, r: Reply) needs { std.sys.Net } fails { std.sys.IoError } {
-    let head = "HTTP/1.1 ${r.status} Said\r\n"
+    let head = "HTTP/${if r.http10 { "1.0" } else { "1.1" }} ${r.status} Said\r\n"
     for h in r.headers { head.push("${h.name}: ${h.value}\r\n") }
     if !r.raw.is_empty() {
         head.push("\r\n")

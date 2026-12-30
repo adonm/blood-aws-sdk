@@ -22,6 +22,9 @@ priv struct Answer {
     priv status: u16 = 0
     priv headers: Vec<aws.Header> = []
     priv body: Vec<u8> = []
+    /// Its status line says HTTP/1.0: a server of that version closes the connection after
+    /// its answer unless the answer says `Connection: keep-alive` (`says_close`).
+    priv http10: bool = false
 }
 
 /// What the head of an answer says: the answer without its body, and how long that is,
@@ -82,6 +85,7 @@ priv fn parse_head(text: str) -> Head fails { aws.Error } {
             let status = (try std.num.parse_u16(parts[1])).ok() ?? fail malformed("its status is no number")
             if status < 100 || status > 599 { fail malformed("its status is ${status}") }
             out.answer.status = status
+            out.answer.http10 = parts[0] == "HTTP/1.0"
             continue
         }
         let colon = (try line.find(":")).ok() ?? fail malformed("a header has no colon")
@@ -321,12 +325,12 @@ priv fn read_answer_as(conn: std.os.Fd, doing: str, stall_ns: u64, pending: bool
         while !read_chunks(mut chunks, seen.view_of())? {
             read_more(conn, mut seen, doing, stall_ns, pending)?
         }
-        return Answer { status: head.answer.status, headers: head.answer.headers.clone(), body: chunks.body }
+        return Answer { status: head.answer.status, headers: head.answer.headers.clone(), http10: head.answer.http10, body: chunks.body }
     }
     while seen.len() < from + head.length {
         read_more(conn, mut seen, doing, stall_ns, pending)?
     }
-    let out = Answer { status: head.answer.status, headers: head.answer.headers.clone() }
+    let out = Answer { status: head.answer.status, headers: head.answer.headers.clone(), http10: head.answer.http10 }
     out.body.push_bytes(seen.view_range(from, from + head.length))
     out
 }

@@ -274,3 +274,24 @@ test "the content type of a stream is what a header takes" {
     assert header_text_ok("text/event-stream") && header_text_ok("application/json; charset=utf-8")
     assert !header_text_ok("") && !header_text_ok("text/plain\r\nX-More: 1") && !header_text_ok("a\nb") && !header_text_ok("a\x00b") && !header_text_ok("a\x7fb")
 }
+
+priv fn closes_after(head: str) -> bool fails { aws.Error } {
+    says_close(parse_head(head)?.answer)
+}
+
+test "an answer says that the connection ends with it by `Connection: close`, or by being of HTTP/1.0 without `keep-alive`" {
+    // HTTP/1.1 keeps the connection unless it says otherwise.
+    assert !closes_after("HTTP/1.1 200 OK\r\nContent-Length: 0")?
+    assert !closes_after("HTTP/1.1 200 OK\r\nConnection: keep-alive")?
+    assert closes_after("HTTP/1.1 200 OK\r\nConnection: close")?
+    assert closes_after("HTTP/1.1 200 OK\r\nconnection: Upgrade ,  CLOSE")?
+    // In a second header of that name as well.
+    assert closes_after("HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nConnection: close")?
+    // New in 1.7.1: HTTP/1.0 ends it unless it says that it keeps it.
+    assert closes_after("HTTP/1.0 200 OK\r\nContent-Length: 0")?
+    assert closes_after("HTTP/1.0 200")?
+    assert !closes_after("HTTP/1.0 200 OK\r\nConnection: Keep-Alive")?
+    assert !closes_after("HTTP/1.0 200 OK\r\nConnection: x, keep-alive")?
+    assert closes_after("HTTP/1.0 200 OK\r\nConnection: keep-alive, close")?
+    assert parse_head("HTTP/1.0 200 OK")?.answer.http10 && !parse_head("HTTP/1.1 200 OK")?.answer.http10
+}
