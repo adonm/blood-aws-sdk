@@ -27,9 +27,10 @@ Both read what a service **sends**. The same holds the other way, for what a pro
   {{ $t.services_with_duplex }} services, Amazon Transcribe's `StartStreamTranscription` among
   them. Other SDKs call this a bidirectional stream: see [a call that goes both ways](#duplex).
 
-::: warning Not yet met by a service
-The calls that go both ways, and HTTP/2 under them, have been run against peers the tests play, on the loopback address and without
-TLS, and against no AWS service and no emulator: AWS Emulator has no HTTP/2. See [what has run](#duplex-tested).
+::: warning Met by one service, once
+On every push the calls that go both ways, and HTTP/2 under them, run against peers the tests play, on the loopback address and without
+TLS, and against no emulator: AWS Emulator has no HTTP/2. On AWS, in the proof, one of them was answered by its
+service, Amazon Transcribe, over TLS; the others have met no service. See [what has run](#duplex-tested).
 :::
 
 ## A body, piece by piece {#bytes}

@@ -435,8 +435,11 @@ a connection, after 12 hours: see [below](#elasticache-tokens).
 The tokens are the ones boto3 makes: the tests hold `rds` to the vector of botocore's
 `generate_db_auth_token`, and `dsql` and `dsql_admin` to those of its
 `generate_db_connect_auth_token` and `generate_db_connect_admin_auth_token`
-(<SourceLink path="aws/tokens_tests.blood" />). No token has been given to a database: this
-library has no database driver.
+(<SourceLink path="aws/tokens_tests.blood" />). No test gives a token to a database: this
+library has no database driver. On AWS, in the part `rds` of the
+[proof on AWS](/project/aws-proof#ran), which passed, `psql` signed a user of a PostgreSQL
+instance in with the token of `rds`, over TLS, and one that was changed was refused. The tokens
+for MySQL, Aurora and Aurora DSQL have been given to no database.
 
 A host that is more than a name (a scheme, a port, a path) fails as `InvalidRequest`, and so
 does a lifetime the signer does not take, before anything is signed.

@@ -238,7 +238,7 @@ succeed.
   the program runs, the next refusal shows a date that is the clock's own, and the difference is
   taken away again.
 
-A signer reads the time to sign as of with `HttpRequest.signing_time`, as `aws.crt.Live`,
+A signer reads the time it is to sign by with `HttpRequest.signing_time`, as `aws.crt.Live`,
 `aws.crt.Live.WithProvider` and `aws.Signer.SigV4` do. A signer of your own that reads its clock
 alone signs as before, and is retried once to no effect.
 
@@ -329,8 +329,9 @@ document:
   `TooManyRequestsException`, and the example fails unless `aws.Call.Retry` sent the call three
   times. [The S3 checksums example](/guide/examples#s3checks) reads an object through a transport
   that changes one byte, and fails unless the call was tried again before it failed as
-  `ChecksumMismatch`. No run has seen a service send `Retry-After`, answer 200 with an error, or
-  throttle the adaptive layer, and nothing has emptied a quota against a service.
+  `ChecksumMismatch`. No run has seen a service send `Retry-After` or answer 200 with an error.
+  On AWS, the part `load` emptied a quota of 10 tokens on a table DynamoDB throttles; of the
+  adaptive layer it records what it did there and holds it to nothing.
 - **The constants of the adaptive limiter were written from memory** of how the SDKs behave: 0.7,
   the scale of the cubic curve 0.4, the smoothing of the measured rate 0.8, the lowest rate 0.5
   tokens a second. They were not checked against the source of an SDK. The tests pin down what

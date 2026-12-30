@@ -15,7 +15,8 @@ Through 1.6.0 no signed request of this library had been accepted by AWS itself 
 credentials: the project was built without any. 1.7.0 is the release in which it was run against
 AWS: [Proof on AWS itself](/project/aws-proof) is a workflow that makes real things in a real
 account, asks them through the library and deletes them. Each of its seventeen parts has passed
-on AWS, over three runs of 29 December 2026 and not in one:
+on AWS, over three runs of 29 December 2026 and not in one, and a fourth run had five of them
+pass again on the code of the release:
 [What has run on AWS](/project/aws-proof#ran) has each of them, with the run it passed in and
 what had failed before.
 
@@ -1300,11 +1301,11 @@ workspace, runs the tests, builds the examples and sends [one request to the rea
 SQS](/project/testing#not-verified). Three things are different there:
 
 - **A program of your own does not link.** A package that is fetched from Git holds no CRT, and finds
-  one under `/usr/local` on Linux and macOS. On Windows Blood 0.0.25 resolves
+  one under `/usr/local` on Linux and macOS. On Windows Blood, as of 0.0.25, resolves
   `/usr/local/include/blood-aws-crt` to the drive, does not count it among the directories a package
   may name, and stops with `include directory C:/usr/local/include/blood-aws-crt resolves outside
   package root`. CI tried it with the CRT installed under the drive's root, and the link was turned
-  down. So no place the CRT is put makes a program outside a clone link there. A package inside a
+  down; it was not tried again on 0.0.26. So no place the CRT is put makes a program outside a clone link there. A package inside a
   clone of this repository links: the clone has `aws/crt/vendor`.
   `scripts/install-crt.sh --prebuilt --version v1.7.0 --vendor` fills
   that directory from the release's archive, in Git Bash, without CMake or a C build. That is the

@@ -6,7 +6,8 @@ delete everything.
 
 **What has been run.** The stack was deployed and the workflow has run in one account, the
 maintainer's, in `us-east-1`. Each of its seventeen parts has passed there, over three runs of
-29 December 2026 and not in one: `docs/project/aws-proof.md`, "What has run on AWS", has the
+29 December 2026 and not in one, and five of them again in a fourth run, on the commit that
+carries the version 1.7.0: `docs/project/aws-proof.md`, "What has run on AWS", has the
 run each passed in. The other three regions
 a run may work in (`us-west-2`, `eu-west-1`, `ap-southeast-2`) have not been tried. Teardown,
 and what replaces the id of the account, were also run against a stand-in for the AWS CLI

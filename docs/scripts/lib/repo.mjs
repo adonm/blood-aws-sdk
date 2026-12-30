@@ -205,6 +205,8 @@ export function repoFacts() {
     examples: testsIn(examplesAll),
     baws: testsIn(bawsAll),
     'aws.tools': testsIn(toolsAll),
+    // The programs of the proof on AWS, a member of the root workspace, so `blood test` runs their tests too. New in 1.7.0.
+    proof: testsIn(exists('aws-proof/programs/package.blood') ? files('aws-proof/programs', isBlood) : []),
   }
   // The tests of the telemetry workspace are not among those `blood test` runs at the root, and
   // so not in the total: scripts/check-telemetry.sh runs them.

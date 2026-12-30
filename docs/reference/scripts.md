@@ -322,9 +322,10 @@ it.
 In Git Bash, two forms exist: `--prebuilt` with `--vendor`, and `--provenance`. Every other form,
 the copy of a build and `--remove` included, is refused with status 1. Nothing is installed outside
 a clone there, because a program that depends on `aws.crt` from Git cannot link on Windows wherever
-the libraries are put. Blood 0.0.25 resolves `/usr/local/include/blood-aws-crt` to the drive, no
+the libraries are put. Blood, as of 0.0.25, resolves `/usr/local/include/blood-aws-crt` to the drive, no
 longer counts it among the system directories a package may name, and stops with
-`include directory C:/usr/local/include/blood-aws-crt resolves outside package root`.
+`include directory C:/usr/local/include/blood-aws-crt resolves outside package root`. It was not
+tried again on 0.0.26.
 
 ## `package-crt.sh` {#package-crt}
 

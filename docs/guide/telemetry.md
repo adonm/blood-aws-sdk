@@ -135,7 +135,7 @@ The times are those of `std.sys.Clock.now()`, the clock that does not go back. U
   (`aws.Streamed`, `aws.Events`) comes after the call has ended, and how long reading it takes is
   not in `duration_ns`.
 - **Decoding is not seen.** A client decodes the answer above `aws.Call`. An answer of success
-  that the client cannot read fails the operation with `aws.error.INVALID_RESPONSE`, and the hook
+  that the client cannot read fails the operation with `aws.error.MALFORMED_RESPONSE`, and the hook
   was told of a call that succeeded.
 - **The input is not seen.** A layer of `aws.Call` is handed the request as it goes on the wire,
   not the structure the program wrote. So the hook knows the service and the operation and not
@@ -772,6 +772,9 @@ instead.
   that knows the trace id and nothing of the request, so the program asks it and starts the
   span by its answer.
 - **No baggage**: `tracestate` goes on the requests, the `baggage` header does not.
-- **Nothing was run against a tracing backend or against AWS.** The OpenTelemetry Collector
-  takes the spans and the metrics, in CI; what shows them to a person has not, and AWS X-Ray
-  has answered no request of the sampler: [Limits](/project/limits#telemetry).
+- **A second backend.** The OpenTelemetry Collector
+  takes the spans and the metrics, in CI. In the part `telemetry` of the
+  [proof on AWS](/project/aws-proof#ran) one trace went through the AWS Distro for OpenTelemetry
+  Collector to AWS X-Ray and was read back, and X-Ray answered the sampler: its rules, and a
+  quota after the second report. No other backend has shown the spans, and none has stored the
+  metrics: [Limits](/project/limits#telemetry).

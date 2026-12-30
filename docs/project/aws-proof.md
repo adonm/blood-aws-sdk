@@ -1,6 +1,6 @@
 ---
 title: Proof on AWS itself
-description: A workflow, started by hand, that runs blood-aws against a real AWS account - a function and an extension on AWS Lambda, real events of ten sources, signatures and credentials, signed URLs of Amazon CloudFront, tokens for a cache and a database, a trace in AWS X-Ray - what each part shows, in which run each part passed on AWS, what the runs found, and what a run costs.
+description: A workflow, started by hand, that runs blood-aws against a real AWS account - a function and an extension on AWS Lambda, real events of ten sources, signatures and credentials, signed URLs of Amazon CloudFront, tokens for two caches and a database, a trace in AWS X-Ray - what each part shows, in which run each part passed on AWS, what the runs found, and what a run costs.
 ---
 
 # Proof on AWS itself
@@ -15,7 +15,8 @@ says, thing by thing, what that leaves.
 
 The workflow has run in an account of the maintainer, in `us-east-1`, from GitHub Actions,
 with a role assumed through OpenID Connect and no stored key. Each of the seventeen parts
-has passed there, over three runs of 29 December 2026. No run had every part pass:
+has passed there, over three runs of 29 December 2026, and a fourth run of that day had five
+of them pass again, on the commit that carries the version 1.7.0. No run had every part pass:
 
 | Part | Passed on AWS |
 |---|---|
@@ -35,7 +36,7 @@ a streamed upload, the name of a host without an address,
 the version number, and the pin of AWS's models with what is written from it: the catalog of
 `baws add`, the line of each checked-in client that records the commit, and the table of
 the part `services`, which has [one call more](#services). No part has run
-on AWS since the models moved. The last job of each of the three runs found nothing left in the
+on AWS since the models moved. The last job of each of the four runs found nothing left in the
 account.
 
 What those passes showed, with figures of the run of 29 December 2026 in which each part
@@ -188,7 +189,7 @@ from documentation alone is under [What the first run may trip over](#assumption
 | `lambda` | Five functions from `baws lambda package`, a layer, a function URL | That AWS Lambda takes the archive and starts the program, on x86-64 and on arm64; a buffered answer; what a caller sees when the handler fails, when it cannot read the event, and when the function cannot start; a streamed answer through `InvokeWithResponseStream` and through a function URL, as it arrives; a stream that is cut, whose failure a caller of `InvokeWithResponseStream` reads in the event `InvokeComplete`, and which a function URL ends as a whole answer of the bytes before the failure; a failure before the first byte, which a function URL that streams answers with 200 and the failure as the body; a throttled `Invoke` sent three times, once the limit holds. [The extension](/guide/lambda#extensions) from a layer: Lambda starts it, sends it `platform.report` with its metrics through the Telemetry API, and tells it of the shutdown |
 | `events` | A function for each source, and the source | A real event of Amazon SQS, Amazon SNS, an Amazon S3 notification, DynamoDB Streams, Kinesis Data Streams, an EventBridge rule, EventBridge Scheduler, a CloudWatch Logs subscription, an HTTP API of API Gateway and a function URL, each read by [the structure the runtime has for it](/guide/lambda#events). The events are kept as they came, to become fixtures of the tests |
 | `signing` | A bucket | The web identity provider of the CRT's default chain, with a token of GitHub; the credentials of a session (`AssumeRole`); Amazon S3 with the bucket in the host, which no emulator serves, and in the path; waiters and paginators; a presigned POST that `curl` sends, and one S3 refuses; restJson1 (AWS Lambda) and rpcv2Cbor (Amazon CloudWatch) |
-| `examples` | What ten [examples](/guide/examples) make | `list`, `handwritten`, `sqs`, `dynamodb`, `sns`, `s3`, `s3checks` with its presigned URLs sent by `curl`, `signatures` and `eventbridgev2`, as they are: streams up and down, multipart, the checksums of S3, what AWS makes of a signature that is wrong |
+| `examples` | What nine [examples](/guide/examples) make | `list`, `handwritten`, `sqs`, `dynamodb`, `sns`, `s3`, `s3checks` with its presigned URLs sent by `curl`, `signatures` and `eventbridgev2`, as they are: streams up and down, multipart, the checksums of S3, what AWS makes of a signature that is wrong |
 | `telemetry` | A sampling rule of AWS X-Ray | [`aws.xray_sampler`](/guide/telemetry#xray-sampling) fetches the rules of the account, decides by the one of the run, reports its statistics, and takes the quota X-Ray answers with when it answers with one. The program of the guide sends a trace through the AWS Distro for OpenTelemetry Collector, and it is read back from X-Ray with `BatchGetTraces` |
 | `app` | A bucket, a table with a stream, three queues, a topic, a rule, four functions | A small application of which everything is written with the library. The functions are Blood programs that call AWS with the credentials of their execution role, linked to the CRT with `baws lambda package --dynamic`: a notification of Amazon S3 is read, the object is fetched, an item is written once (`PutItem` with a condition) and counted (`UpdateItem`), and a message, a notification and an event are sent on. A second function answers Amazon SQS with a [partial batch response](/guide/lambda#events): the message that fails reaches the dead-letter queue, the others of its batch are not handed over again. A third reads the stream of the table. The driver makes all of it through the clients (`CreateFunction`, `CreateEventSourceMapping`, `PutBucketNotificationConfiguration`), then reads it back: `Query` and `Scan` in pages, `BatchGetItem`, `TransactWriteItems` and its cancellation reasons, `FilterLogEvents` for each request id, a cold start and warm invocations, a function stopped at its time limit |
 | `credentials` | A bucket, a build project of AWS CodeBuild, an EC2 `t3.nano` | Every source of the [default chain](/guide/credentials) with AWS at the other end: a token of GitHub by the variables of the environment and by a profile with `web_identity_token_file`; keys in the environment; profiles of the shared credentials file and of the config file, `AWS_PROFILE` and `default`; `role_arn` with `source_profile`, an external id and a session name, three profiles deep; `credential_process`; the container endpoint inside a build of AWS CodeBuild and `credential_source = EcsContainer`; the metadata service with a token (IMDSv2) on an instance and `credential_source = Ec2InstanceMetadata`. The order of the chain. STS: `AssumeRole` refused for a wrong external id, session tags, a duration and one that is refused, `GetSessionToken`, the endpoint of the region and `sts.amazonaws.com`, `DecodeAuthorizationMessage` on a refusal of Amazon EC2. A clock half an hour off, both ways: `RequestTimeTooSkewed` |

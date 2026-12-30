@@ -1,6 +1,6 @@
 ---
 title: The Lambda runtime
-description: The package aws.lambda_runtime, declaration by declaration - the RuntimeApi service and its three layers, run, run_raw and start, response streaming, what a handler is given, the failure Lambda is told, the event structures and how they read null, the error codes and the environment it reads.
+description: The package aws.lambda_runtime, declaration by declaration - the RuntimeApi service and its layers, run, run_raw and start, response streaming, what a handler is given, the failure Lambda is told, the event structures and how they read null, the error codes and the environment it reads.
 ---
 
 # The Lambda runtime: `aws.lambda_runtime`
@@ -587,8 +587,8 @@ connection: a second one written behind it is not read and not answered.
 documents](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html) that "Lambda retries to send telemetry
 (with backoff) in the absence of a listener, or if the POST request encounters an error", and
 not which answers count as an error. So a batch answered 503 or 408 is expected to come again;
-this package has not seen Lambda do it, since [no delivery of Lambda has reached
-it](/guide/lambda#telemetry). A body that is too long is not read before it is answered: a
+this package has not seen Lambda do it: of Lambda's own deliveries it has read
+[`platform.report` in the proof on AWS, and nothing else](/guide/lambda#telemetry). A body that is too long is not read before it is answered: a
 sender that is still writing it may see its connection closed and not the 400.
 
 **The queue is bounded by memory, not by a number of events.** It holds 16 MiB, counted as the

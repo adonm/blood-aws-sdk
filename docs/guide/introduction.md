@@ -5,8 +5,9 @@ description: What blood-aws is, what is in it, and how far it goes.
 
 # Introduction
 
-blood-aws is a native AWS SDK for [Blood](https://github.com/anomalyco/blood): one client for each AWS service, generated
-from AWS's own service models, provided as a layer, on top of AWS's C runtime.
+blood-aws is a native AWS SDK and a Lambda runtime for [Blood](https://github.com/anomalyco/blood): one client for each AWS service, generated
+from AWS's own service models, provided as a layer, on top of AWS's C runtime, and a runtime that
+makes a Blood program an AWS Lambda function.
 
 A function says which services it calls and how it can fail, and nothing else:
 
@@ -38,6 +39,15 @@ once, where the program starts:
   {{ $facts.native_functions }} functions. See [The C shim](/reference/shim).
 - **A generator**, written in Blood, that turns the Smithy model of a service into a package of
   declarations. See [Generating a service](/guide/generating).
+- **A runtime for AWS Lambda**, `aws.lambda_runtime`, new in 1.3.0: a Blood program as a Lambda
+  function or an extension, with typed events, and `baws lambda package` writes the zip Lambda
+  takes. See [AWS Lambda](/guide/lambda).
+- **A transfer manager for Amazon S3**, `aws.s3transfer`: a file goes up in parts and comes back
+  in ranges, several at once. See [Amazon S3](/guide/s3).
+- **Telemetry**, new in 1.4.0, in packages of their own: the calls as OpenTelemetry spans
+  (`aws.otel`), as metrics (`aws.metrics`, and over OTLP with `aws.otlp`), and a sampler by the
+  rules of AWS X-Ray (`aws.xray_sampler`), which is experimental. See
+  [Telemetry](/guide/telemetry).
 - **`baws`, a command-line tool**, new in 1.1.0: `baws add kinesis` writes the
   client of a service into a project of your own, `baws doctor` says what the project needs on
   its machine, and `baws crt install` installs the CRT from a release. It needs no Blood and no
@@ -46,7 +56,8 @@ once, where the program starts:
   emulator in CI. See [The example programs](/guide/examples).
 - **A promise, from 1.0.0 on**: a program written against one release keeps compiling with the
   later ones of the same major version. [Compatibility](/project/compatibility) says what that
-  covers and what it cannot. Code written for 0.7.0 changes first:
+  covers and what it cannot. A program on 1.6.0 moves to Blood 0.0.26 with 1.7.0:
+  [From 1.6.0 to 1.7.0](/guide/upgrading#to-1-7-0). Code written for 0.7.0 changes first:
   [Upgrading from 0.7 to 1.0](/guide/upgrading).
 
 ## What the research found
@@ -74,14 +85,17 @@ It is young, and the language under it is early pre-alpha:
   {{ $facts.blood_version }}, and a later Blood may not compile it. The promise of blood-aws holds
   for the Blood a release names, and [a minor version follows Blood](/project/compatibility#blood)
   when it moves.
-- Streaming is not proven. An answer can be [read as it arrives](/guide/streams), and a request
+- Streaming has met AWS in part. An answer can be [read as it arrives](/guide/streams), and a request
   body that is a stream of bytes [written piece by piece](/guide/streams#uploads): both have met
-  AWS Emulator. An operation that sends a stream of events while it is answered is generated, and
+  AWS Emulator, and Amazon S3 in the part `transfer` of the
+  [proof on AWS](/project/aws-proof#ran); in its part `streams`, streams of events were read from
+  Amazon Bedrock, Kinesis and CloudWatch Logs. An operation that sends a stream of events while it is answered is generated, and
   goes over HTTP/2: [such calls](/guide/streams#duplex) meet scripted peers, without TLS, on every
-  push, and one of them has met a service, Amazon Transcribe, over TLS.
+  push, and one of them has met a service, Amazon Transcribe, over TLS; the others have met none.
 - It has been run against AWS itself since 1.7.0, and in part: a [workflow](/project/aws-proof)
   makes real things in a real account and asks them through the library. Each of its seventeen
-  parts has passed, over three runs, in one account and one region. On every push
+  parts has passed, over three runs, in one account and one region, and five of them again in a
+  fourth run, on the code of the release. On every push
   AWS Emulator stands in for AWS: the signatures rest on AWS's published test vectors and on the
   emulator, which verifies every request it is sent. What neither the emulator serves nor a
   part of that workflow calls has met scripted peers alone: [Limits](/project/limits#not-verified).
@@ -106,6 +120,7 @@ uses AWS's public API models and AWS's open-source C libraries.
 |---|---|
 | Call AWS from a project of your own | [Getting started](/guide/getting-started) |
 | Build the library from source, or run its tests | [Working in a clone](/project/contributing#clone) |
+| Move a program from 1.6.0 to 1.7.0 | [From 1.6.0 to 1.7.0](/guide/upgrading#to-1-7-0) |
 | Move code written for 0.7.0 | [Upgrading from 0.7 to 1.0](/guide/upgrading) |
 | Know what a release may change | [Compatibility](/project/compatibility) |
 | Understand the code above without knowing Blood | [Blood in ten minutes](/guide/blood-concepts) |

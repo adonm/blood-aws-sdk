@@ -154,6 +154,10 @@ blood check
 AWS_REGION=eu-west-1 blood run app.main
 ```
 
+`blood check` needs no account. `blood run` calls Amazon SQS, so it needs credentials of AWS, or
+an emulator to call: [step 8](#run) says where the credentials are looked for, and how to point the
+program at AWS Emulator.
+
 Reading it from the bottom:
 
 - `main` needs `std.sys.Host`, which is what the operating system gives a program: the clock, random

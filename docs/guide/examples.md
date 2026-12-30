@@ -99,8 +99,11 @@ shows how such a layer is written.
 
 ### Against AWS itself {#real-aws}
 
-These programs have only ever run to their end against AWS Emulator. Against a real account, expect
-what an emulator does not do:
+On every push these programs run to their end against AWS Emulator. Nine of them have also run
+to their end on AWS, as they are, in the part `examples` of the
+[proof on AWS](/project/aws-proof#parts), which passed: `list`, `handwritten`, `sqs`, `dynamodb`,
+`sns`, `s3`, `s3checks`, `signatures` and `eventbridgev2`. The others have met the emulator alone.
+Against a real account, expect what an emulator does not do:
 
 - **Names stay taken for a while.** SQS refuses a queue's name for 60 seconds after the queue was
   deleted, and a deleted table, schedule group or event bus is still being deleted for a moment.
@@ -272,7 +275,9 @@ signed.
 The codes are those of AWS Emulator: `SignatureDoesNotMatch`, `RequestTimeTooSkewed` and
 `AccessDenied`. AWS words some of them by the protocol of the service, `InvalidSignatureException`
 and `AccessDeniedException` for a JSON service and `InvalidAccessKeyId` for S3, and the program
-takes those too. Each line it prints says which code came. It has only run against the emulator.
+takes those too. Each line it prints says which code came. On every push it runs against the
+emulator; on AWS it ran in the part `examples` of the [proof on AWS](/project/aws-proof#parts),
+which passed.
 
 One case proves less than it seems. The emulator finds the service of a request in the credential
 scope of its signature, so a request without a signature finds no service there and is refused

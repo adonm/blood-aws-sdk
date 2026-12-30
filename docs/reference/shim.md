@@ -78,8 +78,8 @@ A C call keeps the place its task has in Blood's pool until it returns, and a wa
 scheduler knows about does not: see [what blocks](/guide/pagination-concurrency#what-blocks-and-for-how-long).
 So the binding does not wait for a response inside C:
 
-1. `http_start` copies the request, takes a connection from the pool and returns. The exchange goes on
-   on the CRT's event loop threads.
+1. `http_start` copies the request, takes a connection from the pool and returns. The exchange
+   continues on the CRT's event loop threads.
 2. The task waits with `std.sys.Poll` on the descriptor of the call, for as long as `http_left_ns` says.
    The shim writes to that descriptor when the response is whole or the exchange has failed, and
    only after the connection has gone back to the pool, or has left it for good where it is
@@ -284,8 +284,10 @@ with the credentials the CRT resolves, and checked against the test vector of th
 The CRT's signer for events is not called.
 
 **What has run.** The shim's checks and the tests of `aws.crt` play an HTTP/2 peer on the loopback
-address, without TLS: see [how it is checked](#checked). The handshake that asks for `h2` has been
-made by no check and no test, and no AWS endpoint or emulator has been spoken to over HTTP/2.
+address, without TLS: see [how it is checked](#checked). The handshake that asks for `h2` is
+made by no check and no test, and no emulator has been spoken to over HTTP/2. On AWS it was made
+in the part `streams` of the [proof on AWS](/project/aws-proof#streams), which passed: Amazon
+Transcribe and Kinesis were spoken to over HTTP/2 and TLS.
 
 ## Conventions
 

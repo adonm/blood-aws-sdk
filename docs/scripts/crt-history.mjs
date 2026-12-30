@@ -124,7 +124,7 @@ export function crtSince(history = crtHistory()) {
   }
   const last = (crt) => crt.releases[crt.releases.length - 1].version
   const patches = newest.patches.length
-  return {
+  const since = {
     newest: newest.releases[0].version,
     built: last(newest),
     tags: last(oldest),
@@ -132,6 +132,23 @@ export function crtSince(history = crtHistory()) {
     patches: patches === 1 ? 'one patch' : `${count(patches)} patches`,
     the_patches: patches === 1 ? 'the patch' : patches === 0 ? 'no patch' : `the ${count(patches)} patches`,
   }
+  return { ...since, sentence: sinceSentence(since) }
+}
+
+/**
+ * The sentence under the table, in README.md and on the site. A release that is the first with
+ * its tags, or with its CRT, is said to be that, and not "every release since" itself.
+ */
+function sinceSentence(since) {
+  const crt = `with the commits, ${since.the_patches} and the script that builds it`
+  const tags = `The ${count(since.libraries)} tags of ${since.newest}`
+  if (since.tags === since.newest) {
+    return `${since.newest} is the first release with its ${count(since.libraries)} tags, and the first with its CRT: ${crt.slice(5)}.`
+  }
+  if (since.built === since.newest) {
+    return `${tags} are those of every release since ${since.tags}, and ${since.newest} is the first with its CRT: ${crt.slice(5)}.`
+  }
+  return `${tags} are those of every release since ${since.tags}, and its CRT, ${crt}, is that of every release since ${since.built}.`
 }
 
 function count(n) {
@@ -156,8 +173,7 @@ function readmeTable(history) {
   const since = crtSince(history)
   lines.push(
     '',
-    `The ${count(since.libraries)} tags of ${since.newest} are those of every release since ${since.tags}, and its CRT, with the commits, ` +
-      `${since.the_patches} and the script that builds it, is that of every release since ${since.built}.`,
+    since.sentence,
   )
   return lines.join('\n')
 }

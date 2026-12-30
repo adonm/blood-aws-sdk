@@ -80,7 +80,7 @@ Each release from v0.7.0 on carries the CRT already built,
 as one archive for each system and a file of their SHA-256 sums, `SHA256SUMS`. Two programs fetch
 the archive of your system, check it and install it, with no clone, no CMake and no C build.
 
-[`baws`](/reference/baws#crt), the project's command-line tool, which
+One is [`baws`](/reference/baws#crt), the project's command-line tool, which
 [Getting started](/guide/getting-started#baws) installs. Its command line is under
 [the compatibility promise](/project/compatibility#baws) from 1.3.0:
 
@@ -101,8 +101,8 @@ sh install-crt.sh --prebuilt --version v1.7.0</code></pre></div>
 In a clone it is `scripts/install-crt.sh --prebuilt --version v1.7.0`. Write no `sudo` in front
 of either. Both prepare everything as you, in a temporary directory only you can read, and ask for
 `sudo` once, for one fixed command that copies the checked files into place and makes them root's. Where
-the two directories are yours to write (Homebrew on an Intel Mac, a member of the group `staff` on
-Debian), they do not ask, and what is installed is then yours, not root's: the last lines say whose
+the two directories are yours to write (a member of the group `staff` on
+Debian, for one), they do not ask, and what is installed is then yours, not root's: the last lines say whose
 it is, and warn when others than root can write where it was put.
 
 What follows is written for the script, and holds for `baws crt install` with the same options;
@@ -228,8 +228,8 @@ without a C build. `--vendor` works the same on Linux and macOS: see
 
 Nothing is installed outside a clone on Windows, and the script refuses to try. A program outside
 the clone that depends on `aws.crt` from Git cannot link there, wherever the libraries are put:
-Blood 0.0.25 resolves `/usr/local/include/blood-aws-crt` to the drive, no longer counts it among the
-directories a package may name, and stops with
+Blood, as of 0.0.25, resolves `/usr/local/include/blood-aws-crt` to the drive, no longer counts it among the
+directories a package may name, and stops with the line below. It was not tried again on 0.0.26.
 
 ```text
 include directory C:/usr/local/include/blood-aws-crt resolves outside package root
@@ -322,7 +322,7 @@ as a build; `--build-generator` asks for that whatever the project has.
 ::: info `scripts/add-client.sh` was removed in 1.7.0
 Up to 1.6.0 a script did the same without `baws`: it built the generator of the project's commit
 on each run. `baws add` does what it did, and `baws add --build-generator` builds the generator the
-way it did. The script is still in the tag `v1.7.0` and in the tags before it; from 1.7.0 on no
+way it did. The script is still in the tag `v1.6.0` and in the tags before it; from 1.7.0 on no
 check runs it.
 :::
 
@@ -514,8 +514,14 @@ blood pkg lock
 blood check
 ```
 
-Nothing else does it, on Blood 0.0.25. `blood pkg add` with the new tag, for one package while the
-others are at the old one, changes nothing, and `blood pkg update` keeps what a tag pins:
+That is for a release written for the Blood the project is on already. Where the release moves
+to another Blood as well, as 1.7.0 does, the second step is `blood pkg update`, once the new
+Blood is installed and pinned: Blood's own packages, where a project has some, then move to the
+tag of the new compiler. [Moving your project to Blood 0.0.26](#blood-0-0-26) has those lines.
+
+The first step is needed either way: nothing else moves the tags. That was tried on Blood 0.0.25,
+and not again on 0.0.26. `blood pkg add` with the new tag, for one package while the
+others are at the old one, changed nothing, and `blood pkg update` alone kept what a tag pins:
 
 ```text
 pkg: `aws` exceeds its package.blood edge: incompatible versions 0.3.0 and 0.2.0
@@ -539,7 +545,8 @@ up to date.
 ## Moving your project to Blood 0.0.26 {#blood-0-0-26}
 
 `v1.7.0` is written for Blood 0.0.26, and a project moves to both at once:
-[From 1.6.0 to 1.7.0](/guide/upgrading#to-1-7-0) has the steps.
+[From 1.6.0 to 1.7.0](/guide/upgrading#to-1-7-0) has the steps. With Blood 0.0.26 installed, and
+`v1.7.0` written in the lines of `package.blood` that name this library:
 
 ```sh
 blood toolchain use 0.0.26
@@ -547,14 +554,17 @@ blood pkg update
 blood check
 ```
 
+`blood pkg update` here, and not the `blood pkg lock` of [a move within one Blood](#moving):
+Blood's own packages, where a project has some, move to the tag of the new compiler.
+
 What decides it is telemetry. Blood 0.0.26 moved the OTLP exporters out of its package
-`otel` into a new one, `otel.http`, with other types, so `aws.otlp` of `v1.7.0` does not
+`otel` into a new one, `otel.http`, with other types, so `aws.otlp` of `v1.6.0` does not
 compile on 0.0.26 and that of `v1.7.0` does not compile on 0.0.25. A project that depends on
 Blood's `otel` has [its manifest to change](/guide/upgrading#telemetry-manifest-1-7-0), and
 one that calls `aws.otlp` has [a few lines of source](/guide/upgrading#otlp-1-7-0).
 
 The rest did not need the move. The runtime, the binding, the generator, the clients, the
-Lambda runtime and `baws` of `v1.7.0` type-check on Blood 0.0.26 as they are, and those of
+Lambda runtime and `baws` of `v1.6.0` type-check on Blood 0.0.26 as they are, and those of
 `v1.7.0` on Blood 0.0.25: both were tried, with `blood check` in a clone. They are tested with
 0.0.26 only, and [the promise](/project/compatibility#blood) is for the Blood a release names.
 
@@ -635,8 +645,8 @@ project is not read any more and can be deleted.
 - **Only the checked-in clients can be named.** The clients of the other services are not
   published. [One command](#any-service) generates any of them into your project, and
   no fork is needed.
-- **A release is written against one Blood.** `v1.7.0` is written against Blood 0.0.25, and
-  pins it, as `v1.5.0`, `v1.4.0`, `v1.3.0` and `v1.2.0` do. `v1.1.0` was written against Blood 0.0.23, as `v1.0.0`, `v0.7.0`, `v0.6.0`, `v0.5.0` and `v0.4.0` were. `v0.3.0` and `v0.2.0` were written against Blood
+- **A release is written against one Blood.** `v1.7.0` is written against Blood 0.0.26, and
+  pins it. `v1.6.0`, `v1.5.0`, `v1.4.0`, `v1.3.0` and `v1.2.0` were written against Blood 0.0.25. `v1.1.0` was written against Blood 0.0.23, as `v1.0.0`, `v0.7.0`, `v0.6.0`, `v0.5.0` and `v0.4.0` were. `v0.3.0` and `v0.2.0` were written against Blood
   0.0.22. Blood 0.0.23 takes both as they are in a project of your own: with `v0.3.0` a program was
   checked, built and run there, and with `v0.2.0` it was checked. A clone of either tag pins 0.0.22,
   and Blood 0.0.23 refuses a pin older than itself until `BLOOD_TOOLCHAIN=0.0.22` names an installed
@@ -644,8 +654,8 @@ project is not read any more and can be deleted.
   0.0.23 compiles it, and it links on Linux only. Blood 0.0.24 and 0.0.25
   [refuse one function of the runtime](#blood-0-0-25) as every release from `v0.4.0` to `v1.1.0`
   has it; the three releases before those were not tried on them.
-- **Not on Windows.** A program that depends on `aws.crt` from Git does not link there: Blood 0.0.25
-  refuses a directory outside the package on Windows. So this way of depending on the library is for
+- **Not on Windows.** A program that depends on `aws.crt` from Git does not link there: Blood, as of
+  0.0.25, refuses a directory outside the package on Windows, and it was not tried again on 0.0.26. So this way of depending on the library is for
   Linux and macOS: see [step 1](#crt-windows) and [Limits](/project/limits#platform).
 - **The CRT is a second step.** It is taken from a release, which carries it
   [as an archive](#crt-archive) for Linux on glibc and for macOS 15 on arm64, or built

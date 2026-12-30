@@ -32,7 +32,7 @@ without a second thought. Nothing to come has a date.
 | 1.4.0 | Telemetry: a hook on every call, trace propagation, OpenTelemetry spans and metrics; more of Lambda: six more typed events and response streaming; the models of AWS of 23 December 2026 | <a :href="$facts.repository + '/issues/12'" target="_blank" rel="noreferrer">#12</a>, but for what moved to 1.5.0. Released. No program on 1.3.0 has anything to change, and an update of the models [changed seven declarations of generated clients](/guide/upgrading#models-1-4-0): [below](#released-1-4-0) |
 | 1.5.0 | What 1.4.0 left: a signer for Amazon CloudFront, tokens for Amazon ElastiCache and Amazon MemoryDB, the Lambda Extensions API and seven more typed events, checks written in Blood, CI on arm64 | Released, but for what moved to 1.6.0. No program on 1.4.0 has anything to change: [below](#released-1-5-0) |
 | 1.6.0 | The Lambda Telemetry and Logs APIs, the events that were left, test layers that script an upload, OpenTelemetry metrics over OTLP, X-Ray's sampling rules | Released, but for what moved to 1.7.0. No program on 1.5.0 has anything to change: [below](#released-1-6-0) |
-| 1.7.0 | Blood 0.0.26; proof on AWS itself, and what its runs found put right; `scripts/add-client.sh` removed; the models of AWS of 28 December 2026. The last feature release that is planned | Released, but for the sampler of X-Ray, which stays experimental. Each part of the proof has passed on AWS, over three runs. A program moves to Blood 0.0.26 with it: [below](#planned-1-7-0) |
+| 1.7.0 | Blood 0.0.26; proof on AWS itself, and what its runs found put right; `scripts/add-client.sh` removed; the models of AWS of 28 December 2026. The last feature release that is planned | Released, but for the sampler of X-Ray, which stays experimental. Each part of the proof has passed on AWS, over three runs, and five of them again in a fourth. A program moves to Blood 0.0.26 with it: [below](#planned-1-7-0) |
 
 The plan has fewer releases than it had. The issues were written when this work was planned as more
 versions, and what was left moved up twice: 0.5.0 was released as one version where four were
@@ -68,7 +68,7 @@ the first item is what following it costs. Each item says what came of it.
   Point), and the other seven once what had failed was changed, in the library or in the
   proof (an application of functions that call AWS, credentials and their renewal, 300 MiB
   through Amazon S3, calls under load, one call to each of 377 services, a token for Amazon
-  MemoryDB).
+  MemoryDB). A fourth run had five of the first ten pass again, on the code of the release.
   The runs found faults of the library, which 1.7.0 puts right
   ([what the parts found](/project/aws-proof#found)): a streamed upload with a checksum
   behind it that Amazon S3 refused, a function that calls AWS and could not start on Lambda
@@ -809,8 +809,8 @@ when what its first line names comes, or [when a user asks](#after-1-7-0).
 *Done in part in 1.7.0.* Through 1.6.0 no signed request of this library had been accepted by
 AWS. The [proof on AWS itself](/project/aws-proof#ran) changed that for what its parts call:
 each of the seventeen has passed, over three runs of 29 December 2026, in one account and one
-region. In them AWS answered in each of the seven protocols, and one call went to each of 377
-services, most of which refused it to a caller that may not, after its signature was taken.
+region, and five of them again in a fourth run, on the code of the release. In them AWS answered in each of the seven protocols, and one call went to each of 377
+services, most of which took its signature and refused the call, because the caller may not make it.
 See [Limits](/project/limits#not-verified).
 
 What remains is what no part calls. Of what the emulator cannot serve, SigV4A, the
@@ -857,8 +857,8 @@ Windows the workspace builds and its tests pass in CI: see [Limits](/project/lim
 Since 0.7.0 a clone needs no C build there: `scripts/install-crt.sh --prebuilt --vendor` with the
 tag of a release unpacks its archive into the clone.
 Two things are missing. A program outside a clone that depends on `aws.crt` from Git does not link:
-Blood 0.0.25 refuses a directory outside the package on Windows, wherever the CRT is put. CI tried
-it. And a request waits for its response inside a C call, because Blood's poller takes sockets only
+Blood, as of 0.0.25, refuses a directory outside the package on Windows, wherever the CRT is put. CI tried
+it then, and it was not tried again on 0.0.26. And a request waits for its response inside a C call, because Blood's poller takes sockets only
 on Windows. Both wait on Blood: the first on a tree of Windows among those a package may name, or on
 a way for a package to build what it links.
 

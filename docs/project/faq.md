@@ -18,14 +18,18 @@ Weigh these before you do:
   code, and a release of blood-aws has to follow it.
 - **It has been run against AWS itself in part, and since 1.7.0 only.** A workflow runs it in a
   real account: each of its seventeen parts has passed, in one account and one region, over
-  three runs of 29 December 2026 ([What has run on AWS](/project/aws-proof#ran)). A part shows
+  three runs of 29 December 2026, and five of them again in a fourth
+  ([What has run on AWS](/project/aws-proof#ran)). A part shows
   nothing of what it does not call, and on every push AWS's own emulator stands in for AWS.
 - **Of the calls that send a stream of events, over HTTP/2, one has met a service**, Amazon
   Transcribe's. Of what else [the emulator cannot serve](/project/testing#emulator-cannot),
   some has met AWS in that workflow and some has met nothing: [Limits](/project/limits#met).
 - **No program is known to have run on it for long.** CI runs it
   [under load](/project/testing#load) for some minutes, 64 tasks at once against the emulator with
-  every answer checked. That is the longest and the widest it is known to have run.
+  every answer checked. On AWS, in the [proof](/project/aws-proof#ran), the part `load` had 200
+  tasks call DynamoDB at once for 150 s, and the part `refresh` ran one program for sixteen
+  minutes, until its credentials had been renewed. Those are the widest and the longest it is
+  known to have run.
 - **One maintainer, and only the latest release gets fixes.**
 
 What 1.0.0 adds is a promise about source code, not a proof against AWS:
@@ -108,7 +112,8 @@ makes real things in a real account, asks them through the library and deletes t
 function and an extension on AWS Lambda, real events, signing, credentials, the examples, a
 trace in AWS X-Ray, streams of events over HTTP/2, 300 MiB through Amazon S3, signed URLs of
 CloudFront, tokens for two caches and a database. Each of its seventeen parts has passed,
-over three runs of 29 December 2026 and not in one:
+over three runs of 29 December 2026 and not in one, and five of them passed again in a fourth,
+on the code of the release:
 [What has run on AWS](/project/aws-proof#ran) says in which, and what the runs found. It was run in one account and one
 region, and what no part calls was not run against AWS at all: [Limits](/project/limits#not-verified).
 
@@ -123,7 +128,8 @@ of its own that depends on the packages from Git.
 
 On Windows, inside a clone of this repository: CI builds the CRT there, runs the tests and sends a
 request to AWS on every push. A program of your own that depends on the packages from Git does not
-link there yet: Blood 0.0.25 refuses a directory outside the package on Windows. Blood calls its
+link there yet: Blood, as of 0.0.25, refuses a directory outside the package on Windows, and it
+was not tried again on 0.0.26. Blood calls its
 toolchain for Windows experimental, and so does [this project's policy](/project/compatibility#platforms):
 Linux on x86-64 and arm64 and macOS on arm64 are supported, Windows is not promised.
 [Limits](/project/limits#platform) has the detail.

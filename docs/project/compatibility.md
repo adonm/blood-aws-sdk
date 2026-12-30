@@ -30,7 +30,7 @@ program written for 0.7.0 has to change.
 | The runtime, package `aws` | Every public declaration of the namespace `aws`, but for [support items](#not-covered) |
 | The binding, package `aws.crt` | `aws.crt.Live`, `aws.crt.Live.WithProvider`, `aws.crt.Options` and `aws.crt.Native` |
 | The transfer manager, package `aws.s3transfer` | All of it |
-| The Lambda runtime, package `aws.lambda_runtime`, new in 1.3.0 | All of it: the service `RuntimeApi` and its three layers, `run`, `run_raw` and `start`, the structures a handler is given, the events of `aws.lambda_runtime.events`, and the values of its three error codes. [What that does not say](#lambda) |
+| The Lambda runtime, package `aws.lambda_runtime`, new in 1.3.0 | All of it: the service `RuntimeApi` and its layers, `run`, `run_raw` and `start`, the structures a handler is given, the events of `aws.lambda_runtime.events`, and the values of its three error codes. [What that does not say](#lambda) |
 | Telemetry, packages `aws.otel` and `aws.metrics`, new in 1.4.0 | Their declarations: the layers `aws.otel.Tracing` and `aws.metrics.Recorded`, their settings and the names of the three metrics. Not covered: the types of Blood's `otel` and `metrics` packages they take, which are Blood's to keep, and the names of the attributes and of the event of a span, which follow OpenTelemetry's conventions where those are still in development, and with them the values of `aws.otel.SEMCONV_VERSION` and `aws.otel.SCHEMA_URL`, which say which version that is: [Limits](/project/limits#telemetry) |
 | Metrics over OTLP, package `aws.otlp`, new in 1.6.0 | Its declarations: the exporter, its settings from the environment, and the two encoders. Not covered: the types of Blood's `otel` and `metrics` it takes and gives, and the bytes of a request beyond what [the guide](/guide/telemetry#otlp-metrics) says a metric becomes |
 | The {{ $word($facts.clients.length) }} checked-in clients | Every public declaration, under [the rules for generated code](#generated) |
@@ -427,10 +427,7 @@ there.
   </tbody>
 </table>
 
-The {{ $word($facts.crt_since.libraries) }} tags of {{ $facts.crt_since.newest }} are those of every
-release since {{ $facts.crt_since.tags }}. Its CRT, with the commits, {{ $facts.crt_since.the_patches }}
-and the script that builds it, is that of
-every release since {{ $facts.crt_since.built }}: the archives of those releases were built from the
+{{ $facts.crt_since.sentence }} The archives of releases with the same CRT were built from the
 same sources in the same way.
 
 The table is <SourceLink path="docs/data/crt-history.json" />, which is written when a version is

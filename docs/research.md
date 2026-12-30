@@ -612,7 +612,7 @@ part of the runs.
 
 ## How far the generator carries
 
-Twelve clients are checked in. `scripts/generate.sh --all` generates every service into a
+Thirteen clients are checked in. `scripts/generate.sh --all` generates every service into a
 scratch workspace, and `scripts/check-clients.sh` type-checks them. On the model snapshot
 above:
 
@@ -949,9 +949,11 @@ arrive. What remains, in rough order of value:
    body that is a stream of bytes is written piece by piece, and the operations that send a
    stream of events while they are answered are generated, over HTTP/2 (Amazon Transcribe's
    streaming, Bedrock Runtime `InvokeModelWithBidirectionalStream`, and Kinesis
-   `SubscribeToShard`, which only receives). What is missing is the proof: no such call has
-   met a service or an emulator, AWS Emulator has no HTTP/2, and HTTP/2 has been spoken to scripted peers without TLS
-   only. Every operation is generated, the members of events that travel as headers
+   `SubscribeToShard`, which only receives). What was missing until 1.7.0 is the proof: no such call had
+   met a service or an emulator, AWS Emulator has no HTTP/2, and HTTP/2 had been spoken to scripted peers without TLS
+   only. In the [proof on AWS](/project/aws-proof#streams) Amazon Transcribe answered its call that goes
+   both ways and Kinesis served `SubscribeToShard`, over HTTP/2 and TLS; the other calls that go both
+   ways have met no service. Every operation is generated, the members of events that travel as headers
    included; a connection of HTTP/2 carries one exchange at a time; and the events are signed
    in Blood, where the CRT has a signer for them. A body that is written piece by piece
    carries a checksum in a trailer since 0.6.0, for S3 over HTTPS. The CRT also has `aws-c-s3`
@@ -967,7 +969,10 @@ arrive. What remains, in rough order of value:
    `smithy.rules#operationContextParams`; and a cache, so that a rule set is parsed once.
    And a layer, `aws.Call.Discovery`, asks `DescribeEndpoints` for the 32
    operations of Amazon Timestream that go to a discovered endpoint, and since 0.6.0 for the 46
-   of DynamoDB that can, where `endpoint_discovery` asks for it. None of it has met AWS.
+   of DynamoDB that can, where `endpoint_discovery` asks for it. None of it had met AWS until 1.7.0.
+   In the [proof on AWS](/project/aws-proof#ran) SigV4A met a Multi-Region Access Point, and a
+   directory bucket and the redirect to the region of a bucket met Amazon S3; endpoint discovery and
+   the endpoints of an account have still met no service.
 4. **Typed errors.** Each operation lists its errors in the model. Up to 0.4.0 an operation
    failed with one `aws.Error`, matched by code, and that was all. Since 0.5.0 each
    generated package has an enum of the errors of its model, each variant with the structure
@@ -980,7 +985,8 @@ arrive. What remains, in rough order of value:
    and 257 operations. Done in 0.5.0: each
    generated package has a function that gives the next page for each paginated operation, and
    one for each of the 434 waiters those 257 operations have, whose JMESPath is read by an
-   evaluator in Blood: 1,882,007 generated lines where there were 1,833,222. None has met AWS.
+   evaluator in Blood: 1,882,007 generated lines where there were 1,833,222. None had met AWS
+   until 1.7.0, when a waiter of DynamoDB and pages and waiters of Amazon S3 ran in the proof on AWS.
    Since 1.0.0 the pages of ten operations and fourteen waiters have met the emulator, in the
    examples, at least one of each in every protocol.
 6. **The rest of the waiting.** A request waits for its response on a descriptor. Signing
@@ -993,7 +999,8 @@ arrive. What remains, in rough order of value:
    in `aws.checksum`, without the CRT's aws-checksums, which this project does not build, and
    a URL is presigned by `aws.sigv4.presign`, whose signatures are those of eleven `query-*`
    vectors of aws-c-auth. A body written piece by piece carries a checksum in a trailer since 0.6.0, for S3 over HTTPS, and only Amazon
-   S3 has generated functions that presign. Neither has met AWS. A presigned `PUT` and `GET`
+   S3 has generated functions that presign. Neither had met AWS until 1.7.0, when Amazon S3 took
+   both in the proof on AWS. A presigned `PUT` and `GET`
    have met the emulator, which does not check a checksum in a trailer. The CRT has both providers, but its default chain does not reach
    them yet: the profile provider in aws-c-auth 1.2.1 marks SSO and login profiles "not yet
    supported". Since 0.6.0 the shim reads such a profile itself and hands the CRT's SSO and login
@@ -1002,8 +1009,10 @@ arrive. What remains, in rough order of value:
    list. Since 0.5.0 they are layers
    written in Blood, `Call.Retry` (`Call.Retry.Standard` up to 0.7.0) and `Call.Retry.Adaptive`, with the numbers of
    `aws-c-io` for the quota and the backoff. The constants of the adaptive rate limiter were
-   written from memory, not checked against the source of an SDK, and nothing of it has met
-   AWS.
+   written from memory, not checked against the source of an SDK, and nothing of it had met
+   AWS until 1.7.0, when the part `load` of the proof on AWS held `Simple`, the standard strategy
+   and the quota to their numbers on a table DynamoDB throttles; of the adaptive strategy it
+   records what it did and holds it to nothing.
 8. **A source of bearer tokens.** `aws.Call.Bearer` sends the token it is given. Done in
    0.6.0: a service `aws.TokenProvider`, which `aws.crt.Live` provides from the IAM Identity
    Center session of the profile and renews, and the layer `aws.Call.Bearer.WithProvider`.
@@ -1012,7 +1021,7 @@ arrive. What remains, in rough order of value:
    poller takes sockets only on Windows.
 10. **Distribution.** There is no registry to publish to: a release is a tag, `v0.1.0` was
     the first, and Blood fetches this repository from GitHub at it. What is missing is the
-    rest of the clients. Only twelve of the 458 are checked in: a repository or a branch
+    rest of the clients. Only thirteen of the 458 are checked in: a repository or a branch
     holding every generated package of a release would put each service one command away,
     for 1.88 million lines in Git. Done in 0.7.0, another way: the clients are not published
     generated, and that is decided. One command, `add` of the generator, fetches the model of
@@ -1025,7 +1034,7 @@ arrive. What remains, in rough order of value:
 Smaller things known to be missing are on the [Limits](/project/limits) page.
 
 The main risk is Blood itself: pre-alpha, with an FFI and capability model that may change.
-The split used here limits the exposure. The FFI surface is 35 C functions, the generated
+The split used here limits the exposure. The FFI surface is 39 C functions, the generated
 packages contain no logic, and the generator's output format is the only contract between
 them.
 

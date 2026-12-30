@@ -8,9 +8,9 @@
 </a>
 
 <p>
-  <b>blood-aws</b> is an unofficial AWS SDK for the <a href="https://github.com/anomalyco/blood">Blood</a> language:<br>
+  <b>blood-aws</b> is an unofficial AWS SDK and a Lambda runtime for the <a href="https://github.com/anomalyco/blood">Blood</a> language:<br>
   one client for each AWS service, generated from AWS's Smithy models and provided as a layer,<br>
-  on top of the AWS Common Runtime.
+  on top of the AWS Common Runtime, and a runtime that makes a Blood program an AWS Lambda function.
 </p>
 
 <p>
@@ -36,7 +36,7 @@
 > promise, and this is written against 0.0.26. Since 1.7.0 the library has been run against AWS
 > itself, by [a workflow that makes real things in a real account][site-aws-proof]: each of its
 > seventeen parts has passed there, over three runs of 29 December 2026, in one account and one
-> region. What no part covers has met AWS Emulator, AWS's own local emulator, or scripted peers alone,
+> region, and a fourth run had five of them pass again on the code of the release. What no part covers has met AWS Emulator, AWS's own local emulator, or scripted peers alone,
 > and the emulator still stands in for AWS on every push.
 > Linux and macOS, and Windows inside a clone only. [Limits](#limits) has the rest, and
 > [Compatibility][site-compatibility] says what 1.0.0 promises and what it cannot.
@@ -155,8 +155,8 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
 - **Every AWS service.** A generator written in Blood turns
   [AWS's Smithy models](https://github.com/aws/api-models-aws) into Blood packages: 458 of 458
   services and 20,866 of 20,866 operations. Clients for S3, EC2, IAM,
-  STS, SQS, SNS, DynamoDB, Lambda, Bedrock Runtime, EventBridge Scheduler, EventBridgeV2 and
-  X-Ray are checked in, and the others are [one command away](#every-service).
+  STS, SQS, SNS, DynamoDB, Lambda, Bedrock Runtime, EventBridge Scheduler, EventBridgeV2,
+  X-Ray and S3 Control are checked in, and the others are [one command away](#every-service).
 - **All seven protocols, in pure Blood.** awsJson 1.0 and 1.1, restJson1, restXml, awsQuery,
   ec2Query and rpcv2Cbor, with an XML and a CBOR reader and writer of their own.
 - **Response streaming.** An S3 object of any size is read piece by piece, and a stream of
@@ -170,8 +170,8 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
 - **Calls that go both ways, over HTTP/2.** An operation that is sent events while it answers
   with events returns an `aws.Duplex`: `send`, `end`, `answer`, `close`. Each event is signed
   after the one before it. Generated for 10 operations in 7 services, Amazon Transcribe's
-  `StartStreamTranscription` among them. Not yet tried against any
-  service: see [Limits](#limits).
+  `StartStreamTranscription` among them, which Amazon Transcribe
+  answered in the proof on AWS; the nine others have met no service: see [Limits](#limits).
 - **Pagination and waiters, generated.** A function that gives the next page for each of the
   4,062 paginated operations of AWS's models, and one for each of their 434 waiters.
 - **Typed errors.** Every operation fails with one `aws.Error`, and `error.of(e)` of each
@@ -187,7 +187,7 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   checksum is checked. `aws.s3.presign` has a function for each of 114 operations.
 - **AWS's C runtime underneath.** HTTP, TLS, Signature Version 4 and the default credential
   chain are the AWS Common Runtime, the code under most official AWS SDKs. The whole boundary
-  is one C file, with 37 functions for Blood to call.
+  is one C file, with 39 functions for Blood to call.
 - **Clients made of declarations.** A generated package holds types and a `service`. The
   `aws.Client` deriver writes the client from them at compile time, and does the same for a
   service you declare by hand.
@@ -238,8 +238,8 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   [From 1.1.0 to 1.2.0][site-upgrading-1-2-0].
 - **New in 1.3.0: a Lambda runtime, test layers, and `baws` under the promise.**
   `aws.lambda_runtime` makes a Blood program an AWS Lambda function, and `baws lambda package`
-  writes the zip Lambda takes; it was run under AWS's emulator of the Lambda Runtime API, never
-  on AWS Lambda. Each generated client has a test layer, `aws.sqs.Sqs.Test`, which answers what a
+  writes the zip Lambda takes; it was run under AWS's emulator of the Lambda Runtime API, and never
+  on AWS Lambda until 1.7.0. Each generated client has a test layer, `aws.sqs.Sqs.Test`, which answers what a
   test scripted and records what it was asked. `aws.tokens` signs the tokens Amazon RDS and
   Aurora DSQL take for a password, and `aws.s3.presign.post_object` the form of an upload from a
   browser. The commands, options and exit statuses of `baws` are under the compatibility
@@ -249,7 +249,8 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   `aws.Telemetry` is told of each call and of each try of it, and `aws.Call.Traced` sends the
   trace a call belongs to, `traceparent` and `tracestate` signed. `aws.otel` makes OpenTelemetry
   spans of the calls and `aws.metrics` a histogram and counters, in a workspace of their own,
-  `telemetry/`; no span has reached a tracing backend or AWS X-Ray. The Lambda runtime has typed
+  `telemetry/`; no span reached a tracing backend or AWS X-Ray until 1.7.0, when one trace
+  reached X-Ray in the proof on AWS. The Lambda runtime has typed
   events for a REST API of API Gateway, an Application Load Balancer, Amazon SNS, DynamoDB
   Streams, Kinesis and S3 Batch Operations, reads an event whose members are `null`, and sends
   an answer as a stream (`run_streaming`); on AWS Lambda itself since 1.7.0. Nothing changes for a
@@ -259,8 +260,8 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   extensions.** `aws.cloudfront_signer` makes signed URLs and signed cookies, with a canned or
   a custom policy, under an RSA key of 2048 to 4096 bits or an ECDSA key on P-256, over SHA-1
   or SHA-256. `aws.tokens` makes the tokens Amazon ElastiCache and Amazon MemoryDB take for a
-  password. Since 1.7.0 a distribution of CloudFront and a serverless cache of ElastiCache
-  have taken what is made for them, in the proof on AWS; no cluster of MemoryDB has. A Blood program can be an external extension
+  password. Since 1.7.0 a distribution of CloudFront, a serverless cache of ElastiCache
+  and a cluster of MemoryDB have taken what is made for them, in the proof on AWS. A Blood program can be an external extension
   of AWS Lambda (`ExtensionsApi`, `run_extension`, `baws lambda package --extension`), and the
   Lambda runtime has typed events for seven more sources, the triggers of a Cognito user pool,
   Kafka and Data Firehose among them; run under AWS's emulator, and the extension, since
@@ -292,7 +293,8 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   examples, a trace in AWS X-Ray, streams of events and HTTP/2, 300 MiB through Amazon S3,
   minutes of calls at once, one call to each of 377 services, signed URLs of CloudFront,
   tokens for two caches and a database, and a Multi-Region Access Point. Each part has passed
-  there, over three runs of 29 December 2026. What the runs found is put
+  there, over three runs of 29 December 2026, and five ran again in a fourth, on the code of
+  the release. What the runs found is put
   right: a streamed upload with a checksum behind it goes to Amazon S3 in chunks of 64 KiB or
   more, `baws lambda package --dynamic` writes only a function AWS Lambda can start, a call
   refused because the clock of the machine is wrong is signed again by the service's time,
@@ -307,7 +309,7 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   tests of AWS's models, 28 fuzz targets for everything that reads what a service sends, the C
   code under sanitizers, and seventeen example programs against AWS Emulator on every push, one of
   them a run under load. And, since 1.7.0, against AWS itself: each of the seventeen parts of
-  [the proof][site-aws-proof] has passed, over three runs.
+  [the proof][site-aws-proof] has passed, over three runs, and five of them again in a fourth.
 
 ## Quick start
 
@@ -474,7 +476,8 @@ git clone --depth 1 --branch v1.7.0 https://github.com/guizmaii-opensource/blood
 
 On Windows the archive has one use,
 `--vendor` in a clone: a program outside the clone that depends on `aws.crt` from Git does not
-link there, because Blood 0.0.25 refuses a directory outside the package on Windows.
+link there, because Blood, as of 0.0.25, refuses a directory outside the package on Windows; it
+was not tried again on 0.0.26.
 [In a project of your own](https://guizmaii-opensource.github.io/blood-aws/guide/your-project)
 has the details.
 
@@ -497,7 +500,8 @@ not published generated.
 [In a project of your own][site-your-project] explains each step.
 
 `baws`, the project's command-line tool since 1.1.0, needs no clone and builds no generator. Its
-command line is under the compatibility promise from 1.3.0; the two scripts stay.
+command line is under the compatibility promise from 1.3.0. Of the two scripts it stands in for, `scripts/install-crt.sh` stays;
+`scripts/add-client.sh` was removed in 1.7.0.
 There are three ways to get it:
 
 ```sh
@@ -531,7 +535,7 @@ commit, builds them with one patch to aws-c-http, and is tested with that build 
 | 0.3.0, 0.2.0 | 0.0.22 | The same CRT. |
 | 0.1.0 | 0.0.19 | The same nine tags. Built from source only. Each library was pinned by its tag alone, with no commit, and aws-c-http was built without the patch. |
 
-The nine tags of 1.7.0 are those of every release since 1.7.0, and its CRT, with the commits, the patch and the script that builds it, is that of every release since 1.7.0.
+1.7.0 is the first release with its nine tags, and the first with its CRT: the commits, the patch and the script that builds it.
 <!-- crt-releases:end -->
 
 - **The archive of a release is that CRT.** What `baws crt install --version v1.7.0` and
@@ -646,7 +650,7 @@ writes every one. A fake in a test writes those it needs.
 | `aws/crt/` | `aws.crt` | The binding to the CRT: `shim.c`, and the layers that provide transport, signing and credentials |
 | `aws/s3transfer/` | `aws.s3transfer` | A transfer manager for Amazon S3, written by hand over the generated client. |
 | `aws/lambda_runtime/` | `aws.lambda_runtime` | A runtime for AWS Lambda, written by hand: a Blood program as a Lambda function. Run under AWS's emulator of the Lambda Runtime API on every push, and on AWS Lambda in the proof on AWS. New in 1.3.0 |
-| `telemetry/otel/` | `aws.otel` | The calls as OpenTelemetry spans, written by hand on Blood's `otel` package: one CLIENT span for each call, by the semantic conventions for AWS SDKs, and its context on the requests. The runtime has the hook, `aws.Telemetry`, and does not depend on `otel`. Tested offline and against a stand-in, sent to no collector. `telemetry/` is a workspace of its own, since its packages depend on packages of Blood's that are fetched, and the workspace at the root depends on nothing that is. New in 1.4.0 |
+| `telemetry/otel/` | `aws.otel` | The calls as OpenTelemetry spans, written by hand on Blood's `otel` package: one CLIENT span for each call, by the semantic conventions for AWS SDKs, and its context on the requests. The runtime has the hook, `aws.Telemetry`, and does not depend on `otel`. Tested offline and against a stand-in; the OpenTelemetry Collector takes the spans in CI, and one trace reached AWS X-Ray in the proof on AWS. `telemetry/` is a workspace of its own, since its packages depend on packages of Blood's that are fetched, and the workspace at the root depends on nothing that is. New in 1.4.0 |
 | `telemetry/metrics/` | `aws.metrics` | The calls as metrics, written by hand on Blood's `metrics` package: a histogram of durations and counters of tries and of errors, as Prometheus text. New in 1.4.0 |
 | `aws/xray_sampler/` | `aws.xray_sampler` | A sampler by the sampling rules of AWS X-Ray, written by hand over the generated client of X-Ray: it fetches the rules and the targets, and says which traces are recorded. Held against the OpenTelemetry sampler for X-Ray test by test, and run against X-Ray in the proof on AWS, where it fetched the rules of an account and X-Ray took its statistics. **Experimental**: outside the compatibility promise, so it may change in a minor release. New in 1.6.0 |
 | `telemetry/otlp/` | `aws.otlp` | The metrics of a registry of Blood's `metrics`, those of `aws.metrics` among them, sent to a collector as OpenTelemetry metrics over OTLP/HTTP, in protobuf or JSON. The OpenTelemetry Collector takes them, in CI. New in 1.6.0 |
@@ -716,7 +720,7 @@ of an access point or a bucket on an outpost to `s3-outposts.{region}.amazonaws.
 | Every client | `scripts/generate.sh --all`, `scripts/check-clients.sh` | All 458 generated services type-check together with the runtime |
 | Endpoints | `blood run aws.conformance.main` | The 14,889 endpoint tests AWS's models carry pass on the models, and again on the rule sets the generated packages carry |
 | Fuzzing | `blood test aws`, `scripts/fuzz.sh` | 28 targets give the readers of CBOR, JSON, XML, event streams, headers, dates and endpoint rules inputs made by mutation, from a fixed seed in `blood test` and for as long as asked with the script. Three readers are held against decoders written apart from the library |
-| End to end | `scripts/integration.sh` | The seventeen examples, and a client generated on the spot, against [AWS Emulator](https://github.com/aws/aws-emulator), over TLS. One of them is a run under load, `scripts/integration.sh load`: two minutes of verified calls from 64 tasks at once, then refusals and cancellations. Each protocol is spoken there, and generated pages and waiters are called in each. The emulator verifies every signature itself: of eighteen requests signed by hand it has to refuse the thirteen that are signed wrongly, changed or past their time, and answer the five left intact |
+| End to end | `scripts/integration.sh` | The seventeen examples, and a client generated on the spot, against [AWS Emulator](https://github.com/aws/aws-emulator), over TLS. One of them is a run under load, `scripts/integration.sh load`: two minutes of verified calls from 64 tasks at once, then refusals and cancellations. Each protocol is spoken there, and generated pages and waiters are called in each. The emulator verifies every signature itself: of 21 requests signed by hand it has to refuse the fourteen that are signed wrongly, changed, not signed or past their time, and answer the seven others |
 | The public surface | `scripts/check-surface.sh`, `scripts/check-generator-compat.sh` | New in 1.0.0. The declarations the compatibility promise covers are those written down in `api/surface.txt`, and none of them names a type that is not covered. Clients written by the generator of the commit under test, and by those of the releases listed in `api/generator-compat.txt`, type-check against the runtime: the list holds `v1.0.0`, and each later minor's tag is added after its release |
 | AWS itself, without an account | `scripts/check-real-aws.sh` | One request to the real Amazon SQS, signed with credentials AWS does not know. AWS answers over TLS, verified against the system's trust store, and refuses them |
 | The telemetry workspace | `scripts/check-telemetry.sh` | New in 1.4.0. `telemetry/` is fetched, checked, linted and tested with the runtime of the checkout, and its program is run against a stand-in for Amazon SQS and one for an OpenTelemetry collector, and then against the OpenTelemetry Collector itself, a pinned `otelcol` whose output is read. `scripts/check-consumer-telemetry.sh` adds `aws.otel` and `aws.metrics` to a program outside the repository with `baws add otel metrics` |
@@ -740,9 +744,10 @@ against the real service. What runs with real credentials is [the proof on AWS
 itself][site-aws-proof], new in 1.7.0: a workflow started by hand, and once a week for five of
 its parts where a repository names a role. It makes real things in an account, asks them
 through the library and deletes them. Each of its seventeen parts has passed, in one account
-and one region, over three runs of 29 December 2026 and not in one. That page has each
+and one region, over three runs of 29 December 2026 and not in one; a fourth run had five of
+them pass again on the code of the release. That page has each
 part, what it shows, and what the runs found. What no part calls, bearer tokens and endpoint
-discovery among it, has met the emulator or scripted peers alone.
+discovery among them, has met the emulator or scripted peers alone.
 
 ## Limits
 
@@ -808,7 +813,7 @@ discovery among it, has met the emulator or scripted peers alone.
   operations are refused. There is discovery for the 46 operations of DynamoDB that
   allow it, off unless `endpoint_discovery` is `.Enabled`. It needs the permission
   `dynamodb:DescribeEndpoints`.
-- **Much has met nothing but scripted peers.** The checksum in a trailer and the transfer manager have met AWS Emulator,
+- **Some of it has met Amazon S3 in the proof, and some nothing but scripted peers.** The checksum in a trailer and the transfer manager have met AWS Emulator,
   through the S3 example in CI, and Amazon S3 in the proof on AWS, whose part `transfer` passed:
   S3 refused the streamed uploads of 1.6.0, whose chunks were too small, and took those of
   1.7.0. SigV4A has met a Multi-Region Access Point of S3, in the proof; a directory bucket
@@ -831,8 +836,8 @@ discovery among it, has met the emulator or scripted peers alone.
   pool, but signing and resolving credentials do.
 - **rpcv2Cbor has met AWS Emulator, and two services of AWS**: EventBridgeV2 answers two examples on the emulator, and in the proof on AWS it answered one of them, and Amazon CloudWatch one call.
 - **Windows only inside a clone**: the workspace builds there and its tests pass, but a program
-  of your own cannot depend on the packages yet: Blood 0.0.25 refuses the directory the CRT is
-  installed in. The CRT is built from source by a script, or taken from the archive
+  of your own cannot depend on the packages yet: Blood, as of 0.0.25, refuses the directory the CRT is
+  installed in, and it was not tried again on 0.0.26. The CRT is built from source by a script, or taken from the archive
   of a release. No install from an archive has been run on macOS or Windows outside CI.
 
 [Limits][site-limits] has every one of them in detail, and the [roadmap][site-roadmap] says
@@ -849,10 +854,12 @@ computed from the sources, and its code is quoted from files the Blood compiler 
   readers new to Blood.
 - **Using the library**: [wiring a program][site-wiring], [credentials][site-credentials],
   [calling services][site-calling-services], [errors][site-errors], [Amazon S3][site-s3],
-  [streams][site-streams], [testing your code][site-guide-testing].
+  [streams][site-streams], [AWS Lambda][site-lambda], [telemetry][site-telemetry],
+  [testing your code][site-guide-testing].
 - **More services**: [generating one][site-generating] of the 458, or
   [declaring one by hand][site-handwritten].
-- **Moving to 1.0.0**: [upgrading from 0.7][site-upgrading], and
+- **Moving to another release**: [from 1.6.0 to 1.7.0][site-upgrading-1-7-0],
+  [upgrading from 0.7 to 1.0][site-upgrading], and
   [compatibility][site-compatibility]: what a release may change, which platforms are supported,
   and that only the latest release is maintained.
 - **The project**: [architecture][site-architecture], [what is tested][site-testing],
@@ -900,6 +907,8 @@ Made with 🩸 by <a href="https://github.com/guizmaii">Jules Ivanic</a>
 [site-errors]: https://guizmaii-opensource.github.io/blood-aws/guide/errors
 [site-s3]: https://guizmaii-opensource.github.io/blood-aws/guide/s3
 [site-streams]: https://guizmaii-opensource.github.io/blood-aws/guide/streams
+[site-lambda]: https://guizmaii-opensource.github.io/blood-aws/guide/lambda
+[site-telemetry]: https://guizmaii-opensource.github.io/blood-aws/guide/telemetry
 [site-guide-testing]: https://guizmaii-opensource.github.io/blood-aws/guide/testing
 [site-generating]: https://guizmaii-opensource.github.io/blood-aws/guide/generating
 [site-handwritten]: https://guizmaii-opensource.github.io/blood-aws/guide/handwritten-service

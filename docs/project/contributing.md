@@ -242,7 +242,7 @@ a page, and those are not compiled: prefer a region. See
 ## CI {#ci}
 
 <SourceLink path=".github/workflows/ci.yml" /> runs on every push, and on pull requests from forks. It
-runs the core first, the examples against a local AWS emulator, then
+runs the core first, the examples against AWS Emulator on the runner, then
 every generated client in parallel shards, and one final job to require.
 
 | Job | What it does |
@@ -736,7 +736,7 @@ starts with a script. The steps below say what both do, and what is still writte
 4. Publish a release on GitHub at that commit, with what it holds and what changed since the one
    before. The notes are a file of the commit, `releases/X.Y.Z.md`, which
    `prepare-release.sh` starts as a draft from the notes of the release before:
-   <SourceLink path="releases/1.6.0.md" /> has the form. They list, each under its own heading:
+   <SourceLink path="releases/1.7.0.md" /> has the form. They list, each under its own heading:
    what an update of the models changed or removed, what a new Blood forced, a default of the
    SDKs that changed, a diagnostic code or a support item that changed, and what is announced
    to go in the next major. [The button](#release-button) publishes them and creates the tag.

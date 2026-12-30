@@ -12,8 +12,8 @@ package`](/reference/baws#lambda) builds the program and writes the archive Lamb
 [The reference](/reference/lambda-runtime) lists every declaration.
 
 ::: warning Run under AWS's emulator on every push, and on AWS Lambda in part
-On AWS Lambda itself, in the part `lambda` of the [proof on AWS](/project/aws-proof#ran), which
-passed, ran: a function on x86-64 and on arm64, with a handler that fails, an event that is not
+On AWS Lambda itself, the part `lambda` of the [proof on AWS](/project/aws-proof#ran), which
+passed, ran these: a function on x86-64 and on arm64, with a handler that fails, an event that is not
 read and a function that cannot start; response streaming, through `InvokeWithResponseStream`
 and through a function URL; and an external extension, with one event of the Telemetry API. In
 the part `events`, which passed, real events of ten sources were read. A function that calls
@@ -277,8 +277,10 @@ For any other source, and for an event of your own, the event type is a structur
   `detail` of the first is `{}`; Scheduler sends the text `"{}"`.
 
 These were held against the samples of aws-lambda-go, of aws-lambda-rust-runtime and of `sam
-local generate-event`, which are the tests of the package. No service of AWS has sent one to a
-function written with it.
+local generate-event`, which are the tests of the package. In the part `events` of the
+[proof on AWS](/project/aws-proof#ran), which passed, three of these sources sent a real event
+that a function written with it read: a subscription of CloudWatch Logs, a function URL and
+EventBridge Scheduler. No service of AWS has sent one of the others.
 
 ### The events of 1.6.0 {#events-1-6-0}
 

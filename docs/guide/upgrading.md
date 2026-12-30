@@ -521,7 +521,7 @@ What is new:
   program as a Lambda function, with typed events for an HTTP API of API Gateway, SQS, S3 and
   EventBridge. [`baws lambda package`](/reference/baws#lambda) writes the zip that Lambda takes.
   It was run under the emulator of the Lambda Runtime API that AWS publishes, on x86-64 and
-  arm64, and never on AWS Lambda itself.
+  arm64, and never on AWS Lambda itself until 1.7.0.
 - **A test layer for each client.** `aws.sqs.Sqs.Test` answers what a test scripted and records
   the requests it was given: [The test layer of a client](/guide/testing#test-layer). The layers
   of the checked-in clients are packages of their own, `aws.sqstest` for `aws.sqs`, which a
@@ -650,7 +650,7 @@ operations of Amazon Cognito user pools and the 46 instance types of Amazon EC2.
   Application Load Balancer, Amazon SNS, DynamoDB Streams, Kinesis Data Streams and S3 Batch
   Operations, with the answers that report the failed items of a batch;
   `Context.trace_parent`; and [`run_streaming`](/guide/lambda#streaming), for an answer the
-  function sends as it makes it. Run under AWS's emulator, and never on AWS Lambda itself.
+  function sends as it makes it. Run under AWS's emulator, and never on AWS Lambda itself until 1.7.0.
 - **A bound for a Runtime API that stalls**, for a function that asks for it.
   `RuntimeApi.Graceful.With(endpoint, LiveOptions {})` is `Graceful` that gives the Runtime
   API up when it takes no byte of an answer, of a `write` of a stream or of the report of a
@@ -778,15 +778,15 @@ Three things changed that are no part of the library, for who runs them:
   [`aws.cloudfront_signer`](/guide/cloudfront) makes them, with a canned or a custom policy, and
   `aws.crt.CloudFrontKey` signs them with a private key in PEM: RSA of 2048 to 4096 bits, or
   ECDSA on P-256, over SHA-1, which is the default and what every CloudFront takes, or over
-  SHA-256 when asked. No distribution has been given one.
+  SHA-256 when asked. No distribution had been given one until 1.7.0.
 - **Tokens for Amazon ElastiCache and Amazon MemoryDB.**
   [`aws.tokens.elasticache`, `aws.tokens.elasticache_serverless`](/guide/credentials#elasticache-tokens)
   and [`aws.tokens.memorydb`](/guide/credentials#memorydb-tokens), made as the tokens for a
-  database are. No cache and no cluster has been given one.
+  database are. No cache and no cluster had been given one until 1.7.0.
 - **The Lambda Extensions API.** [`ExtensionsApi`](/guide/lambda#extensions), with
   `start_extension` and `run_extension`, makes a Blood program an external extension, and
   `baws lambda package --extension NAME` writes the layer. Run under AWS's emulator on x86-64,
-  and never on AWS Lambda.
+  and never on AWS Lambda until 1.7.0.
 - **Typed events for seven more sources**: the triggers of an Amazon Cognito user pool, Amazon
   CloudWatch Logs, Apache Kafka, Amazon SES, a custom resource of AWS CloudFormation, Amazon
   Data Firehose and a rotation of AWS Secrets Manager.
@@ -799,7 +799,7 @@ Three things changed that are no part of the library, for who runs them:
   still works.
 - **A real OpenTelemetry Collector takes the spans, in CI.** The check of the telemetry
   workspace sends them to `otelcol` 0.167.0 and reads what it wrote out. No tracing backend
-  and no AWS service has taken one: [Limits](/project/limits#telemetry).
+  and no AWS service had taken one until 1.7.0: [Limits](/project/limits#telemetry).
 
 To move `baws` itself, install the one of `v1.5.0`: [Getting it](/reference/baws#install).
 
