@@ -546,108 +546,6 @@ Resources:
         - !Ref ProofStreamsPolicy
 
   # Part a, and the functions of parts b and e.
-  # The role of the workflow "AWS proof: deploy the role stack": it updates this stack, and
-  # nothing else. It may make and change the roles, the policies and the instance profile
-  # named blood-aws-proof..., and this stack: so whoever may push to the branch the
-  # environment allows may change what the proof is allowed, this role included. That is
-  # the price of updating the stack without a person signed in to the account, and the
-  # owner of the account chose it on 2026-12-29. Without this role, the stack is updated
-  # by hand, as aws-proof/README.md says.
-  DeployerRole:
-    Type: AWS::IAM::Role
-    Properties:
-      RoleName: blood-aws-proof-deployer
-      Description: Assumed by the workflow that updates the stack blood-aws-proof, through GitHub's OpenID Connect.
-      MaxSessionDuration: 3600
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Effect: Allow
-            Principal:
-              Federated: !If
-                - MakeProvider
-                - !Ref GitHubOidcProvider
-                - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
-            Action: sts:AssumeRoleWithWebIdentity
-            Condition:
-              StringEquals:
-                "token.actions.githubusercontent.com:aud": sts.amazonaws.com
-                "token.actions.githubusercontent.com:sub": !Sub "repo:${GitHubRepository}:environment:${GitHubEnvironment}"
-      Policies:
-        - PolicyName: update-the-stack
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              - Sid: ThisStack
-                Effect: Allow
-                Action:
-                  - cloudformation:DescribeStacks
-                  - cloudformation:DescribeStackEvents
-                  - cloudformation:DescribeStackResources
-                  - cloudformation:GetTemplate
-                  - cloudformation:CreateChangeSet
-                  - cloudformation:DescribeChangeSet
-                  - cloudformation:ExecuteChangeSet
-                  - cloudformation:DeleteChangeSet
-                Resource: !Sub "arn:${AWS::Partition}:cloudformation:*:${AWS::AccountId}:stack/${AWS::StackName}/*"
-              # These two name no stack.
-              - Sid: ReadATemplate
-                Effect: Allow
-                Action:
-                  - cloudformation:GetTemplateSummary
-                  - cloudformation:ValidateTemplate
-                Resource: "*"
-              - Sid: RolesPoliciesAndTheProfileOfTheProof
-                Effect: Allow
-                Action:
-                  - iam:GetRole
-                  - iam:CreateRole
-                  - iam:DeleteRole
-                  - iam:UpdateRole
-                  - iam:UpdateRoleDescription
-                  - iam:UpdateAssumeRolePolicy
-                  - iam:TagRole
-                  - iam:UntagRole
-                  - iam:ListRoleTags
-                  - iam:PutRolePolicy
-                  - iam:GetRolePolicy
-                  - iam:DeleteRolePolicy
-                  - iam:ListRolePolicies
-                  - iam:AttachRolePolicy
-                  - iam:DetachRolePolicy
-                  - iam:ListAttachedRolePolicies
-                  - iam:PutRolePermissionsBoundary
-                  - iam:DeleteRolePermissionsBoundary
-                  - iam:PassRole
-                  - iam:GetPolicy
-                  - iam:GetPolicyVersion
-                  - iam:ListPolicyVersions
-                  - iam:CreatePolicy
-                  - iam:DeletePolicy
-                  - iam:CreatePolicyVersion
-                  - iam:DeletePolicyVersion
-                  - iam:TagPolicy
-                  - iam:UntagPolicy
-                  - iam:GetInstanceProfile
-                  - iam:CreateInstanceProfile
-                  - iam:DeleteInstanceProfile
-                  - iam:AddRoleToInstanceProfile
-                  - iam:RemoveRoleFromInstanceProfile
-                  - iam:TagInstanceProfile
-                Resource:
-                  - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/blood-aws-proof*"
-                  - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/blood-aws-proof*"
-                  - !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:instance-profile/blood-aws-proof*"
-              - Sid: TheProviderOfGitHub
-                Effect: Allow
-                Action:
-                  - iam:GetOpenIDConnectProvider
-                  - iam:UpdateOpenIDConnectProviderThumbprint
-                  - iam:AddClientIDToOpenIDConnectProvider
-                  - iam:RemoveClientIDFromOpenIDConnectProvider
-                  - iam:TagOpenIDConnectProvider
-                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"
-
   ProofLambdaPolicy:
     Type: AWS::IAM::ManagedPolicy
     Properties:
@@ -1516,9 +1414,6 @@ Outputs:
   RoleArn:
     Description: The value of the input "role-arn" of the workflow "AWS proof".
     Value: !GetAtt ProofRole.Arn
-  DeployerRoleArn:
-    Description: The value of the input "role-arn" of the workflow "AWS proof, the role stack".
-    Value: !GetAtt DeployerRole.Arn
   Subject:
     Description: The subject a token of GitHub has to carry to assume the role.
     Value: !Sub "repo:${GitHubRepository}:environment:${GitHubEnvironment}"

@@ -46,13 +46,11 @@ them (`cfn-lint`, `actionlint`, `shellcheck`, `blood check`).
    from a command without a bucket, and the first update of 2026-12-29 was refused for
    that. CI holds the compact template under that size.
 
-   **Without a person signed in**, once the stack has the role `blood-aws-proof-deployer`
-   (its output `DeployerRoleArn`): the workflow "AWS proof, the role stack"
-   (`.github/workflows/aws-proof-deploy.yml`), started by hand on `main` with that ARN,
-   updates the stack from the template of the commit. That role may change the roles and
-   the policies named `blood-aws-proof...`, so whoever may push to `main` may then change
-   what the proof is allowed in the account. Who would not have that never starts the
-   workflow, or deletes the resource `DeployerRole` from the template before deploying.
+   The stack is updated by a person signed in to the account, and by nothing else. For a
+   day of December 2026 the template also made a role, `blood-aws-proof-deployer`, with
+   which a workflow updated the stack. A review found that the role could give itself any
+   policy, and that every job of the proof could assume it, which made it administrator
+   of the account in effect: it was removed.
 
    In the console instead: CloudFormation, Create stack, "With new resources", upload
    `aws-proof/role.yaml`, name the stack `blood-aws-proof`, leave the parameters as they
