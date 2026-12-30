@@ -33,7 +33,7 @@
 
 > [!WARNING]
 > **On a pre-alpha language, and run against AWS itself in part.** Blood makes no compatibility
-> promise, and this is written against 0.0.26. Since 1.7.0 the library has been run against AWS
+> promise, and this is written against 0.0.27. Since 1.7.0 the library has been run against AWS
 > itself, by [a workflow that makes real things in a real account][site-aws-proof]: each of its
 > seventeen parts has passed there, over three runs of 29 December 2026, in one account and one
 > region, and a fourth run had five of them pass again on the code of the release. What no part covers has met AWS Emulator, AWS's own local emulator, or scripted peers alone,

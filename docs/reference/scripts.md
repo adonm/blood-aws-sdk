@@ -645,10 +645,10 @@ deleted but still in the index fails the script, as does any other failure of th
 with a `baws` the script builds from the checkout and tells the repository (`--repository`, and
 `--tag` or `--rev`). In a program `blood new` just made, with no dependency and no grant:
 
-1. `baws add otel metrics --dry-run` has to name [the four grants of the
+1. `baws add otel metrics --dry-run` has to name [the three grants of the
    guide](/guide/telemetry#otel), which is what Blood asks for, and to change no file.
-2. `baws add otel metrics`, that one command, has to leave a `package.blood` with the four
-   grants, and no other, and with Blood's `http`, `otel`, `otel.http` and `metrics`, the runtime, `aws.otel` and `aws.metrics` among
+2. `baws add otel metrics`, that one command, has to leave a `package.blood` with the three
+   grants, and no other, and with Blood's `tls`, `http`, `otel`, `otel.http` and `metrics`, the runtime, `aws.otel` and `aws.metrics` among
    its `deps`. So it shows that the two packages are found in a directory that is no member of
    the root workspace, and that the runtime they depend on is the one of the same commit.
 3. A program that provides `aws.otel.Tracing` and `aws.metrics.Recorded` is checked, built and
@@ -661,12 +661,12 @@ with a `baws` the script builds from the checkout and tells the repository (`--r
 
 *From 1.6.0*, between steps 4 and 5: `baws add otlp xray_sampler` has to add `aws.otlp`,
 `aws.xray` and `aws.xray_sampler` to the project, which has the runtime by then, and to leave
-its four grants four. A program that makes an exporter of metrics from the environment and
+its three grants three. A program that makes an exporter of metrics from the environment and
 provides `aws.xray_sampler.Sampler.Live` over `aws.Call.Offline` is then checked, built and
 run: it has to name the address of the collector with `/v1/metrics` added, and, with no rules
 to be had, to record its first request by the default; it also calls `export`, which sends
 nothing for a registry without a series. And after step 5: `baws add otlp`, alone, in a second
-new project has to write the four grants and add Blood's `http`, `otel`, `otel.http` and `metrics` and `aws.otlp`,
+new project has to write the three grants and add Blood's `tls`, `http`, `otel`, `otel.http` and `metrics` and `aws.otlp`,
 and no runtime, on which `aws.otlp` does not depend; a program that counts something and calls
 `export` there is checked, built and run against a local port nothing listens on, and has to
 say that its one metric did not arrive. A file git does not track is not in

@@ -316,6 +316,11 @@ of the runtime, and 0.0.25 refuses them too, so neither takes a release before 1
 renamed their types, which forced ten declarations of `aws.otlp` to change:
 [From 1.6.0 to 1.7.0](/guide/upgrading#otlp-1-7-0) lists them with what to write instead.
 
+Blood 0.0.27 is the third such move, in the release after 1.7.1. It forced no declaration to
+change: <SourceLink path="api/surface.txt" /> is the file of 1.7.1. What it asks is of the
+project, and for one with telemetry of its manifest:
+[Moving your project to Blood 0.0.27](/guide/your-project#blood-0-0-27).
+
 Blood is pre-alpha. A new version of it can refuse code the last one took.
 
 - **A release of blood-aws follows a version of Blood that it needs a change for.** It is a

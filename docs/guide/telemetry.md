@@ -253,7 +253,8 @@ gets it too, at the release of that `baws`; one that does gets `aws.otel` from t
 would be written and run, and changes nothing. What follows is what it does, for a project that
 does it by hand, as every project did in 1.4.0:
 
-<div class="language-sh"><pre><code>blood pkg add http --caps Clock,Fs,Net,Process,Random,Scheduler
+<div class="language-sh"><pre><code>blood pkg add tls --caps Fs
+blood pkg add http --caps Clock,Fs,Net,Process,Random,Scheduler
 blood pkg add otel --caps Clock,Env,Random
 blood pkg add otel.http --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio
 blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path telemetry/otel --name aws.otel --caps Clock,Env,Fs,Net,Process,Random,Scheduler</code></pre></div>
@@ -265,25 +266,37 @@ are, from Blood 0.0.26, a package of their own, `otel.http`, and they send over 
 no file. The program depends on `http` directly too: it provides `http.ClientFetch` for the
 exporter, and Blood lets a package name only what its own manifest lists.
 
-The first command stops and prints the `Grant` lines that the packages `http` depends on need,
-the first three below. They go into `grants` of the project's `package.blood`, or, for a package
+And it depends on Blood's `tls`, from Blood 0.0.27. Blood's HTTP client asks for a service
+there, `tls.Tls`, where up to 0.0.26 it used Blood's own TLS without being told, and the program
+that provides `http.ClientFetch` provides a layer of `tls.Tls` beside it:
+[TLS for the exporter](#otel-tls) says which. `tls` is added first. Blood takes no grant on
+the way to a package the project depends on itself, and refuses to add `tls` to a project that
+still grants on the way from `http` to it.
+
+The second command stops and prints the `Grant` lines that the packages `http` depends on need,
+the first two below. They go into `grants` of the project's `package.blood`, or, for a package
 of a workspace, of its `workspace.blood`: Blood reads grants from the root alone. Then the
-command is run again. The third command stops the same way, for the fourth line, which is for
+command is run again. The fourth command stops the same way, for the third line, which is for
 Blood's `log`. That line is written then and not before: Blood takes a grant only on a way that
 starts at a package the project depends on, or is being given by that command.
 
 ```blood
 grants: [
-    Grant { via: ["http", "schedule"], caps: [.Clock] }
-    Grant { via: ["http", "tls"], caps: [.Fs] }
-    Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
-    Grant { via: ["otel.http", "log"], caps: [.Clock, .Env, .Fs, .Stdio] }
+    Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+    Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    Grant { via: ["otel.http", "log"], source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
 ]
 ```
 
-The order of the commands is what keeps the grants at four: `otel.http` asked for before `http`
-and `otel` are there has Blood ask for grants on the ways through `otel.http` to each of them.
-The way through `aws.otel` needs none of its own.
+Each line says where its package comes from, `source: .Blood`: Blood 0.0.27 asks that of every
+grant, and refuses a manifest with one that does not say. Up to Blood 0.0.26 there were four
+lines, without a source, and the fourth was on the way from `http` to `tls`: a project that was
+set up then has [three lines to change](/guide/your-project#blood-0-0-27-telemetry).
+
+The order of the commands is what keeps the grants at three: `otel.http` asked for before `http`
+and `otel` are there has Blood ask for grants on the ways through `otel.http` to each of them,
+and `http` asked for before `tls` for one on the way to `tls`. The way through `aws.otel` needs
+none of its own.
 
 `aws.otel` is in the directory `telemetry/otel` of the repository, not under `aws/` with the
 other packages, hence the `--path`. The runtime, `aws`, depends on none of this, and neither does
@@ -398,6 +411,17 @@ Nothing exports by itself: a span that ended waits in the `SharedBatchProcessor`
 program flushes it, and one past what the processor holds is dropped and counted
 (`BatchStats`). A program that runs for long flushes from a task of its own.
 
+### TLS for the exporter {#otel-tls}
+
+The layer of `tls.Tls` is the program's to choose, from Blood 0.0.27, and Blood has two that
+need nothing installed. `tls.Unaudited` is Blood's own TLS 1.3, written in Blood: it is what
+the client used up to 0.0.26, and Blood says of it that it is not audited and not for
+production. `tls.Disabled` makes no TLS connection at all, and fails a request to an address
+that starts with `https`: it is enough for a collector on the same machine or in the next
+container, reached over plain HTTP. The calls to AWS are not concerned: they go through the AWS
+Common Runtime, which has its own TLS ([s2n-tls or the system's](/project/compatibility#crt-releases)),
+and no layer of `tls.Tls` is asked for by a program that exports nothing over Blood's `http`.
+
 ### Testing {#otel-testing}
 
 A tracer made with `otel.Tracer.seeded` gives the same ids at every run, `std.sys.Clock.Test`
@@ -463,12 +487,12 @@ this package is what is between the two. It takes a `metrics.Registry`, writes t
 itself, with Blood's `proto`, as protobuf or as JSON, cumulative or as deltas, and sends it with
 Blood's `http`.
 
-[`baws add otlp`](/reference/baws#add-telemetry) adds Blood's `http`, `otel`, `otel.http` and
+[`baws add otlp`](/reference/baws#add-telemetry) adds Blood's `tls`, `http`, `otel`, `otel.http` and
 `metrics`, with [the grants above](#otel), and then the package. By hand, after those:
 
 <div class="language-sh"><pre><code>blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path telemetry/otlp --name aws.otlp --caps Clock,Env,Fs,Net,Process,Random,Scheduler,Stdio</code></pre></div>
 
-It asks for no grant beyond those four. The capabilities are what `otel.http` and `http` ask for:
+It asks for no grant beyond those three. The capabilities are what `otel.http` and `http` ask for:
 the package opens no socket itself, and does not depend on the runtime.
 
 <<< @/../telemetry/example/example.blood#telemetry-otlp-metrics{blood}

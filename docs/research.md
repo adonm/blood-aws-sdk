@@ -24,9 +24,10 @@ Short answers:
 
 Everything below was checked against Blood 0.0.19, which the first release was written against,
 and the sources named in [Sources](#sources). The project moved to Blood 0.0.22 after that, and
-then to 0.0.23, to 0.0.25 and to 0.0.26: what [the first move](#what-blood-0-0-22-changed),
-[the second](#what-blood-0-0-23-changed), [the third](#what-blood-0-0-25-changed) and
-[the fourth](#what-blood-0-0-26-changed) changed is one short section each.
+then to 0.0.23, to 0.0.25, to 0.0.26 and to 0.0.27: what [the first move](#what-blood-0-0-22-changed),
+[the second](#what-blood-0-0-23-changed), [the third](#what-blood-0-0-25-changed),
+[the fourth](#what-blood-0-0-26-changed) and [the fifth](#what-blood-0-0-27-changed) changed
+is one short section each.
 
 ## Blood, as far as this project needs it
 
@@ -499,8 +500,10 @@ request into a start, a wait and a take. The points that needed care:
   process with no descriptor to spare) it comes back every 20 milliseconds to ask Blood
   whether the task is still wanted.
 - A runtime crosses the boundary as a number, not as an address. The shim keeps the list of
-  the runtimes that are open, so a task that outlives its layer, which Blood allows because a
-  task is a value, gets an error where an address would have pointed into freed memory.
+  the runtimes that are open, so a task that calls a runtime after it is closed gets an error
+  where an address would have pointed into freed memory. Up to Blood 0.0.26 a task could
+  outlive its layer, because a task is a value; [0.0.27 refuses the `fork` that
+  did](#what-blood-0-0-27-changed), and the number stays.
 - State shared with a CRT callback is reference counted, so a call that gives up at its
   deadline never frees memory a late callback will touch.
 - Signing with the default chain keeps the secret key inside C. The access key id and the
@@ -930,6 +933,68 @@ a member. A function that names a type parameter in its `fails` row is still ref
 other words: `E is a type parameter, not an error type`. Nothing about Windows or macOS
 was tried again.
 
+### What Blood 0.0.27 changed {#what-blood-0-0-27-changed}
+
+The move from 0.0.26 to 0.0.27 changed nothing that the library declares, and no line of the
+runtime, of the binding, of the generator or of a generated client. Blood refused the
+manifests, one test, one function of `baws` and the example of the telemetry packages, and
+`baws add otel` writes other lines for it.
+
+- **A grant says where its package comes from.** `Grant { via: [...], caps: [...] }` is
+  refused, with `Grant needs a field 'source'`, by every command, `blood toolchain use`
+  among them. The four grants of the two workspaces got `source: .Blood`. Blood 0.0.26
+  refuses the field, so no manifest with a grant is taken by both.
+- **A `fork` no longer uses a layer with state that is provided inside its `scope`.** The
+  `provide` could end before the task is joined, and Blood refuses it as `service_wiring`. No
+  code of the library had that form, and one test of `aws.crt` had it on purpose: it left a
+  task running past the block of `aws.crt.Live` to see it told `RuntimeClosed`. A `fork`
+  outside a `scope` is refused too, so no test can be written that way any more. The test
+  now opens a runtime by hand, closes it while a task waits, and has the task call the five
+  operations: what the shim answers for a runtime that is gone is tested as before. That the
+  end of the block of `Live` is what closes the runtime is no longer tested: it is one line,
+  `defer close_handle(handle)`, and no test that Blood takes can outlive the block to see it.
+- **A local that starts as a literal and is assigned later is owned.** `baws crt provenance`
+  kept one text in a second local in two places, and Blood wants `.clone()` in both:
+  `baws/crt.blood`.
+- **Blood's HTTP client asks for its TLS.** `http.ClientFetch` needs a service, `tls.Tls`,
+  where it used Blood's own TLS without being told. The example of the telemetry packages
+  provides `tls.Unaudited`, which is that same TLS, so its package depends on `tls`, and the
+  grant on the way from `http` to `tls` went: Blood takes no grant to a package the project
+  depends on itself. `aws.otel`, `aws.metrics` and `aws.otlp` did not change, nor what they
+  ask for. `baws add otel` adds `tls` first and writes three grants where it wrote four, and
+  it stops on a project that has the grants of 0.0.26, as it stops on one of 0.0.25.
+- **Blood's own migration changed no file.** `blood rewrite --to 0.0.27 --from 0.0.26` has 153
+  rules, all of them notes: none in the workspace at the root, and 58 in `telemetry/`, 43 of
+  them in the tests of `aws.otlp`, where a fake HTTP server is closed. They are of five
+  kinds, of which the TLS above is the only one that asked for a change. It does not run on
+  a workspace it cannot load, so the grants were changed before it, and in `telemetry/` it
+  wanted `blood pkg update` and `blood pkg fetch` first: `scripts/watch-blood.sh --apply`
+  runs it before them and stopped there.
+- **Two things Blood's exporter of spans does otherwise at run time.** The `timeout` of an
+  `otel.http.Config` bounds a whole export, every try and every pause together, and its
+  pauses have jitter unless the settings say `jitter: false`. `aws.otlp` reads the same
+  settings and sends with tries of its own, where `timeout` is for one try as it was, and
+  its pauses had jitter already. `otel.resource_from_env` starts from
+  `Resource.standard()`: no code of the repository calls it.
+- **Everything generated is as it was.** The thirteen clients that are checked in come out of
+  the generator byte for byte, and the 458 clients of AWS's models type-check, each with its
+  test layer.
+- **It takes as long.** A first type check of the workspace took 23 seconds on each, and the
+  tests 55 seconds on 0.0.27 and 52 on 0.0.26, one run of each on the same four processors.
+- **A program on `v1.7.0` was moved by its pin alone.** A project with the runtime, the
+  binding and a client of that tag, which pins 0.0.26, type-checks and builds on 0.0.27, and
+  `blood pkg update` leaves its lock file as it was.
+
+Looked at again and as they were, each tried on both: `try` wraps one failure and `?`
+converts nothing, a function that names a type parameter in its `fails` row is refused,
+`std.Json` has no form for a `std.time.Timestamp` and `Box<T>` has neither `std.Json` nor
+`std.Default`, the JSON deriver takes 253 required members or 498 optional ones, a task pool
+lets 254 threads hold a task and starts one for a task that waits behind C calls about every
+0.4 seconds, a function that forks in a loop and calls a closure it was given is refused,
+and a package outside the directory of `workspace.blood` is taken neither as a `.Path`
+dependency nor as a member. Not tried again: the lock over every script of the test layer of
+EC2, and anything about Windows or macOS.
+
 ## What is left
 
 Done since the first version of this document: restJson1, restXml with S3, awsQuery and
@@ -979,7 +1044,7 @@ arrive. What remains, in rough order of value:
    of its error, and `error.of(e)` reads the members from the response `aws.Error` keeps:
    6,051 errors in 456 services, and 1,833,222 generated lines where there were 1,728,574.
    The operations still fail with one `aws.Error`. A `fails { }` row for each operation is
-   not what Blood 0.0.26 takes: `try` wraps one failure, a function cannot fail with a type
+   not what Blood 0.0.27 takes: `try` wraps one failure, a function cannot fail with a type
    it is given as a parameter, and `?` converts nothing between error types.
 5. **Pagination and waiters**, generated from the `paginated` and `waitable` traits: 4,062
    and 257 operations. Done in 0.5.0: each
@@ -1040,7 +1105,7 @@ them.
 
 ## Sources
 
-- Blood: <https://github.com/anomalyco/blood> at tags `v0.0.19`, `v0.0.22`, `v0.0.23`, `v0.0.24`, `v0.0.25` and `v0.0.26` (README, `docs/`, `std/`,
+- Blood: <https://github.com/anomalyco/blood> at tags `v0.0.19`, `v0.0.22`, `v0.0.23`, `v0.0.24`, `v0.0.25`, `v0.0.26` and `v0.0.27` (README, `docs/`, `std/`,
   `pkg/`, and the toolchain's bundled language reference; `docs/guide/packages.md` and the
   fetcher in `compiler/drive/pkg_git/` for how packages are published and fetched)
 - zio-aws: <https://github.com/zio/zio-aws> (README, `docs/wrappers.md`, `docs/aspects.md`,

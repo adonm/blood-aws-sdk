@@ -219,7 +219,7 @@ Four other numbers do:
   says otherwise. A call past that number waits for a connection, inside its own `request_timeout_ms`.
   An answer that is read as it arrives holds its connection until it is read to its end or closed,
   and such calls [have that number to themselves](/guide/streams#connections).
-- **The threads of the pool.** A task that waits is a parked thread, and Blood 0.0.26 lets 254 threads
+- **The threads of the pool.** A task that waits is a parked thread, and Blood 0.0.27 lets 254 threads
   hold a task at once on a machine of up to 16 processors.
 - **The descriptors of the process.** A call that waits holds three besides the socket of its
   connection: the one it is woken on, and a poller of its own with the poller's wake-up. With
@@ -255,7 +255,7 @@ Three things still happen inside a C call, and a C call keeps its worker until i
   answered. A `with_timeout` around it and the cancellation of its scope still end it: the wait comes
   back every {{ $n($facts.binding.wait_slice_ms) }} milliseconds to look.
 
-A pool whose workers are all inside C calls is slowed down, not stuck: Blood 0.0.26 starts another
+A pool whose workers are all inside C calls is slowed down, not stuck: Blood 0.0.27 starts another
 thread for a task that waits to run. Thirty-two tasks that each spent four seconds in a C call, on four
 processors: four started at once, the fifth after 0.2 seconds and one more about every 0.4 seconds
 after that, and the last was back after 11 seconds.

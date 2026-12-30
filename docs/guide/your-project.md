@@ -517,7 +517,8 @@ blood check
 That is for a release written for the Blood the project is on already. Where the release moves
 to another Blood as well, as 1.7.0 does, the second step is `blood pkg update`, once the new
 Blood is installed and pinned: Blood's own packages, where a project has some, then move to the
-tag of the new compiler. [Moving your project to Blood 0.0.26](#blood-0-0-26) has those lines.
+tag of the new compiler. [Moving your project to Blood 0.0.27](#blood-0-0-27) has those lines,
+and [to Blood 0.0.26](#blood-0-0-26) those of 1.7.0.
 
 The first step is needed either way: nothing else moves the tags. That was tried on Blood 0.0.25,
 and not again on 0.0.26. `blood pkg add` with the new tag, for one package while the
@@ -541,6 +542,163 @@ install the CRT of the new release: `baws crt install --version` or
 [from the release's archive](#crt-upgrade). Or run `scripts/build-crt.sh` and
 `scripts/install-crt.sh` again from a clone of the release: the first builds only what is no longer
 up to date.
+
+## Moving your project to Blood 0.0.27 {#blood-0-0-27}
+
+The library is written for Blood 0.0.27 from the release this page belongs to, and nothing it
+declares changed for it: <SourceLink path="api/surface.txt" /> is the file it was. With Blood
+0.0.27 installed, and the tag of the release written in the lines of `package.blood` that name
+this library:
+
+```sh
+blood toolchain use 0.0.27
+blood pkg update
+blood check
+```
+
+A project that calls AWS and has no telemetry changes nothing else. That was tried from the
+other side too: a project with the runtime, the binding to the CRT and a client of `v1.7.0`,
+which is written for Blood 0.0.26, was given the pin of 0.0.27 with the first line, and its
+lock file stayed byte for byte what it was, it type-checked, and its program was built. That
+is no promise for `v1.7.0` on 0.0.27, which [is for the Blood a release
+names](/project/compatibility#blood): it says that the move asks nothing of the calls.
+
+What Blood 0.0.27 asks is of the project itself, in three places. The first two are rules of
+the language that this repository ran into, in a test and in `baws`; the third is for a
+project with telemetry.
+
+**A `fork` and the `provide` of its layer.** A `fork` may no longer use a layer that has state
+or a `defer`, when that layer is provided inside the `scope` the task belongs to: the block of
+the layer could end before the task is joined. Of this library, those are the layers that are
+given something: `aws.crt.Live(options)`, `aws.Call.Live(config)`, `aws.Call.Retry(policy)`
+and the like. A layer that holds nothing, as the `Live` of a generated client, may stay where
+it is. Blood 0.0.26 takes both of these, and Blood 0.0.27 refuses the first:
+
+```blood
+provide { std.tasks.PoolTasks } {
+    scope {
+        provide { aws.crt.Native, aws.crt.Live(aws.crt.Options.from_env()), aws.Call.Live(config), aws.sqs.Sqs.Live } {
+            let task = fork { (try aws.sqs.Sqs.list_queues(aws.sqs.ListQueuesRequest {})).is_ok() }
+            std.tasks.Task.join_ok(move task)
+        }
+    }
+}
+
+provide { std.tasks.PoolTasks } {
+    provide { aws.crt.Native, aws.crt.Live(aws.crt.Options.from_env()), aws.Call.Live(config), aws.sqs.Sqs.Live } {
+        scope {
+            let task = fork { (try aws.sqs.Sqs.list_queues(aws.sqs.ListQueuesRequest {})).is_ok() }
+            std.tasks.Task.join_ok(move task)
+        }
+    }
+}
+```
+
+```text
+rejected service_wiring: a `fork` body cannot use stateful or cleanup-bearing layer `aws.Call.Live` from a `provide` inside its enclosing `scope`, because the `provide` may exit before the task is joined: move `provide` outside `scope`, or wrap the `fork` in an inner `scope` inside `provide`
+```
+
+The second is how the examples and the pages of this guide were written already: `provide`
+around the program, `scope` inside it. No example and no program of this repository had the
+first form; one test of the binding had, to have a task still running when the runtime of its
+layer is closed. The binding answers such a task as before, with `RuntimeClosed`: Blood now
+keeps a program from getting there this way.
+
+**A text that is assigned later is owned.** A local that starts as a literal and is assigned
+or added to afterwards is owned text now, as if a function had returned it, so another text
+that is assigned to it and used again is cloned where it is kept. Blood says where:
+
+```blood
+let how = ""
+let install = "install gh (https://cli.github.com), ${login}"
+if missing { how = install }   // Blood 0.0.27 refuses the function for these two lines,
+if late { how = install }      // and takes it with `how = install.clone()` in both
+```
+
+```text
+unsupported ownership: a value that is kept (stored, returned or moved on) must be owned, and copies are stated, never implicit: write `.clone()` where it is kept
+```
+
+`blood rewrite --to 0.0.27 --from 0.0.26` shows what Blood's own migration rules would change
+in a project, and writes nothing without `--apply`. In this repository it changed no file, and
+neither of the two rules above is one it rewrites: `blood check` finds them. It does not run
+on a project that does not load, so a project with grants changes its manifest first.
+
+### A project with telemetry {#blood-0-0-27-telemetry}
+
+A project that depends on Blood's `http` and `otel.http`, for `aws.otel` or `aws.otlp`, has its
+manifest to change before any `blood` command of 0.0.27 takes it, and one line of its program.
+
+**Every grant says where its package comes from.** Blood 0.0.27 refuses a `Grant` without a
+`source`, in `blood toolchain use 0.0.27` already (`Grant needs a field 'source'`), and Blood
+0.0.26 refuses one with it. So the grants are changed by hand, and the commands above are run
+after that. In the manifest the grants are in, `package.blood` or the `workspace.blood` of a
+workspace:
+
+```blood
+grants: [
+    Grant { via: ["http", "schedule"], caps: [.Clock] }                        // as 1.7.0 wrote them
+    Grant { via: ["http", "tls"], caps: [.Fs] }
+    Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    Grant { via: ["otel.http", "log"], caps: [.Clock, .Env, .Fs, .Stdio] }
+]
+
+grants: [
+    Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }        // for Blood 0.0.27
+    Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    Grant { via: ["otel.http", "log"], source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+]
+```
+
+**`tls` becomes a dependency of the project, and its grant goes.** Blood's HTTP client asks
+for a service, `tls.Tls`, where up to 0.0.26 it used Blood's own TLS without being told. The
+program that provides `http.ClientFetch` provides a layer of it, so it names `tls`, and Blood
+lets a package name only what its own manifest lists. Blood takes no grant on the way to a
+package the project depends on itself: the line `via: ["http", "tls"]` is removed, as above,
+and this one is added to `deps`:
+
+```blood
+Dep { name: "tls", source: .Blood, caps: [.Fs] }
+```
+
+Then `blood toolchain use 0.0.27`, `blood pkg update` and `blood check`. Done in another
+order, Blood says which line is in the way:
+
+```text
+pkg: `tls` exceeds its package.blood edge: a direct dependency's authority stays on its Dep edge, not a grant; remove Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] } from grants
+```
+
+**The program names its TLS.** Where it provides `http.ClientFetch`, it provides a layer of
+`tls.Tls` in the same `provide`:
+
+```blood
+provide { tls.Unaudited, http.DnsLookup, http.ClientFetch(to_collector) } {
+    ...
+}
+```
+
+```text
+rejected missing_provider: layer `http.ClientFetch` needs `tls.Tls`, which nothing provides here — add a layer for `tls.Tls` to the same `provide { ... }`, or write `needs { tls.Tls }` on the enclosing definition and provide it one level up
+```
+
+`tls.Unaudited` is the TLS the client used before, and `tls.Disabled` is for a collector that
+is reached without TLS: [TLS for the exporter](/guide/telemetry#otel-tls) says what each is.
+Provide it once, around the program: Blood's notes say that a `tls.Unaudited` provided anew
+around each helper type-checks and then fails its connections.
+
+Nothing changed in `aws.otel`, `aws.metrics` and `aws.otlp` themselves, nor in what they ask
+for. `baws add otel` and `baws add otlp` of this release write the three grants and add `tls`
+first; on a project that still has the lines of 0.0.26 they stop, name them, and change
+nothing: `add` rewrites no grant that is there.
+
+Two things Blood's own exporters do differently at run time, which no type check shows. The
+`timeout` of an `otel.http.Config` now bounds a whole export of Blood's exporter, every try
+and every pause between two together, where it bounded each try; and its pauses have jitter
+unless `jitter: false` says otherwise. `aws.otlp.Exporter` sends the metrics with tries of
+its own, as it did: there `timeout` is still for one try. And `otel.resource_from_env` puts
+what the environment says over a resource that already has `service.name=unknown_service` and
+three `telemetry.sdk.*` attributes, so a program that used it without naming its service now
+sends that name.
 
 ## Moving your project to Blood 0.0.26 {#blood-0-0-26}
 

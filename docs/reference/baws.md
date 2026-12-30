@@ -258,11 +258,19 @@ does, in this order:
   commit. `--repository`, `--tag` and `--rev` are refused there. What the lock file says is
   checked before it goes to a command, as for [a generator that is built](#version-rule). A
   runtime before 1.4.0 has no telemetry packages, and the command says so.
-- **Only the four grants of the guide are written.** A grant hands a package capabilities. `baws`
-  writes a grant Blood asks for when it is [one of the four the guide
+- **Only the three grants of the guide are written.** A grant hands a package capabilities. `baws`
+  writes a grant Blood asks for when it is [one of the three the guide
   gives](/guide/telemetry#otel), and for any other it stops, shows the line, and changes
   nothing: that one is yours to approve. A project that depends on `http` itself is not asked
-  about `http`, and gets the one grant of `otel.http`.
+  about `http`, and gets the one grant of `otel.http`. Blood's `tls` is added first, which
+  needs no grant and makes the one on the way from `http` to it needless: up to Blood 0.0.26
+  that grant was the fourth.
+- **A project set up for Blood 0.0.26 is not added to.** Blood 0.0.27 refuses a grant that does
+  not say where its package comes from, and refuses `tls` as a dependency of a project that
+  grants on the way from `http` to it. `baws add otel` and `baws add otlp` stop with status 2
+  before Blood is asked, name each such grant, and change nothing.
+  [Moving your project to Blood 0.0.27](/guide/your-project#blood-0-0-27-telemetry) says what
+  to change by hand.
 - **A project set up for Blood 0.0.25 is not added to.** There `otel` had the exporters that are
   `otel.http` from Blood 0.0.26, and what that left is refused by Blood 0.0.26: the four grants
   on the way from `otel` to `http`, an `otel` with the capabilities of the exporters, an
@@ -298,7 +306,7 @@ does, in this order:
 | Status | Meaning |
 |---|---|
 | 0 | The project depends on the packages; with `--dry-run`, what would be done was printed |
-| 1 | Blood asked for a grant that is not one of the four, the grants could not be put into the manifest, a `blood pkg add` did not pass, or a file could not be read or written. Blood's own words are in the message, and the project's manifests and lock file are as they were before the run |
+| 1 | Blood asked for a grant that is not one of the three, the grants could not be put into the manifest, a `blood pkg add` did not pass, or a file could not be read or written. Blood's own words are in the message, and the project's manifests and lock file are as they were before the run |
 | 2 | The arguments were wrong; there is no project or no `package.blood` at `DIR`; it is a clone; its runtime is before 1.4.0 or its lock file is not to be trusted; or no `blood` was found |
 | 6 | The packages are added, and `blood check` did not pass |
 

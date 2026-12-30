@@ -975,6 +975,10 @@ Grant { via: ["otel.http", "log"], caps: [.Clock, .Env, .Fs, .Stdio] }
 - **The dependency `aws.otlp`** gets `.Stdio` among its capabilities. Those of `aws.otel` and
   `aws.metrics` stay.
 
+Those are the lines of 1.7.0, for Blood 0.0.26. Blood 0.0.27 wants the grants otherwise, each
+with a `source` and without the one on the way to `tls`:
+[Moving your project to Blood 0.0.27](/guide/your-project#blood-0-0-27-telemetry).
+
 Then `blood pkg update`. Two of Blood's messages on the way say something else than what is
 missing: `a grant for 'schedule' already exists in another dependency scope` means the
 dependency `http` is not there, and the same about `log` means `otel.http` is not.
