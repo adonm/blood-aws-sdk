@@ -391,7 +391,9 @@ How it is put together:
 
 - One composite action, <SourceLink path=".github/actions/setup/action.yml" />, installs the Blood
   version that `workspace.blood` pins and puts the CRT into `aws/crt/vendor`. Both are cached: the
-  toolchain by version, the CRT by the hash of `scripts/build-crt.sh`. A toolchain that is
+  toolchain by version, the CRT by the hash of `scripts/build-crt.sh`. A job that asks for no
+  cache (`cache: false`) reads and writes neither: the jobs of a release, and those of the proof
+  on AWS, which hold credentials. A toolchain that is
   installed, and for a release it always is, is held against
   <SourceLink path=".github/actions/setup/blood-toolchain.sha256" />: the SHA-256 of Blood's
   archive for each system and of its two installers. When `workspace.blood` names another Blood,

@@ -589,8 +589,9 @@ says so, and what no check touches is still unseen.
   whether an account may call that service is not known. Amazon CloudWatch speaks the same
   protocol and is asked in the part `signing`: it answered a request without valid
   credentials with an error the client read from CBOR.
-- **ElastiCache with a public endpoint** needs Valkey 9 and a recent AWS CLI, which the
-  workflow updates when the runner's is older; where the cache says its endpoint is, is
+- **ElastiCache with a public endpoint** needs Valkey 9 and a recent AWS CLI. The workflow
+  uses the one of the runner's image and installs no other: the part ends before it makes
+  anything when that CLI does not know the option. Where the cache says its endpoint is, is
   read as `Endpoint.Address`.
 - **X-Ray.** That a segment of the trace names `blood-aws-example`: the trace is the one
   of those minutes whose segments do. Under which name X-Ray files it is the Collector's

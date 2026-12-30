@@ -1,7 +1,8 @@
 name: Set up Blood
 description: >-
   Installs the Blood toolchain that workspace.blood pins and, unless told not to, puts the
-  AWS Common Runtime into aws/crt/vendor. Both are cached, but for the toolchain on Windows.
+  AWS Common Runtime into aws/crt/vendor. Both are cached, but for the toolchain on Windows,
+  and unless the job asks for no cache (`cache: false`): then neither is read or written.
   A toolchain that is installed is the one blood-toolchain.sha256, beside this file, has the
   SHA-256 of: its archive and the installer that unpacks it are both held against that file,
   which is part of the commit, and not only against the sums their release carries.
@@ -11,10 +12,12 @@ inputs:
     default: "true"
   cache:
     description: >-
-      Whether the Blood toolchain may be restored from a cache of an earlier run, and saved
-      for a later one. "false" for a job that builds what a release carries: a cache is
-      written by any run of the repository, so the toolchain is then installed afresh, by its
-      own installer, and both are held against the SHA-256 sums in blood-toolchain.sha256.
+      Whether the Blood toolchain and the AWS Common Runtime may be restored from a cache
+      of an earlier run, and saved for a later one. "false" for a job that builds what a
+      release carries, or that holds credentials (the proof on AWS): a cache is written by
+      any run of the repository, so the toolchain is then installed afresh, by its own
+      installer, and both are held against the SHA-256 sums in blood-toolchain.sha256, and
+      the CRT, if the job needs it, is built from its pinned sources (scripts/build-crt.sh).
     default: "true"
 runs:
   using: composite
@@ -149,7 +152,7 @@ runs:
       run: echo "name=${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
 
     - name: Restore the AWS Common Runtime
-      if: inputs.crt == 'true'
+      if: inputs.crt == 'true' && inputs.cache == 'true'
       id: crt
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:

@@ -20,6 +20,13 @@ name: AWS proof
 # for a run started by hand as for a scheduled one, so that a token of this repository is
 # never offered to a role someone named in an input or a variable.
 #
+# The jobs that assume the role read no cache. A cache is written by any run of the
+# repository, and what it holds would be run or linked in a job that has credentials of
+# AWS: Blood is installed afresh and held against the SHA-256 sums of this commit, and
+# the CRT is built from its pinned sources in each job (a minute or two), also the one
+# built on Ubuntu 22.04 for the part `app`. Nothing but what the image of the runner
+# carries is installed unverified: the AWS CLI is the one of the image.
+#
 # The schedule. Every Monday the parts of `quick` run in us-east-1 (minutes, under 0.10 USD
 # a run: aws-proof/README.md), on the default branch, which is the only branch a schedule
 # runs on. A schedule has no inputs, so the role is read from a variable of the repository,
@@ -197,24 +204,20 @@ jobs:
       PROOF_ROLE_ARN: ${{ needs.plan.outputs.role-arn }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # No cache: this job assumes the role (the top of this file). Blood is installed
+      # afresh, and the CRT built here.
       - uses: ./.github/actions/setup
         with:
           # The part `app` links another CRT than the one built on this runner: below.
           crt: ${{ matrix.part != 'app' }}
+          cache: false
       # The functions of the part `app` link the CRT, and run on the glibc 2.34 of AWS Lambda.
       # A CRT built on this runner asks for glibc 2.38, and no such function starts: the
       # first run of the part showed it. So the part links a CRT built on Ubuntu 22.04, in a
       # container, as the archives of a release are (aws-proof/crt-for-lambda.sh says more).
-      # Under a key of its own: the cache of the setup action holds what this runner built.
-      - name: Restore the CRT built on Ubuntu 22.04
-        if: matrix.part == 'app'
-        id: lambda-crt
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: aws/crt/vendor
-          key: crt-for-lambda-${{ runner.arch }}-${{ hashFiles('aws-proof/crt-for-lambda.sh', 'scripts/build-crt.sh', 'aws/crt/patches/**') }}
+      # Built in every run, a minute or two, and kept in no cache: see the top of this file.
       - name: Build the CRT on Ubuntu 22.04
-        if: matrix.part == 'app' && steps.lambda-crt.outputs.cache-hit != 'true'
+        if: matrix.part == 'app'
         run: aws-proof/crt-for-lambda.sh
       # Outside the checkout, so that nothing of a run can be taken for a file of the repository.
       - name: Where the results go
@@ -243,17 +246,18 @@ jobs:
             sudo apt-get install -y -q --no-install-recommends postgresql-client
           fi
       # A cache with a public endpoint is asked for with an option the AWS CLI has had
-      # since the end of 2025. The CLI of the machine is replaced only if it is older.
-      - name: Update the AWS CLI if it does not know of public endpoints
+      # since the end of 2025, and the CLI of the image of the runner has it (2.42.5 in
+      # December 2026). The CLI is the one of the image and is never replaced by a
+      # download in a job that assumes the role: an image without the option ends the
+      # part here, before anything is made.
+      - name: The AWS CLI knows of public endpoints
         if: matrix.part == 'elasticache'
         run: |
-          if ! aws elasticache create-serverless-cache help | grep -q -- --connection-type; then
-            curl -q --proto '=https' --tlsv1.2 --silent --show-error --fail --retry 3 \
-              --output "$RUNNER_TEMP/awscli.zip" https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
-            unzip -q "$RUNNER_TEMP/awscli.zip" -d "$RUNNER_TEMP/awscli"
-            sudo "$RUNNER_TEMP/awscli/aws/install" --update
-          fi
           aws --version
+          if ! aws elasticache create-serverless-cache help | grep -q -- --connection-type; then
+            echo "::error::the AWS CLI of this runner does not know \`aws elasticache create-serverless-cache --connection-type\`, which the part elasticache needs. This workflow installs no other CLI: run the part on an image that has a later one."
+            exit 1
+          fi
 
       # Before there are credentials: the hour they last is for AWS. What this part runs,
       # and no program of the others. For the parts `streams` and `services` that is also
@@ -368,7 +372,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The event bus the example of EventBridgeV2 makes is asked for through the client
       # of the repository: a program of the proof, built before there are credentials.
+      # No cache, as in the parts: this job assumes the role too.
       - uses: ./.github/actions/setup
+        with:
+          cache: false
       - name: Where the results go
         run: echo "PROOF_OUT=$RUNNER_TEMP/aws-proof" >> "$GITHUB_ENV"
       - name: Build the program that asks EventBridgeV2
