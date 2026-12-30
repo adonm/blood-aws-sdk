@@ -397,6 +397,10 @@ test "where nothing listens, and where the address is none, the layer fails as i
         let nowhere = try asks_once("lambda")
         assert nowhere is .Err(_)
         if nowhere is .Err(e) { assert e.kind == .Config && e.failed_as(aws.lambda_runtime.error.NO_RUNTIME_API) }
+        // A name is not resolved: the address is read as it is written, digits and a port.
+        let named = try asks_once("localhost:${port}")
+        assert named is .Err(_)
+        if named is .Err(e) { assert e.kind == .Config && e.failed_as(aws.lambda_runtime.error.NO_RUNTIME_API) }
     }
 }
 

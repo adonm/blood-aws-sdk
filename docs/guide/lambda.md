@@ -123,7 +123,8 @@ the next one is asked for: the invocation at hand is answered first. With `Live`
 the program on the spot, as it ends any program.
 
 Like `Live`, it keeps one connection to the Runtime API and opens another after an answer
-that says `Connection: close`. Since 1.7.0 that holds for the answer that hands an invocation
+that says `Connection: close` (*from 1.7.1* also after one of HTTP/1.0 that does not say
+`Connection: keep-alive`). Since 1.7.0 that holds for the answer that hands an invocation
 over as well: on 1.6.0 the answer of such an invocation went to the connection that was closed,
 and the function ended.
 
@@ -355,6 +356,14 @@ be there. A `null` that a member reads stays where it is. So a handler sees:
 Each place of `null` costs a reading of the event, and [the reference](/reference/lambda-runtime#loop)
 has the bound.
 
+*From 1.7.1* the same second reading takes a whole number written with a fraction or an
+exponent, `1.0` or `1.58E12`, where a structure of 1.3.0 or one of yours has an integer:
+`requestContext.timeEpoch` of an HTTP API, the `size` of an S3 object. `std.json.decode` refuses
+such a number for an `i64`; `run` reads the event again with the number written plainly. A
+number that is not whole (`1.5`) is refused as before. And an event that still is not read
+after that fails as `InvalidEvent` with what the last reading said, the member by its name,
+where it used to name the `null` that had been dealt with.
+
 A function behind a Kinesis stream, which names the record Lambda is to hand the batch over
 again from:
 
@@ -429,6 +438,12 @@ The function of this page, streaming (`GREETING_MODE=stream`):
   for the bound. Whether Lambda leaves a stream without a byte for longer than that, for a
   caller of a function URL that reads slowly, no run on AWS Lambda has shown: that is why the
   bound is asked for and not given.
+- **So with the bound, a stream Lambda takes no byte of for 30 seconds ends the function**,
+  and not only its invocation: `run_streaming` returns `RuntimeApiTimeout`, the program ends
+  without Lambda being told more of that invocation, and Lambda starts another. A function
+  whose callers may read a stream that slowly sets a longer `stall_timeout_ms`, or provides
+  `RuntimeApi.Graceful`, which waits and leaves it to Lambda to end the invocation at its
+  deadline.
 - **The wait for an invocation is never bounded**, under any of the layers: Lambda answers
   `next` when there is an invocation, and freezes the function until then. Nor is the handler:
   Lambda ends an invocation at its deadline.
@@ -700,6 +715,10 @@ API has been read from Lambda.
   carry: [Telemetry, in a Lambda function](/guide/telemetry#lambda). The runtime itself does
   nothing with it: it writes no segment, and `_X_AMZN_TRACE_ID` is not set.
 - **A stack trace** in a failure: `stackTrace` is always empty.
+- **A name in `AWS_LAMBDA_RUNTIME_API`.** The layers read it as a literal address and port,
+  `127.0.0.1:9001`, which is what Lambda and its emulator set. A host name (`localhost:9001`)
+  is not resolved: the layer fails as `NoRuntimeApi` when it is provided. It matters only to a
+  Runtime API of your own, in a test or a container.
 - **An event of more than 32 MiB**, which is refused as a malformed answer. AWS documents 6 MB as
   the most an invocation carries.
 - **macOS and Windows as where a function runs.** The package compiles there, and its tests run

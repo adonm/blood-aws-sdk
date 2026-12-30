@@ -32,7 +32,7 @@ program under, and `RuntimeApi.Graceful` watches for SIGTERM; the package starts
 | `run` | Serves invocations until the function is to end. Each event is read as `E`; the handler's answer is sent as JSON; a handler that fails, and an event that is no `E`, are reported as the failure of that invocation, and the loop goes on. So is an answer Lambda refuses with a status from 400 to 499, as `Function.ResponseSizeTooLarge` for a 413 and `ResponseRefused` otherwise. It fails only when the Runtime API does: a connection that breaks, a status from 500 on, a refusal of anything but an answer |
 | `run_raw` | `run` for a handler that takes the bytes of the event and gives the bytes of the answer |
 | `start` | Runs `body`, which is the whole function: what it sets up, then its `run`. A failure before the first invocation was asked for is told to Lambda as a failure to start. The failure is passed on either way |
-| `endpoint` | Where the Runtime API is: `AWS_LAMBDA_RUNTIME_API`. Fails as `NoRuntimeApi` where it is not set |
+| `endpoint` | Where the Runtime API is: `AWS_LAMBDA_RUNTIME_API`. Fails as `NoRuntimeApi` where it is not set. The layers read it as an address and a port (`127.0.0.1:9001`), which is what Lambda and its emulator set: a name (`localhost:9001`) is not resolved, and fails as `NoRuntimeApi` when the layer is provided |
 | `Context.remaining` | The time left before the deadline of the invocation; nothing once it has passed |
 | `Failure.of` | An `aws.Error` as Lambda is told it: its code as the type, `describe()` as the message |
 | `Function.from_env` | What Lambda says of the function in the environment |
@@ -75,8 +75,21 @@ has none of, and a structure whose member is a plain text, list or map reads no 
 - An object that names the member to leave out more than once is not read: taking the `null`
   away would hide a key that stands twice, which no reading takes.
 - The event is read again for each place that stops a reading, at most 64 times after the
-  first. Each reading copies the event once. An event with more such places, or one that is no
-  `E` without its `null`s either, is `InvalidEvent`, with what the first reading said.
+  first. Each reading copies the event once. An event with more such places is `InvalidEvent`,
+  with what the first reading said.
+- *From 1.7.1*, a whole number that is written with a fraction or an exponent (`1.0`,
+  `1.58E12`) where the structure has an integer stops a reading the same way, and is written
+  plainly (`1`, `1580000000000`) for the next one, with the numbers at the same place in the
+  other items of a list, and each number of a list that is the member. `std.json` reads no
+  such number as an integer, and some senders write a time in milliseconds or a size so:
+  `HttpRequestContext.time_epoch` and `S3Object.size` are such members. Only a number whose
+  value is whole, digit for digit: `1.5` is refused as it was, and so is a number in a text.
+  It counts as a place among the 64.
+- An event that is no `E` once it was read again fails as `InvalidEvent` with what the last
+  reading said, *from 1.7.1*: the member by its name, and a byte that the message says is one
+  of the event as it was read again, which is shorter than the event that came. Until 1.7.0
+  the failure was what the first reading said, the `null` that had been dealt with. An event
+  that stops its first reading at something else fails as before, with the byte of the event.
 
 An event that is read as it stands is not touched.
 
@@ -115,7 +128,8 @@ before a `write` where it is there already and after one that could not be sent:
 middle of a request Lambda takes no more of, the report and everything after it go over a
 connection opened anew. A status from 500 on, and a connection that broke with no answer to
 read, end the loop. The same is done for an answer of `run` that could not be sent whole, and a
-connection is also opened anew after an answer that says `Connection: close`.
+connection is also opened anew after an answer that says `Connection: close`, and, *from
+1.7.1*, after an answer of HTTP/1.0 that does not say `Connection: keep-alive`.
 
 The read after a `write` that could not be sent takes what the connection holds and waits for
 nothing. On Linux, where a function runs, and on macOS that is the answer Lambda gave before it
@@ -164,7 +178,7 @@ in scope, provided after `Live` or `Graceful` in the same `provide`. It needs `s
 
 | When | What it does |
 |---|---|
-| It is provided | Opens a connection of its own to `endpoint` and sends `POST /2020-01-01/extension/register` with `Lambda-Extension-Name: NAME` and `{"events":["INVOKE"]}`. A refusal fails the layer, as `RuntimeApiRefused` with Lambda's status; a name that is empty, has a `/` or cannot go into a header fails as `InvalidInput` and nothing is sent |
+| It is provided | Opens a connection of its own to `endpoint` and sends `POST /2020-01-01/extension/register` with `Lambda-Extension-Name: NAME` and `{"events":["INVOKE"]}`. A refusal fails the layer, as `RuntimeApiRefused` with Lambda's status; a name that is empty, has a `/` or cannot go into a header fails as `InvalidInput` and nothing is sent. Where Lambda answers the registration with `Connection: close`, the connection is opened anew for what follows (*from 1.7.1*: on 1.7.0 the extension went on on the closed one, and the second `next` of the function failed) |
 | `next` | Reads the answer to the extension's last `GET /2020-01-01/extension/event/next`, where one is awaited: the `INVOKE` event of the invocation before, which has to be an event of the Extensions API and is not handed over. Writes that request again, without waiting for its answer. Then calls `next` of the `RuntimeApi` around it |
 | Every other operation | Passed on as it is |
 
@@ -303,7 +317,7 @@ depends on when it was added:
 | | A member that is `null` | A member of another type |
 |---|---|---|
 | The structures added in 1.4.0, and `S3Record` and `EventBridgeEvent` | Read as empty: `""`, 0, `false`, an empty list or map, nothing for an `Option` | A text that comes as a number or `true` is read as its text; a number that comes as a text or with a fraction is read as the number, and what is no number as 0; a list or a map that is something else is empty; a time of `S3Record` or `EventBridgeEvent` that is none is the start of the Unix epoch |
-| The other structures of 1.3.0, which derive `std.Json` | Read as nothing where the member is an `Option`; refused where it is a plain text, number, list, map or structure. Under `run` and `run_streaming` the event is then [read again without the `null` members that stopped the reading](#loop), which reads it | Refused |
+| The other structures of 1.3.0, which derive `std.Json` | Read as nothing where the member is an `Option`; refused where it is a plain text, number, list, map or structure. Under `run` and `run_streaming` the event is then [read again without the `null` members that stopped the reading](#loop), which reads it | Refused. *From 1.7.1*, under `run` and `run_streaming`, an integer that comes as a whole number with a fraction or an exponent (`1.0`, `1.58E12`) is [read again as that number](#loop); a blob that is no base64 (`SqsMessageAttribute.binary_value`) is still refused |
 
 The second row cannot change in 1.x without the type of a field or the derived `std.Json`
 changing, which [the promise](/project/compatibility#rules) does not allow. What every structure
