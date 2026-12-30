@@ -665,18 +665,14 @@ test "the operations of a stream are refused out of their order" {
     }
 }
 
-// ---- An event with members that are null
+// ---- An event that is not what the function reads
+//
+// Until 2.0.0 such an event was read again, without the `null` members and with the whole
+// numbers written with a fraction written plainly, that stopped a reading (issue 25). It
+// is read once now: these tests assert what the second reading used to hide.
 
 priv fn path_of_request(request: aws.lambda_runtime.events.ApiGatewayV2HttpRequest) -> Said {
     Said { greeting: "${request.raw_path} ${request.headers.len()} ${request.request_context.http.method}" }
-}
-
-/// `text` without the member whose `null` ends the first `marker` in it, as the second
-/// reading leaves it out; `-` when nothing is left out.
-priv fn cut_at(text: str, marker: str) -> str {
-    let .Some(found) = (try text.find(marker)).ok() else { return "no marker" }
-    let cut = without_null_at(std.bytes.of_str(text), found + marker.len() - 4)
-    if cut is .Some(bytes) { std.text.from_utf8_lossy(bytes) } else { "-" }
 }
 
 @derive(std.Json)
@@ -696,209 +692,69 @@ priv struct Loose {
     by_name: Map<str, LooseRecord> = Map.new()
 }
 
-priv fn read_loose(text: str) -> Result<Loose, std.json.Bad> {
-    let read: Result<Loose, Unread> = try read_event<Loose>(std.bytes.of_str(text))
-    match read {
-        .Ok(loose) => .Ok(loose),
-        .Err(u) => .Err(u.bad),
-    }
-}
-
 /// Why `text` is no `E`, as Lambda is told; `-` when it is one.
 priv fn unread_as<E: std.Json>(text: str) -> str {
-    let read: Result<E, Unread> = try read_event<E>(std.bytes.of_str(text))
+    let read: Result<E, std.json.Bad> = try read_event<E>(std.bytes.of_str(text))
     match read {
         .Ok(_) => "-",
-        .Err(u) => invalid_event(u).message,
+        .Err(bad) => invalid_event(bad).message,
     }
 }
 
-// New in 1.7.1: before it this event failed as "expected an object at byte 42", the `null`
-// of `headers` that the second reading leaves out, and said nothing of `timeEpoch`.
-test "an event that is not read once its null members were left out fails with what that reading said, and says which reading it was" {
-    let event = "{\"version\":\"2.0\",\"rawPath\":\"/p\",\"headers\":null,\"requestContext\":{\"accountId\":7}}"
+test "an event of AWS that is not read fails with the structure and the member, and the byte of the event" {
+    let event = "{\"version\":\"2.0\",\"rawPath\":\"/p\",\"rawQueryString\":\"\",\"headers\":null,\"requestContext\":{\"accountId\":\"123456789012\",\"apiId\":\"api-id\",\"domainName\":\"d\",\"domainPrefix\":\"p\",\"requestId\":\"id\",\"time\":\"12/Mar/2020:19:03:58 +0000\",\"timeEpoch\":1583348638390,\"http\":{\"method\":\"GET\",\"path\":\"/\",\"protocol\":\"HTTP/1.1\",\"sourceIp\":\"192.0.2.1\",\"userAgent\":\"agent\"}}}"
     let said = unread_as<aws.lambda_runtime.events.ApiGatewayV2HttpRequest>(event)
-    // The member that is wrong, by its name; the byte is one of the copy that was read,
-    // `{"version":"2.0","rawPath":"/p","requestContext":{"accountId":7}}`, and is said to be.
-    assert said == "the event is not what this function reads: expected str in the member `accountId`, at byte 62 of the event as it was read again (without the `null` members, and with the whole numbers written plainly, that stopped a reading before): that is not the byte of the event as it came"
-    // The same through the loop: it is what Lambda is told.
+    assert said == "the event is not what this function reads: expected ApiGatewayV2HttpRequest.headers, which is `null` at byte 62"
+    // The same through the loop: it is what Lambda is told, and the handler is not called.
     provide { RuntimeApi.Scripted([Invocation.of("r1", event)]) } {
         run<aws.lambda_runtime.events.ApiGatewayV2HttpRequest, Said>({ request, _ctx => .Ok(path_of_request(request)) })?
         let told = Recorded.told()
         assert told.len() == 1 && told[0].what == "error" && std.text.contains(told[0].body, "\"errorType\":\"InvalidEvent\"")
-        assert std.text.contains(told[0].body, "expected str in the member `accountId`, at byte 62 of the event as it was read again (")
+        assert std.text.contains(told[0].body, "expected ApiGatewayV2HttpRequest.headers, which is `null` at byte 62")
         ()
     }
-    // What stops the first reading, and is no `null` to leave out, fails as it always did:
-    // the byte is one of the event.
-    assert unread_as<aws.lambda_runtime.events.ApiGatewayV2HttpRequest>("{\"version\":\"2.0\",\"requestContext\":{\"accountId\":7}}") == "the event is not what this function reads: expected str at byte 47"
-    // A `null` in a list is none to leave out: after the member before it was, the failure is
-    // that one, in the copy.
-    assert unread_as<Loose>("{\"headers\":null,\"payload\":1,\"attrs\":{},\"list\":[],\"records\":[null]}") == "the event is not what this function reads: expected LooseRecord in the member `records`, at byte 45 of the event as it was read again (without the `null` members, and with the whole numbers written plainly, that stopped a reading before): that is not the byte of the event as it came"
-    assert unread_as<Loose>("{\"headers\":null,\"payload\":1,\"attrs\":{},\"list\":[]}") == "-"
+    assert unread_as<aws.lambda_runtime.events.ApiGatewayV2HttpRequest>("{\"version\":\"2.0\",\"rawPath\":\"/p\",\"rawQueryString\":\"\",\"headers\":{},\"requestContext\":{\"accountId\":7,\"apiId\":\"api-id\",\"domainName\":\"d\",\"domainPrefix\":\"p\",\"requestId\":\"id\",\"time\":\"12/Mar/2020:19:03:58 +0000\",\"timeEpoch\":1583348638390,\"http\":{\"method\":\"GET\",\"path\":\"/\",\"protocol\":\"HTTP/1.1\",\"sourceIp\":\"192.0.2.1\",\"userAgent\":\"agent\"}}}") == "the event is not what this function reads: expected a text for HttpRequestContext.accountId at byte 95"
+    assert unread_as<aws.lambda_runtime.events.ApiGatewayV2HttpRequest>("{\"version\":\"2.0\"}") == "the event is not what this function reads: expected ApiGatewayV2HttpRequest.rawPath, which is missing at byte 0"
+    assert unread_as<aws.lambda_runtime.events.ApiGatewayV2HttpRequest>("{\"version\":\"2.0\",\"rawPath\":\"/p\",\"rawQueryString\":\"\",\"headers\":{},\"requestContext\":{\"accountId\":\"123456789012\",\"apiId\":\"api-id\",\"domainName\":\"d\",\"domainPrefix\":\"p\",\"requestId\":\"id\",\"time\":\"12/Mar/2020:19:03:58 +0000\",\"timeEpoch\":1583348638390,\"http\":{\"method\":\"GET\",\"path\":\"/\",\"protocol\":\"HTTP/1.1\",\"sourceIp\":\"192.0.2.1\",\"userAgent\":\"agent\"}}}") == "-"
 }
 
-test "the second reading leaves out the null member the first one stopped at, and no other" {
-    let text = "{\"a\":null,\"b\":{\"c\":null,\"d\":[null,{\"e\":null,\"f\":\"null\"}]},\"g\" : null , \"h\":\"x\\\"y\",\"i\":null}"
-    // One member, by the place of its `null`: the others stay, in what is copied as it stands too.
-    assert cut_at(text, "\"a\":null") == "{\"b\":{\"c\":null,\"d\":[null,{\"e\":null,\"f\":\"null\"}]},\"g\":null,\"h\":\"x\\\"y\",\"i\":null}"
-    assert cut_at(text, "\"e\":null") == "{\"a\":null,\"b\":{\"c\":null,\"d\":[null,{\"f\":\"null\"}]},\"g\":null,\"h\":\"x\\\"y\",\"i\":null}"
-    assert cut_at(text, "\"g\" : null") == "{\"a\":null,\"b\":{\"c\":null,\"d\":[null,{\"e\":null,\"f\":\"null\"}]},\"h\":\"x\\\"y\",\"i\":null}"
-    // A `null` in a list, a `null` in a text and a byte that is no `null` are no member to leave out.
-    assert cut_at(text, "[null") == "-" && cut_at(text, "\"f\":\"null") == "-" && cut_at(text, "\"a\":n") == "-"
-    assert without_null_at(" null ", 1) is .None && without_null_at("{\"a\":null", 5) is .None && without_null_at("{\"a\":null} x", 5) is .None
-    assert without_null_at("{\"a\":null}", 400) is .None
-
-    // The member of the same name in the other items of the list goes with it, at its own
-    // depth only: the same key one level down or up, or beside the list, stays.
-    let records = "{\"k\":null,\"Records\":[{\"k\":null,\"x\":{\"k\":null}},{\"k\":1},[{\"k\":null}],{\"k\" : null}],\"other\":[{\"k\":null}]}"
-    assert cut_at(records, "[{\"k\":null") == "{\"k\":null,\"Records\":[{\"x\":{\"k\":null}},{\"k\":1},[{}],{}],\"other\":[{\"k\":null}]}"
-    // A key written with an escape is the same key.
-    assert cut_at("{\"r\":[{\"k\\u0065y\":null},{\"key\":null,\"z\":1}]}", "y\":null") == "{\"r\":[{},{\"z\":1}]}"
-
-    // An object that names the member twice is not made to name it once.
-    assert cut_at("{\"a\":null,\"a\":{\"k\":\"v\"}}", "\"a\":null") == "-"
-    assert cut_at("{\"a\":1,\"b\":2,\"a\":null}", "\"a\":null") == "-"
-    assert cut_at("{\"r\":[{\"a\":null},{\"a\":null,\"a\":null}]}", "\"a\":null") == "-"
-    // A key that stands twice anywhere else is copied as it stands, for the reading to refuse.
-    assert cut_at("{\"a\":null,\"b\":1,\"b\":2}", "\"a\":null") == "{\"b\":1,\"b\":2}"
-}
-
-test "a null is taken from the member that reads none, and stays where a member reads it" {
-    // `headers` reads no `null`. The free-form member, the map of optional texts and the
-    // list keep theirs, which they read.
-    let first = "{\"headers\":null,\"payload\":{\"deleted_at\":null,\"s\":\"null\",\"l\":[null,{\"x\":null}],\"headers\":null},\"attrs\":{\"a\":null,\"b\":\"v\"},\"list\":[null,1]}"
-    assert (try std.json.decode<Loose>(first)) is .Err(_)
-    let read = read_loose(first)
+test "a null where the structure of a program has a plain member is not taken away: the event fails, and a null a member reads stays" {
+    // `headers` reads no `null`.
+    assert unread_as<Loose>("{\"headers\":null,\"payload\":1,\"attrs\":{},\"list\":[]}") == "the event is not what this function reads: expected an object in the member `headers` at byte 11"
+    assert unread_as<Loose>("{\"headers\":{\"x\":null},\"payload\":1,\"attrs\":{},\"list\":[]}") == "the event is not what this function reads: expected str in the member `headers` at byte 16"
+    assert unread_as<Loose>("{\"headers\":{},\"payload\":1,\"attrs\":{},\"list\":[],\"records\":[{\"a\":null,\"b\":\"1\"}]}") == "the event is not what this function reads: expected str in the member `a` at byte 63"
+    assert unread_as<Loose>("{\"headers\":{},\"payload\":1,\"attrs\":{},\"list\":[],\"records\":[null]}") == "the event is not what this function reads: expected LooseRecord in the member `records` at byte 58"
+    // A member that is not there, and a member given twice.
+    assert unread_as<Loose>("{\"headers\":{},\"attrs\":{},\"list\":[]}") == "the event is not what this function reads: expected Value in the member `payload`, which is missing, at byte 0"
+    assert unread_as<Loose>("{\"headers\":{},\"headers\":{\"k\":\"v\"},\"payload\":1,\"attrs\":{},\"list\":[]}") == "the event is not what this function reads: expected a unique field in the member `headers` at byte 14"
+    // The free-form member, the map of optional texts and the list keep their nulls, which they read.
+    let read: Result<Loose, std.json.Bad> = try read_event<Loose>(std.bytes.of_str("{\"headers\":{},\"payload\":{\"deleted_at\":null,\"l\":[null,{\"x\":null}]},\"attrs\":{\"a\":null,\"b\":\"v\"},\"list\":[null,1]}"))
     let .Ok(loose) = read else {
         assert false
         return
     }
-    assert loose.headers.len() == 0
-    assert std.json.encode(loose.payload) == "{\"deleted_at\":null,\"s\":\"null\",\"l\":[null,{\"x\":null}],\"headers\":null}"
+    assert std.json.encode(loose.payload) == "{\"deleted_at\":null,\"l\":[null,{\"x\":null}]}"
     assert loose.attrs.len() == 2 && loose.attrs.lookup("a") == .Some(.None) && loose.attrs.lookup("b") == .Some(.Some("v"))
     assert loose.list == [.None, .Some(1)]
-
-    // The same event with nothing to take away is read as it stands, to the same.
-    let plain = read_loose("{\"headers\":{},\"payload\":{\"deleted_at\":null},\"attrs\":{\"a\":null},\"list\":[null]}")
-    let .Ok(kept) = plain else {
-        assert false
-        return
-    }
-    assert std.json.encode(kept.payload) == "{\"deleted_at\":null}" && kept.attrs.lookup("a") == .Some(.None)
-
-    // Several places, one after the other: a member, the same member of every record, the
-    // value of a plain map, and a member of a structure in a map.
-    let several = read_loose("{\"headers\":{\"x\":null,\"y\":\"1\"},\"payload\":null,\"attrs\":{},\"list\":[],\"records\":[{\"a\":null,\"b\":\"1\"},{\"a\":\"x\",\"b\":\"2\"},{\"a\":null,\"b\":\"3\"}],\"by_name\":{\"k\":{\"a\":null,\"b\":\"4\"}}}")
-    let .Ok(all) = several else {
-        assert false
-        return
-    }
-    assert all.headers.len() == 1 && all.headers.lookup("y") == .Some("1")
-    // A free-form member that is `null` itself is read as that.
-    assert std.json.encode(all.payload) == "null"
-    assert all.records.len() == 3 && all.records[0].a == "" && all.records[1].a == "x" && all.records[2].a == "" && all.records[2].b == "3"
-    assert all.by_name.lookup("k").map { move r => r.b.clone() } == .Some("4")
-
-    // A key hidden behind a `null` is still a key that stands twice, and the failure is
-    // what the first reading said.
-    let twice = read_loose("{\"headers\":null,\"headers\":{\"k\":\"v\"},\"payload\":1,\"attrs\":{},\"list\":[]}")
-    let .Err(bad) = twice else {
-        assert false
-        return
-    }
-    assert bad.at == 16 && bad.expected == "a unique field"
-    // What is no event without the `null` either fails as the first reading did.
-    let .Err(missing) = read_loose("{\"headers\":null,\"attrs\":{},\"list\":[]}") else {
-        assert false
-        return
-    }
-    assert missing.at == 0 && missing.field == .Some("payload")
-    let .Err(listed) = read_loose("{\"headers\":{},\"payload\":1,\"attrs\":{},\"list\":[],\"records\":[null]}") else {
-        assert false
-        return
-    }
-    assert listed.expected == "LooseRecord"
 }
 
-priv fn whole(token: str) -> str {
-    whole_of(std.bytes.of_str(token)) ?? "-"
-}
-
-/// A structure as a program derives one, with integers as plain members, in a list of
-/// structures and in a list of their own.
+/// A structure as a program derives one, with integers as plain members.
 @derive(std.Json, Default)
 priv struct Sized {
     size: i64
     @std.Json(default: true)
     count: u32
     @std.Json(omit_empty: true)
-    more: Option<i64> = .None
-    @std.Json(default: true)
-    ratio: f64
-    @std.Json(default: true)
-    parts: Vec<Sized>
-    @std.Json(default: true)
-    sizes: Vec<i64>
-    @std.Json(omit_empty: true)
     any: Option<std.json.Value> = .None
 }
 
-priv fn written_whole(text: str, before: str) -> str {
-    let target = (try text.find(before)).ok() ?? 0
-    match with_whole_at(std.bytes.of_str(text), target + before.len()) {
-        .Some(out) => std.text.from_utf8_lossy(out),
-        .None => "-",
-    }
-}
-
-// New in 1.7.1.
-test "a whole number written with a fraction or an exponent is written plainly, digit for digit, and no other number is" {
-    assert whole("1.0") == "1" && whole("1.58E12") == "1580000000000" && whole("1e3") == "1000" && whole("-2.50e+1") == "-25"
-    assert whole("1200e-2") == "12" && whole("0.0") == "0" && whole("-0.0") == "0" && whole("0e5") == "0" && whole("0.000e-7") == "0"
-    assert whole("12.3400E2") == "1234" && whole("0.5e1") == "5" && whole("100E-2") == "1" && whole("000.0") == "0"
-    // The greatest `i64`, which a number with a fraction of its own would not hold.
-    assert whole("9.223372036854775807e18") == "9223372036854775807" && whole("-9223372036854775808.0") == "-9223372036854775808"
-    // Not whole, plain already, or no number.
-    assert whole("1.5") == "-" && whole("25e-1") == "-" && whole("1e-1") == "-" && whole("0.0001e3") == "-" && whole("1.0000000000000000001") == "-"
-    assert whole("12") == "-" && whole("-7") == "-" && whole("0") == "-"
-    assert whole("") == "-" && whole("-") == "-" && whole("1.") == "-" && whole("1e") == "-" && whole("1e+") == "-" && whole(".5") == "-" && whole("1.0x") == "-" && whole("true") == "-"
-    // A number no integer holds is written while it is short, and refused by the reading; a
-    // longer one is not written at all.
-    assert whole("1e30") == "1000000000000000000000000000000" && whole("1e400") == "-" && whole("1e99999999999999999999") == "-" && whole("1e-99999999999999999999") == "-"
-    assert whole("0e99999999999999999999") == "0"
-
-    // The number the reading stopped at, and those at the same place in the other items of
-    // the list: no other number, in a text, under another key or at another depth.
-    let text = "{\"size\":1.0,\"ratio\":2.0,\"parts\":[{\"size\" : 3.0E2 , \"note\":\"size 4.0\",\"any\":{\"size\":5.0}},{\"size\":6.5},{\"size\":7e0,\"more\":8.0}]}"
-    assert written_whole(text, "{\"size\":") == "{\"size\":1,\"ratio\":2.0,\"parts\":[{\"size\" : 3.0E2 , \"note\":\"size 4.0\",\"any\":{\"size\":5.0}},{\"size\":6.5},{\"size\":7e0,\"more\":8.0}]}"
-    assert written_whole(text, "[{\"size\" : ") == "{\"size\":1.0,\"ratio\":2.0,\"parts\":[{\"size\":300,\"note\":\"size 4.0\",\"any\":{\"size\":5.0}},{\"size\":6.5},{\"size\":7,\"more\":8.0}]}"
-    // The numbers of a list that is the member, each of them.
-    assert written_whole("{\"sizes\":[1,2.0,[3e1],\"4.0\",5.5]}", "[1,") == "{\"sizes\":[1,2,[30],\"4.0\",5.5]}"
-    // One that is not whole, one that is plain, a byte that starts no number, what is no JSON.
-    assert written_whole(text, "},{\"size\":") == "-" && written_whole("{\"size\":12}", "\"size\":") == "-" && written_whole(text, "{\"size") == "-"
-    assert written_whole("{\"size\":1.0", "\"size\":") == "-" && written_whole("{\"size\":1.0} x", "\"size\":") == "-"
-}
-
-// New in 1.7.1.
-test "an event with a whole number written as 1.0 or 1.58E12 where its structure has an integer is read, and one that is not whole is not" {
-    let text = "{\"size\":1.58E12,\"count\":3.0,\"more\":null,\"ratio\":2.50,\"parts\":[{\"size\":1.0,\"more\":2e2},{\"size\":2},{\"size\":3.00}],\"sizes\":[1,2.0,3e1],\"any\":{\"size\":4.0}}"
-    let read: Result<Sized, Unread> = try read_event<Sized>(std.bytes.of_str(text))
-    let .Ok(sized) = read else {
-        assert false
-        return
-    }
-    assert sized.size == 1_580_000_000_000 && sized.count == 3 && sized.more is .None && sized.ratio == 2.5
-    assert sized.parts.len() == 3 && sized.parts[0].size == 1 && sized.parts[0].more == .Some(200) && sized.parts[1].size == 2 && sized.parts[2].size == 3
-    assert sized.sizes == [1, 2, 30]
-    // What no integer was read from is as it came.
-    assert std.json.encode(sized.any) == "{\"size\":4.0}"
-    // Not whole, a text, and more than the integer holds: what stops the reading still does.
-    assert unread_as<Sized>("{\"size\":1.5}") == "the event is not what this function reads: expected i64 at byte 8"
-    assert unread_as<Sized>("{\"size\":\"1.0\"}") == "the event is not what this function reads: expected i64 at byte 8"
-    assert unread_as<Sized>("{\"size\":1.0,\"count\":2.5}").starts_with("the event is not what this function reads: expected u32 in the member `count`, at byte 18 of the event as it was read again (")
-    assert unread_as<Sized>("{\"size\":1e30}").starts_with("the event is not what this function reads: expected i64 in the member `size`, at byte 8 of the event as it was read again (")
-    assert unread_as<Sized>("{\"size\":1,\"count\":-1.0}").starts_with("the event is not what this function reads: expected u32 in the member `count`, at byte 18 of the event as it was read again (")
+test "a whole number written as 1.0 where the structure of a program has an integer is not written again: the reading of std.json decides" {
+    assert unread_as<Sized>("{\"size\":1,\"count\":3,\"any\":{\"size\":4.0}}") == "-"
+    assert unread_as<Sized>("{\"size\":1.0}") == "the event is not what this function reads: expected i64 in the member `size` at byte 8"
+    assert unread_as<Sized>("{\"size\":1.58E12}") == "the event is not what this function reads: expected i64 in the member `size` at byte 8"
+    assert unread_as<Sized>("{\"size\":1.5}") == "the event is not what this function reads: expected i64 in the member `size` at byte 8"
+    assert unread_as<Sized>("{\"size\":\"1\"}") == "the event is not what this function reads: expected i64 in the member `size` at byte 8"
+    assert unread_as<Sized>("{\"size\":1,\"count\":-1}") == "the event is not what this function reads: expected u32 in the member `count` at byte 18"
 }
 
 priv fn time_of_request(request: aws.lambda_runtime.events.ApiGatewayV2HttpRequest) -> Said {
@@ -907,96 +763,59 @@ priv fn time_of_request(request: aws.lambda_runtime.events.ApiGatewayV2HttpReque
 
 priv fn size_of(event: aws.lambda_runtime.events.S3Event) -> Said {
     let sizes = ""
-    for r in event.records { sizes.push("${r.s3.object.size ?? -1} ") }
+    for r in event.records {
+        let size: i64 = match r.s3.object {
+            .Some(object) => object.size ?? -1,
+            .None => -2,
+        }
+        sizes.push("${size} ")
+    }
     Said { greeting: sizes }
 }
 
-// New in 1.7.1: the two members of the events of 1.3.0 that are derived integers. Before
-// it each of these events failed as `InvalidEvent`, "expected i64".
+// The structures of the events read a whole number from its digits, in the spelling of a
+// number with a fraction too (`events_read.blood`, `int_at`): no second reading does it.
 test "the time of an HTTP API request and the size of an S3 object are read from a whole number written with an exponent or a fraction" {
     let events: Vec<Invocation> = [
-        Invocation.of("r1", "{\"version\":\"2.0\",\"rawPath\":\"/p\",\"headers\":null,\"requestContext\":{\"http\":{\"method\":\"GET\"},\"timeEpoch\":1.58E12}}"),
-        Invocation.of("r2", "{\"rawPath\":\"/q\",\"requestContext\":{\"http\":{\"method\":\"PUT\"},\"timeEpoch\":1583348638390.0}}"),
-        // Half a millisecond is no whole number: as before.
-        Invocation.of("r3", "{\"rawPath\":\"/q\",\"requestContext\":{\"timeEpoch\":1583348638390.5}}"),
+        Invocation.of("r1", "{\"version\":\"2.0\",\"rawPath\":\"/p\",\"rawQueryString\":\"\",\"headers\":{},\"requestContext\":{\"accountId\":\"123456789012\",\"apiId\":\"api-id\",\"domainName\":\"d\",\"domainPrefix\":\"p\",\"requestId\":\"id\",\"time\":\"12/Mar/2020:19:03:58 +0000\",\"timeEpoch\":1.58E12,\"http\":{\"method\":\"GET\",\"path\":\"/\",\"protocol\":\"HTTP/1.1\",\"sourceIp\":\"192.0.2.1\",\"userAgent\":\"agent\"}}}"),
+        Invocation.of("r2", "{\"version\":\"2.0\",\"rawPath\":\"/q\",\"rawQueryString\":\"\",\"headers\":{},\"requestContext\":{\"accountId\":\"123456789012\",\"apiId\":\"api-id\",\"domainName\":\"d\",\"domainPrefix\":\"p\",\"requestId\":\"id\",\"time\":\"12/Mar/2020:19:03:58 +0000\",\"timeEpoch\":1583348638390.0,\"http\":{\"method\":\"PUT\",\"path\":\"/\",\"protocol\":\"HTTP/1.1\",\"sourceIp\":\"192.0.2.1\",\"userAgent\":\"agent\"}}}"),
+        // Half a millisecond is no whole number.
+        Invocation.of("r3", "{\"version\":\"2.0\",\"rawPath\":\"/q\",\"rawQueryString\":\"\",\"headers\":{},\"requestContext\":{\"accountId\":\"123456789012\",\"apiId\":\"api-id\",\"domainName\":\"d\",\"domainPrefix\":\"p\",\"requestId\":\"id\",\"time\":\"12/Mar/2020:19:03:58 +0000\",\"timeEpoch\":1583348638390.5,\"http\":{\"method\":\"PUT\",\"path\":\"/\",\"protocol\":\"HTTP/1.1\",\"sourceIp\":\"192.0.2.1\",\"userAgent\":\"agent\"}}}"),
     ]
     provide { RuntimeApi.Scripted(events) } {
         run<aws.lambda_runtime.events.ApiGatewayV2HttpRequest, Said>({ request, _ctx => .Ok(time_of_request(request)) })?
         let told = Recorded.told()
         assert told.len() == 3 && told[0].what == "response" && told[0].body == "{\"greeting\":\"/p 1580000000000 GET\"}"
         assert told[1].what == "response" && told[1].body == "{\"greeting\":\"/q 1583348638390 PUT\"}"
-        assert told[2].what == "error" && std.text.contains(told[2].body, "expected i64 at byte 46")
+        assert told[2].what == "error" && std.text.contains(told[2].body, "expected a whole number for HttpRequestContext.timeEpoch at byte ")
         ()
     }
-    // In each record of the batch, with the record that removes an object and has no size.
-    let batch = "{\"Records\":[{\"eventName\":\"ObjectCreated:Put\",\"s3\":{\"object\":{\"key\":\"a\",\"size\":1.024E3}}},{\"eventName\":\"ObjectRemoved:Delete\",\"s3\":{\"object\":{\"key\":\"b\"}}},{\"eventName\":\"ObjectCreated:Put\",\"s3\":{\"object\":{\"key\":\"c\",\"size\":2048.0}}}]}"
+    // In each record of the batch: one that removes an object has no size, and one names no object.
+    let batch = "{\"Records\":[{\"eventVersion\":\"2.1\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"1970-01-01T00:00:01.500Z\",\"eventName\":\"ObjectCreated:Put\",\"userIdentity\":{\"principalId\":\"EXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"127.0.0.1\"},\"responseElements\":{},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"c\",\"bucket\":{\"name\":\"b\",\"ownerIdentity\":{\"principalId\":\"EXAMPLE\"},\"arn\":\"arn:aws:s3:::b\"},\"object\":{\"key\":\"a\",\"size\":1.024E3}}},{\"eventVersion\":\"2.1\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"1970-01-01T00:00:01.500Z\",\"eventName\":\"ObjectRemoved:Delete\",\"userIdentity\":{\"principalId\":\"EXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"127.0.0.1\"},\"responseElements\":{},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"c\",\"bucket\":{\"name\":\"b\",\"ownerIdentity\":{\"principalId\":\"EXAMPLE\"},\"arn\":\"arn:aws:s3:::b\"},\"object\":{\"key\":\"b\"}}},{\"eventVersion\":\"2.1\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"1970-01-01T00:00:01.500Z\",\"eventName\":\"ObjectCreated:Put\",\"userIdentity\":{\"principalId\":\"EXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"127.0.0.1\"},\"responseElements\":{},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"c\",\"bucket\":{\"name\":\"b\",\"ownerIdentity\":{\"principalId\":\"EXAMPLE\"},\"arn\":\"arn:aws:s3:::b\"},\"object\":{\"key\":\"c\",\"size\":2048.0}}},{\"eventVersion\":\"2.1\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"1970-01-01T00:00:01.500Z\",\"eventName\":\"ObjectRestore:Delete\",\"userIdentity\":{\"principalId\":\"EXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"127.0.0.1\"},\"responseElements\":{},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"c\",\"bucket\":{\"name\":\"b\",\"ownerIdentity\":{\"principalId\":\"EXAMPLE\"},\"arn\":\"arn:aws:s3:::b\"}}}]}"
     provide { RuntimeApi.Scripted([Invocation.of("r1", batch)]) } {
         run<aws.lambda_runtime.events.S3Event, Said>({ event, _ctx => .Ok(size_of(event)) })?
         let told = Recorded.told()
-        assert told.len() == 1 && told[0].what == "response" && told[0].body == "{\"greeting\":\"1024 -1 2048 \"}"
+        assert told.len() == 1 && told[0].what == "response" && told[0].body == "{\"greeting\":\"1024 -1 2048 -2 \"}"
         ()
     }
 }
 
-priv fn loose_by_name(count: u64) -> str {
-    let text = "{\"headers\":{},\"payload\":1,\"attrs\":{},\"list\":[],\"by_name\":{"
-    for i in 0..count {
-        if i > 0 { text.push(",") }
-        text.push("\"k${i}\":{\"a\":null,\"b\":\"${i}\"}")
-    }
-    text.push("}}")
-    text
-}
-
-test "the readings of one event are bounded: 64 places of null are read, one more is not" {
-    // Each key of the map is a place of its own, since no list holds them.
-    let .Ok(most) = read_loose(loose_by_name(NULL_ROUNDS_MOST)) else {
-        assert false
-        return
-    }
-    assert most.by_name.len() == NULL_ROUNDS_MOST
-    let .Err(bad) = read_loose(loose_by_name(NULL_ROUNDS_MOST + 1)) else {
-        assert false
-        return
-    }
-    assert bad.expected == "str"
-    // In a list they are one place, however many there are.
-    let text = "{\"headers\":{},\"payload\":1,\"attrs\":{},\"list\":[],\"records\":["
-    for i in 0..1000u64 {
-        if i > 0 { text.push(",") }
-        text.push("{\"a\":null,\"b\":\"${i}\"}")
-    }
-    text.push("]}")
-    let .Ok(many) = read_loose(text) else {
-        assert false
-        return
-    }
-    assert many.records.len() == 1000 && many.records[999].b == "999"
-}
-
-test "an event that says null where its structure has a plain member is read as if the member were left out" {
+test "an event that says null where its structure has a plain member fails as InvalidEvent, in each loop" {
     let events: Vec<Invocation> = [
-        // An event of an HTTP API with null for what the structure of 1.3.0 has as a plain
-        // text, map and structure.
-        Invocation.of("r1", "{\"version\":null,\"rawPath\":\"/p\",\"headers\":null,\"requestContext\":{\"http\":{\"method\":\"GET\",\"path\":null},\"time\":null,\"timeEpoch\":null},\"body\":null}"),
-        Invocation.of("r2", "{\"name\":null}"),
-        Invocation.of("r3", "{\"name\":[null]}"),
+        Invocation.of("r1", "{\"name\":null}"),
+        Invocation.of("r2", "{\"name\":[null]}"),
+        Invocation.of("r3", "{}"),
     ]
-    provide { RuntimeApi.Scripted(events) } {
-        run<aws.lambda_runtime.events.ApiGatewayV2HttpRequest, Said>({ request, _ctx => .Ok(path_of_request(request)) })?
-        let told = Recorded.told()
-        assert told.len() == 3 && told[0].what == "response" && told[0].body == "{\"greeting\":\"/p 0 GET\"}"
-        ()
-    }
     provide { RuntimeApi.Scripted(events) } {
         run<Ask, Said>({ ask, ctx => try greet(ask, ctx) })?
         let told = Recorded.told()
-        assert told[1].what == "response" && told[1].body == "{\"greeting\":\"hello , this is r2\"}"
-        // Without its nulls it is no `Ask` either: the failure is the one of the event as it stands.
-        assert told[2].what == "error" && std.text.contains(told[2].body, "\"errorType\":\"InvalidEvent\"")
+        assert told.len() == 3 && told[0].what == "error" && std.text.contains(told[0].body, "\"errorType\":\"InvalidEvent\"")
+        assert told[1].what == "error" && std.text.contains(told[1].body, "\"errorType\":\"InvalidEvent\"")
+        // `Ask` says itself that a name that is not there is the empty one (`default: true`).
+        assert told[2].what == "response" && told[2].body == "{\"greeting\":\"hello , this is r3\"}"
         ()
     }
-    // An event that is read as it stands keeps its nulls.
+    // An event that is read as any JSON keeps its nulls.
     provide { RuntimeApi.Scripted([Invocation.of("r1", "{\"a\":null,\"b\":[null]}")]) } {
         run<std.json.Value, std.json.Value>({ event, _ctx => .Ok(event.clone()) })?
         assert Recorded.told()[0].body == "{\"a\":null,\"b\":[null]}"
@@ -1004,7 +823,7 @@ test "an event that says null where its structure has a plain member is read as 
     }
     provide { RuntimeApi.Scripted([Invocation.of("r1", "{\"name\":null}")]) } {
         run_streaming<Ask>({ ask, _ctx, out => try out.write_text("hello ${ask.name}.") })?
-        assert Recorded.told()[0].what == "stream" && Recorded.told()[0].body == "hello ."
+        assert Recorded.told().len() == 1 && Recorded.told()[0].what == "error" && std.text.contains(Recorded.told()[0].body, "\"errorType\":\"InvalidEvent\"")
         ()
     }
 }

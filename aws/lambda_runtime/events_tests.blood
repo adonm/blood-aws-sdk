@@ -1,8 +1,19 @@
 namespace aws.lambda_runtime.events
 
-test "an HTTP API event is read, with what it leaves out and what it sends as null" {
+/// What reading `text` as a `T` is refused with: `want` is what the refusal expected,
+/// which names the structure and the member.
+priv fn refuses<T: std.Json>(text: str, want: str) needs { std.test.Asserts } {
+    let read: Result<T, std.json.Bad> = try std.json.decode<T>(text)
+    let got = match read {
+        .Ok(_) => "it was read",
+        .Err(bad) => bad.expected.clone(),
+    }
+    std.test.assert_eq("refusal of ${text}: got `${got}`, want `${want}`", got == want, true)
+}
+
+test "an HTTP API event is read, with what it leaves out and what it sends as null where it may" {
     let e: ApiGatewayV2HttpRequest = std.json.decode("{\"version\":\"2.0\",\"routeKey\":\"$$default\",\"rawPath\":\"/my/path\",\"rawQueryString\":\"parameter1=value1&parameter1=value2&parameter2=value\",\"cookies\":[\"cookie1\",\"cookie2\"],\"headers\":{\"header1\":\"value1\",\"header2\":\"value1,value2\"},\"queryStringParameters\":{\"parameter1\":\"value1,value2\",\"parameter2\":\"value\"},\"requestContext\":{\"accountId\":\"123456789012\",\"apiId\":\"api-id\",\"authentication\":{\"clientCert\":{\"clientCertPem\":\"CERT_CONTENT\",\"subjectDN\":\"www.example.com\"}},\"authorizer\":{\"jwt\":{\"claims\":{\"claim1\":\"value1\"},\"scopes\":[\"scope1\",\"scope2\"]}},\"domainName\":\"id.execute-api.us-east-1.amazonaws.com\",\"domainPrefix\":\"id\",\"http\":{\"method\":\"POST\",\"path\":\"/my/path\",\"protocol\":\"HTTP/1.1\",\"sourceIp\":\"192.0.2.1\",\"userAgent\":\"agent\"},\"requestId\":\"id\",\"routeKey\":\"$$default\",\"stage\":\"$$default\",\"time\":\"12/Mar/2020:19:03:58 +0000\",\"timeEpoch\":1583348638390},\"body\":\"Hello from Lambda\",\"pathParameters\":{\"parameter1\":\"value1\"},\"isBase64Encoded\":false,\"stageVariables\":{\"stageVariable1\":\"value1\"}}")?
-    assert e.version == "2.0" && e.route_key == "$$default" && e.raw_path == "/my/path"
+    assert e.version == "2.0" && e.route_key == .Some("$$default") && e.raw_path == "/my/path"
     assert e.raw_query_string == "parameter1=value1&parameter1=value2&parameter2=value"
     assert (e.cookies ?? []).len() == 2
     assert (e.headers.get("header2") ?? "") == "value1,value2"
@@ -12,17 +23,22 @@ test "an HTTP API event is read, with what it leaves out and what it sends as nu
     let ctx = e.request_context
     assert ctx.account_id == "123456789012" && ctx.api_id == "api-id" && ctx.domain_prefix == "id"
     assert ctx.domain_name == "id.execute-api.us-east-1.amazonaws.com" && ctx.request_id == "id"
-    assert ctx.stage == "$$default" && ctx.time == "12/Mar/2020:19:03:58 +0000" && ctx.time_epoch == 1583348638390
+    assert ctx.stage == .Some("$$default") && ctx.time == "12/Mar/2020:19:03:58 +0000" && ctx.time_epoch == 1583348638390
     assert ctx.http.method == "POST" && ctx.http.path == "/my/path" && ctx.http.protocol == "HTTP/1.1"
     assert ctx.http.source_ip == "192.0.2.1" && ctx.http.user_agent == "agent"
     assert std.json.encode(ctx.authorizer) == "{\"jwt\":{\"claims\":{\"claim1\":\"value1\"},\"scopes\":[\"scope1\",\"scope2\"]}}"
-    assert (e.body ?? "") == "Hello from Lambda" && !e.is_base64_encoded
+    assert (e.body ?? "") == "Hello from Lambda" && e.is_base64_encoded == .Some(false)
 
-    // A function URL and a bare route send less, and say null where there is nothing.
-    let bare: ApiGatewayV2HttpRequest = std.json.decode("{\"version\":\"2.0\",\"routeKey\":\"GET /\",\"rawPath\":\"/\",\"rawQueryString\":\"\",\"headers\":{},\"queryStringParameters\":null,\"pathParameters\":null,\"requestContext\":{\"http\":{\"method\":\"GET\"}},\"isBase64Encoded\":true}")?
+    // A bare route sends less, and says null where there is nothing: those members are `Option`s.
+    let bare: ApiGatewayV2HttpRequest = std.json.decode("{\"version\":\"2.0\",\"routeKey\":\"GET /\",\"rawPath\":\"/\",\"rawQueryString\":\"\",\"headers\":{},\"queryStringParameters\":null,\"pathParameters\":null,\"requestContext\":{\"accountId\":\"123456789012\",\"apiId\":\"api-id\",\"domainName\":\"id.execute-api.us-east-1.amazonaws.com\",\"domainPrefix\":\"id\",\"requestId\":\"id\",\"time\":\"12/Mar/2020:19:03:58 +0000\",\"timeEpoch\":1583348638390,\"http\":{\"method\":\"GET\",\"path\":\"/\",\"protocol\":\"HTTP/1.1\",\"sourceIp\":\"192.0.2.1\",\"userAgent\":\"agent\"}},\"isBase64Encoded\":true}")?
     assert bare.cookies is .None && bare.query_string_parameters is .None && bare.path_parameters is .None
-    assert bare.stage_variables is .None && bare.body is .None && bare.is_base64_encoded
-    assert bare.request_context.http.method == "GET" && bare.request_context.authorizer is .None
+    assert bare.stage_variables is .None && bare.body is .None && bare.is_base64_encoded == .Some(true)
+    assert bare.request_context.http.method == "GET" && bare.request_context.authorizer is .None && bare.request_context.stage is .None
+    // What an HTTP API always sends is required, in the event and in what it holds.
+    refuses<ApiGatewayV2HttpRequest>("{\"version\":\"2.0\",\"rawPath\":\"/\",\"rawQueryString\":\"\",\"headers\":{},\"requestContext\":{\"accountId\":\"123456789012\",\"apiId\":\"api-id\",\"domainName\":\"id.execute-api.us-east-1.amazonaws.com\",\"domainPrefix\":\"id\",\"requestId\":\"id\",\"time\":\"12/Mar/2020:19:03:58 +0000\",\"timeEpoch\":1583348638390,\"http\":{\"method\":\"GET\"}}}", "HttpDescription.path, which is missing")
+    refuses<ApiGatewayV2HttpRequest>("{\"version\":\"2.0\",\"rawPath\":\"/\",\"rawQueryString\":\"\",\"headers\":null}", "ApiGatewayV2HttpRequest.headers, which is `null`")
+    refuses<ApiGatewayV2HttpRequest>("{}", "ApiGatewayV2HttpRequest.version, which is missing")
+    refuses<HttpRequestContext>("{\"timeEpoch\":\"1583348638390\"}", "a whole number for HttpRequestContext.timeEpoch")
 }
 
 test "the answer to an HTTP API is written with what it has" {
@@ -56,29 +72,42 @@ test "a notification of S3 is read, its time as an instant" {
     let e: S3Event = std.json.decode("{\"Records\":[{\"eventVersion\":\"2.1\",\"eventSource\":\"aws:s3\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"1970-01-01T00:00:01.500Z\",\"eventName\":\"ObjectCreated:Put\",\"userIdentity\":{\"principalId\":\"EXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"127.0.0.1\"},\"responseElements\":{\"x-amz-request-id\":\"EXAMPLE123456789\",\"x-amz-id-2\":\"EXAMPLE123/5678abcdefghijklambdaisawesome/mnopqrstuvwxyzABCDEFGH\"},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"testConfigRule\",\"bucket\":{\"name\":\"amzn-s3-demo-bucket\",\"ownerIdentity\":{\"principalId\":\"EXAMPLE\"},\"arn\":\"arn:aws:s3:::amzn-s3-demo-bucket\"},\"object\":{\"key\":\"test%2Fkey\",\"size\":1024,\"eTag\":\"0123456789abcdef0123456789abcdef\",\"sequencer\":\"0A1B2C3D4E5F678901\"}}}]}")?
     assert e.records.len() == 1
     let r = e.records[0].clone()
-    assert r.event_version == "2.1" && r.event_source == "aws:s3" && r.aws_region == "us-west-2" && r.event_name == "ObjectCreated:Put"
+    assert r.event_version == "2.1" && r.event_source == .Some("aws:s3") && r.aws_region == "us-west-2" && r.event_name == "ObjectCreated:Put"
     assert r.event_time.ns == 1_500_000_000
     assert r.user_identity.principal_id == "EXAMPLE" && r.request_parameters.source_ip_address == "127.0.0.1"
     assert (r.response_elements.get("x-amz-request-id") ?? "") == "EXAMPLE123456789"
     assert r.s3.schema_version == "1.0" && r.s3.configuration_id == "testConfigRule"
     assert r.s3.bucket.name == "amzn-s3-demo-bucket" && r.s3.bucket.arn == "arn:aws:s3:::amzn-s3-demo-bucket" && r.s3.bucket.owner_identity.principal_id == "EXAMPLE"
-    assert r.s3.object.key == "test%2Fkey" && (r.s3.object.size ?? 0i64) == 1024
-    assert (r.s3.object.e_tag ?? "") == "0123456789abcdef0123456789abcdef" && r.s3.object.version_id is .None
-    assert r.s3.object.sequencer == "0A1B2C3D4E5F678901"
+    let object: S3Object = r.s3.object.clone() ?? S3Object { key: "(none)" }
+    assert object.key == "test%2Fkey" && (object.size ?? 0i64) == 1024
+    assert (object.e_tag ?? "") == "0123456789abcdef0123456789abcdef" && object.version_id is .None
+    assert object.sequencer == .Some("0A1B2C3D4E5F678901")
 
     // An object that went has no size, and what is written is read back the same.
-    let gone: S3Event = std.json.decode("{\"Records\":[{\"eventName\":\"ObjectRemoved:Delete\",\"eventTime\":\"2026-12-27T07:00:00Z\",\"s3\":{\"object\":{\"key\":\"k\",\"versionId\":\"v1\",\"sequencer\":\"00\"}}}]}")?
-    assert gone.records[0].s3.object.size is .None && (gone.records[0].s3.object.version_id ?? "") == "v1"
+    let gone: S3Event = std.json.decode("{\"Records\":[{\"eventVersion\":\"2.1\",\"eventSource\":\"aws:s3\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"2026-12-27T07:00:00Z\",\"eventName\":\"ObjectRemoved:Delete\",\"userIdentity\":{\"principalId\":\"EXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"127.0.0.1\"},\"responseElements\":{},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"testConfigRule\",\"bucket\":{\"name\":\"amzn-s3-demo-bucket\",\"ownerIdentity\":{\"principalId\":\"EXAMPLE\"},\"arn\":\"arn:aws:s3:::amzn-s3-demo-bucket\"},\"object\":{\"key\":\"k\",\"versionId\":\"v1\",\"sequencer\":\"00\"}}}]}")?
+    let removed: S3Object = gone.records[0].s3.object.clone() ?? S3Object { key: "(none)" }
+    assert removed.size is .None && (removed.version_id ?? "") == "v1"
     let again: S3Event = std.json.decode(std.json.encode(e))?
-    assert again.records[0].event_time.ns == 1_500_000_000 && again.records[0].s3.object.key == "test%2Fkey"
-    // The same member twice is refused, as the deriver refuses it.
-    let twice = try std.json.decode<S3Record>("{\"eventName\":\"a\",\"eventName\":\"b\"}")
-    assert twice is .Err(_)
+    let same: S3Object = again.records[0].s3.object.clone() ?? S3Object { key: "(none)" }
+    assert again.records[0].event_time.ns == 1_500_000_000 && same.key == "test%2Fkey"
+    // The same member twice is refused.
+    refuses<S3Record>("{\"eventName\":\"a\",\"eventName\":\"b\"}", "a unique field")
+    // A notification names no object in some events (Powertools has the object as optional); the bucket it always names.
+    let no_object: S3Record = std.json.decode("{\"eventVersion\":\"2.1\",\"eventSource\":\"aws:s3\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"2026-12-27T07:00:00Z\",\"eventName\":\"ObjectRemoved:Delete\",\"userIdentity\":{\"principalId\":\"EXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"127.0.0.1\"},\"responseElements\":{},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"testConfigRule\",\"bucket\":{\"name\":\"amzn-s3-demo-bucket\",\"ownerIdentity\":{\"principalId\":\"EXAMPLE\"},\"arn\":\"arn:aws:s3:::amzn-s3-demo-bucket\"}}}")?
+    assert no_object.s3.object is .None
+    refuses<S3Entity>("{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"c\"}", "S3Entity.bucket, which is missing")
+    // A time that is none, or that is not written as RFC 3339 has it, is refused: it was read as the instant 0.
+    refuses<S3Record>("{\"eventVersion\":\"2.1\",\"eventSource\":\"aws:s3\",\"awsRegion\":\"us-west-2\",\"eventTime\":null,\"eventName\":\"ObjectRemoved:Delete\",\"userIdentity\":{\"principalId\":\"EXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"127.0.0.1\"},\"responseElements\":{},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"testConfigRule\",\"bucket\":{\"name\":\"amzn-s3-demo-bucket\",\"ownerIdentity\":{\"principalId\":\"EXAMPLE\"},\"arn\":\"arn:aws:s3:::amzn-s3-demo-bucket\"}}}", "S3Record.eventTime, which is `null`")
+    refuses<S3Record>("{\"eventVersion\":\"2.1\",\"eventSource\":\"aws:s3\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"not a time\",\"eventName\":\"ObjectRemoved:Delete\",\"userIdentity\":{\"principalId\":\"EXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"127.0.0.1\"},\"responseElements\":{},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"testConfigRule\",\"bucket\":{\"name\":\"amzn-s3-demo-bucket\",\"ownerIdentity\":{\"principalId\":\"EXAMPLE\"},\"arn\":\"arn:aws:s3:::amzn-s3-demo-bucket\"}}}", "an instant (`2015-10-08T16:53:06Z`) for S3Record.eventTime")
+    refuses<S3Record>("{\"eventVersion\":\"2.1\",\"eventSource\":\"aws:s3\",\"awsRegion\":\"us-west-2\",\"eventTime\":1500000000,\"eventName\":\"ObjectRemoved:Delete\",\"userIdentity\":{\"principalId\":\"EXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"127.0.0.1\"},\"responseElements\":{},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"testConfigRule\",\"bucket\":{\"name\":\"amzn-s3-demo-bucket\",\"ownerIdentity\":{\"principalId\":\"EXAMPLE\"},\"arn\":\"arn:aws:s3:::amzn-s3-demo-bucket\"}}}", "a text for S3Record.eventTime")
+    refuses<S3Record>("{\"eventVersion\":\"2.1\",\"eventSource\":\"aws:s3\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"2026-12-27T07:00:00Z\",\"eventName\":\"ObjectRemoved:Delete\",\"userIdentity\":{\"principalId\":\"EXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"127.0.0.1\"},\"responseElements\":{\"x-amz-request-id\":null},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"testConfigRule\",\"bucket\":{\"name\":\"amzn-s3-demo-bucket\",\"ownerIdentity\":{\"principalId\":\"EXAMPLE\"},\"arn\":\"arn:aws:s3:::amzn-s3-demo-bucket\"}}}", "str for S3Record.responseElements")
+    refuses<S3Event>("{\"Records\":null}", "S3Event.Records, which is `null`")
+    refuses<S3Event>("{}", "S3Event.Records, which is missing")
 }
 
 test "an EventBridge event is read, its detail as the JSON it is" {
     let e: EventBridgeEvent = std.json.decode("{\"version\":\"0\",\"id\":\"53dc4d37-cffa-4f76-80c9-8b7d4a4d2eaa\",\"detail-type\":\"Scheduled Event\",\"source\":\"aws.events\",\"account\":\"123456789012\",\"time\":\"2015-10-08T16:53:06Z\",\"region\":\"us-east-1\",\"resources\":[\"arn:aws:events:us-east-1:123456789012:rule/my-scheduled-rule\"],\"detail\":{}}")?
-    assert e.version == "0" && e.id == "53dc4d37-cffa-4f76-80c9-8b7d4a4d2eaa" && e.detail_type == "Scheduled Event"
+    assert e.version == .Some("0") && e.id == "53dc4d37-cffa-4f76-80c9-8b7d4a4d2eaa" && e.detail_type == "Scheduled Event"
     assert e.source == "aws.events" && e.account == "123456789012" && e.aws_region == "us-east-1"
     assert e.time.ns == 1_444_323_186_000_000_000
     assert e.resources.len() == 1 && e.resources[0] == "arn:aws:events:us-east-1:123456789012:rule/my-scheduled-rule"
@@ -86,11 +115,15 @@ test "an EventBridge event is read, its detail as the JSON it is" {
 
     let ec2: EventBridgeEvent = std.json.decode("{\"id\":\"7bf73129\",\"detail-type\":\"EC2 Instance State-change Notification\",\"source\":\"aws.ec2\",\"account\":\"123456789012\",\"time\":\"2021-11-11T21:29:54Z\",\"region\":\"us-east-1\",\"resources\":[],\"detail\":{\"instance-id\":\"i-abcd1111\",\"state\":\"pending\",\"n\":[1,null]},\"new-member\":true}")?
     assert std.json.encode(ec2.detail) == "{\"instance-id\":\"i-abcd1111\",\"state\":\"pending\",\"n\":[1,null]}"
-    assert ec2.version == "" && ec2.resources.is_empty()
+    assert ec2.version is .None && ec2.resources.is_empty()
     let again: EventBridgeEvent = std.json.decode(std.json.encode(ec2))?
     assert again.detail_type == "EC2 Instance State-change Notification" && again.time.ns == ec2.time.ns
-    let none: EventBridgeEvent = std.json.decode("{}")?
-    assert none.detail is .None && none.time.ns == 0
+    refuses<EventBridgeEvent>("{}", "EventBridgeEvent.id, which is missing")
+    let none: EventBridgeEvent = std.json.decode("{\"version\":null,\"id\":\"i\",\"detail-type\":\"d\",\"source\":\"s\",\"account\":\"a\",\"time\":\"2021-11-11T21:29:54Z\",\"region\":\"r\",\"resources\":[],\"detail\":null}")?
+    assert none.detail is .None && none.version is .None
+    refuses<EventBridgeEvent>("{\"version\":null,\"id\":\"i\",\"detail-type\":\"d\",\"source\":\"s\",\"account\":\"a\",\"time\":null,\"region\":\"r\",\"resources\":[],\"detail\":null}", "EventBridgeEvent.time, which is `null`")
+    refuses<EventBridgeEvent>("{\"version\":null,\"id\":\"i\",\"detail-type\":\"d\",\"source\":\"s\",\"account\":\"a\",\"time\":\"yesterday\",\"region\":\"r\",\"resources\":[],\"detail\":null}", "an instant (`2015-10-08T16:53:06Z`) for EventBridgeEvent.time")
+    refuses<EventBridgeEvent>("{\"version\":null,\"id\":\"i\",\"detail-type\":\"d\",\"source\":\"s\",\"account\":\"a\",\"time\":\"2021-11-11T21:29:54Z\",\"region\":\"r\",\"resources\":null,\"detail\":null}", "EventBridgeEvent.resources, which is `null`")
 }
 
 // The events below are AWS's own samples, as two of its runtimes keep them for their
@@ -110,14 +143,14 @@ test "a REST API event is read, and the one of the console's test with its nulls
     assert names.len() == 1 && names[0] == "me"
     assert ((e.path_parameters ?? Map.new()).get("proxy") ?? "") == "hello/world"
     assert ((e.stage_variables ?? Map.new()).get("stageVariableName") ?? "") == "stageVariableValue"
-    assert (e.body ?? "") == "{\r\n\t\"a\": 1\r\n}" && !e.is_base64_encoded
+    assert (e.body ?? "") == "{\r\n\t\"a\": 1\r\n}" && e.is_base64_encoded is .None
     let ctx = e.request_context
-    assert ctx.account_id == "12345678912" && ctx.resource_id == "roq9wj" && ctx.stage == "testStage"
+    assert ctx.account_id == "12345678912" && ctx.resource_id == .Some("roq9wj") && ctx.stage == "testStage"
     assert ctx.request_id == "deef4878-7910-11e6-8f14-25afc3e9ae33" && ctx.api_id == "gy415nuibc"
-    assert ctx.resource_path == "/{proxy+}" && ctx.http_method == "POST" && ctx.path == "/hello/world" && ctx.protocol == "HTTP/1.1"
+    assert ctx.resource_path == "/{proxy+}" && ctx.http_method == "POST" && ctx.path == .Some("/hello/world") && ctx.protocol == .Some("HTTP/1.1")
     assert (ctx.domain_name ?? "") == "gy415nuibc.execute-api.us-east-2.amazonaws.com" && (ctx.domain_prefix ?? "") == "y0ne18dixk"
     assert (ctx.extended_request_id ?? "") == "TWegAcC4EowCHnA="
-    assert ctx.request_time == "15/May/2020:06:01:09 +0000" && ctx.request_time_epoch == 1589522469693
+    assert ctx.request_time == .Some("15/May/2020:06:01:09 +0000") && ctx.request_time_epoch == .Some(1589522469693)
     assert (ctx.identity.source_ip ?? "") == "192.168.196.186" && (ctx.identity.user_agent ?? "") == "PostmanRuntime/2.4.5"
     assert (ctx.identity.cognito_identity_pool_id ?? "") == "theCognitoIdentityPoolId" && (ctx.identity.api_key ?? "") == "theApiKey"
     assert (ctx.identity.user_arn ?? "") == "theUserArn" && (ctx.identity.access_key ?? "") == "ANEXAMPLEOFACCESSKEY"
@@ -137,11 +170,11 @@ test "a REST API event is read, and the one of the console's test with its nulls
     assert bare.request_context.stage == "test-invoke-stage" && bare.request_context.authorizer is .None
     assert (bare.request_context.domain_prefix ?? "") == "testPrefix"
 
-    // A request without a body says null for it, and an event cut to nothing is still one.
-    let none: ApiGatewayProxyRequest = std.json.decode("{\"httpMethod\":\"GET\",\"path\":\"/\",\"body\":null,\"requestContext\":{\"identity\":{\"sourceIp\":null,\"userAgent\":null},\"authorizer\":null,\"domainName\":null}}")?
-    assert none.body is .None && none.request_context.identity.source_ip is .None && none.request_context.domain_name is .None
-    let empty: ApiGatewayProxyRequest = std.json.decode("{}")?
-    assert empty.path == "" && empty.headers is .None && !empty.is_base64_encoded
+    // A request without a body says null for it; what the context may leave out is none.
+    let none: ApiGatewayProxyRequest = std.json.decode("{\"resource\":\"/\",\"httpMethod\":\"GET\",\"path\":\"/\",\"body\":null,\"requestContext\":{\"accountId\":\"123456789012\",\"apiId\":\"a\",\"resourcePath\":\"/\",\"httpMethod\":\"GET\",\"stage\":\"prod\",\"requestId\":\"r\",\"identity\":{\"sourceIp\":null,\"userAgent\":null},\"authorizer\":null,\"domainName\":null}}")?
+    assert none.body is .None && none.request_context.identity.source_ip is .None && none.request_context.domain_name is .None && none.is_base64_encoded is .None && none.request_context.request_time_epoch is .None
+    // An event cut to nothing is none.
+    refuses<ApiGatewayProxyRequest>("{}", "ApiGatewayProxyRequest.resource, which is missing")
 }
 
 test "the answer to a REST API is written with what it has" {
@@ -191,8 +224,8 @@ test "a notification of SNS is read, with a subject that is null and both names 
     assert r.event_version == "1.0" && r.event_subscription_arn == "arn:aws:sns:EXAMPLE" && r.event_source == "aws:sns"
     assert r.sns.message_type == "Notification" && r.sns.message_id == "95df01b4-ee98-5cb9-9903-4c221d41eb5e"
     assert r.sns.topic_arn == "arn:aws:sns:EXAMPLE" && (r.sns.subject ?? "") == "TestInvoke" && r.sns.message == "Hello from SNS!"
-    assert r.sns.timestamp == "2015-06-03T17:43:27.123Z" && r.sns.signature_version == "1" && r.sns.signature == "EXAMPLE"
-    assert r.sns.signing_cert_url == "EXAMPLE" && r.sns.unsubscribe_url == "EXAMPLE"
+    assert r.sns.timestamp == "2015-06-03T17:43:27.123Z" && r.sns.signature_version == .Some("1") && r.sns.signature == .Some("EXAMPLE")
+    assert r.sns.signing_cert_url == .Some("EXAMPLE") && r.sns.unsubscribe_url == "EXAMPLE"
     let attributes = r.sns.message_attributes ?? Map.new()
     let first = attributes.get("Test")?
     assert first.data_type == "String" && first.value == "TestString"
@@ -204,7 +237,7 @@ test "a notification of SNS is read, with a subject that is null and both names 
     let other: SnsEvent = std.json.decode("{\"Records\":[{\"EventVersion\":\"1.0\",\"EventSubscriptionArn\":\"arn:aws:sns:EXAMPLE\",\"EventSource\":\"aws:sns\",\"Sns\":{\"Type\":\"Notification\",\"MessageId\":\"82833b5c-8d5d-56d0-b0e1-7511f8253eb8\",\"TopicArn\":\"arn:aws:sns:us-east-1:246796806071:snsNetTest\",\"Subject\":null,\"Message\":\"Hello\\r\\nworld!\",\"Timestamp\":\"2015-08-18T18:02:32.111Z\",\"SignatureVersion\":\"1\",\"Signature\":\"e+khMfZriwAOTkF0OVm3tmdVq9eY6s5Bj6rXZty4B2TYssx7SSSBpvsDCiDuzgeHe++MNsGLDDT+5OpGEFBqCcd/K7iXhofz+KabMEtvM2Ku3aXcFixjOCAY1BF8hH6zU6nKzOy+m7K4UIoVqIOOhqsLWoXNFWgwQseBol1pFQ/MRi9UH84/WGdU8//dH+1/zjLxCud8Lg1vY9Yi/jxMU1HVpZ2JuvzJBdNBFJWc/VYAiw8K1r/J+dxAiLr87P96MgUqyg1wWxYe00HaEXGtjIctCNcd92s3pngOOeGvPYGaTIZEbYhSf2leMYd+CXujUHRqozru5K0Zp+l99fUNTg==\",\"SigningCertURL\":\"https://sns.us-east-1.amazonaws.com/SimpleNotificationService-d6d679a1d18e95c2f9ffcf11f4f9e198.pem\",\"UnsubscribeURL\":\"https://sns.us-east-1.amazonaws.com/?Action=Unsubscribe&SubscriptionArn=arn:aws:sns:us-east-1:246796806071:snsNetTest:228cc6c9-dcd8-4c92-9f3a-77f55176b9e3\"}}]}")?
     let sns = other.records[0].sns.clone()
     assert sns.subject is .None && sns.message == "Hello\r\nworld!" && sns.message_attributes is .None
-    assert sns.signing_cert_url == "https://sns.us-east-1.amazonaws.com/SimpleNotificationService-d6d679a1d18e95c2f9ffcf11f4f9e198.pem"
+    assert sns.signing_cert_url == .Some("https://sns.us-east-1.amazonaws.com/SimpleNotificationService-d6d679a1d18e95c2f9ffcf11f4f9e198.pem")
     assert sns.unsubscribe_url.starts_with("https://sns.us-east-1.amazonaws.com/?Action=Unsubscribe")
 }
 
@@ -213,16 +246,16 @@ test "a batch of DynamoDB Streams is read, its items as the JSON of DynamoDB" {
     let e: DynamoDbEvent = std.json.decode("{\"Records\":[{\"eventID\":\"f07f8ca4b0b26cb9c4e5e77e69f274ee\",\"eventName\":\"INSERT\",\"eventVersion\":\"1.1\",\"eventSource\":\"aws:dynamodb\",\"awsRegion\":\"us-east-1\",\"userIdentity\":{\"type\":\"Service\",\"principalId\":\"dynamodb.amazonaws.com\"},\"dynamodb\":{\"ApproximateCreationDateTime\":1480642020,\"Keys\":{\"val\":{\"S\":\"data\"},\"key\":{\"S\":\"binary\"}},\"NewImage\":{\"val\":{\"S\":\"data\"},\"asdf1\":{\"B\":\"AAEqQQ==\"},\"asdf2\":{\"BS\":[\"AAEqQQ==\",\"QSoBAA==\"]},\"key\":{\"S\":\"binary\"}},\"SequenceNumber\":\"1405400000000002063282832\",\"SizeBytes\":54,\"StreamViewType\":\"NEW_AND_OLD_IMAGES\"},\"eventSourceARN\":\"arn:aws:dynamodb:us-east-1:123456789012:table/Example-Table/stream/2016-12-01T00:00:00.000\"},{\"eventID\":\"f07f8ca4b0b26cb9c4e5e77e42f274ee\",\"eventName\":\"INSERT\",\"eventVersion\":\"1.1\",\"eventSource\":\"aws:dynamodb\",\"awsRegion\":\"us-east-1\",\"dynamodb\":{\"ApproximateCreationDateTime\":1480642020,\"Keys\":{\"val\":{\"S\":\"data\"},\"key\":{\"S\":\"binary\"}},\"NewImage\":{\"val\":{\"S\":\"data\"},\"asdf1\":{\"B\":\"AAEqQQ==\"},\"b2\":{\"B\":\"test\"},\"asdf2\":{\"BS\":[\"AAEqQQ==\",\"QSoBAA==\",\"AAEqQQ==\"]},\"key\":{\"S\":\"binary\"},\"Binary\":{\"B\":\"AAEqQQ==\"},\"Boolean\":{\"BOOL\":true},\"BinarySet\":{\"BS\":[\"AAEqQQ==\",\"AAEqQQ==\"]},\"List\":{\"L\":[{\"S\":\"Cookies\"},{\"S\":\"Coffee\"},{\"N\":\"3.14159\"}]},\"Map\":{\"M\":{\"Name\":{\"S\":\"Joe\"},\"Age\":{\"N\":\"35\"}}},\"FloatNumber\":{\"N\":\"123.45\"},\"IntegerNumber\":{\"N\":\"123\"},\"NumberSet\":{\"NS\":[\"1234\",\"567.8\"]},\"Null\":{\"NULL\":true},\"String\":{\"S\":\"Hello\"},\"StringSet\":{\"SS\":[\"Giraffe\",\"Zebra\"]},\"EmptyStringSet\":{\"SS\":[]}},\"SequenceNumber\":\"1405400000000002063282832\",\"SizeBytes\":54,\"StreamViewType\":\"NEW_AND_OLD_IMAGES\"},\"eventSourceARN\":\"arn:aws:dynamodb:us-east-1:123456789012:table/Example-Table/stream/2016-12-01T00:00:00.000\"}]}")?
     assert e.records.len() == 2
     let r = e.records[0].clone()
-    assert r.event_id == "f07f8ca4b0b26cb9c4e5e77e69f274ee" && r.event_name == "INSERT" && r.event_version == "1.1"
+    assert r.event_id == "f07f8ca4b0b26cb9c4e5e77e69f274ee" && r.event_name == "INSERT" && r.event_version == .Some("1.1")
     assert r.event_source == "aws:dynamodb" && r.aws_region == "us-east-1"
-    assert r.event_source_arn == "arn:aws:dynamodb:us-east-1:123456789012:table/Example-Table/stream/2016-12-01T00:00:00.000"
+    assert r.event_source_arn == .Some("arn:aws:dynamodb:us-east-1:123456789012:table/Example-Table/stream/2016-12-01T00:00:00.000")
     let who: DynamoDbIdentity = r.user_identity ?? std.Default.default()
     assert who.identity_type == "Service" && who.principal_id == "dynamodb.amazonaws.com"
     assert e.records[1].user_identity is .None
     let change = r.dynamodb
-    assert change.approximate_creation_date_time == 1480642020.0 && change.size_bytes == 54
-    assert change.sequence_number == "1405400000000002063282832" && change.stream_view_type == "NEW_AND_OLD_IMAGES"
-    assert std.json.encode(change.keys.get("key")?) == "{\"S\":\"binary\"}"
+    assert change.approximate_creation_date_time == .Some(1480642020.0) && change.size_bytes == 54
+    assert change.sequence_number == .Some("1405400000000002063282832") && change.stream_view_type == .Some("NEW_AND_OLD_IMAGES")
+    assert std.json.encode((change.keys ?? Map.new()).get("key")?) == "{\"S\":\"binary\"}"
     assert change.old_image is .None
     let image = e.records[1].dynamodb.new_image ?? Map.new()
     assert std.json.encode(image.get("List")?) == "{\"L\":[{\"S\":\"Cookies\"},{\"S\":\"Coffee\"},{\"N\":\"3.14159\"}]}"
@@ -230,9 +263,10 @@ test "a batch of DynamoDB Streams is read, its items as the JSON of DynamoDB" {
 
     // A record that removes an item has the old one and no new one; the answer names the
     // record the batch is to be handed over again from.
-    let gone: DynamoDbEvent = std.json.decode("{\"Records\":[{\"eventName\":\"REMOVE\",\"dynamodb\":{\"Keys\":{\"Id\":{\"N\":\"101\"}},\"OldImage\":{\"Id\":{\"N\":\"101\"}},\"SequenceNumber\":\"333\",\"StreamViewType\":\"NEW_AND_OLD_IMAGES\"}}]}")?
+    let gone: DynamoDbEvent = std.json.decode("{\"Records\":[{\"eventID\":\"1\",\"eventName\":\"REMOVE\",\"eventSource\":\"aws:dynamodb\",\"awsRegion\":\"us-east-1\",\"dynamodb\":{\"Keys\":{\"Id\":{\"N\":\"101\"}},\"OldImage\":{\"Id\":{\"N\":\"101\"}},\"SequenceNumber\":\"333\",\"SizeBytes\":12,\"StreamViewType\":\"NEW_AND_OLD_IMAGES\"}}]}")?
     assert gone.records[0].dynamodb.new_image is .None && std.json.encode((gone.records[0].dynamodb.old_image ?? Map.new()).get("Id")?) == "{\"N\":\"101\"}"
-    let answer = DynamoDbBatchResponse { batch_item_failures: [BatchItemFailure { item_identifier: gone.records[0].dynamodb.sequence_number.clone() }] }
+    let sequence: str = gone.records[0].dynamodb.sequence_number.clone() ?? "(none)"
+    let answer = DynamoDbBatchResponse { batch_item_failures: [BatchItemFailure { item_identifier: sequence }] }
     assert std.json.encode(answer) == "{\"batchItemFailures\":[{\"itemIdentifier\":\"333\"}]}"
     assert std.json.encode(DynamoDbBatchResponse { batch_item_failures: [] }) == "{\"batchItemFailures\":[]}"
 }
@@ -259,16 +293,16 @@ test "a batch of Kinesis is read, its data as the bytes that were put" {
 test "a job of S3 Batch Operations is read in both of its schema versions, and answered" {
     // aws-lambda-go, events/testdata/s3-batch-job-event-request-1.0.json
     let one: S3BatchJobEvent = std.json.decode("{\"invocationSchemaVersion\":\"1.0\",\"invocationId\":\"YXNkbGZqYWRmaiBhc2RmdW9hZHNmZGpmaGFzbGtkaGZza2RmaAo\",\"job\":{\"id\":\"f3cc4f60-61f6-4a2b-8a21-d07600c373ce\"},\"tasks\":[{\"taskId\":\"dGFza2lkZ29lc2hlcmUK\",\"s3Key\":\"customerImage1.jpg\",\"s3VersionId\":\"1\",\"s3BucketArn\":\"arn:aws:s3:us-east-1:0123456788:awsexamplebucket\"}]}")?
-    assert one.invocation_schema_version == "1.0" && one.invocation_id == "YXNkbGZqYWRmaiBhc2RmdW9hZHNmZGpmaGFzbGtkaGZza2RmaAo"
-    assert one.job.id == "f3cc4f60-61f6-4a2b-8a21-d07600c373ce" && one.job.user_arguments is .None
+    assert one.invocation_schema_version == .Some("1.0") && one.invocation_id == .Some("YXNkbGZqYWRmaiBhc2RmdW9hZHNmZGpmaGFzbGtkaGZza2RmaAo")
+    assert one.job.id == .Some("f3cc4f60-61f6-4a2b-8a21-d07600c373ce") && one.job.user_arguments is .None
     assert one.tasks.len() == 1
     let task = one.tasks[0].clone()
-    assert task.task_id == "dGFza2lkZ29lc2hlcmUK" && task.s3_key == "customerImage1.jpg" && (task.s3_version_id ?? "") == "1"
+    assert task.task_id == .Some("dGFza2lkZ29lc2hlcmUK") && task.s3_key == .Some("customerImage1.jpg") && (task.s3_version_id ?? "") == "1"
     assert (task.s3_bucket_arn ?? "") == "arn:aws:s3:us-east-1:0123456788:awsexamplebucket" && task.s3_bucket is .None
 
     // aws-lambda-go, events/testdata/s3-batch-job-event-request-2.0.json
     let two: S3BatchJobEvent = std.json.decode("{\"invocationSchemaVersion\":\"2.0\",\"invocationId\":\"YXNkbGZqYWRmaiBhc2RmdW9hZHNmZGpmaGFzbGtkaGZza2RmaAo\",\"job\":{\"id\":\"f3cc4f60-61f6-4a2b-8a21-d07600c373ce\",\"userArguments\":{\"k1\":\"v1\",\"k2\":\"v2\"}},\"tasks\":[{\"taskId\":\"dGFza2lkZ29lc2hlcmUK\",\"s3Key\":\"customerImage1.jpg\",\"s3VersionId\":\"jbo9_jhdPEyB4RrmOxWS0kU0EoNrU_oI\",\"s3Bucket\":\"awsexamplebucket\"}]}")?
-    assert two.invocation_schema_version == "2.0" && two.job.id == "f3cc4f60-61f6-4a2b-8a21-d07600c373ce"
+    assert two.invocation_schema_version == .Some("2.0") && two.job.id == .Some("f3cc4f60-61f6-4a2b-8a21-d07600c373ce")
     let arguments = two.job.user_arguments ?? Map.new()
     assert (arguments.get("k1") ?? "") == "v1" && (arguments.get("k2") ?? "") == "v2"
     assert (two.tasks[0].s3_bucket ?? "") == "awsexamplebucket" && two.tasks[0].s3_bucket_arn is .None
@@ -278,7 +312,7 @@ test "a job of S3 Batch Operations is read in both of its schema versions, and a
     // given no arguments may say null for them.
     let bare: S3BatchJobEvent = std.json.decode("{\"invocationSchemaVersion\":\"2.0\",\"invocationId\":\"i\",\"job\":{\"id\":\"j\",\"userArguments\":null},\"tasks\":[{\"taskId\":\"t\",\"s3Key\":\"a+b\",\"s3VersionId\":null,\"s3Bucket\":\"b\",\"s3BucketArn\":null}]}")?
     assert bare.tasks[0].s3_version_id is .None && bare.tasks[0].s3_bucket_arn is .None && bare.job.user_arguments is .None
-    assert bare.tasks[0].s3_key == "a+b"
+    assert bare.tasks[0].s3_key == .Some("a+b")
 
     // aws-lambda-go, events/testdata/s3-batch-job-event-response.json: read, and written
     // as it stands there.
@@ -287,83 +321,139 @@ test "a job of S3 Batch Operations is read in both of its schema versions, and a
     assert answer.treat_missing_keys_as == "PermanentFailure" && answer.results.len() == 1
     assert answer.results[0].result_code == "Succeeded" && answer.results[0].result_string == "[\"Mary Major\", \"John Stiles\"]"
     let written = S3BatchJobResponse {
-        invocation_schema_version: one.invocation_schema_version.clone(),
+        invocation_schema_version: one.invocation_schema_version.clone() ?? "(none)",
         treat_missing_keys_as: "PermanentFailure",
-        invocation_id: one.invocation_id.clone(),
-        results: [S3BatchJobResult { task_id: task.task_id.clone(), result_code: "Succeeded", result_string: "[\"Mary Major\", \"John Stiles\"]" }],
+        invocation_id: one.invocation_id.clone() ?? "(none)",
+        results: [S3BatchJobResult { task_id: task.task_id.clone() ?? "(none)", result_code: "Succeeded", result_string: "[\"Mary Major\", \"John Stiles\"]" }],
     }
     assert std.json.encode(written) == sample
 }
 
-test "no member of an event of 1.4.0 makes the event unread: null, another type, or not there" {
-    // Every member null, down to the members of what the event holds.
-    let rest: ApiGatewayProxyRequest = std.json.decode("{\"resource\":null,\"path\":null,\"httpMethod\":null,\"headers\":null,\"multiValueHeaders\":null,\"queryStringParameters\":null,\"multiValueQueryStringParameters\":null,\"pathParameters\":null,\"stageVariables\":null,\"requestContext\":null,\"body\":null,\"isBase64Encoded\":null}")?
-    assert rest.path == "" && rest.http_method == "" && rest.headers is .None && !rest.is_base64_encoded && rest.request_context.stage == ""
-    let context: ApiGatewayProxyRequestContext = std.json.decode("{\"accountId\":null,\"apiId\":null,\"resourceId\":null,\"resourcePath\":null,\"httpMethod\":null,\"path\":null,\"protocol\":null,\"stage\":null,\"domainName\":null,\"domainPrefix\":null,\"requestId\":null,\"extendedRequestId\":null,\"requestTime\":null,\"requestTimeEpoch\":null,\"identity\":null,\"authorizer\":null}")?
-    assert context.request_time_epoch == 0 && context.identity.source_ip is .None && context.authorizer is .None && context.domain_name is .None
-    // A number as a text, with a fraction, or no number; a text as a number; a flag as a text.
-    let odd: ApiGatewayProxyRequest = std.json.decode("{\"path\":17,\"isBase64Encoded\":\"true\",\"headers\":{\"a\":null,\"n\":5,\"t\":true},\"multiValueHeaders\":{\"a\":null,\"b\":[\"x\",null,7]},\"queryStringParameters\":[],\"requestContext\":{\"requestTimeEpoch\":\"1589522469693\",\"stage\":false}}")?
-    assert odd.path == "17" && odd.is_base64_encoded && odd.request_context.request_time_epoch == 1589522469693 && odd.request_context.stage == "false"
-    let headers = odd.headers ?? Map.new()
-    assert (headers.get("a") ?? "x") == "" && (headers.get("n") ?? "") == "5" && (headers.get("t") ?? "") == "true"
-    let many = odd.multi_value_headers ?? Map.new()
-    let b: Vec<str> = many.get("b") ?? []
-    assert (many.get("a") ?? ["x"]).is_empty() && b.len() == 3 && b[0] == "x" && b[1] == "" && b[2] == "7"
-    assert (odd.query_string_parameters ?? Map.new()).is_empty()
-    let fraction: ApiGatewayProxyRequestContext = std.json.decode("{\"requestTimeEpoch\":1589522469693.75}")?
-    let none: ApiGatewayProxyRequestContext = std.json.decode("{\"requestTimeEpoch\":\"soon\"}")?
-    let huge: ApiGatewayProxyRequestContext = std.json.decode("{\"requestTimeEpoch\":1e300}")?
-    assert fraction.request_time_epoch == 1589522469693 && none.request_time_epoch == 0 && huge.request_time_epoch == 0
+test "a member of an event of 1.4.0 that is null, of another type or not there is refused by its name, unless it is an Option" {
+    // A required member that is `null` or not there.
+    refuses<ApiGatewayProxyRequest>("{\"resource\":null}", "ApiGatewayProxyRequest.resource, which is `null`")
+    refuses<ApiGatewayProxyRequest>("{\"resource\":\"/\",\"path\":\"/\",\"httpMethod\":\"GET\"}", "ApiGatewayProxyRequest.requestContext, which is missing")
+    refuses<ApiGatewayProxyRequest>("{\"resource\":\"/\",\"path\":\"/\",\"httpMethod\":\"GET\",\"requestContext\":null}", "ApiGatewayProxyRequest.requestContext, which is `null`")
+    refuses<ApiGatewayProxyRequestContext>("{\"accountId\":null}", "ApiGatewayProxyRequestContext.accountId, which is `null`")
+    // An `Option` that is `null` is none.
+    let context: ApiGatewayProxyRequestContext = std.json.decode("{\"accountId\":\"1\",\"apiId\":\"a\",\"resourceId\":null,\"resourcePath\":\"/\",\"httpMethod\":\"GET\",\"path\":null,\"protocol\":null,\"stage\":\"s\",\"domainName\":null,\"domainPrefix\":null,\"requestId\":\"r\",\"extendedRequestId\":null,\"requestTime\":null,\"requestTimeEpoch\":null,\"identity\":{\"sourceIp\":null},\"authorizer\":null}")?
+    assert context.request_time_epoch is .None && context.identity.source_ip is .None && context.authorizer is .None && context.domain_name is .None && context.path is .None
+    // A number as a text, with a fraction, or too large; a text as a number; a flag as a text: none is made into the other.
+    refuses<ApiGatewayProxyRequest>("{\"path\":17}", "a text for ApiGatewayProxyRequest.path")
+    refuses<ApiGatewayProxyRequest>("{\"isBase64Encoded\":\"true\"}", "`true` or `false` for ApiGatewayProxyRequest.isBase64Encoded")
+    refuses<ApiGatewayProxyRequest>("{\"headers\":{\"n\":5}}", "str for ApiGatewayProxyRequest.headers")
+    refuses<ApiGatewayProxyRequest>("{\"headers\":{\"a\":null}}", "str for ApiGatewayProxyRequest.headers")
+    refuses<ApiGatewayProxyRequest>("{\"multiValueHeaders\":{\"b\":[\"x\",null]}}", "str for ApiGatewayProxyRequest.multiValueHeaders")
+    refuses<ApiGatewayProxyRequest>("{\"queryStringParameters\":[]}", "an object for ApiGatewayProxyRequest.queryStringParameters")
+    refuses<ApiGatewayProxyRequestContext>("{\"stage\":false}", "a text for ApiGatewayProxyRequestContext.stage")
+    refuses<ApiGatewayProxyRequestContext>("{\"requestTimeEpoch\":\"1589522469693\"}", "a whole number for ApiGatewayProxyRequestContext.requestTimeEpoch")
+    refuses<ApiGatewayProxyRequestContext>("{\"requestTimeEpoch\":1589522469693.75}", "a whole number for ApiGatewayProxyRequestContext.requestTimeEpoch")
+    refuses<ApiGatewayProxyRequestContext>("{\"requestTimeEpoch\":1e300}", "a whole number for ApiGatewayProxyRequestContext.requestTimeEpoch")
 
-    let alb: AlbTargetGroupRequest = std.json.decode("{\"httpMethod\":null,\"path\":null,\"queryStringParameters\":null,\"multiValueQueryStringParameters\":null,\"headers\":null,\"multiValueHeaders\":null,\"requestContext\":{\"elb\":null},\"body\":null,\"isBase64Encoded\":null}")?
-    assert alb.body is .None && alb.request_context.elb.target_group_arn == ""
-    let alb_answer: AlbTargetGroupResponse = std.json.decode("{\"statusCode\":\"404\",\"statusDescription\":null}")?
-    assert alb_answer.status_code == 404 && alb_answer.status_description is .None
+    refuses<AlbTargetGroupRequest>("{\"httpMethod\":null}", "AlbTargetGroupRequest.httpMethod, which is `null`")
+    refuses<AlbTargetGroupRequest>("{\"httpMethod\":\"GET\",\"path\":\"/\",\"requestContext\":{\"elb\":null}}", "AlbRequestContext.elb, which is `null`")
+    refuses<AlbTargetGroupRequest>("{\"httpMethod\":\"GET\",\"path\":\"/\",\"requestContext\":{\"elb\":{\"targetGroupArn\":\"a\"}}}", "AlbTargetGroupRequest.isBase64Encoded, which is missing")
+    refuses<AlbTargetGroupResponse>("{\"statusCode\":\"404\"}", "a whole number for AlbTargetGroupResponse.statusCode")
+    refuses<AlbTargetGroupResponse>("{\"statusCode\":70000}", "a whole number from 0 to 65535 for AlbTargetGroupResponse.statusCode")
 
-    let sns: SnsEvent = std.json.decode("{\"Records\":[{\"EventVersion\":null,\"EventSubscriptionArn\":null,\"EventSource\":null,\"Sns\":{\"Type\":null,\"MessageId\":null,\"TopicArn\":null,\"Subject\":null,\"Message\":null,\"Timestamp\":null,\"SignatureVersion\":1,\"Signature\":null,\"SigningCertUrl\":null,\"UnsubscribeUrl\":null,\"MessageAttributes\":null}},{\"Sns\":null},{}]}")?
-    assert sns.records.len() == 3 && sns.records[0].sns.signature_version == "1" && sns.records[0].sns.timestamp == "" && sns.records[0].sns.message_attributes is .None
-    let attribute: SnsMessageAttribute = std.json.decode("{\"Type\":\"Number\",\"Value\":42}")?
-    assert attribute.value == "42"
-    let no_records: SnsEvent = std.json.decode("{\"Records\":null}")?
-    assert no_records.records.is_empty()
+    refuses<SnsEvent>("{\"Records\":null}", "SnsEvent.Records, which is `null`")
+    refuses<SnsRecord>("{\"EventVersion\":null}", "SnsRecord.EventVersion, which is `null`")
+    refuses<SnsRecord>("{\"EventVersion\":\"1.0\",\"EventSubscriptionArn\":\"a\",\"EventSource\":\"aws:sns\",\"Sns\":null}", "SnsRecord.Sns, which is `null`")
+    refuses<SnsRecord>("{\"EventVersion\":\"1.0\",\"EventSubscriptionArn\":\"a\",\"EventSource\":\"aws:sns\"}", "SnsRecord.Sns, which is missing")
+    refuses<SnsMessage>("{\"SignatureVersion\":1}", "a text for SnsMessage.SignatureVersion")
+    refuses<SnsMessage>("{\"Type\":\"Notification\",\"MessageId\":\"i\",\"TopicArn\":\"t\",\"Message\":\"m\",\"Timestamp\":\"2015-06-03T17:43:27.123Z\"}", "SnsMessage.UnsubscribeUrl, which is missing")
+    refuses<SnsMessageAttribute>("{\"Type\":\"Number\",\"Value\":42}", "a text for SnsMessageAttribute.Value")
 
-    let ddb: DynamoDbEvent = std.json.decode("{\"Records\":[{\"eventID\":null,\"eventName\":null,\"eventVersion\":null,\"eventSource\":null,\"awsRegion\":null,\"eventSourceARN\":null,\"userIdentity\":null,\"tableName\":\"t\",\"recordFormat\":null,\"dynamodb\":{\"ApproximateCreationDateTime\":\"1480642020.5\",\"Keys\":null,\"NewImage\":null,\"OldImage\":null,\"SequenceNumber\":111,\"SizeBytes\":\"54\",\"StreamViewType\":null}},{\"dynamodb\":null}]}")?
-    assert ddb.records[0].dynamodb.approximate_creation_date_time == 1480642020.5 && ddb.records[0].dynamodb.size_bytes == 54
-    assert ddb.records[0].dynamodb.sequence_number == "111" && ddb.records[0].dynamodb.keys.is_empty() && ddb.records[0].dynamodb.new_image is .None
-    assert (ddb.records[0].table_name ?? "") == "t" && ddb.records[0].record_format is .None && ddb.records[1].dynamodb.sequence_number == ""
+    refuses<DynamoDbStreamRecord>("{\"ApproximateCreationDateTime\":\"1480642020.5\"}", "a number for DynamoDbStreamRecord.ApproximateCreationDateTime")
+    refuses<DynamoDbStreamRecord>("{\"SequenceNumber\":111}", "a text for DynamoDbStreamRecord.SequenceNumber")
+    refuses<DynamoDbStreamRecord>("{\"SizeBytes\":\"54\"}", "a whole number for DynamoDbStreamRecord.SizeBytes")
+    refuses<DynamoDbStreamRecord>("{\"Keys\":{}}", "DynamoDbStreamRecord.SizeBytes, which is missing")
+    refuses<DynamoDbRecord>("{\"eventID\":\"1\",\"eventName\":\"INSERT\",\"eventSource\":\"aws:dynamodb\",\"awsRegion\":\"us-east-1\",\"dynamodb\":null}", "DynamoDbRecord.dynamodb, which is `null`")
+    refuses<DynamoDbEvent>("{}", "DynamoDbEvent.Records, which is missing")
+    let change: DynamoDbStreamRecord = std.json.decode("{\"ApproximateCreationDateTime\":null,\"Keys\":null,\"NewImage\":null,\"OldImage\":null,\"SequenceNumber\":null,\"SizeBytes\":54,\"StreamViewType\":null}")?
+    assert change.approximate_creation_date_time is .None && change.keys is .None && change.new_image is .None && change.sequence_number is .None && change.size_bytes == 54
+    // Powertools (TypeScript, tests/events/dynamodb/base.json; Python, tests/events/dynamoStreamEvent.json) has the time of a change with a fraction of zero.
+    let timed: DynamoDbStreamRecord = std.json.decode("{\"ApproximateCreationDateTime\":1693997155.0,\"SizeBytes\":54}")?
+    assert timed.approximate_creation_date_time == .Some(1693997155.0)
 
-    let kinesis: KinesisEvent = std.json.decode("{\"Records\":[{\"kinesis\":{\"kinesisSchemaVersion\":null,\"partitionKey\":null,\"sequenceNumber\":null,\"data\":null,\"approximateArrivalTimestamp\":\"1480641523.477\",\"encryptionType\":\"KMS\"},\"eventSource\":null,\"eventVersion\":null,\"eventID\":null,\"eventName\":null,\"invokeIdentityArn\":null,\"awsRegion\":null,\"eventSourceARN\":null},{\"kinesis\":null}]}")?
-    assert kinesis.records[0].kinesis.data.bytes.is_empty() && kinesis.records[0].kinesis.approximate_arrival_timestamp > 1480641523.4
-    assert (kinesis.records[0].kinesis.encryption_type ?? "") == "KMS" && kinesis.records[1].kinesis.encryption_type is .None
+    // Issue 25: data of a record of Kinesis that was `null` or not there was read as no bytes.
+    refuses<KinesisRecord>("{\"kinesisSchemaVersion\":\"1.0\",\"partitionKey\":\"s1\",\"sequenceNumber\":\"49568167373333333333333333333333333333333333333333333333\",\"data\":null,\"approximateArrivalTimestamp\":1480641523.477}", "KinesisRecord.data, which is `null`")
+    refuses<KinesisRecord>("{\"kinesisSchemaVersion\":\"1.0\",\"partitionKey\":\"s1\",\"sequenceNumber\":\"49568167373333333333333333333333333333333333333333333333\",\"approximateArrivalTimestamp\":1480641523.477}", "KinesisRecord.data, which is missing")
+    refuses<KinesisRecord>("{\"kinesisSchemaVersion\":\"1.0\",\"partitionKey\":\"s1\",\"sequenceNumber\":\"49568167373333333333333333333333333333333333333333333333\",\"data\":\"not base64 !\",\"approximateArrivalTimestamp\":1480641523.477}", "base64 for KinesisRecord.data")
+    refuses<KinesisRecord>("{\"kinesisSchemaVersion\":\"1.0\",\"partitionKey\":\"s1\",\"sequenceNumber\":\"49568167373333333333333333333333333333333333333333333333\",\"data\":\"SGVsbG8\",\"approximateArrivalTimestamp\":1480641523.477}", "base64 for KinesisRecord.data")
+    refuses<KinesisRecord>("{\"kinesisSchemaVersion\":\"1.0\",\"partitionKey\":\"s1\",\"sequenceNumber\":\"49568167373333333333333333333333333333333333333333333333\",\"data\":\"SGVsbG8=\",\"approximateArrivalTimestamp\":\"1480641523.477\"}", "a number for KinesisRecord.approximateArrivalTimestamp")
+    refuses<KinesisRecord>("{\"kinesisSchemaVersion\":null}", "KinesisRecord.kinesisSchemaVersion, which is `null`")
+    refuses<KinesisEventRecord>("{\"kinesis\":null}", "KinesisEventRecord.kinesis, which is `null`")
+    refuses<KinesisEvent>("{\"Records\":[7]}", "an object for KinesisEvent.Records")
+    refuses<KinesisEvent>("{}", "KinesisEvent.Records, which is missing")
+    let record: KinesisRecord = std.json.decode("{\"kinesisSchemaVersion\":\"1.0\",\"partitionKey\":\"s1\",\"sequenceNumber\":\"49568167373333333333333333333333333333333333333333333333\",\"data\":\"\",\"encryptionType\":null,\"approximateArrivalTimestamp\":1480641523}")?
+    assert record.data.bytes.is_empty() && record.encryption_type is .None && record.approximate_arrival_timestamp == 1480641523.0
 
-    let job: S3BatchJobEvent = std.json.decode("{\"invocationSchemaVersion\":null,\"invocationId\":null,\"job\":null,\"tasks\":[{\"taskId\":null,\"s3Key\":null,\"s3VersionId\":null,\"s3BucketArn\":null,\"s3Bucket\":null}]}")?
-    assert job.job.id == "" && job.tasks.len() == 1 && job.tasks[0].s3_key == ""
-    let no_tasks: S3BatchJobEvent = std.json.decode("{\"tasks\":null,\"job\":{\"id\":null,\"userArguments\":{\"n\":1}}}")?
-    assert no_tasks.tasks.is_empty() && ((no_tasks.job.user_arguments ?? Map.new()).get("n") ?? "") == "1"
+    // Issue 25: a message of SQS whose body was `null` was read with an empty body.
+    refuses<SqsMessage>("{\"messageId\":\"m\",\"receiptHandle\":\"h\",\"body\":null,\"md5OfBody\":\"e4e68fb7bd0e697a0ae8f1bb342846b3\",\"attributes\":{},\"messageAttributes\":{},\"eventSource\":\"aws:sqs\",\"eventSourceARN\":\"arn:aws:sqs:us-east-2:123456789012:my-queue\",\"awsRegion\":\"us-east-2\"}", "SqsMessage.body, which is `null`")
+    refuses<SqsMessage>("{\"messageId\":\"m\",\"receiptHandle\":\"h\",\"body\":7,\"md5OfBody\":\"e4e68fb7bd0e697a0ae8f1bb342846b3\",\"attributes\":{},\"messageAttributes\":{},\"eventSource\":\"aws:sqs\",\"eventSourceARN\":\"arn:aws:sqs:us-east-2:123456789012:my-queue\",\"awsRegion\":\"us-east-2\"}", "a text for SqsMessage.body")
+    refuses<SqsEvent>("{\"Records\":[{\"messageId\":\"m\",\"md5OfMessageAttributes\":\"abc\"}]}", "SqsMessage.receiptHandle, which is missing")
+    refuses<SqsEvent>("{}", "SqsEvent.Records, which is missing")
+    refuses<SqsMessageAttribute>("{\"dataType\":\"Binary\",\"binaryValue\":\"base64Str\"}", "base64 for SqsMessageAttribute.binaryValue")
+    // A message of SQS has the MD5 of its attributes when it has attributes (new in 1.4.0); its body may be empty.
+    let with: SqsMessage = std.json.decode("{\"messageId\":\"m\",\"receiptHandle\":\"h\",\"body\":\"\",\"md5OfBody\":\"e4e68fb7bd0e697a0ae8f1bb342846b3\",\"attributes\":{},\"messageAttributes\":{},\"eventSource\":\"aws:sqs\",\"eventSourceARN\":\"arn:aws:sqs:us-east-2:123456789012:my-queue\",\"awsRegion\":\"us-east-2\",\"md5OfMessageAttributes\":\"abc\"}")?
+    let without: SqsMessage = std.json.decode("{\"messageId\":\"m\",\"receiptHandle\":\"h\",\"body\":\"b\",\"md5OfBody\":\"e4e68fb7bd0e697a0ae8f1bb342846b3\",\"attributes\":{},\"messageAttributes\":{},\"eventSource\":\"aws:sqs\",\"eventSourceARN\":\"arn:aws:sqs:us-east-2:123456789012:my-queue\",\"awsRegion\":\"us-east-2\"}")?
+    assert (with.md5_of_message_attributes ?? "") == "abc" && with.body == "" && without.md5_of_message_attributes is .None
 
-    // What is still refused: a member given twice, what is no JSON, and a record that is no object.
-    let twice = try std.json.decode<ApiGatewayProxyRequest>("{\"path\":\"/a\",\"path\":\"/b\"}")
+    refuses<S3BatchJobEvent>("{\"job\":null,\"tasks\":[]}", "S3BatchJobEvent.job, which is `null`")
+    refuses<S3BatchJobEvent>("{\"job\":{},\"tasks\":null}", "S3BatchJobEvent.tasks, which is `null`")
+    refuses<S3BatchJobEvent>("{\"job\":{}}", "S3BatchJobEvent.tasks, which is missing")
+    let job: S3BatchJobEvent = std.json.decode("{\"invocationSchemaVersion\":null,\"invocationId\":null,\"job\":{\"id\":null},\"tasks\":[{\"taskId\":null,\"s3Key\":null,\"s3VersionId\":null,\"s3BucketArn\":null,\"s3Bucket\":null}]}")?
+    assert job.invocation_id is .None && job.job.id is .None && job.tasks.len() == 1 && job.tasks[0].s3_key is .None
+
+    // A member given twice, under one name or under its two, and what is no JSON.
+    refuses<ApiGatewayProxyRequest>("{\"path\":\"/a\",\"path\":\"/b\"}", "a unique field")
+    refuses<SnsMessage>("{\"SigningCertUrl\":\"a\",\"SigningCertURL\":\"b\"}", "a unique field")
     let cut = try std.json.decode<SnsEvent>("{\"Records\":[{\"Sns\":{\"Message\":\"a\"")
-    let scalar = try std.json.decode<KinesisEvent>("{\"Records\":[7]}")
-    let alias_twice = try std.json.decode<SnsMessage>("{\"SigningCertUrl\":\"a\",\"SigningCertURL\":\"b\"}")
-    assert twice is .Err(_) && cut is .Err(_) && scalar is .Err(_) && alias_twice is .Err(_)
+    assert cut is .Err(_)
 
     // What is written is read back the same.
-    let sample: ApiGatewayProxyRequest = std.json.decode("{\"path\":\"/p\",\"httpMethod\":\"GET\",\"headers\":{\"a\":\"b\"},\"multiValueHeaders\":{\"a\":[\"b\",\"c\"]},\"requestContext\":{\"requestTimeEpoch\":5,\"identity\":{\"sourceIp\":\"192.0.2.1\"},\"authorizer\":{\"principalId\":\"me\"}},\"body\":\"hi\",\"isBase64Encoded\":true}")?
+    let sample: ApiGatewayProxyRequest = std.json.decode("{\"resource\":\"/p\",\"path\":\"/p\",\"httpMethod\":\"GET\",\"headers\":{\"a\":\"b\"},\"multiValueHeaders\":{\"a\":[\"b\",\"c\"]},\"requestContext\":{\"accountId\":\"123456789012\",\"apiId\":\"a\",\"resourcePath\":\"/\",\"httpMethod\":\"GET\",\"stage\":\"prod\",\"requestId\":\"r\",\"identity\":{\"sourceIp\":\"192.0.2.1\"},\"requestTimeEpoch\":5,\"authorizer\":{\"principalId\":\"me\"}},\"body\":\"hi\",\"isBase64Encoded\":true}")?
     let again: ApiGatewayProxyRequest = std.json.decode(std.json.encode(sample))?
-    assert std.json.encode(again) == std.json.encode(sample) && again.is_base64_encoded && (again.request_context.identity.source_ip ?? "") == "192.0.2.1"
-    assert std.json.encode(again.request_context.authorizer) == "{\"principalId\":\"me\"}"
+    assert std.json.encode(again) == std.json.encode(sample) && again.is_base64_encoded == .Some(true) && (again.request_context.identity.source_ip ?? "") == "192.0.2.1"
+    assert std.json.encode(again.request_context.authorizer) == "{\"principalId\":\"me\"}" && again.request_context.request_time_epoch == .Some(5)
 }
 
-test "the two written-out events of 1.3.0 take null and a time that is none" {
-    let s3: S3Event = std.json.decode("{\"Records\":[{\"eventVersion\":null,\"eventSource\":null,\"awsRegion\":null,\"eventTime\":null,\"eventName\":null,\"userIdentity\":null,\"requestParameters\":null,\"responseElements\":null,\"s3\":null},{\"eventTime\":\"not a time\",\"eventName\":\"ObjectCreated:Put\",\"responseElements\":{\"x-amz-request-id\":null}}]}")?
-    assert s3.records.len() == 2 && s3.records[0].event_time.ns == 0 && s3.records[0].s3.object.key == "" && s3.records[0].response_elements.is_empty()
-    assert s3.records[1].event_time.ns == 0 && s3.records[1].event_name == "ObjectCreated:Put" && (s3.records[1].response_elements.get("x-amz-request-id") ?? "x") == ""
-    let event: EventBridgeEvent = std.json.decode("{\"version\":null,\"id\":null,\"detail-type\":null,\"source\":null,\"account\":null,\"time\":null,\"region\":null,\"resources\":null,\"detail\":null}")?
-    assert event.time.ns == 0 && event.resources.is_empty() && event.source == ""
-    // A message of SQS has the MD5 of its attributes when it has attributes (new in 1.4.0).
-    let sqs: SqsEvent = std.json.decode("{\"Records\":[{\"messageId\":\"m\",\"md5OfMessageAttributes\":\"abc\"},{\"messageId\":\"n\"}]}")?
-    assert (sqs.records[0].md5_of_message_attributes ?? "") == "abc" && sqs.records[1].md5_of_message_attributes is .None
+/// Issue 26: a whole number was read through an `f64`, which keeps 53 bits of it, and one
+/// with a fraction was cut to the whole number below it.
+test "a whole number of an event is read exactly from its digits, and a number with a fraction is refused" {
+    let exact: ApiGatewayProxyRequestContext = std.json.decode("{\"accountId\":\"1\",\"apiId\":\"a\",\"resourcePath\":\"/\",\"httpMethod\":\"GET\",\"stage\":\"s\",\"requestId\":\"r\",\"identity\":{},\"requestTimeEpoch\":9007199254740993}")?
+    assert exact.request_time_epoch == .Some(9007199254740993)
+    let firehose: FirehoseRecord = std.json.decode("{\"recordId\":\"r\",\"approximateArrivalTimestamp\":9007199254740993,\"data\":\"\"}")?
+    assert firehose.approximate_arrival_timestamp == 9007199254740993
+    let largest: CloudWatchLogsLogEvent = std.json.decode("{\"id\":\"1\",\"timestamp\":9223372036854775807,\"message\":\"m\"}")?
+    let least: CloudWatchLogsLogEvent = std.json.decode("{\"id\":\"1\",\"timestamp\":-9223372036854775808,\"message\":\"m\"}")?
+    assert largest.timestamp == 9223372036854775807 && least.timestamp == -9223372036854775807 - 1
+    // A whole number in the spelling of a number with a fraction is the whole number it is.
+    let spelled: CloudWatchLogsLogEvent = std.json.decode("{\"id\":\"1\",\"timestamp\":9007199254740993.0,\"message\":\"m\"}")?
+    let one: CloudWatchLogsLogEvent = std.json.decode("{\"id\":\"1\",\"timestamp\":1.0,\"message\":\"m\"}")?
+    let power: CloudWatchLogsLogEvent = std.json.decode("{\"id\":\"1\",\"timestamp\":1.5E3,\"message\":\"m\"}")?
+    let small: CloudWatchLogsLogEvent = std.json.decode("{\"id\":\"1\",\"timestamp\":15000e-1,\"message\":\"m\"}")?
+    assert spelled.timestamp == 9007199254740993 && one.timestamp == 1 && power.timestamp == 1500 && small.timestamp == 1500
+    // One that is not whole, or that an `i64` does not hold, is refused.
+    refuses<CloudWatchLogsLogEvent>("{\"id\":\"1\",\"timestamp\":1.9,\"message\":\"m\"}", "a whole number for CloudWatchLogsLogEvent.timestamp")
+    refuses<CloudWatchLogsLogEvent>("{\"id\":\"1\",\"timestamp\":-0.5,\"message\":\"m\"}", "a whole number for CloudWatchLogsLogEvent.timestamp")
+    refuses<CloudWatchLogsLogEvent>("{\"id\":\"1\",\"timestamp\":1e-1,\"message\":\"m\"}", "a whole number for CloudWatchLogsLogEvent.timestamp")
+    refuses<CloudWatchLogsLogEvent>("{\"id\":\"1\",\"timestamp\":15e-1,\"message\":\"m\"}", "a whole number for CloudWatchLogsLogEvent.timestamp")
+    refuses<CloudWatchLogsLogEvent>("{\"id\":\"1\",\"timestamp\":\"7\",\"message\":\"m\"}", "a whole number for CloudWatchLogsLogEvent.timestamp")
+    refuses<CloudWatchLogsLogEvent>("{\"id\":\"1\",\"timestamp\":true,\"message\":\"m\"}", "a whole number for CloudWatchLogsLogEvent.timestamp")
+    refuses<CloudWatchLogsLogEvent>("{\"id\":\"1\",\"timestamp\":1e300,\"message\":\"m\"}", "a whole number for CloudWatchLogsLogEvent.timestamp")
+    refuses<CloudWatchLogsLogEvent>("{\"id\":\"1\",\"timestamp\":9223372036854775808,\"message\":\"m\"}", "a whole number an i64 holds for CloudWatchLogsLogEvent.timestamp")
+    refuses<CloudWatchLogsLogEvent>("{\"id\":\"1\",\"timestamp\":-9223372036854775809,\"message\":\"m\"}", "a whole number an i64 holds for CloudWatchLogsLogEvent.timestamp")
+    refuses<CloudWatchLogsLogEvent>("{\"id\":\"1\",\"timestamp\":1e19,\"message\":\"m\"}", "a whole number an i64 holds for CloudWatchLogsLogEvent.timestamp")
+    assert whole_digits(std.bytes.of_str("1.9")) is .None && whole_digits(std.bytes.of_str("9007199254740993.0")) == .Some("9007199254740993") && whole_digits(std.bytes.of_str("1.5E3")) == .Some("1500")
+    assert whole_digits(std.bytes.of_str("-0")) == .Some("0") && whole_digits(std.bytes.of_str("120e-1")) == .Some("12") && whole_digits(std.bytes.of_str("125e-1")) is .None && whole_digits(std.bytes.of_str("1e400")) is .None
+}
+
+test "the events of 1.3.0 refuse null where a member is required, and a time that is none" {
+    refuses<S3Record>("{\"eventVersion\":null}", "S3Record.eventVersion, which is `null`")
+    refuses<S3Record>("{\"eventVersion\":\"2.1\",\"awsRegion\":\"us-west-2\"}", "S3Record.eventTime, which is missing")
+    refuses<EventBridgeEvent>("{\"version\":null,\"id\":null}", "EventBridgeEvent.id, which is `null`")
 }
 
 // The templates `sam local generate-event` fills in, from aws/aws-sam-cli at
@@ -373,12 +463,8 @@ test "the two written-out events of 1.3.0 take null and a time that is none" {
 // cloudwatch/ScheduledEvent.json), each as it stands with every `{{{name}}}` replaced by
 // `name` and the spaces between its members taken out.
 test "the events of 1.4.0 read the templates of sam local generate-event" {
-    // `queryStringParameters` is a text in this template, where a map is expected: empty.
-    let rest: ApiGatewayProxyRequest = std.json.decode<ApiGatewayProxyRequest>("{\"body\":\"body\",\"resource\":\"resource\",\"path\":\"/path\",\"httpMethod\":\"method\",\"isBase64Encoded\":true,\"queryStringParameters\":\"querystringparameters\",\"multiValueQueryStringParameters\":{\"foo\":[\"bar\"]},\"pathParameters\":{\"proxy\":\"/path\"},\"stageVariables\":{\"baz\":\"qux\"},\"headers\":{\"Accept\":\"text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8\",\"Accept-Encoding\":\"gzip, deflate, sdch\",\"Accept-Language\":\"en-US,en;q=0.8\",\"Cache-Control\":\"max-age=0\",\"CloudFront-Forwarded-Proto\":\"https\",\"CloudFront-Is-Desktop-Viewer\":\"true\",\"CloudFront-Is-Mobile-Viewer\":\"false\",\"CloudFront-Is-SmartTV-Viewer\":\"false\",\"CloudFront-Is-Tablet-Viewer\":\"false\",\"CloudFront-Viewer-Country\":\"US\",\"Host\":\"1234567890.execute-api.dns_suffix\",\"Upgrade-Insecure-Requests\":\"1\",\"User-Agent\":\"Custom User Agent String\",\"Via\":\"1.1 08f323deadbeefa7af34d5feb414ce27.cloudfront.net (CloudFront)\",\"X-Amz-Cf-Id\":\"cDehVQoZnx43VYQb9j2-nvCh-9z396Uhbp027Y2JvkCPNLmGJHqlaA==\",\"X-Forwarded-For\":\"127.0.0.1, 127.0.0.2\",\"X-Forwarded-Port\":\"443\",\"X-Forwarded-Proto\":\"https\"},\"multiValueHeaders\":{\"Accept\":[\"text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8\"],\"Accept-Encoding\":[\"gzip, deflate, sdch\"],\"Accept-Language\":[\"en-US,en;q=0.8\"],\"Cache-Control\":[\"max-age=0\"],\"CloudFront-Forwarded-Proto\":[\"https\"],\"CloudFront-Is-Desktop-Viewer\":[\"true\"],\"CloudFront-Is-Mobile-Viewer\":[\"false\"],\"CloudFront-Is-SmartTV-Viewer\":[\"false\"],\"CloudFront-Is-Tablet-Viewer\":[\"false\"],\"CloudFront-Viewer-Country\":[\"US\"],\"Host\":[\"0123456789.execute-api.dns_suffix\"],\"Upgrade-Insecure-Requests\":[\"1\"],\"User-Agent\":[\"Custom User Agent String\"],\"Via\":[\"1.1 08f323deadbeefa7af34d5feb414ce27.cloudfront.net (CloudFront)\"],\"X-Amz-Cf-Id\":[\"cDehVQoZnx43VYQb9j2-nvCh-9z396Uhbp027Y2JvkCPNLmGJHqlaA==\"],\"X-Forwarded-For\":[\"127.0.0.1, 127.0.0.2\"],\"X-Forwarded-Port\":[\"443\"],\"X-Forwarded-Proto\":[\"https\"]},\"requestContext\":{\"accountId\":\"account_id\",\"resourceId\":\"123456\",\"stage\":\"stage\",\"requestId\":\"c6af9ac6-7b61-11e6-9a41-93e8deadbeef\",\"requestTime\":\"09/Apr/2015:12:34:56 +0000\",\"requestTimeEpoch\":1428582896000,\"identity\":{\"cognitoIdentityPoolId\":null,\"accountId\":null,\"cognitoIdentityId\":null,\"caller\":null,\"accessKey\":null,\"sourceIp\":\"127.0.0.1\",\"cognitoAuthenticationType\":null,\"cognitoAuthenticationProvider\":null,\"userArn\":null,\"userAgent\":\"Custom User Agent String\",\"user\":null},\"path\":\"/stage/path\",\"resourcePath\":\"resource\",\"httpMethod\":\"method\",\"apiId\":\"1234567890\",\"protocol\":\"HTTP/1.1\"}}")?
-    assert rest.http_method == "method" && rest.path == "/path" && rest.body == .Some("body")
-    assert (rest.query_string_parameters ?? Map.new()).len() == 0
-    assert rest.request_context.request_time_epoch == 1428582896000 && rest.request_context.identity.source_ip == .Some("127.0.0.1")
-    assert rest.request_context.identity.caller == .None && rest.request_context.stage == "stage"
+    // `queryStringParameters` is a text in this template, where every reference has a map: it is refused since 2.0.0.
+    refuses<ApiGatewayProxyRequest>("{\"body\":\"body\",\"resource\":\"resource\",\"path\":\"/path\",\"httpMethod\":\"method\",\"isBase64Encoded\":true,\"queryStringParameters\":\"querystringparameters\",\"multiValueQueryStringParameters\":{\"foo\":[\"bar\"]},\"pathParameters\":{\"proxy\":\"/path\"},\"stageVariables\":{\"baz\":\"qux\"},\"headers\":{\"Accept\":\"text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8\",\"Accept-Encoding\":\"gzip, deflate, sdch\",\"Accept-Language\":\"en-US,en;q=0.8\",\"Cache-Control\":\"max-age=0\",\"CloudFront-Forwarded-Proto\":\"https\",\"CloudFront-Is-Desktop-Viewer\":\"true\",\"CloudFront-Is-Mobile-Viewer\":\"false\",\"CloudFront-Is-SmartTV-Viewer\":\"false\",\"CloudFront-Is-Tablet-Viewer\":\"false\",\"CloudFront-Viewer-Country\":\"US\",\"Host\":\"1234567890.execute-api.dns_suffix\",\"Upgrade-Insecure-Requests\":\"1\",\"User-Agent\":\"Custom User Agent String\",\"Via\":\"1.1 08f323deadbeefa7af34d5feb414ce27.cloudfront.net (CloudFront)\",\"X-Amz-Cf-Id\":\"cDehVQoZnx43VYQb9j2-nvCh-9z396Uhbp027Y2JvkCPNLmGJHqlaA==\",\"X-Forwarded-For\":\"127.0.0.1, 127.0.0.2\",\"X-Forwarded-Port\":\"443\",\"X-Forwarded-Proto\":\"https\"},\"multiValueHeaders\":{\"Accept\":[\"text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8\"],\"Accept-Encoding\":[\"gzip, deflate, sdch\"],\"Accept-Language\":[\"en-US,en;q=0.8\"],\"Cache-Control\":[\"max-age=0\"],\"CloudFront-Forwarded-Proto\":[\"https\"],\"CloudFront-Is-Desktop-Viewer\":[\"true\"],\"CloudFront-Is-Mobile-Viewer\":[\"false\"],\"CloudFront-Is-SmartTV-Viewer\":[\"false\"],\"CloudFront-Is-Tablet-Viewer\":[\"false\"],\"CloudFront-Viewer-Country\":[\"US\"],\"Host\":[\"0123456789.execute-api.dns_suffix\"],\"Upgrade-Insecure-Requests\":[\"1\"],\"User-Agent\":[\"Custom User Agent String\"],\"Via\":[\"1.1 08f323deadbeefa7af34d5feb414ce27.cloudfront.net (CloudFront)\"],\"X-Amz-Cf-Id\":[\"cDehVQoZnx43VYQb9j2-nvCh-9z396Uhbp027Y2JvkCPNLmGJHqlaA==\"],\"X-Forwarded-For\":[\"127.0.0.1, 127.0.0.2\"],\"X-Forwarded-Port\":[\"443\"],\"X-Forwarded-Proto\":[\"https\"]},\"requestContext\":{\"accountId\":\"account_id\",\"resourceId\":\"123456\",\"stage\":\"stage\",\"requestId\":\"c6af9ac6-7b61-11e6-9a41-93e8deadbeef\",\"requestTime\":\"09/Apr/2015:12:34:56 +0000\",\"requestTimeEpoch\":1428582896000,\"identity\":{\"cognitoIdentityPoolId\":null,\"accountId\":null,\"cognitoIdentityId\":null,\"caller\":null,\"accessKey\":null,\"sourceIp\":\"127.0.0.1\",\"cognitoAuthenticationType\":null,\"cognitoAuthenticationProvider\":null,\"userArn\":null,\"userAgent\":\"Custom User Agent String\",\"user\":null},\"path\":\"/stage/path\",\"resourcePath\":\"resource\",\"httpMethod\":\"method\",\"apiId\":\"1234567890\",\"protocol\":\"HTTP/1.1\"}}", "an object for ApiGatewayProxyRequest.queryStringParameters")
 
     let alb: AlbTargetGroupRequest = std.json.decode<AlbTargetGroupRequest>("{\"requestContext\":{\"elb\":{\"targetGroupArn\":\"arn:aws:elasticloadbalancing:us-east-2:account_id:targetgroup/lambda-279XGJDqGZ5rsrHC2Fjr/49e9d65c45c6791a\"}},\"httpMethod\":\"method\",\"path\":\"/path\",\"queryStringParameters\":{\"query\":\"1234ABCD\"},\"headers\":{\"accept\":\"text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8\",\"accept-encoding\":\"gzip\",\"accept-language\":\"en-US,en;q=0.9\",\"connection\":\"keep-alive\",\"host\":\"lambda-alb-123578498.dns_suffix\",\"upgrade-insecure-requests\":\"1\",\"user-agent\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/71.0.3578.98 Safari/537.36\",\"x-amzn-trace-id\":\"Root=1-5c536348-3d683b8b04734faae651f476\",\"x-forwarded-for\":\"72.12.164.125\",\"x-forwarded-port\":\"80\",\"x-forwarded-proto\":\"http\",\"x-imforwards\":\"20\"},\"body\":\"body\",\"isBase64Encoded\":true}")?
     assert alb.http_method == "method" && alb.path == "/path"
@@ -387,13 +473,13 @@ test "the events of 1.4.0 read the templates of sam local generate-event" {
 
     let sns: SnsEvent = std.json.decode<SnsEvent>("{\"Records\":[{\"EventSource\":\"aws:sns\",\"EventVersion\":\"1.0\",\"EventSubscriptionArn\":\"arn:partition:sns:region:accountId:topic\",\"Sns\":{\"Type\":\"Notification\",\"MessageId\":\"95df01b4-ee98-5cb9-9903-4c221d41eb5e\",\"TopicArn\":\"arn:partition:sns:region:account_id:topic\",\"Subject\":\"subject\",\"Message\":\"message\",\"Timestamp\":\"1970-01-01T00:00:00.000Z\",\"SignatureVersion\":\"1\",\"Signature\":\"EXAMPLE\",\"SigningCertUrl\":\"EXAMPLE\",\"UnsubscribeUrl\":\"EXAMPLE\",\"MessageAttributes\":{\"Test\":{\"Type\":\"String\",\"Value\":\"TestString\"},\"TestBinary\":{\"Type\":\"Binary\",\"Value\":\"TestBinary\"}}}}]}")?
     assert sns.records.len() == 1 && sns.records[0].sns.subject == .Some("subject") && sns.records[0].sns.message == "message"
-    assert sns.records[0].sns.signing_cert_url == "EXAMPLE" && sns.records[0].sns.unsubscribe_url == "EXAMPLE"
+    assert sns.records[0].sns.signing_cert_url == .Some("EXAMPLE") && sns.records[0].sns.unsubscribe_url == "EXAMPLE"
     assert (sns.records[0].sns.message_attributes ?? Map.new()).len() == 2
 
     let ddb: DynamoDbEvent = std.json.decode<DynamoDbEvent>("{\"Records\":[{\"eventID\":\"c4ca4238a0b923820dcc509a6f75849b\",\"eventName\":\"INSERT\",\"eventVersion\":\"1.1\",\"eventSource\":\"aws:dynamodb\",\"awsRegion\":\"region\",\"dynamodb\":{\"Keys\":{\"Id\":{\"N\":\"101\"}},\"NewImage\":{\"Message\":{\"S\":\"New item!\"},\"Id\":{\"N\":\"101\"}},\"ApproximateCreationDateTime\":1428537600,\"SequenceNumber\":\"4421584500000000017450439091\",\"SizeBytes\":26,\"StreamViewType\":\"NEW_AND_OLD_IMAGES\"},\"eventSourceARN\":\"arn:partition:dynamodb:region:account_id:table/table/stream/2015-06-27T00:48:05.899\"},{\"eventID\":\"c81e728d9d4c2f636f067f89cc14862c\",\"eventName\":\"MODIFY\",\"eventVersion\":\"1.1\",\"eventSource\":\"aws:dynamodb\",\"awsRegion\":\"region\",\"dynamodb\":{\"Keys\":{\"Id\":{\"N\":\"101\"}},\"NewImage\":{\"Message\":{\"S\":\"This item has changed\"},\"Id\":{\"N\":\"101\"}},\"OldImage\":{\"Message\":{\"S\":\"New item!\"},\"Id\":{\"N\":\"101\"}},\"ApproximateCreationDateTime\":1428537600,\"SequenceNumber\":\"4421584500000000017450439092\",\"SizeBytes\":59,\"StreamViewType\":\"NEW_AND_OLD_IMAGES\"},\"eventSourceARN\":\"arn:partition:dynamodb:region:account_id:table/table/stream/2015-06-27T00:48:05.899\"},{\"eventID\":\"eccbc87e4b5ce2fe28308fd9f2a7baf3\",\"eventName\":\"REMOVE\",\"eventVersion\":\"1.1\",\"eventSource\":\"aws:dynamodb\",\"awsRegion\":\"region\",\"dynamodb\":{\"Keys\":{\"Id\":{\"N\":\"101\"}},\"OldImage\":{\"Message\":{\"S\":\"This item has changed\"},\"Id\":{\"N\":\"101\"}},\"ApproximateCreationDateTime\":1428537600,\"SequenceNumber\":\"4421584500000000017450439093\",\"SizeBytes\":38,\"StreamViewType\":\"NEW_AND_OLD_IMAGES\"},\"eventSourceARN\":\"arn:partition:dynamodb:region:account_id:table/table/stream/2015-06-27T00:48:05.899\"}]}")?
     assert ddb.records.len() == 3 && ddb.records[0].event_name == "INSERT" && ddb.records[2].event_name == "REMOVE"
-    assert ddb.records[0].dynamodb.approximate_creation_date_time == 1428537600.0 && ddb.records[0].dynamodb.size_bytes == 26
-    assert ddb.records[0].dynamodb.keys.len() == 1 && ddb.records[0].dynamodb.old_image is .None && ddb.records[2].dynamodb.new_image is .None
+    assert ddb.records[0].dynamodb.approximate_creation_date_time == .Some(1428537600.0) && ddb.records[0].dynamodb.size_bytes == 26
+    assert (ddb.records[0].dynamodb.keys ?? Map.new()).len() == 1 && ddb.records[0].dynamodb.old_image is .None && ddb.records[2].dynamodb.new_image is .None
 
     // `data` is the text `data` here, which is base64 for three bytes.
     let kinesis: KinesisEvent = std.json.decode<KinesisEvent>("{\"Records\":[{\"kinesis\":{\"partitionKey\":\"partition_key\",\"kinesisSchemaVersion\":\"1.0\",\"data\":\"data\",\"sequenceNumber\":\"sequence\",\"approximateArrivalTimestamp\":1428537600.0},\"eventSource\":\"aws:kinesis\",\"eventID\":\"shardId-000000000000:sequence\",\"invokeIdentityArn\":\"arn:partition:iam::EXAMPLE\",\"eventVersion\":\"1.0\",\"eventName\":\"aws:kinesis:record\",\"eventSourceARN\":\"arn:partition:kinesis:EXAMPLE\",\"awsRegion\":\"region\"}]}")?
@@ -401,8 +487,8 @@ test "the events of 1.4.0 read the templates of sam local generate-event" {
     assert kinesis.records[0].kinesis.approximate_arrival_timestamp == 1428537600.0 && kinesis.records[0].kinesis.data.bytes.len() == 3
 
     let job: S3BatchJobEvent = std.json.decode<S3BatchJobEvent>("{\"invocationSchemaVersion\":\"1.0\",\"invocationId\":\"YXNkbGZqYWRmaiBhc2RmdW9hZHNmZGpmaGFzbGtkaGZza2RmaAo\",\"job\":{\"id\":\"f3cc4f60-61f6-4a2b-8a21-d07600c373ce\"},\"tasks\":[{\"taskId\":\"dGFza2lkZ29lc2hlcmUK\",\"s3Key\":\"key\",\"s3VersionId\":\"1\",\"s3BucketArn\":\"bucket_arn\"}]}")?
-    assert job.invocation_schema_version == "1.0" && job.job.id == "f3cc4f60-61f6-4a2b-8a21-d07600c373ce" && job.job.user_arguments is .None
-    assert job.tasks.len() == 1 && job.tasks[0].s3_key == "key" && job.tasks[0].s3_version_id == .Some("1") && job.tasks[0].s3_bucket_arn == .Some("bucket_arn") && job.tasks[0].s3_bucket == .None
+    assert job.invocation_schema_version == .Some("1.0") && job.job.id == .Some("f3cc4f60-61f6-4a2b-8a21-d07600c373ce") && job.job.user_arguments is .None
+    assert job.tasks.len() == 1 && job.tasks[0].s3_key == .Some("key") && job.tasks[0].s3_version_id == .Some("1") && job.tasks[0].s3_bucket_arn == .Some("bucket_arn") && job.tasks[0].s3_bucket == .None
 }
 
 test "the events of 1.3.0 read the templates of sam local generate-event as they are derived" {
@@ -416,11 +502,13 @@ test "the events of 1.3.0 read the templates of sam local generate-event as they
     assert rule.detail_type == "Scheduled Event" && rule.time.ns == 0 && rule.resources.len() == 1
 }
 
-// Powertools for AWS Lambda (Python, utilities/parser/models/s3_batch_operation.py) has
-// `userArguments` as a map of anything, where aws-lambda-go has a map of texts: a value
-// that is no text is read as its JSON.
-test "an argument of an S3 Batch Operations job that is no text is read as its JSON" {
-    let job: S3BatchJobEvent = std.json.decode<S3BatchJobEvent>("{\"invocationSchemaVersion\":\"2.0\",\"job\":{\"id\":\"j\",\"userArguments\":{\"n\":3,\"deep\":{\"a\":[1]},\"none\":null,\"t\":\"x\"}},\"tasks\":[]}")?
-    let args = job.job.user_arguments ?? Map.new()
-    assert args.len() == 4 && args.get("n")? == "3" && args.get("deep")? == "{\"a\":[1]}" && args.get("none")? == "" && args.get("t")? == "x"
+// Powertools for AWS Lambda (Python) has `userArguments` as a map of texts in its data
+// class (utilities/data_classes/s3_batch_operation_event.py) and as a map of anything in
+// its parser model (utilities/parser/models/s3_batch_operation.py). The structure has a
+// map of texts, so a value that is no text is refused: it was read as its JSON.
+test "an argument of an S3 Batch Operations job that is no text is refused" {
+    refuses<S3BatchJobEvent>("{\"invocationSchemaVersion\":\"2.0\",\"job\":{\"id\":\"j\",\"userArguments\":{\"n\":3,\"t\":\"x\"}},\"tasks\":[]}", "str for S3BatchJob.userArguments")
+    refuses<S3BatchJob>("{\"id\":\"j\",\"userArguments\":{\"none\":null}}", "str for S3BatchJob.userArguments")
+    let job: S3BatchJob = std.json.decode("{\"id\":\"j\",\"userArguments\":{\"t\":\"x\"}}")?
+    assert ((job.user_arguments ?? Map.new()).get("t") ?? "") == "x"
 }

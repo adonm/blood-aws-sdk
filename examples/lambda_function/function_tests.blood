@@ -1,11 +1,19 @@
 namespace examples.lambda_function
 
+/// A request as an HTTP API hands it to a function, whole: an event that leaves out a member
+/// its structure requires is not read (`InvalidEvent`), in a test as in Lambda. `name` is
+/// the parameter of the query, or empty for a request without one.
+priv fn request(path: str, name: str) -> str {
+    let query = if name.is_empty() { "" } else { "\"queryStringParameters\":{\"name\":\"${name}\"}," }
+    "{\"version\":\"2.0\",\"routeKey\":\"$$default\",\"rawPath\":\"${path}\",\"rawQueryString\":\"\",${query}\"headers\":{},\"requestContext\":{\"accountId\":\"123456789012\",\"apiId\":\"api-id\",\"domainName\":\"id.execute-api.eu-west-1.amazonaws.com\",\"domainPrefix\":\"id\",\"http\":{\"method\":\"GET\",\"path\":\"${path}\",\"protocol\":\"HTTP/1.1\",\"sourceIp\":\"192.0.2.1\",\"userAgent\":\"agent\"},\"requestId\":\"id\",\"routeKey\":\"$$default\",\"stage\":\"$$default\",\"time\":\"12/Mar/2020:19:03:58 +0000\",\"timeEpoch\":1583348638390},\"isBase64Encoded\":false}"
+}
+
 // #region test
 test "the function greets by name, fails one invocation and goes on" {
     let events: Vec<aws.lambda_runtime.Invocation> = [
-        aws.lambda_runtime.Invocation.of("r1", "{\"rawPath\":\"/hello\",\"queryStringParameters\":{\"name\":\"Ada\"}}"),
-        aws.lambda_runtime.Invocation.of("r2", "{\"rawPath\":\"/fail\"}"),
-        aws.lambda_runtime.Invocation.of("r3", "{\"rawPath\":\"/\"}"),
+        aws.lambda_runtime.Invocation.of("r1", request("/hello", "Ada")),
+        aws.lambda_runtime.Invocation.of("r2", request("/fail", "")),
+        aws.lambda_runtime.Invocation.of("r3", request("/", "")),
     ]
     provide { aws.lambda_runtime.RuntimeApi.Scripted(events), std.sys.Env.Test, std.sys.Clock.Test } {
         std.sys.Env.Test.set("GREETING", "hello")
@@ -35,9 +43,9 @@ test "without its variable the function does not start, and Lambda is told why" 
 // #region test-streaming
 test "the function that streams sends the HTTP head and the greeting, and says where a stream was cut" {
     let events: Vec<aws.lambda_runtime.Invocation> = [
-        aws.lambda_runtime.Invocation.of("r1", "{\"rawPath\":\"/hello\",\"queryStringParameters\":{\"name\":\"Ada\"}}"),
-        aws.lambda_runtime.Invocation.of("r2", "{\"rawPath\":\"/fail\"}"),
-        aws.lambda_runtime.Invocation.of("r3", "{\"rawPath\":\"/cut\"}"),
+        aws.lambda_runtime.Invocation.of("r1", request("/hello", "Ada")),
+        aws.lambda_runtime.Invocation.of("r2", request("/fail", "")),
+        aws.lambda_runtime.Invocation.of("r3", request("/cut", "")),
     ]
     provide { aws.lambda_runtime.RuntimeApi.Scripted(events), std.sys.Env.Test } {
         std.sys.Env.Test.set("GREETING", "hello")

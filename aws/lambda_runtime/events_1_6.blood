@@ -2,11 +2,12 @@
 /// (ActiveMQ and RabbitMQ), a change stream of Amazon DocumentDB, and the two events of AWS
 /// IoT Core that have a shape of their own.
 ///
-/// They are read as the events of 1.4.0 and of 1.5.0 are (`events_read.blood` has the rules):
-/// a member AWS sends that a structure does not have is skipped, and one that is left out,
-/// `null`, or of another type than expected is read as empty. Each structure names the page
-/// of AWS's documentation it was written after, and a comment by a field says where AWS's
-/// runtimes read it differently.
+/// They are read as every event is since 2.0.0 (the head of `events.blood` says how, and
+/// `events_read.blood` has the rules): a member AWS sends that a structure does not have is
+/// skipped, a required member that is left out or `null` fails the reading by its name, an
+/// `Option` that is left out or `null` is none, and a member of another type fails the
+/// reading. Each structure names the page of AWS's documentation it was written after, and a
+/// comment by a field says where AWS's runtimes read it differently.
 ///
 /// Nothing here was sent by AWS to a function written with this package: the tests read the
 /// samples of AWS's pages, of aws-lambda-go, of aws-lambda-rust-runtime and of Powertools for
@@ -40,14 +41,14 @@ pub struct CognitoChallengeResult {
     /// The function's own name for the challenge, for a `CUSTOM_CHALLENGE`; empty otherwise
     /// (`null` in the event, or left out).
     /// In the event: `challengeMetadata`.
-    pub challenge_metadata: str = ""
+    pub challenge_metadata: Option<str> = .None
 }
 
 /// New in 1.6.0. What Cognito says of a sign-in whose next challenge is to be decided.
 @derive(Default)
 pub struct CognitoDefineAuthChallengeRequest {
     /// The attributes of the user, by name: `email`, `sub`, `custom:...`. A value that is no text is
-    /// read as its JSON.
+    /// refused.
     /// In the event: `userAttributes`.
     pub user_attributes: Map<str, str>
     /// The challenges of this sign-in so far, in order, each with how the user did.
@@ -59,7 +60,7 @@ pub struct CognitoDefineAuthChallengeRequest {
     /// True when the app client hides that a user does not exist (`PreventUserExistenceErrors`)
     /// and this one does not; false when it is not there.
     /// In the event: `userNotFound`.
-    pub user_not_found: bool = false
+    pub user_not_found: Option<bool> = .None
 }
 
 /// New in 1.6.0. What the function decides: the next challenge, or that the user is signed in, or that the
@@ -72,10 +73,10 @@ pub struct CognitoDefineAuthChallengeResponse {
     pub challenge_name: Option<str> = .None
     /// True when the user has done enough, and Cognito is to issue the tokens.
     /// In the event: `issueTokens`.
-    pub issue_tokens: bool = false
+    pub issue_tokens: Option<bool> = .None
     /// True to end the sign-in as failed.
     /// In the event: `failAuthentication`.
-    pub fail_authentication: bool = false
+    pub fail_authentication: Option<bool> = .None
 }
 
 /// New in 1.6.0. The define auth challenge trigger: `DefineAuthChallenge_Authentication`. It starts a custom
@@ -92,9 +93,9 @@ pub struct CognitoDefineAuthChallengeEvent {
     pub aws_region: str = ""
     /// In the event: `userPoolId`.
     pub user_pool_id: str = ""
-    /// The user name; empty where Cognito sends none.
+    /// The user name; none where Cognito sends none.
     /// In the event: `userName`.
-    pub user_name: str = ""
+    pub user_name: Option<str> = .None
     /// In the event: `callerContext`.
     pub caller_context: CognitoCallerContext
     pub request: CognitoDefineAuthChallengeRequest
@@ -105,12 +106,12 @@ pub struct CognitoDefineAuthChallengeEvent {
 @derive(Default)
 pub struct CognitoCreateAuthChallengeRequest {
     /// The attributes of the user, by name: `email`, `sub`, `custom:...`. A value that is no text is
-    /// read as its JSON.
+    /// refused.
     /// In the event: `userAttributes`.
     pub user_attributes: Map<str, str>
     /// The name of the challenge to make, as the define auth challenge trigger named it.
     /// In the event: `challengeName`.
-    pub challenge_name: str = ""
+    pub challenge_name: Option<str> = .None
     /// The challenges of this sign-in so far, in order, each with how the user did.
     pub session: Vec<CognitoChallengeResult> = []
     /// What the application gave with the request that started this; nothing when it gave none
@@ -120,7 +121,7 @@ pub struct CognitoCreateAuthChallengeRequest {
     /// True when the app client hides that a user does not exist (`PreventUserExistenceErrors`)
     /// and this one does not; false when it is not there.
     /// In the event: `userNotFound`.
-    pub user_not_found: bool = false
+    pub user_not_found: Option<bool> = .None
 }
 
 /// New in 1.6.0. The challenge the function made.
@@ -154,9 +155,9 @@ pub struct CognitoCreateAuthChallengeEvent {
     pub aws_region: str = ""
     /// In the event: `userPoolId`.
     pub user_pool_id: str = ""
-    /// The user name; empty where Cognito sends none.
+    /// The user name; none where Cognito sends none.
     /// In the event: `userName`.
-    pub user_name: str = ""
+    pub user_name: Option<str> = .None
     /// In the event: `callerContext`.
     pub caller_context: CognitoCallerContext
     pub request: CognitoCreateAuthChallengeRequest
@@ -167,14 +168,14 @@ pub struct CognitoCreateAuthChallengeEvent {
 @derive(Default)
 pub struct CognitoVerifyAuthChallengeRequest {
     /// The attributes of the user, by name: `email`, `sub`, `custom:...`. A value that is no text is
-    /// read as its JSON.
+    /// refused.
     /// In the event: `userAttributes`.
     pub user_attributes: Map<str, str>
     /// What the create auth challenge trigger gave to judge the answer by.
     /// In the event: `privateChallengeParameters`.
     pub private_challenge_parameters: Map<str, str>
     /// The answer of the user. AWS documents a text; aws-lambda-go reads anything, and an answer
-    /// that is no text is read as its JSON.
+    /// that is no text is refused.
     /// In the event: `challengeAnswer`.
     pub challenge_answer: str = ""
     /// What the application gave with the request that started this; nothing when it gave none
@@ -184,7 +185,7 @@ pub struct CognitoVerifyAuthChallengeRequest {
     /// True when the app client hides that a user does not exist (`PreventUserExistenceErrors`)
     /// and this one does not; false when it is not there.
     /// In the event: `userNotFound`.
-    pub user_not_found: bool = false
+    pub user_not_found: Option<bool> = .None
 }
 
 /// New in 1.6.0. Whether the answer was the right one.
@@ -193,7 +194,7 @@ pub struct CognitoVerifyAuthChallengeResponse {
     /// True when the user completed the challenge; false also for `null` and for an answer left
     /// out.
     /// In the event: `answerCorrect`.
-    pub answer_correct: bool = false
+    pub answer_correct: Option<bool> = .None
 }
 
 /// New in 1.6.0. The verify auth challenge response trigger: `VerifyAuthChallengeResponse_Authentication`.
@@ -209,9 +210,9 @@ pub struct CognitoVerifyAuthChallengeEvent {
     pub aws_region: str = ""
     /// In the event: `userPoolId`.
     pub user_pool_id: str = ""
-    /// The user name; empty where Cognito sends none.
+    /// The user name; none where Cognito sends none.
     /// In the event: `userName`.
-    pub user_name: str = ""
+    pub user_name: Option<str> = .None
     /// In the event: `callerContext`.
     pub caller_context: CognitoCallerContext
     pub request: CognitoVerifyAuthChallengeRequest
@@ -221,8 +222,9 @@ pub struct CognitoVerifyAuthChallengeEvent {
 /// New in 1.6.0. What Cognito says of a user it does not have, who signs in or asks for a new password.
 @derive(Default)
 pub struct CognitoMigrateUserRequest {
-    /// The password the user entered at the sign-in; empty for the forgot-password flow, where
-    /// Cognito sends none.
+    /// The password the user entered at the sign-in. Required in both Powertools and here;
+    /// optional in aws-lambda-rust-runtime, and AWS's page says Cognito does not send it in
+    /// the forgot-password flow: an event without it is refused.
     pub password: str = ""
     /// What the application gave for validation with the sign-in; nothing when it gave none.
     /// In the event: `validationData`.
@@ -237,10 +239,11 @@ pub struct CognitoMigrateUserRequest {
 /// answer, and Cognito then does what AWS documents as its default.
 @derive(Default)
 pub struct CognitoMigrateUserResponse {
-    /// The attributes Cognito is to store for the user. AWS documents the member as required:
-    /// it is written also when it is empty.
+    /// The attributes Cognito is to store for the user. AWS documents the member as required
+    /// in the answer. It is an `Option` because the event comes with a `null` there (a sample of
+    /// aws-lambda-rust-runtime): the handler sets it, and it is written when it is set.
     /// In the event: `userAttributes`.
-    pub user_attributes: Map<str, str>
+    pub user_attributes: Option<Map<str, str>> = .None
     /// `CONFIRMED` for a user who can sign in with the password at hand; otherwise the user is
     /// `RESET_REQUIRED`.
     /// In the event: `finalUserStatus`.
@@ -254,11 +257,11 @@ pub struct CognitoMigrateUserResponse {
     /// True to move an alias (a phone number, an e-mail address) that another user has to this
     /// one; false also for `null`, which aws-lambda-rust-runtime has a sample of.
     /// In the event: `forceAliasCreation`.
-    pub force_alias_creation: bool = false
+    pub force_alias_creation: Option<bool> = .None
     /// True for a user who has to complete SMS multi-factor authentication to sign in. AWS
     /// documents it; aws-lambda-go does not declare it.
     /// In the event: `enableSMSMFA`.
-    pub enable_sms_mfa: bool = false
+    pub enable_sms_mfa: Option<bool> = .None
 }
 
 /// New in 1.6.0. The migrate user trigger: `UserMigration_Authentication`, `UserMigration_ForgotPassword`. A
@@ -275,7 +278,7 @@ pub struct CognitoMigrateUserEvent {
     pub aws_region: str = ""
     /// In the event: `userPoolId`.
     pub user_pool_id: str = ""
-    /// The user name; empty where Cognito sends none.
+    /// The user name.
     /// In the event: `userName`.
     pub user_name: str = ""
     /// In the event: `callerContext`.
@@ -293,10 +296,10 @@ pub struct CognitoCustomSenderRequest {
     /// The code for the user, encrypted with the KMS key of the user pool, as base64. The
     /// function decrypts it with the AWS Encryption SDK, which this library does not have.
     pub code: str = ""
-    /// The attributes of the user, by name: `email`, `sub`, `custom:...`. A value that is no text is
-    /// read as its JSON.
+    /// The attributes of the user, by name: `email`, `sub`, `custom:...`. The values are any JSON:
+    /// a sample of Powertools (Python) has flags among them.
     /// In the event: `userAttributes`.
-    pub user_attributes: Map<str, str>
+    pub user_attributes: Map<str, std.json.Value>
     /// What the application gave with the request that started this; nothing when it gave none
     /// (`null` in the event, or left out).
     /// In the event: `clientMetadata`.
@@ -320,9 +323,9 @@ pub struct CognitoCustomSenderEvent {
     pub aws_region: str = ""
     /// In the event: `userPoolId`.
     pub user_pool_id: str = ""
-    /// The user name; empty where Cognito sends none.
+    /// The user name; none where Cognito sends none.
     /// In the event: `userName`.
-    pub user_name: str = ""
+    pub user_name: Option<str> = .None
     /// In the event: `callerContext`.
     pub caller_context: CognitoCallerContext
     pub request: CognitoCustomSenderRequest
@@ -351,11 +354,11 @@ pub struct CognitoInboundFederationAttributes {
 @derive(Default)
 pub struct CognitoInboundFederationRequest {
     /// In the event: `providerName`.
-    pub provider_name: str = ""
+    pub provider_name: Option<str> = .None
     /// `OIDC`, `SAML`, `Facebook`, `Google`, `SignInWithApple` or `LoginWithAmazon`.
     /// In the event: `providerType`.
-    pub provider_type: str = ""
-    pub attributes: CognitoInboundFederationAttributes
+    pub provider_type: Option<str> = .None
+    pub attributes: Option<CognitoInboundFederationAttributes> = .None
 }
 
 /// New in 1.6.0. The attributes Cognito is to take for the user.
@@ -364,7 +367,7 @@ pub struct CognitoInboundFederationResponse {
     /// Every attribute to keep, changed or not: one that is not here is dropped. An empty map
     /// keeps all that the provider gave.
     /// In the event: `userAttributesToMap`.
-    pub user_attributes_to_map: Map<str, str>
+    pub user_attributes_to_map: Option<Map<str, str>> = .None
 }
 
 /// New in 1.6.0. The inbound federation trigger: `InboundFederation_ExternalProvider`.
@@ -372,21 +375,21 @@ pub struct CognitoInboundFederationResponse {
 @derive(Default)
 pub struct CognitoInboundFederationEvent {
     /// The version of the event: `1`.
-    pub version: str = ""
+    pub version: Option<str> = .None
     /// What made Cognito invoke the function, as the list above has it.
     /// In the event: `triggerSource`.
-    pub trigger_source: str = ""
+    pub trigger_source: Option<str> = .None
     /// In the event: `region`.
-    pub aws_region: str = ""
+    pub aws_region: Option<str> = .None
     /// In the event: `userPoolId`.
-    pub user_pool_id: str = ""
-    /// The user name; empty where Cognito sends none.
+    pub user_pool_id: Option<str> = .None
+    /// The user name; none where Cognito sends none.
     /// In the event: `userName`.
-    pub user_name: str = ""
+    pub user_name: Option<str> = .None
     /// In the event: `callerContext`.
-    pub caller_context: CognitoCallerContext
-    pub request: CognitoInboundFederationRequest
-    pub response: CognitoInboundFederationResponse
+    pub caller_context: Option<CognitoCallerContext> = .None
+    pub request: Option<CognitoInboundFederationRequest> = .None
+    pub response: Option<CognitoInboundFederationResponse> = .None
 }
 
 // ---- Amazon MQ: ActiveMQ and RabbitMQ
@@ -405,50 +408,49 @@ pub struct CognitoInboundFederationEvent {
 pub struct ActiveMqDestination {
     /// The name of the queue.
     /// In the event: `physicalName`.
-    pub physical_name: str = ""
+    pub physical_name: Option<str> = .None
 }
 
 /// New in 1.6.0. One message of ActiveMQ: a JMS `TextMessage` or `BytesMessage`.
 @derive(Default)
 pub struct ActiveMqMessage {
     /// In the event: `messageID`.
-    pub message_id: str = ""
+    pub message_id: Option<str> = .None
     /// `jms/text-message` or `jms/bytes-message`.
     /// In the event: `messageType`.
-    pub message_type: str = ""
+    pub message_type: Option<str> = .None
     /// In the event: `deliveryMode`.
-    pub delivery_mode: i64 = 0
+    pub delivery_mode: Option<i64> = .None
     /// Nothing where the message names no queue to answer to (`null` in the event).
     /// In the event: `replyTo`.
     pub reply_to: Option<str> = .None
     /// The JMS type of the message; nothing where it has none.
     /// In the event: `type`.
     pub jms_type: Option<str> = .None
-    /// A number in aws-lambda-go; the sample of AWS's page has it as a text (`"60000"`), which is
-    /// read as the number.
-    pub expiration: i64 = 0
-    pub priority: i64 = 0
+    /// A number in aws-lambda-go and aws-lambda-rust-runtime; the sample of AWS's page has it
+    /// as a text of digits (`"60000"`). Both are read, and nothing else (`digits_at`).
+    pub expiration: Option<i64> = .None
+    pub priority: Option<i64> = .None
     /// The sample of AWS's page writes `correlationId`, aws-lambda-go and its sample
     /// `correlationID`: both are read, and the first is written.
     /// In the event: `correlationId`.
     pub correlation_id: Option<str> = .None
-    pub redelivered: bool = false
-    pub destination: ActiveMqDestination
+    pub redelivered: Option<bool> = .None
+    pub destination: Option<ActiveMqDestination> = .None
     /// The body of the message: the bytes, read from the base64 Lambda sends. aws-lambda-go keeps
-    /// the base64 as a text. Data that is no base64 is read as the bytes of the text it came as,
-    /// so the batch still reaches the handler.
-    pub data: aws.Blob
+    /// the base64 as a text. Data that is no base64 is refused.
+    pub data: Option<aws.Blob> = .None
     /// When the message was sent, in milliseconds since the Unix epoch.
-    pub timestamp: i64 = 0
+    pub timestamp: Option<i64> = .None
     /// When the broker took the message, in milliseconds since the Unix epoch.
     /// In the event: `brokerInTime`.
-    pub broker_in_time: i64 = 0
+    pub broker_in_time: Option<i64> = .None
     /// When the broker handed it over, in milliseconds since the Unix epoch.
     /// In the event: `brokerOutTime`.
-    pub broker_out_time: i64 = 0
-    /// The custom properties of the message; empty where it has none (`null` in a sample of
-    /// aws-lambda-rust-runtime). A value that is no text is read as its JSON.
-    pub properties: Map<str, str>
+    pub broker_out_time: Option<i64> = .None
+    /// The custom properties of the message; none where it has none (`null` in a sample of
+    /// aws-lambda-rust-runtime). A value that is no text is refused.
+    pub properties: Option<Map<str, str>> = .None
 }
 
 /// New in 1.6.0. A batch of messages of a broker of Amazon MQ for ActiveMQ.
@@ -457,10 +459,10 @@ pub struct ActiveMqMessage {
 pub struct ActiveMqEvent {
     /// `aws:mq`.
     /// In the event: `eventSource`.
-    pub event_source: str = ""
+    pub event_source: Option<str> = .None
     /// The ARN of the broker.
     /// In the event: `eventSourceArn`.
-    pub event_source_arn: str = ""
+    pub event_source_arn: Option<str> = .None
     pub messages: Vec<ActiveMqMessage> = []
 }
 
@@ -473,41 +475,41 @@ pub struct RabbitMqBasicProperties {
     pub content_encoding: Option<str> = .None
     /// The headers, as they came: a number as a number, and a text as an object with the list
     /// of its bytes (`{"bytes":[118,97]}`).
-    pub headers: Map<str, std.json.Value>
+    pub headers: Option<Map<str, std.json.Value>> = .None
     /// In the event: `deliveryMode`.
-    pub delivery_mode: i64 = 0
-    pub priority: i64 = 0
+    pub delivery_mode: Option<i64> = .None
+    pub priority: Option<i64> = .None
     /// In the event: `correlationId`.
     pub correlation_id: Option<str> = .None
     /// In the event: `replyTo`.
     pub reply_to: Option<str> = .None
     /// A text, as AMQP has it: `"60000"`.
-    pub expiration: str = ""
+    pub expiration: Option<str> = .None
     /// In the event: `messageId`.
     pub message_id: Option<str> = .None
     /// As Lambda writes it, which is no instant this reads: `Jan 1, 1970, 12:33:41 AM`.
-    pub timestamp: str = ""
+    pub timestamp: Option<str> = .None
     /// In the event: `type`.
     pub amqp_type: Option<str> = .None
     /// In the event: `userId`.
-    pub user_id: str = ""
+    pub user_id: Option<str> = .None
     /// In the event: `appId`.
     pub app_id: Option<str> = .None
     /// In the event: `clusterId`.
     pub cluster_id: Option<str> = .None
     /// The size of the body, in bytes.
     /// In the event: `bodySize`.
-    pub body_size: i64 = 0
+    pub body_size: Option<i64> = .None
 }
 
 /// New in 1.6.0. One message of RabbitMQ.
 @derive(Default)
 pub struct RabbitMqMessage {
     /// In the event: `basicProperties`.
-    pub basic_properties: RabbitMqBasicProperties
+    pub basic_properties: Option<RabbitMqBasicProperties> = .None
     /// The body of the message: the bytes, read from the base64 Lambda sends, as for ActiveMQ.
-    pub data: aws.Blob
-    pub redelivered: bool = false
+    pub data: Option<aws.Blob> = .None
+    pub redelivered: Option<bool> = .None
 }
 
 /// New in 1.6.0. A batch of messages of a broker of Amazon MQ for RabbitMQ.
@@ -516,14 +518,14 @@ pub struct RabbitMqMessage {
 pub struct RabbitMqEvent {
     /// `aws:rmq`.
     /// In the event: `eventSource`.
-    pub event_source: str = ""
+    pub event_source: Option<str> = .None
     /// The ARN of the broker.
     /// In the event: `eventSourceArn`.
-    pub event_source_arn: str = ""
+    pub event_source_arn: Option<str> = .None
     /// The messages, by queue and virtual host: `pizzaQueue::/` is the queue `pizzaQueue` of the
     /// virtual host `/`.
     /// In the event: `rmqMessagesByQueue`.
-    pub messages_by_queue: Map<str, Vec<RabbitMqMessage>>
+    pub messages_by_queue: Option<Map<str, Vec<RabbitMqMessage>>> = .None
 }
 
 // ---- Amazon DocumentDB: a change stream
@@ -540,17 +542,17 @@ pub struct RabbitMqEvent {
 /// New in 1.6.0. A database and a collection of it.
 @derive(Default)
 pub struct DocumentDbNamespace {
-    pub db: str = ""
-    /// Empty for a change of a whole database (`dropDatabase`), which names none.
-    pub coll: str = ""
+    pub db: Option<str> = .None
+    /// None for a change of a whole database (`dropDatabase`), which names none.
+    pub coll: Option<str> = .None
 }
 
 /// New in 1.6.0. An array an update made shorter.
 @derive(Default)
 pub struct DocumentDbTruncatedArray {
-    pub field: str = ""
+    pub field: Option<str> = .None
     /// In the event: `newSize`.
-    pub new_size: i64 = 0
+    pub new_size: Option<i64> = .None
 }
 
 /// New in 1.6.0. What an update changed.
@@ -560,9 +562,9 @@ pub struct DocumentDbUpdateDescription {
     /// In the event: `updatedFields`.
     pub updated_fields: Option<std.json.Value> = .None
     /// In the event: `removedFields`.
-    pub removed_fields: Vec<str> = []
+    pub removed_fields: Option<Vec<str>> = .None
     /// In the event: `truncatedArrays`.
-    pub truncated_arrays: Vec<DocumentDbTruncatedArray> = []
+    pub truncated_arrays: Option<Vec<DocumentDbTruncatedArray>> = .None
 }
 
 /// New in 1.6.0. One event of a change stream.
@@ -573,13 +575,13 @@ pub struct DocumentDbChange {
     pub id: Option<std.json.Value> = .None
     /// `insert`, `update`, `replace`, `delete`, `drop`, `rename`, `dropDatabase` or `invalidate`.
     /// In the event: `operationType`.
-    pub operation_type: str = ""
+    pub operation_type: Option<str> = .None
     /// When the change was made, in Extended JSON: `{"$timestamp":{"t":1676588775,"i":9}}`.
     /// `changed_at()` reads its seconds.
     /// In the event: `clusterTime`.
     pub cluster_time: Option<std.json.Value> = .None
     /// The database and the collection the change was made in.
-    pub ns: DocumentDbNamespace
+    pub ns: Option<DocumentDbNamespace> = .None
     /// For a `rename`: the new name of the collection.
     pub to: Option<DocumentDbNamespace> = .None
     /// The `_id` of the document that changed, in Extended JSON.
@@ -611,11 +613,11 @@ pub struct DocumentDbRecord {
 pub struct DocumentDbEvent {
     /// The ARN of the cluster.
     /// In the event: `eventSourceArn`.
-    pub event_source_arn: str = ""
+    pub event_source_arn: Option<str> = .None
     pub events: Vec<DocumentDbRecord> = []
     /// `aws:docdb`.
     /// In the event: `eventSource`.
-    pub event_source: str = ""
+    pub event_source: Option<str> = .None
 }
 
 // ---- AWS IoT Core: a custom authorizer and a pre-provisioning hook
@@ -635,7 +637,7 @@ pub struct DocumentDbEvent {
 pub struct IotTlsContext {
     /// The host name the device asked for (SNI).
     /// In the event: `serverName`.
-    pub server_name: str = ""
+    pub server_name: Option<str> = .None
     /// The client certificate of the device, in PEM, where the authorizer is used with X.509
     /// client certificates; nothing otherwise.
     /// https://docs.aws.amazon.com/iot/latest/developerguide/custom-auth-509cert.html
@@ -649,22 +651,22 @@ pub struct IotTlsContext {
 /// New in 1.6.0. What the HTTP request of the connection said.
 @derive(Default)
 pub struct IotHttpContext {
-    pub headers: Map<str, str>
+    pub headers: Option<Map<str, str>> = .None
     /// The query of the request, with its `?`.
     /// In the event: `queryString`.
-    pub query_string: str = ""
+    pub query_string: Option<str> = .None
 }
 
 /// New in 1.6.0. What the MQTT `CONNECT` of the device said.
 @derive(Default)
 pub struct IotMqttContext {
-    pub username: str = ""
+    pub username: Option<str> = .None
     /// The password: the bytes, read from the base64 AWS IoT sends; nothing where the device sent
     /// none.
     pub password: Option<aws.Blob> = .None
-    /// Empty where the device sent none.
+    /// None where the device sent none.
     /// In the event: `clientId`.
-    pub client_id: str = ""
+    pub client_id: Option<str> = .None
 }
 
 /// New in 1.6.0. What each protocol of the connection said. A protocol that is not part of it is nothing.
@@ -679,20 +681,20 @@ pub struct IotProtocolData {
 @derive(Default)
 pub struct IotConnectionMetadata {
     /// The id of the connection, for the log.
-    pub id: str = ""
+    pub id: Option<str> = .None
 }
 
 /// New in 1.6.0. What AWS IoT Core hands a custom authorizer for a connection it is to judge.
 /// https://docs.aws.amazon.com/iot/latest/developerguide/custom-auth-lambda.html
 @derive(Default)
 pub struct IotCustomAuthorizerRequest {
-    /// The token the device sent; empty where it sent none.
-    pub token: str = ""
+    /// The token the device sent; none where it sent none.
+    pub token: Option<str> = .None
     /// True when AWS IoT has checked the signature of the token.
     /// In the event: `signatureVerified`.
-    pub signature_verified: bool = false
+    pub signature_verified: Option<bool> = .None
     /// The protocols of the request: `tls`, `http`, `mqtt`.
-    pub protocols: Vec<str> = []
+    pub protocols: Option<Vec<str>> = .None
     /// In the event: `protocolData`.
     pub protocol_data: Option<IotProtocolData> = .None
     /// In the event: `connectionMetadata`.
@@ -729,18 +731,18 @@ pub struct IotCustomAuthorizerResponse {
 @derive(Default)
 pub struct IotPreProvisioningHookRequest {
     /// In the event: `claimCertificateId`.
-    pub claim_certificate_id: str = ""
+    pub claim_certificate_id: Option<str> = .None
     /// In the event: `certificateId`.
-    pub certificate_id: str = ""
+    pub certificate_id: Option<str> = .None
     /// In the event: `certificatePem`.
-    pub certificate_pem: str = ""
+    pub certificate_pem: Option<str> = .None
     /// The ARN of the provisioning template.
     /// In the event: `templateArn`.
-    pub template_arn: str = ""
+    pub template_arn: Option<str> = .None
     /// In the event: `clientId`.
-    pub client_id: str = ""
+    pub client_id: Option<str> = .None
     /// The parameters of the `RegisterThing` request.
-    pub parameters: Map<str, str>
+    pub parameters: Option<Map<str, str>> = .None
 }
 
 /// New in 1.6.0. What a pre-provisioning hook answers. AWS IoT waits 5 seconds for it.

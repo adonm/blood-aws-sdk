@@ -3,12 +3,6 @@
 /// SNS inside a message of SQS, and the answer to a custom resource of CloudFormation.
 namespace aws.lambda_runtime.events
 
-/// A list of texts, or nothing for `null`.
-priv fn opt_texts_at(bytes: [u8], mut at: u64, depth: u64) -> Option<Vec<str>> fails { std.json.Bad } {
-    if null_at(bytes, mut at) { return .None }
-    .Some(texts_at(bytes, mut at, depth)?)
-}
-
 // ---- Apache Kafka: the headers of a record
 
 /// One header of a record of Kafka. A record may have several of the same key.
@@ -19,37 +13,47 @@ pub struct KafkaHeader {
     pub value: aws.Blob
 }
 
-/// The bytes a list of numbers stands for. Lambda writes a byte above 127 as the negative
-/// number Java has for it, which is what aws-lambda-go and aws-lambda-rust-runtime read; a
-/// number from 128 to 255 is read as that byte too. Anything that is no list is no byte.
-priv fn byte_numbers_at(bytes: [u8], mut at: u64, depth: u64) -> Vec<u8> fails { std.json.Bad } {
+/// The bytes a list of numbers stands for: each item a whole number from -128 to 255.
+/// Lambda writes a byte above 127 as the negative number Java has for it, which is what
+/// aws-lambda-rust-runtime reads (`Vec<i8>`, `lambda-events/src/event/kafka/mod.rs`);
+/// Powertools for AWS Lambda (Python) reads numbers from 0 to 255 (`bytes(...)`,
+/// `parser/models/kafka.py`). Both are taken: each number in that range is one byte and no
+/// other. What is no list, and an item that is no such number, are refused.
+priv fn byte_numbers_at(bytes: [u8], mut at: u64, depth: u64, what: str) -> Vec<u8> fails { std.json.Bad } {
     let out: Vec<u8> = []
-    if !opens_at(bytes, mut at, depth, '[')? { return out }
+    not_null(bytes, at, what)?
+    let open = std.json.skip_ws(bytes, at)
+    if open >= bytes.len() || bytes[open] != '[' { fail refused(bytes, open, what, "a list of bytes as numbers") }
     aws.internal.json_open_list(bytes, mut at, depth)?
     let first = true
     while aws.internal.json_item(bytes, mut at, first)? {
         first = false
-        let n = int_at(bytes, mut at, depth + 1)?
-        out.push((((n % 256) + 256) % 256).to_u8())
+        let start = std.json.skip_ws(bytes, at)
+        let n = int_at(bytes, mut at, depth + 1, what)?
+        if n < -128 || n > 255 { fail refused(bytes, start, what, "a byte as a number from -128 to 255") }
+        out.push((if n < 0 { n + 256 } else { n }).to_u8())
     }
     out
 }
 
-/// The headers of a record: a list of objects, each of them one header, or several.
-priv fn kafka_headers_at(bytes: [u8], mut at: u64, depth: u64) -> Vec<KafkaHeader> fails { std.json.Bad } {
+/// The headers of a record: a list of objects, each of them one header, or several. What
+/// is no list, and an item that is no object, are refused.
+priv fn kafka_headers_at(bytes: [u8], mut at: u64, depth: u64, what: str) -> Vec<KafkaHeader> fails { std.json.Bad } {
     let out: Vec<KafkaHeader> = []
-    if !opens_at(bytes, mut at, depth, '[')? { return out }
+    not_null(bytes, at, what)?
+    let open = std.json.skip_ws(bytes, at)
+    if open >= bytes.len() || bytes[open] != '[' { fail refused(bytes, open, what, "a list of headers") }
     aws.internal.json_open_list(bytes, mut at, depth)?
     let first = true
     while aws.internal.json_item(bytes, mut at, first)? {
         first = false
-        if opens_at(bytes, mut at, depth + 1, '{')? {
-            aws.internal.json_open(bytes, mut at, depth + 1)?
-            let first_key = true
-            loop {
-                let .Some(key) = aws.internal.json_key(bytes, mut at, mut first_key)? else { break }
-                out.push(KafkaHeader { key, value: aws.Blob { bytes: byte_numbers_at(bytes, mut at, depth + 2)? } })
-            }
+        let item = std.json.skip_ws(bytes, at)
+        if item >= bytes.len() || bytes[item] != '{' { fail refused(bytes, item, what, "an object of headers") }
+        aws.internal.json_open(bytes, mut at, depth + 1)?
+        let first_key = true
+        loop {
+            let .Some(key) = aws.internal.json_key(bytes, mut at, mut first_key)? else { break }
+            out.push(KafkaHeader { key, value: aws.Blob { bytes: byte_numbers_at(bytes, mut at, depth + 2, what)? } })
         }
     }
     out
@@ -98,7 +102,8 @@ priv fn packed_badly(what: str) -> aws.Error {
 }
 
 /// The log events of `raw`, unpacked: `data` is base64 of the gzip of their JSON. It fails
-/// with the code `InvalidEvent` for a `data` that is none of that, and for one that unpacks
+/// with the code `InvalidEvent` for a `data` that is none of that (since 2.0.0 also for one
+/// with blanks around the base64, which were taken away before), and for one that unpacks
 /// to more than `CLOUDWATCH_LOGS_MAX_BYTES`.
 pub fn CloudWatchLogsRawData.decode(raw: CloudWatchLogsRawData) -> CloudWatchLogsData fails { aws.Error } {
     raw.decode_within(CLOUDWATCH_LOGS_MAX_BYTES)?
@@ -106,7 +111,7 @@ pub fn CloudWatchLogsRawData.decode(raw: CloudWatchLogsRawData) -> CloudWatchLog
 
 /// `decode`, for a function that sets how many bytes it unpacks at most.
 pub fn CloudWatchLogsRawData.decode_within(raw: CloudWatchLogsRawData, max_bytes: u64) -> CloudWatchLogsData fails { aws.Error } {
-    let packed = try std.enc.base64_decode_vec(std.bytes.of_str(raw.data.trim()).view_of(), .Standard)
+    let packed = try std.enc.base64_decode_vec(std.bytes.of_str(raw.data).view_of(), .Standard)
     let .Ok(gzip) = packed else { fail packed_badly("is no base64") }
     let unpacked = try std.compress.gzip.decompress(gzip.view_of(), max_bytes)
     let json = match unpacked {
@@ -123,20 +128,37 @@ pub fn CloudWatchLogsRawData.decode_within(raw: CloudWatchLogsRawData, max_bytes
 
 // ---- Amazon SNS through Amazon SQS
 
+priv fn no_notification(message: SqsMessage, why: str) -> aws.Error {
+    aws.Error {
+        kind: .Serialization,
+        code: aws.lambda_runtime.error.INVALID_EVENT,
+        message: "the body of the message ${message.message_id} of SQS is no notification of SNS: ${why}",
+    }
+}
+
 /// The notification of Amazon SNS that `message` carries: a queue subscribed to a topic
 /// without raw message delivery is sent the notification as JSON, and that is the body of
-/// the message. It fails with the code `InvalidEvent` for a body that is no JSON object;
-/// the body of a subscription with raw message delivery is what was published, and is read
-/// as it is, not with this.
+/// the message.
+///
+/// It fails with the code `InvalidEvent`, and says why, for a body that is not one: what
+/// is no JSON object, an object whose `Type` is not the text `Notification` (a
+/// `SubscriptionConfirmation` or an `UnsubscribeConfirmation` is none, and neither is the
+/// JSON a program published itself), and a notification without a member that
+/// `SnsMessage` requires (`MessageId`, `TopicArn`, `Message` among them) or with one of
+/// another type. Before 2.0.0 any JSON object was read, as a notification whose members
+/// were empty. The body of a subscription with raw message delivery is what was
+/// published, and is read as it is, not with this.
 pub fn SqsMessage.sns_message(message: SqsMessage) -> SnsMessage fails { aws.Error } {
+    let parsed = try std.json.Value.parse(message.body)
+    let .Ok(body) = parsed else { fail no_notification(message, "it is no JSON") }
+    if !body.is_object() { fail no_notification(message, "it is no JSON object") }
+    let .Some(kind) = body.get_view("Type") else { fail no_notification(message, "it has no `Type`") }
+    let .Some(name) = kind.as_str() else { fail no_notification(message, "its `Type` is no text") }
+    if name != "Notification" { fail no_notification(message, "its `Type` is `${name}`, not `Notification`") }
     let read = try std.json.decode<SnsMessage>(message.body)
     match read {
         .Ok(notification) => notification,
-        .Err(b) => fail aws.Error {
-            kind: .Serialization,
-            code: aws.lambda_runtime.error.INVALID_EVENT,
-            message: "the body of the message ${message.message_id} of SQS is no notification of SNS: expected ${b.expected} at byte ${b.at}",
-        },
+        .Err(b) => fail no_notification(message, "expected ${b.expected} at byte ${b.at}"),
     }
 }
 

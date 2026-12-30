@@ -144,7 +144,11 @@ priv fn serve_ingest(places: Places) needs { aws.lambda_runtime.RuntimeApi, Serv
         try {
             let handled: u64 = 0
             for record in event.records {
-                let key = decoded(record.s3.object.key)?
+                // `object` is an `Option` since 2.0.0: an event of S3 Intelligent-Tiering has none.
+                let .Some(object) = record.s3.object else {
+                    fail proof.app.unexpected("the record `${record.event_name}` of S3 names no object")
+                }
+                let key = decoded(object.key)?
                 let fresh = ingest_one(places, Arrival {
                     bucket: record.s3.bucket.name.clone(),
                     key: key.clone(),
@@ -236,8 +240,12 @@ priv fn serve_stream(places: Places) needs { aws.lambda_runtime.RuntimeApi, aws.
             for record in event.records {
                 // The items this function writes come down the same stream: only the
                 // changes of an object are recorded, so that the writing ends.
-                if key_text(record.dynamodb.keys, "pk") != proof.app.PK_OBJECT { continue }
-                let object = key_text(record.dynamodb.keys, "sk")
+                // `Keys` is an `Option` since 2.0.0.
+                let .Some(keys) = record.dynamodb.keys else {
+                    fail proof.app.unexpected("the record `${record.event_id}` of the stream has no `Keys`")
+                }
+                if key_text(keys, "pk") != proof.app.PK_OBJECT { continue }
+                let object = key_text(keys, "sk")
                 // The id of a record is its own: a batch Lambda hands over twice writes
                 // the same items.
                 let item = proof.app.key_of(proof.app.PK_STREAM, record.event_id)

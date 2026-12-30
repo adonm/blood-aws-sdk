@@ -7,37 +7,41 @@ namespace aws.lambda_runtime.events
 test "the pre sign-up trigger of Cognito is read, and answered with its own event" {
     // aws-lambda-go, cognito-event-userpools-presignup.json
     let e: CognitoPreSignupEvent = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"PreSignUp_SignUp\",\"region\":\"<region>\",\"userPoolId\":\"<userPoolId>\",\"userName\":\"<userName>\",\"callerContext\":{\"awsSdkVersion\":\"<calling aws sdk with version>\",\"clientId\":\"<apps client id>\"},\"request\":{\"userAttributes\":{\"email\":\"<email>\",\"phone_number\":\"<phone_number>\"},\"validationData\":{\"k1\":\"v1\",\"k2\":\"v2\"},\"clientMetadata\":{\"exampleMetadataKey\":\"example metadata value\"}},\"response\":{\"autoConfirmUser\":false,\"autoVerifyEmail\":true,\"autoVerifyPhone\":true}}")?
-    assert e.version == "1" && e.trigger_source == "PreSignUp_SignUp" && e.aws_region == "<region>" && e.user_pool_id == "<userPoolId>" && e.user_name == "<userName>"
-    assert e.caller_context.aws_sdk_version == "<calling aws sdk with version>" && e.caller_context.client_id == "<apps client id>"
+    assert e.version == "1" && e.trigger_source == "PreSignUp_SignUp" && e.aws_region == "<region>" && e.user_pool_id == "<userPoolId>" && e.user_name == .Some("<userName>")
+    assert e.caller_context.aws_sdk_version == "<calling aws sdk with version>" && e.caller_context.client_id == .Some("<apps client id>")
     assert (e.request.user_attributes.get("email") ?? "") == "<email>" && e.request.user_attributes.len() == 2
     assert ((e.request.validation_data ?? Map.new()).get("k2") ?? "") == "v2"
     assert ((e.request.client_metadata ?? Map.new()).get("exampleMetadataKey") ?? "") == "example metadata value"
-    assert !e.response.auto_confirm_user && e.response.auto_verify_email && e.response.auto_verify_phone
+    assert e.response.auto_confirm_user == .Some(false) && e.response.auto_verify_email == .Some(true) && e.response.auto_verify_phone == .Some(true)
     // The handler sets its answer in the event and returns the event.
-    e.response.auto_confirm_user = true
+    e.response.auto_confirm_user = .Some(true)
     let answered = std.json.encode(e)
     assert answered.starts_with("{\"version\":\"1\",\"triggerSource\":\"PreSignUp_SignUp\",\"region\":\"<region>\",\"userPoolId\":\"<userPoolId>\",\"userName\":\"<userName>\",\"callerContext\":{")
     assert answered.ends_with(",\"response\":{\"autoConfirmUser\":true,\"autoVerifyEmail\":true,\"autoVerifyPhone\":true}}")
-    // What Cognito leaves out or sends as null: an administrator's call has no client.
-    let bare: CognitoPreSignupEvent = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"PreSignUp_AdminCreateUser\",\"userName\":null,\"callerContext\":{\"awsSdkVersion\":\"aws-sdk-js-2\",\"clientId\":null},\"request\":{\"userAttributes\":{\"email_verified\":true},\"validationData\":null},\"response\":{\"autoConfirmUser\":null}}")?
-    assert bare.user_name == "" && bare.caller_context.client_id == "" && bare.request.validation_data is .None && bare.request.client_metadata is .None
-    assert (bare.request.user_attributes.get("email_verified") ?? "") == "true" && !bare.response.auto_confirm_user
+    // What Cognito leaves out or sends as null where the structure has an `Option`: an
+    // administrator's call has no client, and an answer may come without its members.
+    let bare: CognitoPreSignupEvent = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"PreSignUp_AdminCreateUser\",\"region\":\"us-east-1\",\"userPoolId\":\"p\",\"userName\":null,\"callerContext\":{\"awsSdkVersion\":\"aws-sdk-js-2\",\"clientId\":null},\"request\":{\"userAttributes\":{\"email\":\"a@example.com\"},\"validationData\":null},\"response\":{\"autoConfirmUser\":null}}")?
+    assert bare.user_name is .None && bare.caller_context.client_id is .None && bare.request.validation_data is .None && bare.request.client_metadata is .None
+    assert bare.response.auto_confirm_user is .None && bare.response.auto_verify_email is .None && std.json.encode(bare.response) == "{}"
+    // An attribute of the user that is no text is refused here: Powertools (TypeScript) and aws-lambda-rust-runtime have texts.
+    refuses<CognitoPreSignupRequest>("{\"userAttributes\":{\"email_verified\":true}}", "str for CognitoPreSignupRequest.userAttributes")
+    refuses<CognitoPreSignupEvent>("{\"version\":\"1\",\"triggerSource\":\"PreSignUp_SignUp\",\"region\":\"r\",\"userPoolId\":\"p\",\"callerContext\":{\"awsSdkVersion\":\"1\"},\"request\":{\"userAttributes\":{}}}", "CognitoPreSignupEvent.response, which is missing")
 }
 
 test "the triggers of Cognito whose answer has no member are read, and written with an empty answer" {
     // aws-lambda-go, cognito-event-userpools-postconfirmation.json
     let confirmed: CognitoPostConfirmationEvent = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"PostConfirmation_ConfirmSignUp\",\"region\":\"<region>\",\"userPoolId\":\"<userPoolId>\",\"userName\":\"<userName>\",\"callerContext\":{\"awsSdkVersion\":\"<calling aws sdk with version>\",\"clientId\":\"<apps client id>\"},\"request\":{\"userAttributes\":{\"email\":\"<email>\",\"phone_number\":\"<phone_number>\"},\"clientMetadata\":{\"exampleMetadataKey\":\"example metadata value\"}},\"response\":{}}")?
-    assert confirmed.trigger_source == "PostConfirmation_ConfirmSignUp" && (confirmed.request.user_attributes.get("phone_number") ?? "") == "<phone_number>"
+    assert confirmed.trigger_source == "PostConfirmation_ConfirmSignUp" && std.json.encode(confirmed.request.user_attributes.get("phone_number")?) == "\"<phone_number>\""
     assert ((confirmed.request.client_metadata ?? Map.new()).get("exampleMetadataKey") ?? "") == "example metadata value"
     assert std.json.encode(confirmed).ends_with("\"clientMetadata\":{\"exampleMetadataKey\":\"example metadata value\"}},\"response\":{}}")
     // aws-lambda-go, cognito-event-userpools-preauthentication.json
     let before: CognitoPreAuthenticationEvent = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"PreAuthentication_Authentication\",\"region\":\"<region>\",\"userPoolId\":\"<userPoolId>\",\"userName\":\"<userName>\",\"callerContext\":{\"awsSdkVersion\":\"<calling aws sdk with version>\",\"clientId\":\"<apps client id>\"},\"request\":{\"userAttributes\":{\"email\":\"<email>\"},\"validationData\":{\"k1\":\"v1\",\"k2\":\"v2\"},\"userNotFound\":false},\"response\":{}}")?
-    assert before.trigger_source == "PreAuthentication_Authentication" && !before.request.user_not_found
+    assert before.trigger_source == "PreAuthentication_Authentication" && before.request.user_not_found == .Some(false)
     assert ((before.request.validation_data ?? Map.new()).get("k1") ?? "") == "v1" && (before.request.user_attributes.get("email") ?? "") == "<email>"
     assert std.json.encode(before).ends_with(",\"userNotFound\":false},\"response\":{}}")
     // aws-lambda-go, cognito-event-userpools-postauthentication.json
     let after: CognitoPostAuthenticationEvent = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"PostAuthentication_Authentication\",\"region\":\"<region>\",\"userPoolId\":\"<userPoolId>\",\"userName\":\"<userName>\",\"callerContext\":{\"awsSdkVersion\":\"<calling aws sdk with version>\",\"clientId\":\"<apps client id>\"},\"request\":{\"newDeviceUsed\":true,\"userAttributes\":{\"email\":\"<email>\",\"phone_number\":\"<phone_number>\"},\"clientMetadata\":{\"exampleMetadataKey\":\"example metadata value\"}},\"response\":{}}")?
-    assert after.trigger_source == "PostAuthentication_Authentication" && after.request.new_device_used && after.request.user_attributes.len() == 2
+    assert after.trigger_source == "PostAuthentication_Authentication" && after.request.new_device_used == .Some(true) && after.request.user_attributes.len() == 2
     assert std.json.encode(after).ends_with(",\"response\":{}}")
     // An event with nothing in it is still written with its answer.
     let nothing: CognitoPostConfirmationEvent = std.Default.default()
@@ -47,8 +51,9 @@ test "the triggers of Cognito whose answer has no member are read, and written w
 test "the pre token generation trigger of Cognito is read in its versions, and changes what it sets" {
     // aws-lambda-go, cognito-event-userpools-pretokengen.json: version 1, with an answer.
     let v1: CognitoPreTokenGenerationEvent = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"PreTokenGen\",\"region\":\"region\",\"userPoolId\":\"userPoolId\",\"userName\":\"userName\",\"callerContext\":{\"awsSdkVersion\":\"calling aws sdk with version\",\"clientId\":\"apps client id\"},\"request\":{\"userAttributes\":{\"email\":\"email\",\"phone_number\":\"phone_number\"},\"groupConfiguration\":{\"groupsToOverride\":[\"group-A\",\"group-B\",\"group-C\"],\"iamRolesToOverride\":[\"arn:aws:iam::XXXXXXXXXXXX:role/sns_callerA\",\"arn:aws:iam::XXXXXXXXX:role/sns_callerB\",\"arn:aws:iam::XXXXXXXXXX:role/sns_callerC\"],\"preferredRole\":\"arn:aws:iam::XXXXXXXXXXX:role/sns_caller\"},\"clientMetadata\":{\"exampleMetadataKey\":\"example metadata value\"}},\"response\":{\"claimsOverrideDetails\":{\"claimsToAddOrOverride\":{\"attribute_key2\":\"attribute_value2\",\"attribute_key\":\"attribute_value\"},\"claimsToSuppress\":[\"email\"],\"groupOverrideDetails\":{\"groupsToOverride\":[\"group-A\",\"group-B\",\"group-C\"],\"iamRolesToOverride\":[\"arn:aws:iam::XXXXXXXXXXXX:role/sns_callerA\",\"arn:aws:iam::XXXXXXXXX:role/sns_callerB\",\"arn:aws:iam::XXXXXXXXXX:role/sns_callerC\"],\"preferredRole\":\"arn:aws:iam::XXXXXXXXXXX:role/sns_caller\"}}}}")?
-    assert v1.version == "1" && (v1.request.group_configuration.groups_to_override ?? []).len() == 3
-    assert v1.request.group_configuration.preferred_role == .Some("arn:aws:iam::XXXXXXXXXXX:role/sns_caller")
+    let groups: CognitoGroupConfiguration = v1.request.group_configuration.clone() ?? CognitoGroupConfiguration {}
+    assert v1.version == "1" && (groups.groups_to_override ?? []).len() == 3
+    assert groups.preferred_role == .Some("arn:aws:iam::XXXXXXXXXXX:role/sns_caller")
     let details = v1.response.claims_override_details ?? CognitoClaimsOverrideDetails {}
     assert ((details.claims_to_add_or_override ?? Map.new()).get("attribute_key2") ?? "") == "attribute_value2"
     assert (details.claims_to_suppress ?? []) == ["email"] && ((details.group_override_details ?? CognitoGroupConfiguration {}).iam_roles_to_override ?? []).len() == 3
@@ -67,8 +72,9 @@ test "the pre token generation trigger of Cognito is read in its versions, and c
 
     // aws-lambda-go, cognito-event-userpools-pretokengen-v2.json
     let v2: CognitoPreTokenGenerationV2Event = std.json.decode("{\"version\":\"2\",\"triggerSource\":\"TokenGeneration_Authentication\",\"region\":\"us-east-1\",\"userPoolId\":\"us-east-1_EXAMPLE\",\"userName\":\"testuser\",\"callerContext\":{\"awsSdkVersion\":\"aws-sdk-unknown-unknown\",\"clientId\":\"1example23456789\"},\"request\":{\"userAttributes\":{\"sub\":\"a36036a8-9061-424d-a737-56d57dae7bc6\",\"cognito:email_alias\":\"testuser@example.com\",\"cognito:user_status\":\"CONFIRMED\",\"email_verified\":\"true\",\"email\":\"testuser@example.com\"},\"groupConfiguration\":{\"groupsToOverride\":[],\"iamRolesToOverride\":[],\"preferredRole\":null},\"scopes\":[\"aws.cognito.signin.user.admin\"]},\"response\":{\"claimsAndScopeOverrideDetails\":{\"idTokenGeneration\":{\"claimsToAddOrOverride\":{\"family_name\":\"xyz\"},\"claimsToSuppress\":[\"email\",\"birthdate\"]},\"accessTokenGeneration\":{\"claimsToAddOrOverride\":{\"family_name\":\"xyz\"},\"claimsToSuppress\":[\"email\",\"birthdate\"],\"scopesToAdd\":[\"scope1\",\"scope2\",\"scopeLomond\"],\"scopesToSuppress\":[\"phone_number\"]},\"groupOverrideDetails\":{\"groupsToOverride\":[\"group-A\",\"group-B\",\"group-C\"],\"iamRolesToOverride\":[\"arn:aws:iam::123456789012:role/sns_callerA\",\"arn:aws:iam::123456789012:role/sns_callerB\",\"arn:aws:iam::123456789012:role/sns_callerC\"],\"preferredRole\":\"arn:aws:iam::123456789012:role/sns_caller\"}}}}")?
-    assert v2.version == "2" && v2.request.scopes == ["aws.cognito.signin.user.admin"] && v2.request.client_metadata is .None
-    assert (v2.request.group_configuration.groups_to_override ?? ["x"]).is_empty() && v2.request.group_configuration.preferred_role is .None
+    assert v2.version == "2" && v2.request.scopes == .Some(["aws.cognito.signin.user.admin"]) && v2.request.client_metadata is .None
+    let v2_groups: CognitoGroupConfiguration = v2.request.group_configuration.clone() ?? CognitoGroupConfiguration {}
+    assert v2.request.group_configuration is .Some(_) && (v2_groups.groups_to_override ?? ["x"]).is_empty() && v2_groups.preferred_role is .None
     let both = v2.response.claims_and_scope_override_details ?? CognitoClaimsAndScopeOverrideDetails {}
     let access = both.access_token_generation ?? CognitoAccessTokenGeneration {}
     assert (access.scopes_to_add ?? []) == ["scope1", "scope2", "scopeLomond"] && (access.scopes_to_suppress ?? []) == ["phone_number"]
@@ -78,11 +84,11 @@ test "the pre token generation trigger of Cognito is read in its versions, and c
 
     // aws-lambda-rust-runtime, example-cognito-event-userpools-pretokengen-v2-null-group-configuration.json
     let no_groups: CognitoPreTokenGenerationV2Event = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"TokenGeneration_HostedAuth\",\"region\":\"region\",\"userPoolId\":\"userPoolId\",\"userName\":\"userName\",\"callerContext\":{\"awsSdkVersion\":\"calling aws sdk with version\",\"clientId\":\"apps client id\"},\"request\":{\"userAttributes\":{\"email\":\"email\",\"phone_number\":\"phone_number\"},\"scopes\":[\"scope-1\",\"scope-2\"],\"groupConfiguration\":null,\"clientMetadata\":{\"exampleMetadataKey\":\"example metadata value\"}},\"response\":{\"claimsAndScopeOverrideDetails\":{\"idTokenGeneration\":{\"claimsToAddOrOverride\":{\"string\":\"string\"},\"claimsToSuppress\":[\"string\",\"string\"]},\"accessTokenGeneration\":{\"claimsToAddOrOverride\":{\"attribute_key2\":\"attribute_value2\",\"attribute_key\":\"attribute_value\"},\"claimsToSuppress\":[\"email\",\"phone\"],\"scopesToAdd\":[\"scope-B\",\"scope-B\"],\"scopesToSuppress\":[\"scope-C\",\"scope-D\"]},\"groupOverrideDetails\":{\"groupsToOverride\":[\"group-A\",\"group-B\",\"group-C\"],\"iamRolesToOverride\":[\"arn:aws:iam::XXXXXXXXXXXX:role/sns_callerA\",\"arn:aws:iam::XXXXXXXXX:role/sns_callerB\",\"arn:aws:iam::XXXXXXXXXX:role/sns_callerC\"],\"preferredRole\":\"arn:aws:iam::XXXXXXXXXXX:role/sns_caller\"}}}}")?
-    assert no_groups.request.group_configuration.groups_to_override is .None && no_groups.request.scopes.len() == 2
+    assert no_groups.request.group_configuration is .None && (no_groups.request.scopes ?? []).len() == 2
 
-    // A claim of versions 2 and 3 is any JSON; the tokens of a client have no user.
-    let m2m: CognitoPreTokenGenerationV2Event = std.json.decode("{\"version\":\"3\",\"triggerSource\":\"TokenGeneration_ClientCredentials\",\"region\":\"us-east-1\",\"userPoolId\":\"us-east-1_EXAMPLE\",\"callerContext\":{\"awsSdkVersion\":\"aws-sdk-unknown-unknown\",\"clientId\":\"1example23456789\"},\"request\":{\"clientMetadata\":{\"k\":\"v\"},\"scopes\":[\"resource/read\"]},\"response\":{\"claimsAndScopeOverrideDetails\":null}}")?
-    assert m2m.version == "3" && m2m.user_name == "" && m2m.request.user_attributes.is_empty() && m2m.response.claims_and_scope_override_details is .None
+    // A claim of versions 2 and 3 is any JSON; the tokens of a client have no user name.
+    let m2m: CognitoPreTokenGenerationV2Event = std.json.decode("{\"version\":\"3\",\"triggerSource\":\"TokenGeneration_ClientCredentials\",\"region\":\"us-east-1\",\"userPoolId\":\"us-east-1_EXAMPLE\",\"callerContext\":{\"awsSdkVersion\":\"aws-sdk-unknown-unknown\",\"clientId\":\"1example23456789\"},\"request\":{\"userAttributes\":{},\"clientMetadata\":{\"k\":\"v\"},\"scopes\":[\"resource/read\"]},\"response\":{\"claimsAndScopeOverrideDetails\":null}}")?
+    assert m2m.version == "3" && m2m.user_name is .None && m2m.request.user_attributes.is_empty() && m2m.response.claims_and_scope_override_details is .None
     let any: Map<str, std.json.Value> = Map.new()
     any.insert("levels", std.json.decode<std.json.Value>("[1,{\"deep\":true}]")?)
     m2m.response.claims_and_scope_override_details = .Some(CognitoClaimsAndScopeOverrideDetails { access_token_generation: .Some(CognitoAccessTokenGeneration { claims_to_add_or_override: .Some(any), scopes_to_add: .Some(["resource/write"]) }) })
@@ -93,11 +99,11 @@ test "the custom message trigger of Cognito is read, attributes that are no text
     // aws-lambda-go, cognito-event-userpools-custommessage.json
     let e: CognitoCustomMessageEvent = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"CustomMessage_SignUp/CustomMessage_ResendCode/CustomMessage_ForgotPassword/CustomMessage_VerifyUserAttribute\",\"region\":\"<region>\",\"userPoolId\":\"<userPoolId>\",\"userName\":\"<userName>\",\"callerContext\":{\"awsSdkVersion\":\"<calling aws sdk with version>\",\"clientId\":\"<apps client id>\"},\"request\":{\"userAttributes\":{\"phone_number_verified\":true,\"email_verified\":false},\"codeParameter\":\"####\",\"usernameParameter\":\"{username}\",\"clientMetadata\":{\"exampleMetadataKey\":\"example metadata value\"}},\"response\":{\"smsMessage\":\"<custom message to be sent in the message with code parameter>\",\"emailMessage\":\"<custom message to be sent in the message with code parameter>\",\"emailSubject\":\"<custom email subject>\"}}")?
     assert e.request.code_parameter == "####" && e.request.username_parameter == .Some("{username}") && e.request.link_parameter is .None
-    // aws-lambda-go has a map of anything for these attributes: a flag is read as its text.
-    assert (e.request.user_attributes.get("phone_number_verified") ?? "") == "true" && (e.request.user_attributes.get("email_verified") ?? "") == "false"
+    // These attributes are flags in that sample, not texts: the map of this trigger holds any JSON since 2.0.0.
+    assert std.json.encode(e.request.user_attributes.get("phone_number_verified")?) == "true" && std.json.encode(e.request.user_attributes.get("email_verified")?) == "false"
     assert e.response.email_subject == .Some("<custom email subject>")
     // As Cognito sends it: nulls where the message goes, and a link for a pool that verifies by one.
-    let incoming: CognitoCustomMessageEvent = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"CustomMessage_SignUp\",\"request\":{\"userAttributes\":{},\"codeParameter\":\"{####}\",\"linkParameter\":\"{##Click Here##}\",\"usernameParameter\":null},\"response\":{\"smsMessage\":null,\"emailMessage\":null,\"emailSubject\":null}}")?
+    let incoming: CognitoCustomMessageEvent = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"CustomMessage_SignUp\",\"region\":\"us-east-1\",\"userPoolId\":\"p\",\"callerContext\":{\"awsSdkVersion\":\"1\"},\"request\":{\"userAttributes\":{},\"codeParameter\":\"{####}\",\"linkParameter\":\"{##Click Here##}\",\"usernameParameter\":null},\"response\":{\"smsMessage\":null,\"emailMessage\":null,\"emailSubject\":null}}")?
     assert incoming.request.link_parameter == .Some("{##Click Here##}") && incoming.request.username_parameter is .None && incoming.response.sms_message is .None
     incoming.response.email_subject = .Some("Welcome")
     assert std.json.encode(incoming.response) == "{\"emailSubject\":\"Welcome\"}"
@@ -115,9 +121,12 @@ test "an event of CloudWatch Logs is read, and its log events are unpacked" {
         assert data.log_events[0].message == "[ERROR] First test message" && data.log_events[0].extracted_fields is .None
         assert data.log_events[1].id == "eventId2" && data.log_events[1].timestamp == 1440442987001 && data.log_events[1].message == "[ERROR] Second test message"
     }
-    // What a filter pattern took out of a message, and a time as an odd number.
-    let one: CloudWatchLogsLogEvent = std.json.decode("{\"id\":1,\"timestamp\":\"1440442987000\",\"message\":\"m\",\"extractedFields\":{\"$$1\":\"a\",\"$$2\":7}}")?
+    // What a filter pattern took out of a message. An id that is no text and a time that is a text are refused.
+    let one: CloudWatchLogsLogEvent = std.json.decode("{\"id\":\"1\",\"timestamp\":1440442987000,\"message\":\"m\",\"extractedFields\":{\"$$1\":\"a\",\"$$2\":\"7\"}}")?
     assert one.id == "1" && one.timestamp == 1440442987000 && ((one.extracted_fields ?? Map.new()).get("$$2") ?? "") == "7"
+    refuses<CloudWatchLogsLogEvent>("{\"id\":1,\"timestamp\":1440442987000,\"message\":\"m\"}", "a text for CloudWatchLogsLogEvent.id")
+    refuses<CloudWatchLogsLogEvent>("{\"id\":\"1\",\"timestamp\":\"1440442987000\",\"message\":\"m\"}", "a whole number for CloudWatchLogsLogEvent.timestamp")
+    refuses<CloudWatchLogsLogEvent>("{\"id\":\"1\",\"timestamp\":1440442987000}", "CloudWatchLogsLogEvent.message, which is missing")
 }
 
 priv fn unpacked_code(data: str, max_bytes: u64) -> str {
@@ -134,16 +143,16 @@ test "log events of CloudWatch Logs that are not packed as they have to be are a
     assert unpacked_code("", 1000) == "InvalidEvent: `awslogs.data` of an event of CloudWatch Logs is no gzip that can be unpacked"
     // The gzip of `[1,2`.
     assert unpacked_code("H4sIADDLMWsC/4s21DECADbiB+kEAAAA", 1000).starts_with("InvalidEvent: `awslogs.data` of an event of CloudWatch Logs unpacks to what is no JSON of log events: expected ")
-    // 400 log events, 14 KB of JSON in 184 bytes of base64: unpacked within a bound that holds them, refused under one that does not.
-    assert unpacked_code("H4sIADDLMWsC/+3KMQrCQABFwbv8ehvb7T2FWARcQsAYYRcRQu5uDmE53YM3e57bfP201+iptz3LIzXflIxlbX1M6zv1UnJ2n+Z2vjVHwTAMwzAMwzAMwzAMwzAMwzAMwzAMwzAMwzAMwzAMwzAMwzAMwzAMwzAMwzAM+ze7Hz/M9/v2/zwAAA==", 20_000) == "400 events"
-    assert unpacked_code("H4sIADDLMWsC/+3KMQrCQABFwbv8ehvb7T2FWARcQsAYYRcRQu5uDmE53YM3e57bfP201+iptz3LIzXflIxlbX1M6zv1UnJ2n+Z2vjVHwTAMwzAMwzAMwzAMwzAMwzAMwzAMwzAMwzAMwzAMwzAMwzAMwzAMwzAMwzAM+ze7Hz/M9/v2/zwAAA==", 5_000) == "InvalidEvent: `awslogs.data` of an event of CloudWatch Logs unpacks to more than 5000 bytes"
+    // 400 log events, 34,558 bytes of JSON in 424 bytes of base64: unpacked within a bound that holds them, refused under one that does not.
+    assert unpacked_code("H4sIAAAAAAAC/+3OvU4CQRQG0HeZegvAVX46EpFGK+gMMagTsgnLkt1BYwjv7ogSW3vPVHPvd+fMPYY6dt16E5cf+xgm4Xa6nD49zBaL6XwWitC872Kb2/3BVXl9MxyN8yW3t81m3jaHfU5S7NL9pTwni9TGdf0b/dRF6A7P3Utb7VPV7O6qbYptFyaP57HvMqzOwOwt7tJXdAzVa3ZifpuqvGda1/nLfln2ynIwHg17vV5x2T/P1X844VRQqVQqlUqlUqlUKpVKpVKpVCqVSqVSqVQqlUqlUqlUKpVKpVKpVCqVSqVSqVQqlUqlUqlUKpVKpVKpVCqVSqVSqVQqlUqlUqlUKpVKpVKpVCqVSqVSqVQqlUqlUqlUKpVKpVKpVCqVSqVSqVQqlUqlUqlU6r9XV6dPEFXTjP6GAAA=", 40_000) == "400 events"
+    assert unpacked_code("H4sIAAAAAAAC/+3OvU4CQRQG0HeZegvAVX46EpFGK+gMMagTsgnLkt1BYwjv7ogSW3vPVHPvd+fMPYY6dt16E5cf+xgm4Xa6nD49zBaL6XwWitC872Kb2/3BVXl9MxyN8yW3t81m3jaHfU5S7NL9pTwni9TGdf0b/dRF6A7P3Utb7VPV7O6qbYptFyaP57HvMqzOwOwt7tJXdAzVa3ZifpuqvGda1/nLfln2ynIwHg17vV5x2T/P1X844VRQqVQqlUqlUqlUKpVKpVKpVCqVSqVSqVQqlUqlUqlUKpVKpVKpVCqVSqVSqVQqlUqlUqlUKpVKpVKpVCqVSqVSqVQqlUqlUqlUKpVKpVKpVCqVSqVSqVQqlUqlUqlUKpVKpVKpVCqVSqVSqVQqlUqlUqlU6r9XV6dPEFXTjP6GAAA=", 5_000) == "InvalidEvent: `awslogs.data` of an event of CloudWatch Logs unpacks to more than 5000 bytes"
 }
 
 test "a batch of Kafka is read, its keys, values and headers as the bytes they are" {
     // aws-lambda-go, kafka-event.json (Amazon MSK)
     let e: KafkaEvent = std.json.decode("{\"eventSource\":\"aws:kafka\",\"eventSourceArn\":\"arn:aws:kafka:us-west-2:012345678901:cluster/ExampleMSKCluster/e9f754c6-d29a-4430-a7db-958a19fd2c54-4\",\"bootstrapServers\":\"b-2.demo-cluster-1.a1bcde.c1.kafka.us-east-1.amazonaws.com:9092,b-1.demo-cluster-1.a1bcde.c1.kafka.us-east-1.amazonaws.com:9092\",\"records\":{\"AWSKafkaTopic-0\":[{\"topic\":\"AWSKafkaTopic\",\"partition\":0,\"offset\":0,\"timestamp\":1595035749700,\"timestampType\":\"CREATE_TIME\",\"key\":\"OGQ1NTk2YjQtMTgxMy00MjM4LWIyNGItNmRhZDhlM2QxYzBj\",\"value\":\"OGQ1NTk2YjQtMTgxMy00MjM4LWIyNGItNmRhZDhlM2QxYzBj\",\"headers\":[{\"headerKey\":[118,-36,0,127,-128]}]}]}}")?
-    assert e.event_source == "aws:kafka" && e.event_source_arn.starts_with("arn:aws:kafka:us-west-2:012345678901:cluster/ExampleMSKCluster/")
-    assert e.bootstrap_servers.split(",").len() == 2 && e.records.len() == 1
+    assert e.event_source == "aws:kafka" && (e.event_source_arn ?? "").starts_with("arn:aws:kafka:us-west-2:012345678901:cluster/ExampleMSKCluster/")
+    assert (e.bootstrap_servers ?? "").split(",").len() == 2 && e.records.len() == 1
     let batch: Vec<KafkaRecord> = e.records.get("AWSKafkaTopic-0") ?? []
     assert batch.len() == 1
     let r = batch[0]
@@ -158,28 +167,30 @@ test "a batch of Kafka is read, its keys, values and headers as the bytes they a
     assert std.json.encode(r) == "{\"topic\":\"AWSKafkaTopic\",\"partition\":0,\"offset\":0,\"timestamp\":1595035749700,\"timestampType\":\"CREATE_TIME\",\"key\":\"OGQ1NTk2YjQtMTgxMy00MjM4LWIyNGItNmRhZDhlM2QxYzBj\",\"value\":\"OGQ1NTk2YjQtMTgxMy00MjM4LWIyNGItNmRhZDhlM2QxYzBj\",\"headers\":[{\"headerKey\":[118,-36,0,127,-128]}]}"
 
     // A self-managed cluster names no ARN; a record without a key, a tombstone, several
-    // headers of one key, two in one object, and what a schema registry said.
-    let own: KafkaEvent = std.json.decode("{\"eventSource\":\"SelfManagedKafka\",\"bootstrapServers\":\"b-1.example.com:9092\",\"records\":{\"t-1\":[{\"topic\":\"t\",\"partition\":\"1\",\"offset\":15,\"timestamp\":1545084650987,\"timestampType\":\"LOG_APPEND_TIME\",\"key\":null,\"headers\":[{\"a\":[104,105]},{\"a\":[]},{\"b\":[200],\"c\":null},7],\"valueSchemaMetadata\":{\"dataFormat\":\"AVRO\",\"schemaId\":\"1234\"}}]}}")?
-    assert own.event_source == "SelfManagedKafka" && own.event_source_arn == "" && own.records.len() == 1
+    // headers of one key, two in one object (one byte as Java writes it, one as 0 to 255),
+    // and what a schema registry said.
+    let own: KafkaEvent = std.json.decode("{\"eventSource\":\"SelfManagedKafka\",\"bootstrapServers\":\"b-1.example.com:9092\",\"records\":{\"t-1\":[{\"topic\":\"t\",\"partition\":1,\"offset\":15,\"timestamp\":1545084650987,\"timestampType\":\"LOG_APPEND_TIME\",\"key\":null,\"headers\":[{\"a\":[104,105]},{\"a\":[]},{\"b\":[200],\"c\":[-56]}],\"valueSchemaMetadata\":{\"dataFormat\":\"AVRO\",\"schemaId\":\"1234\"}}]}}")?
+    assert own.event_source == "SelfManagedKafka" && own.event_source_arn is .None && own.records.len() == 1
     let records: Vec<KafkaRecord> = own.records.get("t-1") ?? []
     let t = records[0]
     assert t.partition == 1 && t.offset == 15 && t.key is .None && t.value is .None && t.headers.len() == 4
     assert t.headers[0].key == "a" && std.text.from_utf8_lossy(t.headers[0].value.bytes.view_of()) == "hi" && t.headers[1].key == "a" && t.headers[1].value.bytes.is_empty()
-    assert t.headers[2].key == "b" && t.headers[2].value.bytes == [200u8] && t.headers[3].key == "c" && t.headers[3].value.bytes.is_empty()
-    assert (t.value_schema_metadata ?? KafkaSchemaMetadata {}).data_format == "AVRO" && (t.value_schema_metadata ?? KafkaSchemaMetadata {}).schema_id == "1234"
-    // A key or a value that is no base64 is the text as it came, and the record and the
-    // records beside it are read: no member makes the event one the handler is not given.
-    let odd: KafkaEvent = std.json.decode("{\"eventSource\":\"aws:kafka\",\"records\":{\"t-0\":[{\"topic\":\"t\",\"offset\":1,\"key\":\"***\",\"value\":\"not base64 !\"},{\"topic\":\"t\",\"offset\":2,\"key\":\"aGk=\",\"value\":\"aGk\"},{\"topic\":\"t\",\"offset\":3,\"key\":12,\"value\":[104,105]},{\"topic\":\"t\",\"offset\":4,\"key\":\"\",\"value\":null}]}}")?
-    let mixed: Vec<KafkaRecord> = odd.records.get("t-0") ?? []
-    assert mixed.len() == 4
-    assert mixed[0].offset == 1 && mixed[0].key == .Some(aws.Blob.from_text("***")) && mixed[0].value == .Some(aws.Blob.from_text("not base64 !"))
-    // The record beside it is read as ever; base64 that lost its padding is no base64.
-    assert mixed[1].offset == 2 && mixed[1].key == .Some(aws.Blob.from_text("hi")) && mixed[1].value == .Some(aws.Blob.from_text("aGk"))
-    // What is no text at all is the JSON it is.
-    assert mixed[2].offset == 3 && mixed[2].key == .Some(aws.Blob.from_text("12")) && mixed[2].value == .Some(aws.Blob.from_text("[104,105]"))
-    assert mixed[3].offset == 4 && mixed[3].key == .Some(aws.Blob.from_text("")) && mixed[3].value is .None
-    // Written again, a record says its bytes as base64, whatever they were read from.
-    assert std.json.encode(mixed[0]).contains("\"key\":\"Kioq\"")
+    assert t.headers[2].key == "b" && t.headers[2].value.bytes == [200u8] && t.headers[3].key == "c" && t.headers[3].value.bytes == [200u8]
+    assert (t.value_schema_metadata ?? KafkaSchemaMetadata {}).data_format == "AVRO" && (t.value_schema_metadata ?? KafkaSchemaMetadata {}).schema_id == .Some("1234")
+    // A key or a value that is no base64, or no text, is refused, and so is a header that
+    // is not a list of bytes as numbers: nothing is put in its place.
+    refuses<KafkaRecord>("{\"key\":\"***\"}", "base64 for KafkaRecord.key")
+    refuses<KafkaRecord>("{\"value\":\"aGk\"}", "base64 for KafkaRecord.value")
+    refuses<KafkaRecord>("{\"key\":12}", "a text for KafkaRecord.key")
+    refuses<KafkaRecord>("{\"partition\":\"1\"}", "a whole number for KafkaRecord.partition")
+    refuses<KafkaRecord>("{\"headers\":null}", "KafkaRecord.headers, which is `null`")
+    refuses<KafkaRecord>("{\"headers\":{}}", "a list of headers for KafkaRecord.headers")
+    refuses<KafkaRecord>("{\"headers\":[7]}", "an object of headers for KafkaRecord.headers")
+    refuses<KafkaRecord>("{\"headers\":[{\"c\":null}]}", "KafkaRecord.headers, which is `null`")
+    refuses<KafkaRecord>("{\"headers\":[{\"c\":[1,256]}]}", "a byte as a number from -128 to 255 for KafkaRecord.headers")
+    refuses<KafkaRecord>("{\"headers\":[{\"c\":[1.5]}]}", "a whole number for KafkaRecord.headers")
+    refuses<KafkaRecord>("{\"headers\":[{\"c\":[\"a\"]}]}", "a whole number for KafkaRecord.headers")
+    refuses<KafkaRecord>("{\"topic\":\"t\",\"partition\":0,\"offset\":1,\"timestamp\":1,\"timestampType\":\"CREATE_TIME\"}", "KafkaRecord.headers, which is missing")
 }
 
 test "an e-mail Amazon SES received is read, and the answer that stops its rule is written" {
@@ -190,20 +201,20 @@ test "an e-mail Amazon SES received is read, and the answer that stops its rule 
     assert mail.source == "aws@amazon.com" && mail.timestamp == "1970-01-01T00:00:00.123Z" && mail.destination == ["lambda@amazon.com"]
     assert mail.message_id == "6n4thuhcbhpfiuf25gshf70rss364fuejrvmqko1" && !mail.headers_truncated && mail.headers.len() == 10
     assert mail.headers[0].name == "Return-Path" && mail.headers[0].value == "<aws@amazon.com>"
-    assert mail.common_headers.from == ["Amazon Web Services <aws@amazon.com>"] && mail.common_headers.to == ["lambda@amazon.com"]
-    assert mail.common_headers.cc.is_empty() && mail.common_headers.reply_to.is_empty() && mail.common_headers.subject == "Test Subject"
-    assert mail.common_headers.return_path == "aws@amazon.com" && mail.common_headers.date == "Mon, 5 Dec 2016 18:40:08 -0800"
+    assert mail.common_headers.from == .Some(["Amazon Web Services <aws@amazon.com>"]) && mail.common_headers.to == .Some(["lambda@amazon.com"])
+    assert mail.common_headers.cc is .None && mail.common_headers.reply_to is .None && mail.common_headers.subject == .Some("Test Subject")
+    assert mail.common_headers.return_path == .Some("aws@amazon.com") && mail.common_headers.date == .Some("Mon, 5 Dec 2016 18:40:08 -0800")
     let receipt = e.records[0].ses.receipt
-    assert receipt.recipients == ["lambda@amazon.com"] && receipt.processing_time_millis == 574 && receipt.dmarc_policy == "reject"
-    assert receipt.spam_verdict.status == "PASS" && receipt.virus_verdict.status == "PASS" && receipt.spf_verdict.status == "PASS" && receipt.dkim_verdict.status == "PASS" && receipt.dmarc_verdict.status == "PASS"
+    assert receipt.recipients == ["lambda@amazon.com"] && receipt.processing_time_millis == 574 && receipt.dmarc_policy == .Some("reject")
+    assert receipt.spam_verdict.status == "PASS" && receipt.virus_verdict.status == "PASS" && receipt.spf_verdict.status == "PASS" && (receipt.dkim_verdict ?? SesVerdict {}).status == "PASS" && (receipt.dmarc_verdict ?? SesVerdict {}).status == "PASS"
     assert receipt.action.action_type == "Lambda" && receipt.action.invocation_type == .Some("Event") && receipt.action.topic_arn is .None
     assert receipt.action.function_arn == .Some("arn:aws:lambda:us-east-1:000000000000:function:my-ses-lambda-function")
     assert e.records[0].ses.content is .None
 
-    // The template of sam local generate-event (ses/SesEmailReceiving.json).
+    // The template of sam local generate-event (ses/SesEmailReceiving.json), which has no `dmarcVerdict`.
     let sam: SesEvent = std.json.decode("{\"Records\":[{\"eventSource\":\"aws:ses\",\"eventVersion\":\"1.0\",\"ses\":{\"mail\":{\"commonHeaders\":{\"date\":\"Wed, 7 Oct 2015 12:34:56 -0700\",\"from\":[\"Jane Doe <janedoe@example.com>\"],\"messageId\":\"<0123456789example.com>\",\"returnPath\":\"janedoe@example.com\",\"subject\":\"Test Subject\",\"to\":[\"johndoe@example.com\"]},\"destination\":[\"johndoe@example.com\"],\"headers\":[{\"name\":\"Return-Path\",\"value\":\"<janedoe@example.com>\"},{\"name\":\"Received\",\"value\":\"from mailer.example.com (mailer.example.com [203.0.113.1]) by inbound-smtp.amazonaws.com with SMTP id o3vrnil0e2ic28trm7dfhrc2v0cnbeccl4nbp0g1 for johndoe@example.com; Wed, 07 Oct 2015 12:34:56 +0000 (UTC)\"},{\"name\":\"DKIM-Signature\",\"value\":\"v=1; a=rsa-sha256; c=relaxed/relaxed; d=example.com; s=example; h=mime-version:from:date:message-id:subject:to:content-type; bh=jX3F0bCAI7sIbkHyy3mLYO28ieDQz2R0P8HwQkklFj4=; b=sQwJ+LMe9RjkesGu+vqU56asvMhrLRRYrWCbVt6WJulueecwfEwRf9JVWgkBTKiL6m2hr70xDbPWDhtLdLO+jB3hzjVnXwK3pYIOHw3vxG6NtJ6o61XSUwjEsp9tdyxQjZf2HNYee873832l3K1EeSXKzxYk9Pwqcpi3dMC74ct9GukjIevf1H46hm1L2d9VYTL0LGZGHOAyMnHmEGB8ZExWbI+k6khpurTQQ4sp4PZPRlgHtnj3Zzv7nmpTo7dtPG5z5S9J+L+Ba7dixT0jn3HuhaJ9b+VThboo4YfsX9PMNhWWxGjVksSFOcGluPO7QutCPyoY4gbxtwkN9W69HA==\"},{\"name\":\"MIME-Version\",\"value\":\"1.0\"},{\"name\":\"From\",\"value\":\"Jane Doe <janedoe@example.com>\"},{\"name\":\"Date\",\"value\":\"Wed, 7 Oct 2015 12:34:56 -0700\"},{\"name\":\"Message-ID\",\"value\":\"<0123456789example.com>\"},{\"name\":\"Subject\",\"value\":\"Test Subject\"},{\"name\":\"To\",\"value\":\"johndoe@example.com\"},{\"name\":\"Content-Type\",\"value\":\"text/plain; charset=UTF-8\"}],\"headersTruncated\":false,\"messageId\":\"o3vrnil0e2ic28trm7dfhrc2v0clambda4nbp0g1\",\"source\":\"janedoe@example.com\",\"timestamp\":\"1970-01-01T00:00:00.000Z\"},\"receipt\":{\"action\":{\"functionArn\":\"arn:aws:lambda:us-east-1:123456789012:function:Example\",\"invocationType\":\"Event\",\"type\":\"Lambda\"},\"dkimVerdict\":{\"status\":\"PASS\"},\"processingTimeMillis\":574,\"recipients\":[\"johndoe@example.com\"],\"spamVerdict\":{\"status\":\"PASS\"},\"spfVerdict\":{\"status\":\"PASS\"},\"timestamp\":\"1970-01-01T00:00:00.000Z\",\"virusVerdict\":{\"status\":\"PASS\"}}}}]}")?
-    assert sam.records.len() == 1 && sam.records[0].ses.mail.common_headers.subject == "Test Subject" && sam.records[0].ses.mail.common_headers.from == ["Jane Doe <janedoe@example.com>"]
-    assert sam.records[0].ses.receipt.action.action_type == "Lambda" && sam.records[0].ses.receipt.spam_verdict.status == "PASS"
+    assert sam.records.len() == 1 && sam.records[0].ses.mail.common_headers.subject == .Some("Test Subject") && sam.records[0].ses.mail.common_headers.from == .Some(["Jane Doe <janedoe@example.com>"])
+    assert sam.records[0].ses.receipt.action.action_type == "Lambda" && sam.records[0].ses.receipt.spam_verdict.status == "PASS" && sam.records[0].ses.receipt.dmarc_verdict is .None
 
     assert std.json.encode(SesDisposition { disposition: "STOP_RULE" }) == "{\"disposition\":\"STOP_RULE\"}"
 }
@@ -216,22 +227,42 @@ test "a notification of SNS that came through a queue of SQS is read from the bo
     wrapped.body = body
     let n = wrapped.sns_message()?
     assert n.message_type == "Notification" && n.topic_arn == "arn:aws:sns:us-west-2:123456789012:MyTopic" && n.message == "{\"order\":7}" && n.subject is .None
-    assert n.signing_cert_url.ends_with(".pem") && n.unsubscribe_url.ends_with("Unsubscribe")
+    assert (n.signing_cert_url ?? "").ends_with(".pem") && n.unsubscribe_url.ends_with("Unsubscribe")
     let attributes = n.message_attributes ?? Map.new()
     assert (attributes.get("kind") ?? std.Default.default()).value == "order"
-    // A body that was published raw is no notification.
+    // A body that was published raw is no notification: `sns_message` says why.
     wrapped.message_id = "m2"
     wrapped.body = "hello"
     let raw = try wrapped.sns_message()
     assert raw is .Err(_)
-    if raw is .Err(e) { assert e.code == "InvalidEvent" && e.message.starts_with("the body of the message m2 of SQS is no notification of SNS: ") }
+    if raw is .Err(e) { assert e.code == "InvalidEvent" && e.message == "the body of the message m2 of SQS is no notification of SNS: it is no JSON" }
+    // Issue 27: any JSON object used to be read, as a notification whose members were all empty.
+    assert no_notification_said("{\"foo\":1}") == "the body of the message m3 of SQS is no notification of SNS: it has no `Type`"
+    assert no_notification_said("[1]") == "the body of the message m3 of SQS is no notification of SNS: it is no JSON object"
+    assert no_notification_said("{\"Type\":7}") == "the body of the message m3 of SQS is no notification of SNS: its `Type` is no text"
+    // What SNS sends the queue to confirm the subscription is no notification.
+    assert no_notification_said("{\"Type\":\"SubscriptionConfirmation\",\"MessageId\":\"165545c9-2a5c-472c-8df2-7ff2be2b3b1b\",\"Token\":\"2336412f37f\",\"TopicArn\":\"arn:aws:sns:us-west-2:123456789012:MyTopic\",\"Message\":\"You have chosen to subscribe to the topic\",\"SubscribeURL\":\"https://sns.us-west-2.amazonaws.com/?Action=ConfirmSubscription\",\"Timestamp\":\"2012-04-26T20:45:04.751Z\",\"SignatureVersion\":\"1\",\"Signature\":\"EXAMPLE\",\"SigningCertURL\":\"https://sns.us-west-2.amazonaws.com/SimpleNotificationService-f3ecfb7224c7233fe7bb5f59f96de52f.pem\"}") == "the body of the message m3 of SQS is no notification of SNS: its `Type` is `SubscriptionConfirmation`, not `Notification`"
+    // A notification without what one always has, or with a member of another type, is none either.
+    assert no_notification_said("{\"Type\":\"Notification\",\"TopicArn\":\"arn:aws:sns:us-west-2:123456789012:MyTopic\",\"Message\":\"m\"}") == "the body of the message m3 of SQS is no notification of SNS: expected SnsMessage.MessageId, which is missing at byte 0"
+    assert no_notification_said("{\"Type\":\"Notification\",\"MessageId\":\"i\",\"TopicArn\":\"arn:aws:sns:us-west-2:123456789012:MyTopic\",\"Message\":7}") == "the body of the message m3 of SQS is no notification of SNS: expected a text for SnsMessage.Message at byte 105"
+}
+
+priv fn no_notification_said(body: str) -> str {
+    let wrapped: SqsMessage = std.Default.default()
+    wrapped.message_id = "m3"
+    wrapped.body = body.clone()
+    let read = try wrapped.sns_message()
+    match read {
+        .Ok(_) => "read",
+        .Err(e) => e.message.clone(),
+    }
 }
 
 test "a request for a custom resource of CloudFormation is read, and its answer names the request" {
     // aws-lambda-rust-runtime, example-cloudformation-custom-resource-update-request.json
     let update: CloudFormationCustomResourceRequest = std.json.decode("{\"ServiceToken\":\"arn:aws:lambda:eu-west-2:123456789012:function:custom-resource-handler\",\"RequestType\":\"Update\",\"RequestId\":\"49347ca5-c603-44e5-a34b-10cf1854a887\",\"ResponseURL\":\"https://cr-response-bucket.s3.us-east-1.amazonaws.com/cr-response-key?sig-params=sig-values\",\"StackId\":\"arn:aws:cloudformation:us-east-1:123456789012:stack/stack-name/16580499-7622-4a9c-b32f-4eba35da93da\",\"ResourceType\":\"Custom::MyCustomResourceType\",\"LogicalResourceId\":\"CustomResource\",\"PhysicalResourceId\":\"custom-resource-f4bd5382-3de3-4caf-b7ad-1be06b899647\",\"ResourceProperties\":{\"Key1\":\"new-string\",\"Key2\":[\"new-list\"],\"Key3\":{\"Key4\":\"new-map\"}},\"OldResourceProperties\":{\"Key1\":\"string\",\"Key2\":[\"list\"],\"Key3\":{\"Key4\":\"map\"}}}")?
     assert update.request_type == "Update" && update.request_id == "49347ca5-c603-44e5-a34b-10cf1854a887" && update.resource_type == "Custom::MyCustomResourceType"
-    assert update.service_token == "arn:aws:lambda:eu-west-2:123456789012:function:custom-resource-handler" && update.logical_resource_id == "CustomResource"
+    assert update.service_token == .Some("arn:aws:lambda:eu-west-2:123456789012:function:custom-resource-handler") && update.logical_resource_id == "CustomResource"
     assert update.response_url == "https://cr-response-bucket.s3.us-east-1.amazonaws.com/cr-response-key?sig-params=sig-values"
     assert update.physical_resource_id == .Some("custom-resource-f4bd5382-3de3-4caf-b7ad-1be06b899647")
     assert std.json.encode(update.resource_properties) == "{\"Key1\":\"new-string\",\"Key2\":[\"new-list\"],\"Key3\":{\"Key4\":\"new-map\"}}"
@@ -241,7 +272,7 @@ test "a request for a custom resource of CloudFormation is read, and its answer 
     assert delete.request_type == "Delete" && delete.physical_resource_id is .Some(_) && delete.old_resource_properties is .None
     // The template of sam local generate-event (cloudformation/CfnCreateRequest.json): no ServiceToken, no physical id.
     let create: CloudFormationCustomResourceRequest = std.json.decode("{\"RequestType\":\"Create\",\"ResponseURL\":\"http://pre-signed-S3-url-for-response\",\"StackId\":\"arn:aws:cloudformation:us-east-1:123456789012:stack/my-stack/guid\",\"RequestId\":\"unique id for this create request\",\"ResourceType\":\"Custom::TestResource\",\"LogicalResourceId\":\"MyTestResource\",\"ResourceProperties\":{\"StackName\":\"my-stack\",\"List\":[\"1\",\"2\",\"3\"]}}")?
-    assert create.request_type == "Create" && create.service_token == "" && create.physical_resource_id is .None && create.logical_resource_id == "MyTestResource"
+    assert create.request_type == "Create" && create.service_token is .None && create.physical_resource_id is .None && create.logical_resource_id == "MyTestResource"
     assert std.json.encode(create.resource_properties) == "{\"StackName\":\"my-stack\",\"List\":[\"1\",\"2\",\"3\"]}"
 
     let done = create.answer("SUCCESS", "my-resource-1")
@@ -265,12 +296,12 @@ test "a batch of Firehose to transform is read, and the answer is written with i
 
     // The templates of sam local generate-event: a stream written to directly
     // (kinesis/KinesisFirehose.json), and one that reads a data stream
-    // (KinesisFirehoseStreamsAsSource.json), whose `subsequenceNumber` is a text.
+    // (KinesisFirehoseStreamsAsSource.json). The second has `subsequenceNumber` as a text,
+    // where both Powertools and aws-lambda-rust-runtime have a number: it is refused since 2.0.0.
     let direct: FirehoseEvent = std.json.decode("{\"invocationId\":\"invocationIdExample\",\"deliveryStreamArn\":\"arn:aws:kinesis:EXAMPLE\",\"region\":\"us-east-1\",\"records\":[{\"recordId\":\"49546986683135544286507457936321625675700192471156785154\",\"approximateArrivalTimestamp\":1495072949453,\"data\":\"SGVsbG8sIHRoaXMgaXMgYSB0ZXN0IDEyMy4=\"}]}")?
     assert direct.source_kinesis_stream_arn is .None && direct.records.len() == 1 && direct.records[0].kinesis_record_metadata is .None
     assert std.text.from_utf8_lossy(direct.records[0].data.bytes.view_of()) == "Hello, this is a test 123."
-    let streams: FirehoseEvent = std.json.decode("{\"invocationId\":\"invocationIdExample\",\"deliverySteamArn\":\"arn:aws:kinesis:EXAMPLE\",\"region\":\"us-east-1\",\"records\":[{\"recordId\":\"49546986683135544286507457936321625675700192471156785154\",\"approximateArrivalTimestamp\":1495072949453,\"kinesisRecordMetadata\":{\"sequenceNumber\":\"49545115243490985018280067714973144582180062593244200961\",\"subsequenceNumber\":\"123456\",\"partitionKey\":\"partitionKey-03\",\"shardId\":\"shardId-000000000000\",\"approximateArrivalTimestamp\":1495072949453},\"data\":\"SGVsbG8sIHRoaXMgaXMgYSB0ZXN0IDEyMy4=\"}]}")?
-    assert (streams.records[0].kinesis_record_metadata ?? FirehoseKinesisMetadata {}).subsequence_number == 123456
+    refuses<FirehoseEvent>("{\"invocationId\":\"invocationIdExample\",\"deliverySteamArn\":\"arn:aws:kinesis:EXAMPLE\",\"region\":\"us-east-1\",\"records\":[{\"recordId\":\"49546986683135544286507457936321625675700192471156785154\",\"approximateArrivalTimestamp\":1495072949453,\"kinesisRecordMetadata\":{\"sequenceNumber\":\"49545115243490985018280067714973144582180062593244200961\",\"subsequenceNumber\":\"123456\",\"partitionKey\":\"partitionKey-03\",\"shardId\":\"shardId-000000000000\",\"approximateArrivalTimestamp\":1495072949453},\"data\":\"SGVsbG8sIHRoaXMgaXMgYSB0ZXN0IDEyMy4=\"}]}", "a whole number for FirehoseKinesisMetadata.subsequenceNumber")
 
     // aws-lambda-go, kinesis-firehose-response.json
     let sample: FirehoseResponse = std.json.decode("{\"records\":[{\"data\":\"SGVsbG8gV29ybGQ=\",\"recordId\":\"record1\",\"result\":\"TRANSFORMED_STATE_OK\",\"metadata\":{\"partitionKeys\":{},\"otfMetadata\":{\"destinationTableName\":\"\",\"destinationDatabaseName\":\"\",\"operation\":\"\"}}},{\"data\":\"SGVsbG8gV29ybGQ=\",\"recordId\":\"record2\",\"result\":\"TRANSFORMED_STATE_DROPPED\",\"metadata\":{\"partitionKeys\":{},\"otfMetadata\":{\"destinationTableName\":\"\",\"destinationDatabaseName\":\"\",\"operation\":\"\"}}},{\"data\":\"SGVsbG8gV29ybGQ=\",\"recordId\":\"record3\",\"result\":\"TransformedStateOk\",\"metadata\":{\"partitionKeys\":{\"iamKey1\":\"iamValue1\",\"iamKey2\":\"iamValue2\"},\"otfMetadata\":{\"destinationTableName\":\"table1\",\"destinationDatabaseName\":\"database1\",\"operation\":\"update\"}}}]}")?
@@ -286,33 +317,29 @@ test "a batch of Firehose to transform is read, and the answer is written with i
     ] }
     assert std.json.encode(answer) == "{\"records\":[{\"recordId\":\"record1\",\"result\":\"Ok\",\"data\":\"SEVMTE8gV09STEQK\",\"metadata\":{\"partitionKeys\":{\"customer\":\"c1\"}}},{\"recordId\":\"record2\",\"result\":\"Dropped\",\"data\":\"SGVsbG8gV29ybGQ=\"}]}"
 
-    // Data that is no base64 is the text as it came, and the batch is read: the record
-    // beside it is, and the handler can answer that one as failed.
-    let odd: FirehoseEvent = std.json.decode("{\"invocationId\":\"i\",\"records\":[{\"recordId\":\"r1\",\"data\":\"not base64 !\"},{\"recordId\":\"r2\",\"data\":\"SGVsbG8gV29ybGQ=\"},{\"recordId\":\"r3\",\"data\":null},{\"recordId\":\"r4\",\"data\":{\"a\":1}},{\"recordId\":\"r5\"}]}")?
-    assert odd.records.len() == 5
-    assert odd.records[0].record_id == "r1" && odd.records[0].data == aws.Blob.from_text("not base64 !")
-    assert odd.records[1].record_id == "r2" && odd.records[1].data == aws.Blob.from_text("Hello World")
-    assert odd.records[2].data.bytes.is_empty() && odd.records[3].data == aws.Blob.from_text("{\"a\":1}") && odd.records[4].data.bytes.is_empty()
-    // The answer of a handler is read the same way.
-    let said: FirehoseResponse = std.json.decode("{\"records\":[{\"recordId\":\"r1\",\"result\":\"ProcessingFailed\",\"data\":\"not base64 !\"}]}")?
-    assert said.records[0].result == "ProcessingFailed" && said.records[0].data == aws.Blob.from_text("not base64 !")
+    // Data that is no base64, `null` or not there is refused, in a record and in an answer.
+    refuses<FirehoseRecord>("{\"recordId\":\"r1\",\"approximateArrivalTimestamp\":1,\"data\":\"not base64 !\"}", "base64 for FirehoseRecord.data")
+    refuses<FirehoseRecord>("{\"recordId\":\"r3\",\"approximateArrivalTimestamp\":1,\"data\":null}", "FirehoseRecord.data, which is `null`")
+    refuses<FirehoseRecord>("{\"recordId\":\"r4\",\"approximateArrivalTimestamp\":1,\"data\":{\"a\":1}}", "a text for FirehoseRecord.data")
+    refuses<FirehoseRecord>("{\"recordId\":\"r5\",\"approximateArrivalTimestamp\":1}", "FirehoseRecord.data, which is missing")
+    refuses<FirehoseResponse>("{\"records\":[{\"recordId\":\"r1\",\"result\":\"ProcessingFailed\",\"data\":\"not base64 !\"}]}", "base64 for FirehoseResponseRecord.data")
 }
 
 test "a step of a rotation of Secrets Manager is read" {
     // aws-lambda-go, secretsmanager-secret-rotation-event.json
     let e: SecretsManagerRotationEvent = std.json.decode("{\"Step\":\"createSecret\",\"SecretId\":\"arn:aws:secretsmanager:us-east-1:111122223333:secret:id-ABCD1E\",\"ClientRequestToken\":\"1ab23456-cde7-8912-34fg-h56i78j9k12l\",\"RotationToken\":\"abcd1234-efgh-5678-ijkl-8ab4515a7db0\"}")?
-    assert e.step == "createSecret" && e.secret_id == "arn:aws:secretsmanager:us-east-1:111122223333:secret:id-ABCD1E"
-    assert e.client_request_token == "1ab23456-cde7-8912-34fg-h56i78j9k12l" && e.rotation_token == .Some("abcd1234-efgh-5678-ijkl-8ab4515a7db0")
+    assert e.step == .Some("createSecret") && e.secret_id == .Some("arn:aws:secretsmanager:us-east-1:111122223333:secret:id-ABCD1E")
+    assert e.client_request_token == .Some("1ab23456-cde7-8912-34fg-h56i78j9k12l") && e.rotation_token == .Some("abcd1234-efgh-5678-ijkl-8ab4515a7db0")
     // aws-lambda-rust-runtime, example-secretsmanager-secret-rotation-event.json, has no rotation token.
     let plain: SecretsManagerRotationEvent = std.json.decode("{\"Step\":\"finishSecret\",\"SecretId\":\"arn:aws:secretsmanager:us-east-1:111122223333:secret:id-ABCD1E\",\"ClientRequestToken\":\"1ab23456-cde7-8912-34fg-h56i78j9k12l\"}")?
-    assert plain.step == "finishSecret" && plain.rotation_token is .None
+    assert plain.step == .Some("finishSecret") && plain.rotation_token is .None
 }
 
 test "a Lambda function URL sends the event of an HTTP API, and a schedule an event of EventBridge" {
     // aws-lambda-go, lambda-urls-request.json: no route key, no stage, and an IAM caller.
     let url: ApiGatewayV2HttpRequest = std.json.decode("{\"version\":\"2.0\",\"rawPath\":\"/my/path\",\"rawQueryString\":\"parameter1=value1&parameter1=value2&parameter2=value\",\"cookies\":[\"cookie1\",\"cookie2\"],\"headers\":{\"header1\":\"value1\",\"header2\":\"value1,value2\"},\"queryStringParameters\":{\"parameter1\":\"value1,value2\",\"parameter2\":\"value\"},\"requestContext\":{\"accountId\":\"123456789012\",\"apiId\":\"<urlid>\",\"authorizer\":{\"iam\":{\"accessKey\":\"AKIA...\",\"accountId\":\"111122223333\",\"callerId\":\"AIDA...\",\"userArn\":\"arn:aws:iam::111122223333:user/example-user\",\"userId\":\"AIDA...\"}},\"domainName\":\"<url-id>.lambda-url.us-west-2.on.aws\",\"domainPrefix\":\"<url-id>\",\"http\":{\"method\":\"POST\",\"path\":\"/my/path\",\"protocol\":\"HTTP/1.1\",\"sourceIp\":\"123.123.123.123\",\"userAgent\":\"agent\"},\"requestId\":\"id\",\"time\":\"12/Mar/2020:19:03:58 +0000\",\"timeEpoch\":1583348638390},\"body\":\"Hello from client!\",\"isBase64Encoded\":false}")?
-    assert url.version == "2.0" && url.raw_path == "/my/path" && url.route_key == "" && url.request_context.stage == ""
-    assert (url.cookies ?? []).len() == 2 && (url.body ?? "") == "Hello from client!" && !url.is_base64_encoded
+    assert url.version == "2.0" && url.raw_path == "/my/path" && url.route_key is .None && url.request_context.stage is .None
+    assert (url.cookies ?? []).len() == 2 && (url.body ?? "") == "Hello from client!" && url.is_base64_encoded == .Some(false)
     assert url.request_context.http.method == "POST" && url.request_context.domain_name == "<url-id>.lambda-url.us-west-2.on.aws"
     assert std.json.encode(url.request_context.authorizer) == "{\"iam\":{\"accessKey\":\"AKIA...\",\"accountId\":\"111122223333\",\"callerId\":\"AIDA...\",\"userArn\":\"arn:aws:iam::111122223333:user/example-user\",\"userId\":\"AIDA...\"}}"
 
@@ -322,36 +349,94 @@ test "a Lambda function URL sends the event of an HTTP API, and a schedule an ev
     assert std.json.encode(rule.detail) == "{}"
     // The template of sam local generate-event (cloudwatch/ScheduledEvent.json) has no version.
     let sam: EventBridgeEvent = std.json.decode("{\"id\":\"cdc73f9d-aea9-11e3-9d5a-835b769c0d9c\",\"detail-type\":\"Scheduled Event\",\"source\":\"aws.events\",\"account\":\"123456789012\",\"time\":\"1970-01-01T00:00:00Z\",\"region\":\"us-east-1\",\"resources\":[\"arn:aws:events:us-east-1:123456789012:rule/my-rule\"],\"detail\":{}}")?
-    assert sam.detail_type == "Scheduled Event" && sam.account == "123456789012" && sam.resources == ["arn:aws:events:us-east-1:123456789012:rule/my-rule"]
+    assert sam.version is .None && sam.detail_type == "Scheduled Event" && sam.account == "123456789012" && sam.resources == ["arn:aws:events:us-east-1:123456789012:rule/my-rule"]
     // EventBridge Scheduler, with its default input: the detail is the text `{}`.
     let scheduler: EventBridgeEvent = std.json.decode("{\"version\":\"0\",\"id\":\"4d5cf1ee-4b1c-4f0f-8a1c-1b8a2e8d9e6f\",\"detail-type\":\"Scheduled Event\",\"source\":\"aws.scheduler\",\"account\":\"123456789012\",\"time\":\"2023-03-22T19:10:00Z\",\"region\":\"us-east-1\",\"resources\":[\"arn:aws:scheduler:us-east-1:123456789012:schedule/default/my-schedule\"],\"detail\":\"{}\"}")?
     assert scheduler.source == "aws.scheduler" && std.json.encode(scheduler.detail) == "\"{}\""
 }
 
-test "no member of an event of 1.5.0 makes the event unread: null, another type, or not there" {
-    let signup: CognitoPreSignupEvent = std.json.decode("{\"version\":null,\"triggerSource\":null,\"region\":null,\"userPoolId\":null,\"userName\":null,\"callerContext\":null,\"request\":null,\"response\":null}")?
-    assert signup.version == "" && signup.caller_context.client_id == "" && signup.request.user_attributes.is_empty() && !signup.response.auto_verify_email
-    let tokens: CognitoPreTokenGenerationV2Event = std.json.decode("{\"version\":2,\"request\":{\"userAttributes\":[],\"groupConfiguration\":{\"groupsToOverride\":\"no list\",\"iamRolesToOverride\":null},\"scopes\":null},\"response\":{}}")?
-    assert tokens.version == "2" && tokens.request.user_attributes.is_empty() && tokens.request.scopes.is_empty()
-    assert (tokens.request.group_configuration.groups_to_override ?? ["x"]).is_empty() && tokens.request.group_configuration.iam_roles_to_override is .None
-    let logs: CloudWatchLogsData = std.json.decode("{\"owner\":123456789123,\"logEvents\":null,\"subscriptionFilters\":null,\"messageType\":null}")?
-    assert logs.owner == "123456789123" && logs.log_events.is_empty() && logs.subscription_filters.is_empty() && logs.message_type == ""
-    let kafka: KafkaEvent = std.json.decode("{\"eventSource\":null,\"eventSourceArn\":null,\"bootstrapServers\":null,\"records\":null}")?
-    assert kafka.records.is_empty() && kafka.bootstrap_servers == ""
-    let record: KafkaRecord = std.json.decode("{\"topic\":null,\"partition\":null,\"offset\":\"x\",\"timestamp\":1.5e12,\"value\":null,\"headers\":null,\"keySchemaMetadata\":null}")?
-    assert record.partition == 0 && record.offset == 0 && record.timestamp == 1500000000000 && record.value is .None && record.headers.is_empty()
-    let ses: SesEvent = std.json.decode("{\"Records\":[{\"ses\":{\"mail\":{\"commonHeaders\":null,\"headers\":null,\"destination\":null,\"headersTruncated\":\"true\"},\"receipt\":{\"dkimVerdict\":null,\"action\":null,\"processingTimeMillis\":\"574\",\"dmarcPolicy\":null}}},{}]}")?
-    assert ses.records.len() == 2 && ses.records[0].ses.mail.headers_truncated && ses.records[0].ses.mail.common_headers.to.is_empty()
-    assert ses.records[0].ses.receipt.processing_time_millis == 574 && ses.records[0].ses.receipt.dkim_verdict.status == "" && ses.records[1].ses.mail.source == ""
-    let cfn: CloudFormationCustomResourceRequest = std.json.decode("{\"RequestType\":\"Create\",\"PhysicalResourceId\":null,\"ResourceProperties\":null,\"OldResourceProperties\":null,\"More\":{\"a\":[1]}}")?
-    assert cfn.physical_resource_id is .None && cfn.resource_properties is .None && cfn.response_url == ""
-    let firehose: FirehoseEvent = std.json.decode("{\"records\":[{\"recordId\":7,\"data\":null,\"kinesisRecordMetadata\":null,\"approximateArrivalTimestamp\":\"1495072949453\"}],\"sourceKinesisStreamArn\":null}")?
-    assert firehose.records[0].record_id == "7" && firehose.records[0].data.bytes.is_empty() && firehose.records[0].approximate_arrival_timestamp == 1495072949453
-    let rotation: SecretsManagerRotationEvent = std.json.decode("{}")?
-    assert rotation.step == "" && rotation.rotation_token is .None
-    // What is still refused: a member given twice, and a structure that is something else.
-    let twice = try std.json.decode<SecretsManagerRotationEvent>("{\"Step\":\"a\",\"Step\":\"b\"}")
-    assert twice is .Err(_)
-    let no_object = try std.json.decode<SesEvent>("{\"Records\":[7]}")
-    assert no_object is .Err(_)
+test "a member of an event of 1.5.0 that is null, of another type or not there is refused by its name, unless it is an Option" {
+    refuses<CognitoPreSignupEvent>("{\"version\":null}", "CognitoPreSignupEvent.version, which is `null`")
+    refuses<CognitoPreSignupEvent>("{}", "CognitoPreSignupEvent.version, which is missing")
+    refuses<CognitoPreTokenGenerationV2Event>("{\"version\":2}", "a text for CognitoPreTokenGenerationV2Event.version")
+    refuses<CognitoPreTokenGenerationV2Request>("{\"userAttributes\":[]}", "an object for CognitoPreTokenGenerationV2Request.userAttributes")
+    refuses<CloudWatchLogsEvent>("{}", "CloudWatchLogsEvent.awslogs, which is missing")
+    refuses<CloudWatchLogsData>("{\"owner\":123456789123}", "a text for CloudWatchLogsData.owner")
+    refuses<CloudWatchLogsData>("{\"owner\":\"1\",\"logEvents\":null}", "CloudWatchLogsData.logEvents, which is `null`")
+    refuses<KafkaEvent>("{\"eventSource\":null}", "KafkaEvent.eventSource, which is `null`")
+    refuses<KafkaEvent>("{\"eventSource\":\"aws:kafka\"}", "KafkaEvent.records, which is missing")
+    refuses<KafkaRecord>("{\"offset\":\"x\"}", "a whole number for KafkaRecord.offset")
+    refuses<KafkaRecord>("{\"timestamp\":1.5e12,\"topic\":null}", "KafkaRecord.topic, which is `null`")
+    refuses<SesEvent>("{}", "SesEvent.Records, which is missing")
+    refuses<SesEvent>("{\"Records\":[7]}", "an object for SesEvent.Records")
+    refuses<SesMail>("{\"commonHeaders\":null}", "SesMail.commonHeaders, which is `null`")
+    refuses<SesReceipt>("{\"processingTimeMillis\":\"574\"}", "a whole number for SesReceipt.processingTimeMillis")
+    refuses<CloudFormationCustomResourceRequest>("{\"RequestType\":\"Create\",\"PhysicalResourceId\":null}", "CloudFormationCustomResourceRequest.ResponseURL, which is missing")
+    refuses<FirehoseEvent>("{\"invocationId\":\"i\"}", "FirehoseEvent.deliveryStreamArn, which is missing")
+    refuses<FirehoseRecord>("{\"recordId\":7}", "a text for FirehoseRecord.recordId")
+    // Every member of a rotation of Secrets Manager is an `Option`: only aws-lambda-rust-runtime declares them.
+    let rotation: SecretsManagerRotationEvent = std.json.decode("{\"Step\":null}")?
+    assert rotation.step is .None && rotation.secret_id is .None && rotation.rotation_token is .None
+    refuses<SecretsManagerRotationEvent>("{\"Step\":7}", "a text for SecretsManagerRotationEvent.Step")
+    // A member given twice is refused, as ever.
+    refuses<SecretsManagerRotationEvent>("{\"Step\":\"a\",\"Step\":\"b\"}", "a unique field")
+}
+
+/// Issue 25, for every structure that is an event or an answer as a whole: an object without
+/// a member the structure requires is refused, by the name of the structure and the member.
+/// Until 2.0.0 each of these was read, with a text, a number or a list that was empty.
+test "every event and every answer refuses an object without a member it requires, and names the member" {
+    refuses<ApiGatewayV2HttpRequest>("{}", "ApiGatewayV2HttpRequest.version, which is missing")
+    refuses<ApiGatewayV2HttpResponse>("{}", "ApiGatewayV2HttpResponse.statusCode, which is missing")
+    refuses<SqsEvent>("{}", "SqsEvent.Records, which is missing")
+    refuses<SqsBatchResponse>("{}", "SqsBatchResponse.batchItemFailures, which is missing")
+    refuses<S3Event>("{}", "S3Event.Records, which is missing")
+    refuses<EventBridgeEvent>("{}", "EventBridgeEvent.id, which is missing")
+    refuses<ApiGatewayProxyRequest>("{}", "ApiGatewayProxyRequest.resource, which is missing")
+    refuses<ApiGatewayProxyResponse>("{}", "ApiGatewayProxyResponse.statusCode, which is missing")
+    refuses<AlbTargetGroupRequest>("{}", "AlbTargetGroupRequest.httpMethod, which is missing")
+    refuses<AlbTargetGroupResponse>("{}", "AlbTargetGroupResponse.statusCode, which is missing")
+    refuses<SnsEvent>("{}", "SnsEvent.Records, which is missing")
+    refuses<DynamoDbEvent>("{}", "DynamoDbEvent.Records, which is missing")
+    refuses<DynamoDbBatchResponse>("{}", "DynamoDbBatchResponse.batchItemFailures, which is missing")
+    refuses<KinesisEvent>("{}", "KinesisEvent.Records, which is missing")
+    refuses<KinesisBatchResponse>("{}", "KinesisBatchResponse.batchItemFailures, which is missing")
+    refuses<S3BatchJobEvent>("{}", "S3BatchJobEvent.job, which is missing")
+    refuses<S3BatchJobResponse>("{}", "S3BatchJobResponse.invocationSchemaVersion, which is missing")
+    refuses<CognitoDefineAuthChallengeEvent>("{}", "CognitoDefineAuthChallengeEvent.version, which is missing")
+    refuses<CognitoCreateAuthChallengeEvent>("{}", "CognitoCreateAuthChallengeEvent.version, which is missing")
+    refuses<CognitoVerifyAuthChallengeEvent>("{}", "CognitoVerifyAuthChallengeEvent.version, which is missing")
+    refuses<CognitoMigrateUserEvent>("{}", "CognitoMigrateUserEvent.version, which is missing")
+    refuses<CognitoCustomSenderEvent>("{}", "CognitoCustomSenderEvent.version, which is missing")
+    refuses<ActiveMqEvent>("{}", "ActiveMqEvent.messages, which is missing")
+    refuses<DocumentDbEvent>("{}", "DocumentDbEvent.events, which is missing")
+    refuses<IotCustomAuthorizerResponse>("{}", "IotCustomAuthorizerResponse.isAuthenticated, which is missing")
+    refuses<IotPreProvisioningHookResponse>("{}", "IotPreProvisioningHookResponse.allowProvisioning, which is missing")
+    refuses<CognitoPreSignupEvent>("{}", "CognitoPreSignupEvent.version, which is missing")
+    refuses<CognitoPostConfirmationEvent>("{}", "CognitoPostConfirmationEvent.version, which is missing")
+    refuses<CognitoPreAuthenticationEvent>("{}", "CognitoPreAuthenticationEvent.version, which is missing")
+    refuses<CognitoPostAuthenticationEvent>("{}", "CognitoPostAuthenticationEvent.version, which is missing")
+    refuses<CognitoPreTokenGenerationEvent>("{}", "CognitoPreTokenGenerationEvent.version, which is missing")
+    refuses<CognitoPreTokenGenerationV2Event>("{}", "CognitoPreTokenGenerationV2Event.version, which is missing")
+    refuses<CognitoCustomMessageEvent>("{}", "CognitoCustomMessageEvent.version, which is missing")
+    refuses<CloudWatchLogsEvent>("{}", "CloudWatchLogsEvent.awslogs, which is missing")
+    refuses<CloudWatchLogsData>("{}", "CloudWatchLogsData.owner, which is missing")
+    refuses<KafkaEvent>("{}", "KafkaEvent.eventSource, which is missing")
+    refuses<SesEvent>("{}", "SesEvent.Records, which is missing")
+    refuses<SesDisposition>("{}", "SesDisposition.disposition, which is missing")
+    refuses<CloudFormationCustomResourceRequest>("{}", "CloudFormationCustomResourceRequest.RequestType, which is missing")
+    refuses<CloudFormationCustomResourceResponse>("{}", "CloudFormationCustomResourceResponse.Status, which is missing")
+    refuses<FirehoseEvent>("{}", "FirehoseEvent.invocationId, which is missing")
+    refuses<FirehoseResponse>("{}", "FirehoseResponse.records, which is missing")
+    // Of these five no reference has a member that is required: every member is an `Option`, and an empty object is read.
+    assert (try std.json.decode<CognitoInboundFederationEvent>("{}")) is .Ok(_)
+    assert (try std.json.decode<RabbitMqEvent>("{}")) is .Ok(_)
+    assert (try std.json.decode<IotCustomAuthorizerRequest>("{}")) is .Ok(_)
+    assert (try std.json.decode<IotPreProvisioningHookRequest>("{}")) is .Ok(_)
+    assert (try std.json.decode<SecretsManagerRotationEvent>("{}")) is .Ok(_)
+    // What is no object at all is no event.
+    assert (try std.json.decode<SqsEvent>("null")) is .Err(_) && (try std.json.decode<SecretsManagerRotationEvent>("null")) is .Err(_)
+    assert (try std.json.decode<SqsEvent>("[]")) is .Err(_) && (try std.json.decode<SecretsManagerRotationEvent>("[]")) is .Err(_)
+    assert (try std.json.decode<SqsEvent>("\"text\"")) is .Err(_) && (try std.json.decode<SecretsManagerRotationEvent>("\"text\"")) is .Err(_)
+    assert (try std.json.decode<SqsEvent>("7")) is .Err(_) && (try std.json.decode<SecretsManagerRotationEvent>("7")) is .Err(_)
 }

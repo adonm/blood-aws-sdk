@@ -67,7 +67,7 @@ priv fn serve_sns(kind: str) needs { aws.lambda_runtime.RuntimeApi, std.sys.Stdi
 
 priv fn serve_s3(kind: str) needs { aws.lambda_runtime.RuntimeApi, std.sys.Stdio } fails { aws.Error } {
     aws.lambda_runtime.run<aws.lambda_runtime.events.S3Event, Done>({ event, _ctx =>
-        let first = if event.records.len() > 0 { "first eventName=${event.records[0].event_name} bucket=${event.records[0].s3.bucket.name} key=${event.records[0].s3.object.key}" } else { "no record" }
+        let first = if event.records.len() > 0 { "first eventName=${event.records[0].event_name} bucket=${event.records[0].s3.bucket.name} key=${if event.records[0].s3.object is .Some(object) { object.key.clone() } else { "(no object)" }}" } else { "no record" }
         .Ok(typed(kind, "S3Event records=${event.records.len()} ${first}"))
     })?
 }
@@ -105,7 +105,7 @@ priv fn serve_logs(kind: str) needs { aws.lambda_runtime.RuntimeApi, std.sys.Std
 
 priv fn serve_http(kind: str) needs { aws.lambda_runtime.RuntimeApi, std.sys.Stdio } fails { aws.Error } {
     aws.lambda_runtime.run<aws.lambda_runtime.events.ApiGatewayV2HttpRequest, aws.lambda_runtime.events.ApiGatewayV2HttpResponse>({ request, _ctx =>
-        let read = typed(kind, "ApiGatewayV2HttpRequest routeKey=${request.route_key} rawPath=${request.raw_path} rawQueryString=${request.raw_query_string} method=${request.request_context.http.method} domainName=${request.request_context.domain_name}")
+        let read = typed(kind, "ApiGatewayV2HttpRequest routeKey=${request.route_key ?? "(none)"} rawPath=${request.raw_path} rawQueryString=${request.raw_query_string} method=${request.request_context.http.method} domainName=${request.request_context.domain_name}")
         let headers: Map<str, str> = Map.new()
         headers.insert("content-type", "application/json")
         .Ok(aws.lambda_runtime.events.ApiGatewayV2HttpResponse {

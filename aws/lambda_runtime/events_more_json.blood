@@ -8,7 +8,7 @@ impl std.Json for CognitoCallerContext {
         let more = false
         std.json.put(mut out, mut at, "{")
         aws.internal.json_member<str>(mut out, mut at, mut more, "awsSdkVersion", x.aws_sdk_version)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "clientId", x.client_id)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "clientId", x.client_id)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -18,6 +18,7 @@ impl std.Json for CognitoCallerContext {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CognitoCallerContext fails { std.json.Bad } {
         let out: CognitoCallerContext = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -27,20 +28,21 @@ impl std.Json for CognitoCallerContext {
             match key {
                 "awsSdkVersion" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.aws_sdk_version = text_at(bytes, mut at, depth)?
+                    out.aws_sdk_version = text_at(bytes, mut at, depth, "CognitoCallerContext.awsSdkVersion")?
                 },
                 "clientId" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.client_id = text_at(bytes, mut at, depth)?
+                    out.client_id = opt_text_at(bytes, mut at, depth, "CognitoCallerContext.clientId")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "CognitoCallerContext.awsSdkVersion")?
         out
     }
 
     fn absent() -> CognitoCallerContext fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoCallerContext")
     }
 }
 
@@ -60,6 +62,7 @@ impl std.Json for CognitoPreSignupRequest {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CognitoPreSignupRequest fails { std.json.Bad } {
         let out: CognitoPreSignupRequest = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -69,24 +72,25 @@ impl std.Json for CognitoPreSignupRequest {
             match key {
                 "userAttributes" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.user_attributes = text_map_at(bytes, mut at, depth)?
+                    out.user_attributes = value_at<Map<str, str>>(bytes, mut at, depth, "CognitoPreSignupRequest.userAttributes")?
                 },
                 "validationData" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.validation_data = opt_text_map_at(bytes, mut at, depth)?
+                    out.validation_data = opt_value_at<Map<str, str>>(bytes, mut at, depth, "CognitoPreSignupRequest.validationData")?
                 },
                 "clientMetadata" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.client_metadata = opt_text_map_at(bytes, mut at, depth)?
+                    out.client_metadata = opt_value_at<Map<str, str>>(bytes, mut at, depth, "CognitoPreSignupRequest.clientMetadata")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "CognitoPreSignupRequest.userAttributes")?
         out
     }
 
     fn absent() -> CognitoPreSignupRequest fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoPreSignupRequest")
     }
 }
 
@@ -94,9 +98,9 @@ impl std.Json for CognitoPreSignupResponse {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
         let more = false
         std.json.put(mut out, mut at, "{")
-        aws.internal.json_member<bool>(mut out, mut at, mut more, "autoConfirmUser", x.auto_confirm_user)
-        aws.internal.json_member<bool>(mut out, mut at, mut more, "autoVerifyEmail", x.auto_verify_email)
-        aws.internal.json_member<bool>(mut out, mut at, mut more, "autoVerifyPhone", x.auto_verify_phone)
+        aws.internal.json_member_opt<bool>(mut out, mut at, mut more, "autoConfirmUser", x.auto_confirm_user)
+        aws.internal.json_member_opt<bool>(mut out, mut at, mut more, "autoVerifyEmail", x.auto_verify_email)
+        aws.internal.json_member_opt<bool>(mut out, mut at, mut more, "autoVerifyPhone", x.auto_verify_phone)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -115,15 +119,15 @@ impl std.Json for CognitoPreSignupResponse {
             match key {
                 "autoConfirmUser" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.auto_confirm_user = flag_at(bytes, mut at, depth)?
+                    out.auto_confirm_user = opt_flag_at(bytes, mut at, depth, "CognitoPreSignupResponse.autoConfirmUser")?
                 },
                 "autoVerifyEmail" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.auto_verify_email = flag_at(bytes, mut at, depth)?
+                    out.auto_verify_email = opt_flag_at(bytes, mut at, depth, "CognitoPreSignupResponse.autoVerifyEmail")?
                 },
                 "autoVerifyPhone" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.auto_verify_phone = flag_at(bytes, mut at, depth)?
+                    out.auto_verify_phone = opt_flag_at(bytes, mut at, depth, "CognitoPreSignupResponse.autoVerifyPhone")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
@@ -132,7 +136,7 @@ impl std.Json for CognitoPreSignupResponse {
     }
 
     fn absent() -> CognitoPreSignupResponse fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoPreSignupResponse")
     }
 }
 
@@ -144,7 +148,7 @@ impl std.Json for CognitoPreSignupEvent {
         aws.internal.json_member<str>(mut out, mut at, mut more, "triggerSource", x.trigger_source)
         aws.internal.json_member<str>(mut out, mut at, mut more, "region", x.aws_region)
         aws.internal.json_member<str>(mut out, mut at, mut more, "userPoolId", x.user_pool_id)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "userName", x.user_name)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "userName", x.user_name)
         aws.internal.json_member<CognitoCallerContext>(mut out, mut at, mut more, "callerContext", x.caller_context)
         aws.internal.json_member<CognitoPreSignupRequest>(mut out, mut at, mut more, "request", x.request)
         aws.internal.json_member<CognitoPreSignupResponse>(mut out, mut at, mut more, "response", x.response)
@@ -157,6 +161,7 @@ impl std.Json for CognitoPreSignupEvent {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CognitoPreSignupEvent fails { std.json.Bad } {
         let out: CognitoPreSignupEvent = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -166,44 +171,51 @@ impl std.Json for CognitoPreSignupEvent {
             match key {
                 "version" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.version = text_at(bytes, mut at, depth)?
+                    out.version = text_at(bytes, mut at, depth, "CognitoPreSignupEvent.version")?
                 },
                 "triggerSource" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.trigger_source = text_at(bytes, mut at, depth)?
+                    out.trigger_source = text_at(bytes, mut at, depth, "CognitoPreSignupEvent.triggerSource")?
                 },
                 "region" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.aws_region = text_at(bytes, mut at, depth)?
+                    out.aws_region = text_at(bytes, mut at, depth, "CognitoPreSignupEvent.region")?
                 },
                 "userPoolId" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.user_pool_id = text_at(bytes, mut at, depth)?
+                    out.user_pool_id = text_at(bytes, mut at, depth, "CognitoPreSignupEvent.userPoolId")?
                 },
                 "userName" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.user_name = text_at(bytes, mut at, depth)?
+                    out.user_name = opt_text_at(bytes, mut at, depth, "CognitoPreSignupEvent.userName")?
                 },
                 "callerContext" => {
                     aws.internal.json_once(mut seen, 5, found, key)?
-                    out.caller_context = of_at<CognitoCallerContext>(bytes, mut at, depth, key)?
+                    out.caller_context = value_at<CognitoCallerContext>(bytes, mut at, depth, "CognitoPreSignupEvent.callerContext")?
                 },
                 "request" => {
                     aws.internal.json_once(mut seen, 6, found, key)?
-                    out.request = of_at<CognitoPreSignupRequest>(bytes, mut at, depth, key)?
+                    out.request = value_at<CognitoPreSignupRequest>(bytes, mut at, depth, "CognitoPreSignupEvent.request")?
                 },
                 "response" => {
                     aws.internal.json_once(mut seen, 7, found, key)?
-                    out.response = of_at<CognitoPreSignupResponse>(bytes, mut at, depth, key)?
+                    out.response = value_at<CognitoPreSignupResponse>(bytes, mut at, depth, "CognitoPreSignupEvent.response")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "CognitoPreSignupEvent.version")?
+        need(seen, 1, open, "CognitoPreSignupEvent.triggerSource")?
+        need(seen, 2, open, "CognitoPreSignupEvent.region")?
+        need(seen, 3, open, "CognitoPreSignupEvent.userPoolId")?
+        need(seen, 5, open, "CognitoPreSignupEvent.callerContext")?
+        need(seen, 6, open, "CognitoPreSignupEvent.request")?
+        need(seen, 7, open, "CognitoPreSignupEvent.response")?
         out
     }
 
     fn absent() -> CognitoPreSignupEvent fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoPreSignupEvent")
     }
 }
 
@@ -211,7 +223,7 @@ impl std.Json for CognitoPostConfirmationRequest {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
         let more = false
         std.json.put(mut out, mut at, "{")
-        aws.internal.json_member<Map<str, str>>(mut out, mut at, mut more, "userAttributes", x.user_attributes)
+        aws.internal.json_member<Map<str, std.json.Value>>(mut out, mut at, mut more, "userAttributes", x.user_attributes)
         aws.internal.json_member_opt<Map<str, str>>(mut out, mut at, mut more, "clientMetadata", x.client_metadata)
         std.json.put(mut out, mut at, "}")
     }
@@ -222,6 +234,7 @@ impl std.Json for CognitoPostConfirmationRequest {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CognitoPostConfirmationRequest fails { std.json.Bad } {
         let out: CognitoPostConfirmationRequest = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -231,20 +244,21 @@ impl std.Json for CognitoPostConfirmationRequest {
             match key {
                 "userAttributes" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.user_attributes = text_map_at(bytes, mut at, depth)?
+                    out.user_attributes = value_at<Map<str, std.json.Value>>(bytes, mut at, depth, "CognitoPostConfirmationRequest.userAttributes")?
                 },
                 "clientMetadata" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.client_metadata = opt_text_map_at(bytes, mut at, depth)?
+                    out.client_metadata = opt_value_at<Map<str, str>>(bytes, mut at, depth, "CognitoPostConfirmationRequest.clientMetadata")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "CognitoPostConfirmationRequest.userAttributes")?
         out
     }
 
     fn absent() -> CognitoPostConfirmationRequest fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoPostConfirmationRequest")
     }
 }
 
@@ -256,7 +270,7 @@ impl std.Json for CognitoPostConfirmationEvent {
         aws.internal.json_member<str>(mut out, mut at, mut more, "triggerSource", x.trigger_source)
         aws.internal.json_member<str>(mut out, mut at, mut more, "region", x.aws_region)
         aws.internal.json_member<str>(mut out, mut at, mut more, "userPoolId", x.user_pool_id)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "userName", x.user_name)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "userName", x.user_name)
         aws.internal.json_member<CognitoCallerContext>(mut out, mut at, mut more, "callerContext", x.caller_context)
         aws.internal.json_member<CognitoPostConfirmationRequest>(mut out, mut at, mut more, "request", x.request)
         // Cognito expects the answer of this trigger there, and it has no member.
@@ -271,6 +285,7 @@ impl std.Json for CognitoPostConfirmationEvent {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CognitoPostConfirmationEvent fails { std.json.Bad } {
         let out: CognitoPostConfirmationEvent = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -280,40 +295,46 @@ impl std.Json for CognitoPostConfirmationEvent {
             match key {
                 "version" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.version = text_at(bytes, mut at, depth)?
+                    out.version = text_at(bytes, mut at, depth, "CognitoPostConfirmationEvent.version")?
                 },
                 "triggerSource" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.trigger_source = text_at(bytes, mut at, depth)?
+                    out.trigger_source = text_at(bytes, mut at, depth, "CognitoPostConfirmationEvent.triggerSource")?
                 },
                 "region" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.aws_region = text_at(bytes, mut at, depth)?
+                    out.aws_region = text_at(bytes, mut at, depth, "CognitoPostConfirmationEvent.region")?
                 },
                 "userPoolId" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.user_pool_id = text_at(bytes, mut at, depth)?
+                    out.user_pool_id = text_at(bytes, mut at, depth, "CognitoPostConfirmationEvent.userPoolId")?
                 },
                 "userName" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.user_name = text_at(bytes, mut at, depth)?
+                    out.user_name = opt_text_at(bytes, mut at, depth, "CognitoPostConfirmationEvent.userName")?
                 },
                 "callerContext" => {
                     aws.internal.json_once(mut seen, 5, found, key)?
-                    out.caller_context = of_at<CognitoCallerContext>(bytes, mut at, depth, key)?
+                    out.caller_context = value_at<CognitoCallerContext>(bytes, mut at, depth, "CognitoPostConfirmationEvent.callerContext")?
                 },
                 "request" => {
                     aws.internal.json_once(mut seen, 6, found, key)?
-                    out.request = of_at<CognitoPostConfirmationRequest>(bytes, mut at, depth, key)?
+                    out.request = value_at<CognitoPostConfirmationRequest>(bytes, mut at, depth, "CognitoPostConfirmationEvent.request")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "CognitoPostConfirmationEvent.version")?
+        need(seen, 1, open, "CognitoPostConfirmationEvent.triggerSource")?
+        need(seen, 2, open, "CognitoPostConfirmationEvent.region")?
+        need(seen, 3, open, "CognitoPostConfirmationEvent.userPoolId")?
+        need(seen, 5, open, "CognitoPostConfirmationEvent.callerContext")?
+        need(seen, 6, open, "CognitoPostConfirmationEvent.request")?
         out
     }
 
     fn absent() -> CognitoPostConfirmationEvent fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoPostConfirmationEvent")
     }
 }
 
@@ -323,7 +344,7 @@ impl std.Json for CognitoPreAuthenticationRequest {
         std.json.put(mut out, mut at, "{")
         aws.internal.json_member<Map<str, str>>(mut out, mut at, mut more, "userAttributes", x.user_attributes)
         aws.internal.json_member_opt<Map<str, str>>(mut out, mut at, mut more, "validationData", x.validation_data)
-        aws.internal.json_member<bool>(mut out, mut at, mut more, "userNotFound", x.user_not_found)
+        aws.internal.json_member_opt<bool>(mut out, mut at, mut more, "userNotFound", x.user_not_found)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -333,6 +354,7 @@ impl std.Json for CognitoPreAuthenticationRequest {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CognitoPreAuthenticationRequest fails { std.json.Bad } {
         let out: CognitoPreAuthenticationRequest = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -342,24 +364,25 @@ impl std.Json for CognitoPreAuthenticationRequest {
             match key {
                 "userAttributes" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.user_attributes = text_map_at(bytes, mut at, depth)?
+                    out.user_attributes = value_at<Map<str, str>>(bytes, mut at, depth, "CognitoPreAuthenticationRequest.userAttributes")?
                 },
                 "validationData" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.validation_data = opt_text_map_at(bytes, mut at, depth)?
+                    out.validation_data = opt_value_at<Map<str, str>>(bytes, mut at, depth, "CognitoPreAuthenticationRequest.validationData")?
                 },
                 "userNotFound" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.user_not_found = flag_at(bytes, mut at, depth)?
+                    out.user_not_found = opt_flag_at(bytes, mut at, depth, "CognitoPreAuthenticationRequest.userNotFound")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "CognitoPreAuthenticationRequest.userAttributes")?
         out
     }
 
     fn absent() -> CognitoPreAuthenticationRequest fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoPreAuthenticationRequest")
     }
 }
 
@@ -371,7 +394,7 @@ impl std.Json for CognitoPreAuthenticationEvent {
         aws.internal.json_member<str>(mut out, mut at, mut more, "triggerSource", x.trigger_source)
         aws.internal.json_member<str>(mut out, mut at, mut more, "region", x.aws_region)
         aws.internal.json_member<str>(mut out, mut at, mut more, "userPoolId", x.user_pool_id)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "userName", x.user_name)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "userName", x.user_name)
         aws.internal.json_member<CognitoCallerContext>(mut out, mut at, mut more, "callerContext", x.caller_context)
         aws.internal.json_member<CognitoPreAuthenticationRequest>(mut out, mut at, mut more, "request", x.request)
         // Cognito expects the answer of this trigger there, and it has no member.
@@ -386,6 +409,7 @@ impl std.Json for CognitoPreAuthenticationEvent {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CognitoPreAuthenticationEvent fails { std.json.Bad } {
         let out: CognitoPreAuthenticationEvent = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -395,40 +419,46 @@ impl std.Json for CognitoPreAuthenticationEvent {
             match key {
                 "version" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.version = text_at(bytes, mut at, depth)?
+                    out.version = text_at(bytes, mut at, depth, "CognitoPreAuthenticationEvent.version")?
                 },
                 "triggerSource" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.trigger_source = text_at(bytes, mut at, depth)?
+                    out.trigger_source = text_at(bytes, mut at, depth, "CognitoPreAuthenticationEvent.triggerSource")?
                 },
                 "region" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.aws_region = text_at(bytes, mut at, depth)?
+                    out.aws_region = text_at(bytes, mut at, depth, "CognitoPreAuthenticationEvent.region")?
                 },
                 "userPoolId" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.user_pool_id = text_at(bytes, mut at, depth)?
+                    out.user_pool_id = text_at(bytes, mut at, depth, "CognitoPreAuthenticationEvent.userPoolId")?
                 },
                 "userName" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.user_name = text_at(bytes, mut at, depth)?
+                    out.user_name = opt_text_at(bytes, mut at, depth, "CognitoPreAuthenticationEvent.userName")?
                 },
                 "callerContext" => {
                     aws.internal.json_once(mut seen, 5, found, key)?
-                    out.caller_context = of_at<CognitoCallerContext>(bytes, mut at, depth, key)?
+                    out.caller_context = value_at<CognitoCallerContext>(bytes, mut at, depth, "CognitoPreAuthenticationEvent.callerContext")?
                 },
                 "request" => {
                     aws.internal.json_once(mut seen, 6, found, key)?
-                    out.request = of_at<CognitoPreAuthenticationRequest>(bytes, mut at, depth, key)?
+                    out.request = value_at<CognitoPreAuthenticationRequest>(bytes, mut at, depth, "CognitoPreAuthenticationEvent.request")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "CognitoPreAuthenticationEvent.version")?
+        need(seen, 1, open, "CognitoPreAuthenticationEvent.triggerSource")?
+        need(seen, 2, open, "CognitoPreAuthenticationEvent.region")?
+        need(seen, 3, open, "CognitoPreAuthenticationEvent.userPoolId")?
+        need(seen, 5, open, "CognitoPreAuthenticationEvent.callerContext")?
+        need(seen, 6, open, "CognitoPreAuthenticationEvent.request")?
         out
     }
 
     fn absent() -> CognitoPreAuthenticationEvent fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoPreAuthenticationEvent")
     }
 }
 
@@ -436,7 +466,7 @@ impl std.Json for CognitoPostAuthenticationRequest {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
         let more = false
         std.json.put(mut out, mut at, "{")
-        aws.internal.json_member<bool>(mut out, mut at, mut more, "newDeviceUsed", x.new_device_used)
+        aws.internal.json_member_opt<bool>(mut out, mut at, mut more, "newDeviceUsed", x.new_device_used)
         aws.internal.json_member<Map<str, str>>(mut out, mut at, mut more, "userAttributes", x.user_attributes)
         aws.internal.json_member_opt<Map<str, str>>(mut out, mut at, mut more, "clientMetadata", x.client_metadata)
         std.json.put(mut out, mut at, "}")
@@ -448,6 +478,7 @@ impl std.Json for CognitoPostAuthenticationRequest {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CognitoPostAuthenticationRequest fails { std.json.Bad } {
         let out: CognitoPostAuthenticationRequest = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -457,24 +488,25 @@ impl std.Json for CognitoPostAuthenticationRequest {
             match key {
                 "newDeviceUsed" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.new_device_used = flag_at(bytes, mut at, depth)?
+                    out.new_device_used = opt_flag_at(bytes, mut at, depth, "CognitoPostAuthenticationRequest.newDeviceUsed")?
                 },
                 "userAttributes" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.user_attributes = text_map_at(bytes, mut at, depth)?
+                    out.user_attributes = value_at<Map<str, str>>(bytes, mut at, depth, "CognitoPostAuthenticationRequest.userAttributes")?
                 },
                 "clientMetadata" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.client_metadata = opt_text_map_at(bytes, mut at, depth)?
+                    out.client_metadata = opt_value_at<Map<str, str>>(bytes, mut at, depth, "CognitoPostAuthenticationRequest.clientMetadata")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 1, open, "CognitoPostAuthenticationRequest.userAttributes")?
         out
     }
 
     fn absent() -> CognitoPostAuthenticationRequest fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoPostAuthenticationRequest")
     }
 }
 
@@ -486,7 +518,7 @@ impl std.Json for CognitoPostAuthenticationEvent {
         aws.internal.json_member<str>(mut out, mut at, mut more, "triggerSource", x.trigger_source)
         aws.internal.json_member<str>(mut out, mut at, mut more, "region", x.aws_region)
         aws.internal.json_member<str>(mut out, mut at, mut more, "userPoolId", x.user_pool_id)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "userName", x.user_name)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "userName", x.user_name)
         aws.internal.json_member<CognitoCallerContext>(mut out, mut at, mut more, "callerContext", x.caller_context)
         aws.internal.json_member<CognitoPostAuthenticationRequest>(mut out, mut at, mut more, "request", x.request)
         // Cognito expects the answer of this trigger there, and it has no member.
@@ -501,6 +533,7 @@ impl std.Json for CognitoPostAuthenticationEvent {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CognitoPostAuthenticationEvent fails { std.json.Bad } {
         let out: CognitoPostAuthenticationEvent = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -510,40 +543,46 @@ impl std.Json for CognitoPostAuthenticationEvent {
             match key {
                 "version" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.version = text_at(bytes, mut at, depth)?
+                    out.version = text_at(bytes, mut at, depth, "CognitoPostAuthenticationEvent.version")?
                 },
                 "triggerSource" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.trigger_source = text_at(bytes, mut at, depth)?
+                    out.trigger_source = text_at(bytes, mut at, depth, "CognitoPostAuthenticationEvent.triggerSource")?
                 },
                 "region" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.aws_region = text_at(bytes, mut at, depth)?
+                    out.aws_region = text_at(bytes, mut at, depth, "CognitoPostAuthenticationEvent.region")?
                 },
                 "userPoolId" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.user_pool_id = text_at(bytes, mut at, depth)?
+                    out.user_pool_id = text_at(bytes, mut at, depth, "CognitoPostAuthenticationEvent.userPoolId")?
                 },
                 "userName" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.user_name = text_at(bytes, mut at, depth)?
+                    out.user_name = opt_text_at(bytes, mut at, depth, "CognitoPostAuthenticationEvent.userName")?
                 },
                 "callerContext" => {
                     aws.internal.json_once(mut seen, 5, found, key)?
-                    out.caller_context = of_at<CognitoCallerContext>(bytes, mut at, depth, key)?
+                    out.caller_context = value_at<CognitoCallerContext>(bytes, mut at, depth, "CognitoPostAuthenticationEvent.callerContext")?
                 },
                 "request" => {
                     aws.internal.json_once(mut seen, 6, found, key)?
-                    out.request = of_at<CognitoPostAuthenticationRequest>(bytes, mut at, depth, key)?
+                    out.request = value_at<CognitoPostAuthenticationRequest>(bytes, mut at, depth, "CognitoPostAuthenticationEvent.request")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "CognitoPostAuthenticationEvent.version")?
+        need(seen, 1, open, "CognitoPostAuthenticationEvent.triggerSource")?
+        need(seen, 2, open, "CognitoPostAuthenticationEvent.region")?
+        need(seen, 3, open, "CognitoPostAuthenticationEvent.userPoolId")?
+        need(seen, 5, open, "CognitoPostAuthenticationEvent.callerContext")?
+        need(seen, 6, open, "CognitoPostAuthenticationEvent.request")?
         out
     }
 
     fn absent() -> CognitoPostAuthenticationEvent fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoPostAuthenticationEvent")
     }
 }
 
@@ -572,15 +611,15 @@ impl std.Json for CognitoGroupConfiguration {
             match key {
                 "groupsToOverride" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.groups_to_override = opt_texts_at(bytes, mut at, depth)?
+                    out.groups_to_override = opt_value_at<Vec<str>>(bytes, mut at, depth, "CognitoGroupConfiguration.groupsToOverride")?
                 },
                 "iamRolesToOverride" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.iam_roles_to_override = opt_texts_at(bytes, mut at, depth)?
+                    out.iam_roles_to_override = opt_value_at<Vec<str>>(bytes, mut at, depth, "CognitoGroupConfiguration.iamRolesToOverride")?
                 },
                 "preferredRole" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.preferred_role = opt_text_at(bytes, mut at, depth)?
+                    out.preferred_role = opt_text_at(bytes, mut at, depth, "CognitoGroupConfiguration.preferredRole")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
@@ -589,7 +628,7 @@ impl std.Json for CognitoGroupConfiguration {
     }
 
     fn absent() -> CognitoGroupConfiguration fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoGroupConfiguration")
     }
 }
 
@@ -598,7 +637,7 @@ impl std.Json for CognitoPreTokenGenerationRequest {
         let more = false
         std.json.put(mut out, mut at, "{")
         aws.internal.json_member<Map<str, str>>(mut out, mut at, mut more, "userAttributes", x.user_attributes)
-        aws.internal.json_member<CognitoGroupConfiguration>(mut out, mut at, mut more, "groupConfiguration", x.group_configuration)
+        aws.internal.json_member_opt<CognitoGroupConfiguration>(mut out, mut at, mut more, "groupConfiguration", x.group_configuration)
         aws.internal.json_member_opt<Map<str, str>>(mut out, mut at, mut more, "clientMetadata", x.client_metadata)
         std.json.put(mut out, mut at, "}")
     }
@@ -609,6 +648,7 @@ impl std.Json for CognitoPreTokenGenerationRequest {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CognitoPreTokenGenerationRequest fails { std.json.Bad } {
         let out: CognitoPreTokenGenerationRequest = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -618,24 +658,25 @@ impl std.Json for CognitoPreTokenGenerationRequest {
             match key {
                 "userAttributes" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.user_attributes = text_map_at(bytes, mut at, depth)?
+                    out.user_attributes = value_at<Map<str, str>>(bytes, mut at, depth, "CognitoPreTokenGenerationRequest.userAttributes")?
                 },
                 "groupConfiguration" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.group_configuration = of_at<CognitoGroupConfiguration>(bytes, mut at, depth, key)?
+                    out.group_configuration = opt_value_at<CognitoGroupConfiguration>(bytes, mut at, depth, "CognitoPreTokenGenerationRequest.groupConfiguration")?
                 },
                 "clientMetadata" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.client_metadata = opt_text_map_at(bytes, mut at, depth)?
+                    out.client_metadata = opt_value_at<Map<str, str>>(bytes, mut at, depth, "CognitoPreTokenGenerationRequest.clientMetadata")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "CognitoPreTokenGenerationRequest.userAttributes")?
         out
     }
 
     fn absent() -> CognitoPreTokenGenerationRequest fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoPreTokenGenerationRequest")
     }
 }
 
@@ -664,15 +705,15 @@ impl std.Json for CognitoClaimsOverrideDetails {
             match key {
                 "claimsToAddOrOverride" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.claims_to_add_or_override = opt_text_map_at(bytes, mut at, depth)?
+                    out.claims_to_add_or_override = opt_value_at<Map<str, str>>(bytes, mut at, depth, "CognitoClaimsOverrideDetails.claimsToAddOrOverride")?
                 },
                 "claimsToSuppress" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.claims_to_suppress = opt_texts_at(bytes, mut at, depth)?
+                    out.claims_to_suppress = opt_value_at<Vec<str>>(bytes, mut at, depth, "CognitoClaimsOverrideDetails.claimsToSuppress")?
                 },
                 "groupOverrideDetails" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.group_override_details = opt_at<CognitoGroupConfiguration>(bytes, mut at, depth, key)?
+                    out.group_override_details = opt_value_at<CognitoGroupConfiguration>(bytes, mut at, depth, "CognitoClaimsOverrideDetails.groupOverrideDetails")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
@@ -681,7 +722,7 @@ impl std.Json for CognitoClaimsOverrideDetails {
     }
 
     fn absent() -> CognitoClaimsOverrideDetails fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoClaimsOverrideDetails")
     }
 }
 
@@ -708,7 +749,7 @@ impl std.Json for CognitoPreTokenGenerationResponse {
             match key {
                 "claimsOverrideDetails" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.claims_override_details = opt_at<CognitoClaimsOverrideDetails>(bytes, mut at, depth, key)?
+                    out.claims_override_details = opt_value_at<CognitoClaimsOverrideDetails>(bytes, mut at, depth, "CognitoPreTokenGenerationResponse.claimsOverrideDetails")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
@@ -717,7 +758,7 @@ impl std.Json for CognitoPreTokenGenerationResponse {
     }
 
     fn absent() -> CognitoPreTokenGenerationResponse fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoPreTokenGenerationResponse")
     }
 }
 
@@ -729,7 +770,7 @@ impl std.Json for CognitoPreTokenGenerationEvent {
         aws.internal.json_member<str>(mut out, mut at, mut more, "triggerSource", x.trigger_source)
         aws.internal.json_member<str>(mut out, mut at, mut more, "region", x.aws_region)
         aws.internal.json_member<str>(mut out, mut at, mut more, "userPoolId", x.user_pool_id)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "userName", x.user_name)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "userName", x.user_name)
         aws.internal.json_member<CognitoCallerContext>(mut out, mut at, mut more, "callerContext", x.caller_context)
         aws.internal.json_member<CognitoPreTokenGenerationRequest>(mut out, mut at, mut more, "request", x.request)
         aws.internal.json_member<CognitoPreTokenGenerationResponse>(mut out, mut at, mut more, "response", x.response)
@@ -742,6 +783,7 @@ impl std.Json for CognitoPreTokenGenerationEvent {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CognitoPreTokenGenerationEvent fails { std.json.Bad } {
         let out: CognitoPreTokenGenerationEvent = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -751,44 +793,51 @@ impl std.Json for CognitoPreTokenGenerationEvent {
             match key {
                 "version" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.version = text_at(bytes, mut at, depth)?
+                    out.version = text_at(bytes, mut at, depth, "CognitoPreTokenGenerationEvent.version")?
                 },
                 "triggerSource" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.trigger_source = text_at(bytes, mut at, depth)?
+                    out.trigger_source = text_at(bytes, mut at, depth, "CognitoPreTokenGenerationEvent.triggerSource")?
                 },
                 "region" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.aws_region = text_at(bytes, mut at, depth)?
+                    out.aws_region = text_at(bytes, mut at, depth, "CognitoPreTokenGenerationEvent.region")?
                 },
                 "userPoolId" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.user_pool_id = text_at(bytes, mut at, depth)?
+                    out.user_pool_id = text_at(bytes, mut at, depth, "CognitoPreTokenGenerationEvent.userPoolId")?
                 },
                 "userName" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.user_name = text_at(bytes, mut at, depth)?
+                    out.user_name = opt_text_at(bytes, mut at, depth, "CognitoPreTokenGenerationEvent.userName")?
                 },
                 "callerContext" => {
                     aws.internal.json_once(mut seen, 5, found, key)?
-                    out.caller_context = of_at<CognitoCallerContext>(bytes, mut at, depth, key)?
+                    out.caller_context = value_at<CognitoCallerContext>(bytes, mut at, depth, "CognitoPreTokenGenerationEvent.callerContext")?
                 },
                 "request" => {
                     aws.internal.json_once(mut seen, 6, found, key)?
-                    out.request = of_at<CognitoPreTokenGenerationRequest>(bytes, mut at, depth, key)?
+                    out.request = value_at<CognitoPreTokenGenerationRequest>(bytes, mut at, depth, "CognitoPreTokenGenerationEvent.request")?
                 },
                 "response" => {
                     aws.internal.json_once(mut seen, 7, found, key)?
-                    out.response = of_at<CognitoPreTokenGenerationResponse>(bytes, mut at, depth, key)?
+                    out.response = value_at<CognitoPreTokenGenerationResponse>(bytes, mut at, depth, "CognitoPreTokenGenerationEvent.response")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "CognitoPreTokenGenerationEvent.version")?
+        need(seen, 1, open, "CognitoPreTokenGenerationEvent.triggerSource")?
+        need(seen, 2, open, "CognitoPreTokenGenerationEvent.region")?
+        need(seen, 3, open, "CognitoPreTokenGenerationEvent.userPoolId")?
+        need(seen, 5, open, "CognitoPreTokenGenerationEvent.callerContext")?
+        need(seen, 6, open, "CognitoPreTokenGenerationEvent.request")?
+        need(seen, 7, open, "CognitoPreTokenGenerationEvent.response")?
         out
     }
 
     fn absent() -> CognitoPreTokenGenerationEvent fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoPreTokenGenerationEvent")
     }
 }
 
@@ -797,9 +846,9 @@ impl std.Json for CognitoPreTokenGenerationV2Request {
         let more = false
         std.json.put(mut out, mut at, "{")
         aws.internal.json_member<Map<str, str>>(mut out, mut at, mut more, "userAttributes", x.user_attributes)
-        aws.internal.json_member<CognitoGroupConfiguration>(mut out, mut at, mut more, "groupConfiguration", x.group_configuration)
+        aws.internal.json_member_opt<CognitoGroupConfiguration>(mut out, mut at, mut more, "groupConfiguration", x.group_configuration)
         aws.internal.json_member_opt<Map<str, str>>(mut out, mut at, mut more, "clientMetadata", x.client_metadata)
-        aws.internal.json_member<Vec<str>>(mut out, mut at, mut more, "scopes", x.scopes)
+        aws.internal.json_member_opt<Vec<str>>(mut out, mut at, mut more, "scopes", x.scopes)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -809,6 +858,7 @@ impl std.Json for CognitoPreTokenGenerationV2Request {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CognitoPreTokenGenerationV2Request fails { std.json.Bad } {
         let out: CognitoPreTokenGenerationV2Request = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -818,28 +868,29 @@ impl std.Json for CognitoPreTokenGenerationV2Request {
             match key {
                 "userAttributes" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.user_attributes = text_map_at(bytes, mut at, depth)?
+                    out.user_attributes = value_at<Map<str, str>>(bytes, mut at, depth, "CognitoPreTokenGenerationV2Request.userAttributes")?
                 },
                 "groupConfiguration" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.group_configuration = of_at<CognitoGroupConfiguration>(bytes, mut at, depth, key)?
+                    out.group_configuration = opt_value_at<CognitoGroupConfiguration>(bytes, mut at, depth, "CognitoPreTokenGenerationV2Request.groupConfiguration")?
                 },
                 "clientMetadata" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.client_metadata = opt_text_map_at(bytes, mut at, depth)?
+                    out.client_metadata = opt_value_at<Map<str, str>>(bytes, mut at, depth, "CognitoPreTokenGenerationV2Request.clientMetadata")?
                 },
                 "scopes" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.scopes = texts_at(bytes, mut at, depth)?
+                    out.scopes = opt_value_at<Vec<str>>(bytes, mut at, depth, "CognitoPreTokenGenerationV2Request.scopes")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "CognitoPreTokenGenerationV2Request.userAttributes")?
         out
     }
 
     fn absent() -> CognitoPreTokenGenerationV2Request fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoPreTokenGenerationV2Request")
     }
 }
 
@@ -867,11 +918,11 @@ impl std.Json for CognitoIdTokenGeneration {
             match key {
                 "claimsToAddOrOverride" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.claims_to_add_or_override = opt_at<Map<str, std.json.Value>>(bytes, mut at, depth, key)?
+                    out.claims_to_add_or_override = opt_value_at<Map<str, std.json.Value>>(bytes, mut at, depth, "CognitoIdTokenGeneration.claimsToAddOrOverride")?
                 },
                 "claimsToSuppress" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.claims_to_suppress = opt_texts_at(bytes, mut at, depth)?
+                    out.claims_to_suppress = opt_value_at<Vec<str>>(bytes, mut at, depth, "CognitoIdTokenGeneration.claimsToSuppress")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
@@ -880,7 +931,7 @@ impl std.Json for CognitoIdTokenGeneration {
     }
 
     fn absent() -> CognitoIdTokenGeneration fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoIdTokenGeneration")
     }
 }
 
@@ -910,19 +961,19 @@ impl std.Json for CognitoAccessTokenGeneration {
             match key {
                 "claimsToAddOrOverride" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.claims_to_add_or_override = opt_at<Map<str, std.json.Value>>(bytes, mut at, depth, key)?
+                    out.claims_to_add_or_override = opt_value_at<Map<str, std.json.Value>>(bytes, mut at, depth, "CognitoAccessTokenGeneration.claimsToAddOrOverride")?
                 },
                 "claimsToSuppress" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.claims_to_suppress = opt_texts_at(bytes, mut at, depth)?
+                    out.claims_to_suppress = opt_value_at<Vec<str>>(bytes, mut at, depth, "CognitoAccessTokenGeneration.claimsToSuppress")?
                 },
                 "scopesToAdd" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.scopes_to_add = opt_texts_at(bytes, mut at, depth)?
+                    out.scopes_to_add = opt_value_at<Vec<str>>(bytes, mut at, depth, "CognitoAccessTokenGeneration.scopesToAdd")?
                 },
                 "scopesToSuppress" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.scopes_to_suppress = opt_texts_at(bytes, mut at, depth)?
+                    out.scopes_to_suppress = opt_value_at<Vec<str>>(bytes, mut at, depth, "CognitoAccessTokenGeneration.scopesToSuppress")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
@@ -931,7 +982,7 @@ impl std.Json for CognitoAccessTokenGeneration {
     }
 
     fn absent() -> CognitoAccessTokenGeneration fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoAccessTokenGeneration")
     }
 }
 
@@ -960,15 +1011,15 @@ impl std.Json for CognitoClaimsAndScopeOverrideDetails {
             match key {
                 "idTokenGeneration" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.id_token_generation = opt_at<CognitoIdTokenGeneration>(bytes, mut at, depth, key)?
+                    out.id_token_generation = opt_value_at<CognitoIdTokenGeneration>(bytes, mut at, depth, "CognitoClaimsAndScopeOverrideDetails.idTokenGeneration")?
                 },
                 "accessTokenGeneration" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.access_token_generation = opt_at<CognitoAccessTokenGeneration>(bytes, mut at, depth, key)?
+                    out.access_token_generation = opt_value_at<CognitoAccessTokenGeneration>(bytes, mut at, depth, "CognitoClaimsAndScopeOverrideDetails.accessTokenGeneration")?
                 },
                 "groupOverrideDetails" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.group_override_details = opt_at<CognitoGroupConfiguration>(bytes, mut at, depth, key)?
+                    out.group_override_details = opt_value_at<CognitoGroupConfiguration>(bytes, mut at, depth, "CognitoClaimsAndScopeOverrideDetails.groupOverrideDetails")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
@@ -977,7 +1028,7 @@ impl std.Json for CognitoClaimsAndScopeOverrideDetails {
     }
 
     fn absent() -> CognitoClaimsAndScopeOverrideDetails fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoClaimsAndScopeOverrideDetails")
     }
 }
 
@@ -1004,7 +1055,7 @@ impl std.Json for CognitoPreTokenGenerationV2Response {
             match key {
                 "claimsAndScopeOverrideDetails" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.claims_and_scope_override_details = opt_at<CognitoClaimsAndScopeOverrideDetails>(bytes, mut at, depth, key)?
+                    out.claims_and_scope_override_details = opt_value_at<CognitoClaimsAndScopeOverrideDetails>(bytes, mut at, depth, "CognitoPreTokenGenerationV2Response.claimsAndScopeOverrideDetails")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
@@ -1013,7 +1064,7 @@ impl std.Json for CognitoPreTokenGenerationV2Response {
     }
 
     fn absent() -> CognitoPreTokenGenerationV2Response fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoPreTokenGenerationV2Response")
     }
 }
 
@@ -1025,7 +1076,7 @@ impl std.Json for CognitoPreTokenGenerationV2Event {
         aws.internal.json_member<str>(mut out, mut at, mut more, "triggerSource", x.trigger_source)
         aws.internal.json_member<str>(mut out, mut at, mut more, "region", x.aws_region)
         aws.internal.json_member<str>(mut out, mut at, mut more, "userPoolId", x.user_pool_id)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "userName", x.user_name)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "userName", x.user_name)
         aws.internal.json_member<CognitoCallerContext>(mut out, mut at, mut more, "callerContext", x.caller_context)
         aws.internal.json_member<CognitoPreTokenGenerationV2Request>(mut out, mut at, mut more, "request", x.request)
         aws.internal.json_member<CognitoPreTokenGenerationV2Response>(mut out, mut at, mut more, "response", x.response)
@@ -1038,6 +1089,7 @@ impl std.Json for CognitoPreTokenGenerationV2Event {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CognitoPreTokenGenerationV2Event fails { std.json.Bad } {
         let out: CognitoPreTokenGenerationV2Event = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -1047,44 +1099,51 @@ impl std.Json for CognitoPreTokenGenerationV2Event {
             match key {
                 "version" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.version = text_at(bytes, mut at, depth)?
+                    out.version = text_at(bytes, mut at, depth, "CognitoPreTokenGenerationV2Event.version")?
                 },
                 "triggerSource" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.trigger_source = text_at(bytes, mut at, depth)?
+                    out.trigger_source = text_at(bytes, mut at, depth, "CognitoPreTokenGenerationV2Event.triggerSource")?
                 },
                 "region" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.aws_region = text_at(bytes, mut at, depth)?
+                    out.aws_region = text_at(bytes, mut at, depth, "CognitoPreTokenGenerationV2Event.region")?
                 },
                 "userPoolId" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.user_pool_id = text_at(bytes, mut at, depth)?
+                    out.user_pool_id = text_at(bytes, mut at, depth, "CognitoPreTokenGenerationV2Event.userPoolId")?
                 },
                 "userName" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.user_name = text_at(bytes, mut at, depth)?
+                    out.user_name = opt_text_at(bytes, mut at, depth, "CognitoPreTokenGenerationV2Event.userName")?
                 },
                 "callerContext" => {
                     aws.internal.json_once(mut seen, 5, found, key)?
-                    out.caller_context = of_at<CognitoCallerContext>(bytes, mut at, depth, key)?
+                    out.caller_context = value_at<CognitoCallerContext>(bytes, mut at, depth, "CognitoPreTokenGenerationV2Event.callerContext")?
                 },
                 "request" => {
                     aws.internal.json_once(mut seen, 6, found, key)?
-                    out.request = of_at<CognitoPreTokenGenerationV2Request>(bytes, mut at, depth, key)?
+                    out.request = value_at<CognitoPreTokenGenerationV2Request>(bytes, mut at, depth, "CognitoPreTokenGenerationV2Event.request")?
                 },
                 "response" => {
                     aws.internal.json_once(mut seen, 7, found, key)?
-                    out.response = of_at<CognitoPreTokenGenerationV2Response>(bytes, mut at, depth, key)?
+                    out.response = value_at<CognitoPreTokenGenerationV2Response>(bytes, mut at, depth, "CognitoPreTokenGenerationV2Event.response")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "CognitoPreTokenGenerationV2Event.version")?
+        need(seen, 1, open, "CognitoPreTokenGenerationV2Event.triggerSource")?
+        need(seen, 2, open, "CognitoPreTokenGenerationV2Event.region")?
+        need(seen, 3, open, "CognitoPreTokenGenerationV2Event.userPoolId")?
+        need(seen, 5, open, "CognitoPreTokenGenerationV2Event.callerContext")?
+        need(seen, 6, open, "CognitoPreTokenGenerationV2Event.request")?
+        need(seen, 7, open, "CognitoPreTokenGenerationV2Event.response")?
         out
     }
 
     fn absent() -> CognitoPreTokenGenerationV2Event fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoPreTokenGenerationV2Event")
     }
 }
 
@@ -1092,7 +1151,7 @@ impl std.Json for CognitoCustomMessageRequest {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
         let more = false
         std.json.put(mut out, mut at, "{")
-        aws.internal.json_member<Map<str, str>>(mut out, mut at, mut more, "userAttributes", x.user_attributes)
+        aws.internal.json_member<Map<str, std.json.Value>>(mut out, mut at, mut more, "userAttributes", x.user_attributes)
         aws.internal.json_member<str>(mut out, mut at, mut more, "codeParameter", x.code_parameter)
         aws.internal.json_member_opt<str>(mut out, mut at, mut more, "linkParameter", x.link_parameter)
         aws.internal.json_member_opt<str>(mut out, mut at, mut more, "usernameParameter", x.username_parameter)
@@ -1106,6 +1165,7 @@ impl std.Json for CognitoCustomMessageRequest {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CognitoCustomMessageRequest fails { std.json.Bad } {
         let out: CognitoCustomMessageRequest = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -1115,32 +1175,34 @@ impl std.Json for CognitoCustomMessageRequest {
             match key {
                 "userAttributes" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.user_attributes = text_map_at(bytes, mut at, depth)?
+                    out.user_attributes = value_at<Map<str, std.json.Value>>(bytes, mut at, depth, "CognitoCustomMessageRequest.userAttributes")?
                 },
                 "codeParameter" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.code_parameter = text_at(bytes, mut at, depth)?
+                    out.code_parameter = text_at(bytes, mut at, depth, "CognitoCustomMessageRequest.codeParameter")?
                 },
                 "linkParameter" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.link_parameter = opt_text_at(bytes, mut at, depth)?
+                    out.link_parameter = opt_text_at(bytes, mut at, depth, "CognitoCustomMessageRequest.linkParameter")?
                 },
                 "usernameParameter" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.username_parameter = opt_text_at(bytes, mut at, depth)?
+                    out.username_parameter = opt_text_at(bytes, mut at, depth, "CognitoCustomMessageRequest.usernameParameter")?
                 },
                 "clientMetadata" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.client_metadata = opt_text_map_at(bytes, mut at, depth)?
+                    out.client_metadata = opt_value_at<Map<str, str>>(bytes, mut at, depth, "CognitoCustomMessageRequest.clientMetadata")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "CognitoCustomMessageRequest.userAttributes")?
+        need(seen, 1, open, "CognitoCustomMessageRequest.codeParameter")?
         out
     }
 
     fn absent() -> CognitoCustomMessageRequest fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoCustomMessageRequest")
     }
 }
 
@@ -1169,15 +1231,15 @@ impl std.Json for CognitoCustomMessageResponse {
             match key {
                 "smsMessage" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.sms_message = opt_text_at(bytes, mut at, depth)?
+                    out.sms_message = opt_text_at(bytes, mut at, depth, "CognitoCustomMessageResponse.smsMessage")?
                 },
                 "emailMessage" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.email_message = opt_text_at(bytes, mut at, depth)?
+                    out.email_message = opt_text_at(bytes, mut at, depth, "CognitoCustomMessageResponse.emailMessage")?
                 },
                 "emailSubject" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.email_subject = opt_text_at(bytes, mut at, depth)?
+                    out.email_subject = opt_text_at(bytes, mut at, depth, "CognitoCustomMessageResponse.emailSubject")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
@@ -1186,7 +1248,7 @@ impl std.Json for CognitoCustomMessageResponse {
     }
 
     fn absent() -> CognitoCustomMessageResponse fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoCustomMessageResponse")
     }
 }
 
@@ -1198,7 +1260,7 @@ impl std.Json for CognitoCustomMessageEvent {
         aws.internal.json_member<str>(mut out, mut at, mut more, "triggerSource", x.trigger_source)
         aws.internal.json_member<str>(mut out, mut at, mut more, "region", x.aws_region)
         aws.internal.json_member<str>(mut out, mut at, mut more, "userPoolId", x.user_pool_id)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "userName", x.user_name)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "userName", x.user_name)
         aws.internal.json_member<CognitoCallerContext>(mut out, mut at, mut more, "callerContext", x.caller_context)
         aws.internal.json_member<CognitoCustomMessageRequest>(mut out, mut at, mut more, "request", x.request)
         aws.internal.json_member<CognitoCustomMessageResponse>(mut out, mut at, mut more, "response", x.response)
@@ -1211,6 +1273,7 @@ impl std.Json for CognitoCustomMessageEvent {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CognitoCustomMessageEvent fails { std.json.Bad } {
         let out: CognitoCustomMessageEvent = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -1220,44 +1283,51 @@ impl std.Json for CognitoCustomMessageEvent {
             match key {
                 "version" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.version = text_at(bytes, mut at, depth)?
+                    out.version = text_at(bytes, mut at, depth, "CognitoCustomMessageEvent.version")?
                 },
                 "triggerSource" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.trigger_source = text_at(bytes, mut at, depth)?
+                    out.trigger_source = text_at(bytes, mut at, depth, "CognitoCustomMessageEvent.triggerSource")?
                 },
                 "region" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.aws_region = text_at(bytes, mut at, depth)?
+                    out.aws_region = text_at(bytes, mut at, depth, "CognitoCustomMessageEvent.region")?
                 },
                 "userPoolId" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.user_pool_id = text_at(bytes, mut at, depth)?
+                    out.user_pool_id = text_at(bytes, mut at, depth, "CognitoCustomMessageEvent.userPoolId")?
                 },
                 "userName" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.user_name = text_at(bytes, mut at, depth)?
+                    out.user_name = opt_text_at(bytes, mut at, depth, "CognitoCustomMessageEvent.userName")?
                 },
                 "callerContext" => {
                     aws.internal.json_once(mut seen, 5, found, key)?
-                    out.caller_context = of_at<CognitoCallerContext>(bytes, mut at, depth, key)?
+                    out.caller_context = value_at<CognitoCallerContext>(bytes, mut at, depth, "CognitoCustomMessageEvent.callerContext")?
                 },
                 "request" => {
                     aws.internal.json_once(mut seen, 6, found, key)?
-                    out.request = of_at<CognitoCustomMessageRequest>(bytes, mut at, depth, key)?
+                    out.request = value_at<CognitoCustomMessageRequest>(bytes, mut at, depth, "CognitoCustomMessageEvent.request")?
                 },
                 "response" => {
                     aws.internal.json_once(mut seen, 7, found, key)?
-                    out.response = of_at<CognitoCustomMessageResponse>(bytes, mut at, depth, key)?
+                    out.response = value_at<CognitoCustomMessageResponse>(bytes, mut at, depth, "CognitoCustomMessageEvent.response")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "CognitoCustomMessageEvent.version")?
+        need(seen, 1, open, "CognitoCustomMessageEvent.triggerSource")?
+        need(seen, 2, open, "CognitoCustomMessageEvent.region")?
+        need(seen, 3, open, "CognitoCustomMessageEvent.userPoolId")?
+        need(seen, 5, open, "CognitoCustomMessageEvent.callerContext")?
+        need(seen, 6, open, "CognitoCustomMessageEvent.request")?
+        need(seen, 7, open, "CognitoCustomMessageEvent.response")?
         out
     }
 
     fn absent() -> CognitoCustomMessageEvent fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CognitoCustomMessageEvent")
     }
 }
 
@@ -1275,6 +1345,7 @@ impl std.Json for CloudWatchLogsRawData {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CloudWatchLogsRawData fails { std.json.Bad } {
         let out: CloudWatchLogsRawData = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -1284,16 +1355,17 @@ impl std.Json for CloudWatchLogsRawData {
             match key {
                 "data" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.data = text_at(bytes, mut at, depth)?
+                    out.data = text_at(bytes, mut at, depth, "CloudWatchLogsRawData.data")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "CloudWatchLogsRawData.data")?
         out
     }
 
     fn absent() -> CloudWatchLogsRawData fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CloudWatchLogsRawData")
     }
 }
 
@@ -1311,6 +1383,7 @@ impl std.Json for CloudWatchLogsEvent {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CloudWatchLogsEvent fails { std.json.Bad } {
         let out: CloudWatchLogsEvent = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -1320,16 +1393,17 @@ impl std.Json for CloudWatchLogsEvent {
             match key {
                 "awslogs" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.awslogs = of_at<CloudWatchLogsRawData>(bytes, mut at, depth, key)?
+                    out.awslogs = value_at<CloudWatchLogsRawData>(bytes, mut at, depth, "CloudWatchLogsEvent.awslogs")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "CloudWatchLogsEvent.awslogs")?
         out
     }
 
     fn absent() -> CloudWatchLogsEvent fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CloudWatchLogsEvent")
     }
 }
 
@@ -1350,6 +1424,7 @@ impl std.Json for CloudWatchLogsLogEvent {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CloudWatchLogsLogEvent fails { std.json.Bad } {
         let out: CloudWatchLogsLogEvent = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -1359,28 +1434,31 @@ impl std.Json for CloudWatchLogsLogEvent {
             match key {
                 "id" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.id = text_at(bytes, mut at, depth)?
+                    out.id = text_at(bytes, mut at, depth, "CloudWatchLogsLogEvent.id")?
                 },
                 "timestamp" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.timestamp = int_at(bytes, mut at, depth)?
+                    out.timestamp = int_at(bytes, mut at, depth, "CloudWatchLogsLogEvent.timestamp")?
                 },
                 "message" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.message = text_at(bytes, mut at, depth)?
+                    out.message = text_at(bytes, mut at, depth, "CloudWatchLogsLogEvent.message")?
                 },
                 "extractedFields" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.extracted_fields = opt_text_map_at(bytes, mut at, depth)?
+                    out.extracted_fields = opt_value_at<Map<str, str>>(bytes, mut at, depth, "CloudWatchLogsLogEvent.extractedFields")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "CloudWatchLogsLogEvent.id")?
+        need(seen, 1, open, "CloudWatchLogsLogEvent.timestamp")?
+        need(seen, 2, open, "CloudWatchLogsLogEvent.message")?
         out
     }
 
     fn absent() -> CloudWatchLogsLogEvent fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CloudWatchLogsLogEvent")
     }
 }
 
@@ -1404,6 +1482,7 @@ impl std.Json for CloudWatchLogsData {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CloudWatchLogsData fails { std.json.Bad } {
         let out: CloudWatchLogsData = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -1413,40 +1492,46 @@ impl std.Json for CloudWatchLogsData {
             match key {
                 "owner" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.owner = text_at(bytes, mut at, depth)?
+                    out.owner = text_at(bytes, mut at, depth, "CloudWatchLogsData.owner")?
                 },
                 "logGroup" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.log_group = text_at(bytes, mut at, depth)?
+                    out.log_group = text_at(bytes, mut at, depth, "CloudWatchLogsData.logGroup")?
                 },
                 "logStream" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.log_stream = text_at(bytes, mut at, depth)?
+                    out.log_stream = text_at(bytes, mut at, depth, "CloudWatchLogsData.logStream")?
                 },
                 "subscriptionFilters" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.subscription_filters = texts_at(bytes, mut at, depth)?
+                    out.subscription_filters = value_at<Vec<str>>(bytes, mut at, depth, "CloudWatchLogsData.subscriptionFilters")?
                 },
                 "messageType" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.message_type = text_at(bytes, mut at, depth)?
+                    out.message_type = text_at(bytes, mut at, depth, "CloudWatchLogsData.messageType")?
                 },
                 "logEvents" => {
                     aws.internal.json_once(mut seen, 5, found, key)?
-                    out.log_events = of_at<Vec<CloudWatchLogsLogEvent>>(bytes, mut at, depth, key)?
+                    out.log_events = value_at<Vec<CloudWatchLogsLogEvent>>(bytes, mut at, depth, "CloudWatchLogsData.logEvents")?
                 },
                 "policyLevel" => {
                     aws.internal.json_once(mut seen, 6, found, key)?
-                    out.policy_level = opt_text_at(bytes, mut at, depth)?
+                    out.policy_level = opt_text_at(bytes, mut at, depth, "CloudWatchLogsData.policyLevel")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "CloudWatchLogsData.owner")?
+        need(seen, 1, open, "CloudWatchLogsData.logGroup")?
+        need(seen, 2, open, "CloudWatchLogsData.logStream")?
+        need(seen, 3, open, "CloudWatchLogsData.subscriptionFilters")?
+        need(seen, 4, open, "CloudWatchLogsData.messageType")?
+        need(seen, 5, open, "CloudWatchLogsData.logEvents")?
         out
     }
 
     fn absent() -> CloudWatchLogsData fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CloudWatchLogsData")
     }
 }
 
@@ -1455,7 +1540,7 @@ impl std.Json for KafkaSchemaMetadata {
         let more = false
         std.json.put(mut out, mut at, "{")
         aws.internal.json_member<str>(mut out, mut at, mut more, "dataFormat", x.data_format)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "schemaId", x.schema_id)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "schemaId", x.schema_id)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -1465,6 +1550,7 @@ impl std.Json for KafkaSchemaMetadata {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> KafkaSchemaMetadata fails { std.json.Bad } {
         let out: KafkaSchemaMetadata = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -1474,20 +1560,21 @@ impl std.Json for KafkaSchemaMetadata {
             match key {
                 "dataFormat" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.data_format = text_at(bytes, mut at, depth)?
+                    out.data_format = text_at(bytes, mut at, depth, "KafkaSchemaMetadata.dataFormat")?
                 },
                 "schemaId" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.schema_id = text_at(bytes, mut at, depth)?
+                    out.schema_id = opt_text_at(bytes, mut at, depth, "KafkaSchemaMetadata.schemaId")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "KafkaSchemaMetadata.dataFormat")?
         out
     }
 
     fn absent() -> KafkaSchemaMetadata fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("KafkaSchemaMetadata")
     }
 }
 
@@ -1514,6 +1601,7 @@ impl std.Json for KafkaRecord {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> KafkaRecord fails { std.json.Bad } {
         let out: KafkaRecord = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -1523,52 +1611,58 @@ impl std.Json for KafkaRecord {
             match key {
                 "topic" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.topic = text_at(bytes, mut at, depth)?
+                    out.topic = text_at(bytes, mut at, depth, "KafkaRecord.topic")?
                 },
                 "partition" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.partition = int_at(bytes, mut at, depth)?
+                    out.partition = int_at(bytes, mut at, depth, "KafkaRecord.partition")?
                 },
                 "offset" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.offset = int_at(bytes, mut at, depth)?
+                    out.offset = int_at(bytes, mut at, depth, "KafkaRecord.offset")?
                 },
                 "timestamp" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.timestamp = int_at(bytes, mut at, depth)?
+                    out.timestamp = int_at(bytes, mut at, depth, "KafkaRecord.timestamp")?
                 },
                 "timestampType" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.timestamp_type = text_at(bytes, mut at, depth)?
+                    out.timestamp_type = text_at(bytes, mut at, depth, "KafkaRecord.timestampType")?
                 },
                 "key" => {
                     aws.internal.json_once(mut seen, 5, found, key)?
-                    out.key = opt_blob_at(bytes, mut at, depth)?
+                    out.key = opt_blob_at(bytes, mut at, depth, "KafkaRecord.key")?
                 },
                 "value" => {
                     aws.internal.json_once(mut seen, 6, found, key)?
-                    out.value = opt_blob_at(bytes, mut at, depth)?
+                    out.value = opt_blob_at(bytes, mut at, depth, "KafkaRecord.value")?
                 },
                 "headers" => {
                     aws.internal.json_once(mut seen, 7, found, key)?
-                    out.headers = kafka_headers_at(bytes, mut at, depth)?
+                    out.headers = kafka_headers_at(bytes, mut at, depth, "KafkaRecord.headers")?
                 },
                 "keySchemaMetadata" => {
                     aws.internal.json_once(mut seen, 8, found, key)?
-                    out.key_schema_metadata = opt_at<KafkaSchemaMetadata>(bytes, mut at, depth, key)?
+                    out.key_schema_metadata = opt_value_at<KafkaSchemaMetadata>(bytes, mut at, depth, "KafkaRecord.keySchemaMetadata")?
                 },
                 "valueSchemaMetadata" => {
                     aws.internal.json_once(mut seen, 9, found, key)?
-                    out.value_schema_metadata = opt_at<KafkaSchemaMetadata>(bytes, mut at, depth, key)?
+                    out.value_schema_metadata = opt_value_at<KafkaSchemaMetadata>(bytes, mut at, depth, "KafkaRecord.valueSchemaMetadata")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "KafkaRecord.topic")?
+        need(seen, 1, open, "KafkaRecord.partition")?
+        need(seen, 2, open, "KafkaRecord.offset")?
+        need(seen, 3, open, "KafkaRecord.timestamp")?
+        need(seen, 4, open, "KafkaRecord.timestampType")?
+        need(seen, 7, open, "KafkaRecord.headers")?
         out
     }
 
     fn absent() -> KafkaRecord fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("KafkaRecord")
     }
 }
 
@@ -1577,8 +1671,8 @@ impl std.Json for KafkaEvent {
         let more = false
         std.json.put(mut out, mut at, "{")
         aws.internal.json_member<str>(mut out, mut at, mut more, "eventSource", x.event_source)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "eventSourceArn", x.event_source_arn)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "bootstrapServers", x.bootstrap_servers)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "eventSourceArn", x.event_source_arn)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "bootstrapServers", x.bootstrap_servers)
         aws.internal.json_member<Map<str, Vec<KafkaRecord>>>(mut out, mut at, mut more, "records", x.records)
         std.json.put(mut out, mut at, "}")
     }
@@ -1589,6 +1683,7 @@ impl std.Json for KafkaEvent {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> KafkaEvent fails { std.json.Bad } {
         let out: KafkaEvent = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -1598,28 +1693,30 @@ impl std.Json for KafkaEvent {
             match key {
                 "eventSource" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.event_source = text_at(bytes, mut at, depth)?
+                    out.event_source = text_at(bytes, mut at, depth, "KafkaEvent.eventSource")?
                 },
                 "eventSourceArn" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.event_source_arn = text_at(bytes, mut at, depth)?
+                    out.event_source_arn = opt_text_at(bytes, mut at, depth, "KafkaEvent.eventSourceArn")?
                 },
                 "bootstrapServers" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.bootstrap_servers = text_at(bytes, mut at, depth)?
+                    out.bootstrap_servers = opt_text_at(bytes, mut at, depth, "KafkaEvent.bootstrapServers")?
                 },
                 "records" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.records = of_at<Map<str, Vec<KafkaRecord>>>(bytes, mut at, depth, key)?
+                    out.records = value_at<Map<str, Vec<KafkaRecord>>>(bytes, mut at, depth, "KafkaEvent.records")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "KafkaEvent.eventSource")?
+        need(seen, 3, open, "KafkaEvent.records")?
         out
     }
 
     fn absent() -> KafkaEvent fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("KafkaEvent")
     }
 }
 
@@ -1638,6 +1735,7 @@ impl std.Json for SesHeader {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SesHeader fails { std.json.Bad } {
         let out: SesHeader = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -1647,20 +1745,22 @@ impl std.Json for SesHeader {
             match key {
                 "name" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.name = text_at(bytes, mut at, depth)?
+                    out.name = text_at(bytes, mut at, depth, "SesHeader.name")?
                 },
                 "value" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.value = text_at(bytes, mut at, depth)?
+                    out.value = text_at(bytes, mut at, depth, "SesHeader.value")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "SesHeader.name")?
+        need(seen, 1, open, "SesHeader.value")?
         out
     }
 
     fn absent() -> SesHeader fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("SesHeader")
     }
 }
 
@@ -1668,16 +1768,16 @@ impl std.Json for SesCommonHeaders {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
         let more = false
         std.json.put(mut out, mut at, "{")
-        aws.internal.json_member<Vec<str>>(mut out, mut at, mut more, "from", x.from)
-        aws.internal.json_member<Vec<str>>(mut out, mut at, mut more, "to", x.to)
-        aws.internal.json_member<Vec<str>>(mut out, mut at, mut more, "cc", x.cc)
-        aws.internal.json_member<Vec<str>>(mut out, mut at, mut more, "bcc", x.bcc)
-        aws.internal.json_member<Vec<str>>(mut out, mut at, mut more, "sender", x.sender)
-        aws.internal.json_member<Vec<str>>(mut out, mut at, mut more, "replyTo", x.reply_to)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "returnPath", x.return_path)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "messageId", x.message_id)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "date", x.date)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "subject", x.subject)
+        aws.internal.json_member_opt<Vec<str>>(mut out, mut at, mut more, "from", x.from)
+        aws.internal.json_member_opt<Vec<str>>(mut out, mut at, mut more, "to", x.to)
+        aws.internal.json_member_opt<Vec<str>>(mut out, mut at, mut more, "cc", x.cc)
+        aws.internal.json_member_opt<Vec<str>>(mut out, mut at, mut more, "bcc", x.bcc)
+        aws.internal.json_member_opt<Vec<str>>(mut out, mut at, mut more, "sender", x.sender)
+        aws.internal.json_member_opt<Vec<str>>(mut out, mut at, mut more, "replyTo", x.reply_to)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "returnPath", x.return_path)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "messageId", x.message_id)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "date", x.date)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "subject", x.subject)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -1696,43 +1796,43 @@ impl std.Json for SesCommonHeaders {
             match key {
                 "from" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.from = texts_at(bytes, mut at, depth)?
+                    out.from = opt_value_at<Vec<str>>(bytes, mut at, depth, "SesCommonHeaders.from")?
                 },
                 "to" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.to = texts_at(bytes, mut at, depth)?
+                    out.to = opt_value_at<Vec<str>>(bytes, mut at, depth, "SesCommonHeaders.to")?
                 },
                 "cc" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.cc = texts_at(bytes, mut at, depth)?
+                    out.cc = opt_value_at<Vec<str>>(bytes, mut at, depth, "SesCommonHeaders.cc")?
                 },
                 "bcc" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.bcc = texts_at(bytes, mut at, depth)?
+                    out.bcc = opt_value_at<Vec<str>>(bytes, mut at, depth, "SesCommonHeaders.bcc")?
                 },
                 "sender" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.sender = texts_at(bytes, mut at, depth)?
+                    out.sender = opt_value_at<Vec<str>>(bytes, mut at, depth, "SesCommonHeaders.sender")?
                 },
                 "replyTo" => {
                     aws.internal.json_once(mut seen, 5, found, key)?
-                    out.reply_to = texts_at(bytes, mut at, depth)?
+                    out.reply_to = opt_value_at<Vec<str>>(bytes, mut at, depth, "SesCommonHeaders.replyTo")?
                 },
                 "returnPath" => {
                     aws.internal.json_once(mut seen, 6, found, key)?
-                    out.return_path = text_at(bytes, mut at, depth)?
+                    out.return_path = opt_text_at(bytes, mut at, depth, "SesCommonHeaders.returnPath")?
                 },
                 "messageId" => {
                     aws.internal.json_once(mut seen, 7, found, key)?
-                    out.message_id = text_at(bytes, mut at, depth)?
+                    out.message_id = opt_text_at(bytes, mut at, depth, "SesCommonHeaders.messageId")?
                 },
                 "date" => {
                     aws.internal.json_once(mut seen, 8, found, key)?
-                    out.date = text_at(bytes, mut at, depth)?
+                    out.date = opt_text_at(bytes, mut at, depth, "SesCommonHeaders.date")?
                 },
                 "subject" => {
                     aws.internal.json_once(mut seen, 9, found, key)?
-                    out.subject = text_at(bytes, mut at, depth)?
+                    out.subject = opt_text_at(bytes, mut at, depth, "SesCommonHeaders.subject")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
@@ -1741,7 +1841,7 @@ impl std.Json for SesCommonHeaders {
     }
 
     fn absent() -> SesCommonHeaders fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("SesCommonHeaders")
     }
 }
 
@@ -1765,6 +1865,7 @@ impl std.Json for SesMail {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SesMail fails { std.json.Bad } {
         let out: SesMail = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -1774,40 +1875,47 @@ impl std.Json for SesMail {
             match key {
                 "timestamp" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.timestamp = text_at(bytes, mut at, depth)?
+                    out.timestamp = text_at(bytes, mut at, depth, "SesMail.timestamp")?
                 },
                 "source" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.source = text_at(bytes, mut at, depth)?
+                    out.source = text_at(bytes, mut at, depth, "SesMail.source")?
                 },
                 "messageId" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.message_id = text_at(bytes, mut at, depth)?
+                    out.message_id = text_at(bytes, mut at, depth, "SesMail.messageId")?
                 },
                 "destination" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.destination = texts_at(bytes, mut at, depth)?
+                    out.destination = value_at<Vec<str>>(bytes, mut at, depth, "SesMail.destination")?
                 },
                 "headersTruncated" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.headers_truncated = flag_at(bytes, mut at, depth)?
+                    out.headers_truncated = flag_at(bytes, mut at, depth, "SesMail.headersTruncated")?
                 },
                 "headers" => {
                     aws.internal.json_once(mut seen, 5, found, key)?
-                    out.headers = of_at<Vec<SesHeader>>(bytes, mut at, depth, key)?
+                    out.headers = value_at<Vec<SesHeader>>(bytes, mut at, depth, "SesMail.headers")?
                 },
                 "commonHeaders" => {
                     aws.internal.json_once(mut seen, 6, found, key)?
-                    out.common_headers = of_at<SesCommonHeaders>(bytes, mut at, depth, key)?
+                    out.common_headers = value_at<SesCommonHeaders>(bytes, mut at, depth, "SesMail.commonHeaders")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "SesMail.timestamp")?
+        need(seen, 1, open, "SesMail.source")?
+        need(seen, 2, open, "SesMail.messageId")?
+        need(seen, 3, open, "SesMail.destination")?
+        need(seen, 4, open, "SesMail.headersTruncated")?
+        need(seen, 5, open, "SesMail.headers")?
+        need(seen, 6, open, "SesMail.commonHeaders")?
         out
     }
 
     fn absent() -> SesMail fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("SesMail")
     }
 }
 
@@ -1825,6 +1933,7 @@ impl std.Json for SesVerdict {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SesVerdict fails { std.json.Bad } {
         let out: SesVerdict = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -1834,16 +1943,17 @@ impl std.Json for SesVerdict {
             match key {
                 "status" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.status = text_at(bytes, mut at, depth)?
+                    out.status = text_at(bytes, mut at, depth, "SesVerdict.status")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "SesVerdict.status")?
         out
     }
 
     fn absent() -> SesVerdict fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("SesVerdict")
     }
 }
 
@@ -1871,6 +1981,7 @@ impl std.Json for SesReceiptAction {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SesReceiptAction fails { std.json.Bad } {
         let out: SesReceiptAction = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -1880,56 +1991,57 @@ impl std.Json for SesReceiptAction {
             match key {
                 "type" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.action_type = text_at(bytes, mut at, depth)?
+                    out.action_type = text_at(bytes, mut at, depth, "SesReceiptAction.type")?
                 },
                 "functionArn" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.function_arn = opt_text_at(bytes, mut at, depth)?
+                    out.function_arn = opt_text_at(bytes, mut at, depth, "SesReceiptAction.functionArn")?
                 },
                 "invocationType" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.invocation_type = opt_text_at(bytes, mut at, depth)?
+                    out.invocation_type = opt_text_at(bytes, mut at, depth, "SesReceiptAction.invocationType")?
                 },
                 "topicArn" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.topic_arn = opt_text_at(bytes, mut at, depth)?
+                    out.topic_arn = opt_text_at(bytes, mut at, depth, "SesReceiptAction.topicArn")?
                 },
                 "bucketName" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.bucket_name = opt_text_at(bytes, mut at, depth)?
+                    out.bucket_name = opt_text_at(bytes, mut at, depth, "SesReceiptAction.bucketName")?
                 },
                 "objectKey" => {
                     aws.internal.json_once(mut seen, 5, found, key)?
-                    out.object_key = opt_text_at(bytes, mut at, depth)?
+                    out.object_key = opt_text_at(bytes, mut at, depth, "SesReceiptAction.objectKey")?
                 },
                 "smtpReplyCode" => {
                     aws.internal.json_once(mut seen, 6, found, key)?
-                    out.smtp_reply_code = opt_text_at(bytes, mut at, depth)?
+                    out.smtp_reply_code = opt_text_at(bytes, mut at, depth, "SesReceiptAction.smtpReplyCode")?
                 },
                 "statusCode" => {
                     aws.internal.json_once(mut seen, 7, found, key)?
-                    out.status_code = opt_text_at(bytes, mut at, depth)?
+                    out.status_code = opt_text_at(bytes, mut at, depth, "SesReceiptAction.statusCode")?
                 },
                 "message" => {
                     aws.internal.json_once(mut seen, 8, found, key)?
-                    out.message = opt_text_at(bytes, mut at, depth)?
+                    out.message = opt_text_at(bytes, mut at, depth, "SesReceiptAction.message")?
                 },
                 "sender" => {
                     aws.internal.json_once(mut seen, 9, found, key)?
-                    out.sender = opt_text_at(bytes, mut at, depth)?
+                    out.sender = opt_text_at(bytes, mut at, depth, "SesReceiptAction.sender")?
                 },
                 "organizationArn" => {
                     aws.internal.json_once(mut seen, 10, found, key)?
-                    out.organization_arn = opt_text_at(bytes, mut at, depth)?
+                    out.organization_arn = opt_text_at(bytes, mut at, depth, "SesReceiptAction.organizationArn")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "SesReceiptAction.type")?
         out
     }
 
     fn absent() -> SesReceiptAction fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("SesReceiptAction")
     }
 }
 
@@ -1943,9 +2055,9 @@ impl std.Json for SesReceipt {
         aws.internal.json_member<SesVerdict>(mut out, mut at, mut more, "spamVerdict", x.spam_verdict)
         aws.internal.json_member<SesVerdict>(mut out, mut at, mut more, "virusVerdict", x.virus_verdict)
         aws.internal.json_member<SesVerdict>(mut out, mut at, mut more, "spfVerdict", x.spf_verdict)
-        aws.internal.json_member<SesVerdict>(mut out, mut at, mut more, "dkimVerdict", x.dkim_verdict)
-        aws.internal.json_member<SesVerdict>(mut out, mut at, mut more, "dmarcVerdict", x.dmarc_verdict)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "dmarcPolicy", x.dmarc_policy)
+        aws.internal.json_member_opt<SesVerdict>(mut out, mut at, mut more, "dkimVerdict", x.dkim_verdict)
+        aws.internal.json_member_opt<SesVerdict>(mut out, mut at, mut more, "dmarcVerdict", x.dmarc_verdict)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "dmarcPolicy", x.dmarc_policy)
         aws.internal.json_member<SesReceiptAction>(mut out, mut at, mut more, "action", x.action)
         std.json.put(mut out, mut at, "}")
     }
@@ -1956,6 +2068,7 @@ impl std.Json for SesReceipt {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SesReceipt fails { std.json.Bad } {
         let out: SesReceipt = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -1965,52 +2078,59 @@ impl std.Json for SesReceipt {
             match key {
                 "timestamp" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.timestamp = text_at(bytes, mut at, depth)?
+                    out.timestamp = text_at(bytes, mut at, depth, "SesReceipt.timestamp")?
                 },
                 "processingTimeMillis" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.processing_time_millis = int_at(bytes, mut at, depth)?
+                    out.processing_time_millis = int_at(bytes, mut at, depth, "SesReceipt.processingTimeMillis")?
                 },
                 "recipients" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.recipients = texts_at(bytes, mut at, depth)?
+                    out.recipients = value_at<Vec<str>>(bytes, mut at, depth, "SesReceipt.recipients")?
                 },
                 "spamVerdict" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.spam_verdict = of_at<SesVerdict>(bytes, mut at, depth, key)?
+                    out.spam_verdict = value_at<SesVerdict>(bytes, mut at, depth, "SesReceipt.spamVerdict")?
                 },
                 "virusVerdict" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.virus_verdict = of_at<SesVerdict>(bytes, mut at, depth, key)?
+                    out.virus_verdict = value_at<SesVerdict>(bytes, mut at, depth, "SesReceipt.virusVerdict")?
                 },
                 "spfVerdict" => {
                     aws.internal.json_once(mut seen, 5, found, key)?
-                    out.spf_verdict = of_at<SesVerdict>(bytes, mut at, depth, key)?
+                    out.spf_verdict = value_at<SesVerdict>(bytes, mut at, depth, "SesReceipt.spfVerdict")?
                 },
                 "dkimVerdict" => {
                     aws.internal.json_once(mut seen, 6, found, key)?
-                    out.dkim_verdict = of_at<SesVerdict>(bytes, mut at, depth, key)?
+                    out.dkim_verdict = opt_value_at<SesVerdict>(bytes, mut at, depth, "SesReceipt.dkimVerdict")?
                 },
                 "dmarcVerdict" => {
                     aws.internal.json_once(mut seen, 7, found, key)?
-                    out.dmarc_verdict = of_at<SesVerdict>(bytes, mut at, depth, key)?
+                    out.dmarc_verdict = opt_value_at<SesVerdict>(bytes, mut at, depth, "SesReceipt.dmarcVerdict")?
                 },
                 "dmarcPolicy" => {
                     aws.internal.json_once(mut seen, 8, found, key)?
-                    out.dmarc_policy = text_at(bytes, mut at, depth)?
+                    out.dmarc_policy = opt_text_at(bytes, mut at, depth, "SesReceipt.dmarcPolicy")?
                 },
                 "action" => {
                     aws.internal.json_once(mut seen, 9, found, key)?
-                    out.action = of_at<SesReceiptAction>(bytes, mut at, depth, key)?
+                    out.action = value_at<SesReceiptAction>(bytes, mut at, depth, "SesReceipt.action")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "SesReceipt.timestamp")?
+        need(seen, 1, open, "SesReceipt.processingTimeMillis")?
+        need(seen, 2, open, "SesReceipt.recipients")?
+        need(seen, 3, open, "SesReceipt.spamVerdict")?
+        need(seen, 4, open, "SesReceipt.virusVerdict")?
+        need(seen, 5, open, "SesReceipt.spfVerdict")?
+        need(seen, 9, open, "SesReceipt.action")?
         out
     }
 
     fn absent() -> SesReceipt fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("SesReceipt")
     }
 }
 
@@ -2030,6 +2150,7 @@ impl std.Json for SesMessage {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SesMessage fails { std.json.Bad } {
         let out: SesMessage = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -2039,24 +2160,26 @@ impl std.Json for SesMessage {
             match key {
                 "mail" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.mail = of_at<SesMail>(bytes, mut at, depth, key)?
+                    out.mail = value_at<SesMail>(bytes, mut at, depth, "SesMessage.mail")?
                 },
                 "receipt" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.receipt = of_at<SesReceipt>(bytes, mut at, depth, key)?
+                    out.receipt = value_at<SesReceipt>(bytes, mut at, depth, "SesMessage.receipt")?
                 },
                 "content" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.content = opt_text_at(bytes, mut at, depth)?
+                    out.content = opt_text_at(bytes, mut at, depth, "SesMessage.content")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "SesMessage.mail")?
+        need(seen, 1, open, "SesMessage.receipt")?
         out
     }
 
     fn absent() -> SesMessage fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("SesMessage")
     }
 }
 
@@ -2076,6 +2199,7 @@ impl std.Json for SesRecord {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SesRecord fails { std.json.Bad } {
         let out: SesRecord = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -2085,24 +2209,27 @@ impl std.Json for SesRecord {
             match key {
                 "eventVersion" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.event_version = text_at(bytes, mut at, depth)?
+                    out.event_version = text_at(bytes, mut at, depth, "SesRecord.eventVersion")?
                 },
                 "eventSource" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.event_source = text_at(bytes, mut at, depth)?
+                    out.event_source = text_at(bytes, mut at, depth, "SesRecord.eventSource")?
                 },
                 "ses" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.ses = of_at<SesMessage>(bytes, mut at, depth, key)?
+                    out.ses = value_at<SesMessage>(bytes, mut at, depth, "SesRecord.ses")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "SesRecord.eventVersion")?
+        need(seen, 1, open, "SesRecord.eventSource")?
+        need(seen, 2, open, "SesRecord.ses")?
         out
     }
 
     fn absent() -> SesRecord fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("SesRecord")
     }
 }
 
@@ -2120,6 +2247,7 @@ impl std.Json for SesEvent {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SesEvent fails { std.json.Bad } {
         let out: SesEvent = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -2129,16 +2257,17 @@ impl std.Json for SesEvent {
             match key {
                 "Records" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.records = of_at<Vec<SesRecord>>(bytes, mut at, depth, key)?
+                    out.records = value_at<Vec<SesRecord>>(bytes, mut at, depth, "SesEvent.Records")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "SesEvent.Records")?
         out
     }
 
     fn absent() -> SesEvent fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("SesEvent")
     }
 }
 
@@ -2156,6 +2285,7 @@ impl std.Json for SesDisposition {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SesDisposition fails { std.json.Bad } {
         let out: SesDisposition = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -2165,16 +2295,17 @@ impl std.Json for SesDisposition {
             match key {
                 "disposition" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.disposition = text_at(bytes, mut at, depth)?
+                    out.disposition = text_at(bytes, mut at, depth, "SesDisposition.disposition")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "SesDisposition.disposition")?
         out
     }
 
     fn absent() -> SesDisposition fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("SesDisposition")
     }
 }
 
@@ -2183,7 +2314,7 @@ impl std.Json for CloudFormationCustomResourceRequest {
         let more = false
         std.json.put(mut out, mut at, "{")
         aws.internal.json_member<str>(mut out, mut at, mut more, "RequestType", x.request_type)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "ServiceToken", x.service_token)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "ServiceToken", x.service_token)
         aws.internal.json_member<str>(mut out, mut at, mut more, "ResponseURL", x.response_url)
         aws.internal.json_member<str>(mut out, mut at, mut more, "StackId", x.stack_id)
         aws.internal.json_member<str>(mut out, mut at, mut more, "RequestId", x.request_id)
@@ -2201,6 +2332,7 @@ impl std.Json for CloudFormationCustomResourceRequest {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CloudFormationCustomResourceRequest fails { std.json.Bad } {
         let out: CloudFormationCustomResourceRequest = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -2210,52 +2342,58 @@ impl std.Json for CloudFormationCustomResourceRequest {
             match key {
                 "RequestType" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.request_type = text_at(bytes, mut at, depth)?
+                    out.request_type = text_at(bytes, mut at, depth, "CloudFormationCustomResourceRequest.RequestType")?
                 },
                 "ServiceToken" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.service_token = text_at(bytes, mut at, depth)?
+                    out.service_token = opt_text_at(bytes, mut at, depth, "CloudFormationCustomResourceRequest.ServiceToken")?
                 },
                 "ResponseURL" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.response_url = text_at(bytes, mut at, depth)?
+                    out.response_url = text_at(bytes, mut at, depth, "CloudFormationCustomResourceRequest.ResponseURL")?
                 },
                 "StackId" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.stack_id = text_at(bytes, mut at, depth)?
+                    out.stack_id = text_at(bytes, mut at, depth, "CloudFormationCustomResourceRequest.StackId")?
                 },
                 "RequestId" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.request_id = text_at(bytes, mut at, depth)?
+                    out.request_id = text_at(bytes, mut at, depth, "CloudFormationCustomResourceRequest.RequestId")?
                 },
                 "LogicalResourceId" => {
                     aws.internal.json_once(mut seen, 5, found, key)?
-                    out.logical_resource_id = text_at(bytes, mut at, depth)?
+                    out.logical_resource_id = text_at(bytes, mut at, depth, "CloudFormationCustomResourceRequest.LogicalResourceId")?
                 },
                 "ResourceType" => {
                     aws.internal.json_once(mut seen, 6, found, key)?
-                    out.resource_type = text_at(bytes, mut at, depth)?
+                    out.resource_type = text_at(bytes, mut at, depth, "CloudFormationCustomResourceRequest.ResourceType")?
                 },
                 "PhysicalResourceId" => {
                     aws.internal.json_once(mut seen, 7, found, key)?
-                    out.physical_resource_id = opt_text_at(bytes, mut at, depth)?
+                    out.physical_resource_id = opt_text_at(bytes, mut at, depth, "CloudFormationCustomResourceRequest.PhysicalResourceId")?
                 },
                 "ResourceProperties" => {
                     aws.internal.json_once(mut seen, 8, found, key)?
-                    out.resource_properties = opt_at<std.json.Value>(bytes, mut at, depth, key)?
+                    out.resource_properties = opt_value_at<std.json.Value>(bytes, mut at, depth, "CloudFormationCustomResourceRequest.ResourceProperties")?
                 },
                 "OldResourceProperties" => {
                     aws.internal.json_once(mut seen, 9, found, key)?
-                    out.old_resource_properties = opt_at<std.json.Value>(bytes, mut at, depth, key)?
+                    out.old_resource_properties = opt_value_at<std.json.Value>(bytes, mut at, depth, "CloudFormationCustomResourceRequest.OldResourceProperties")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "CloudFormationCustomResourceRequest.RequestType")?
+        need(seen, 2, open, "CloudFormationCustomResourceRequest.ResponseURL")?
+        need(seen, 3, open, "CloudFormationCustomResourceRequest.StackId")?
+        need(seen, 4, open, "CloudFormationCustomResourceRequest.RequestId")?
+        need(seen, 5, open, "CloudFormationCustomResourceRequest.LogicalResourceId")?
+        need(seen, 6, open, "CloudFormationCustomResourceRequest.ResourceType")?
         out
     }
 
     fn absent() -> CloudFormationCustomResourceRequest fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CloudFormationCustomResourceRequest")
     }
 }
 
@@ -2280,6 +2418,7 @@ impl std.Json for CloudFormationCustomResourceResponse {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CloudFormationCustomResourceResponse fails { std.json.Bad } {
         let out: CloudFormationCustomResourceResponse = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -2289,44 +2428,50 @@ impl std.Json for CloudFormationCustomResourceResponse {
             match key {
                 "Status" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.status = text_at(bytes, mut at, depth)?
+                    out.status = text_at(bytes, mut at, depth, "CloudFormationCustomResourceResponse.Status")?
                 },
                 "Reason" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.reason = opt_text_at(bytes, mut at, depth)?
+                    out.reason = opt_text_at(bytes, mut at, depth, "CloudFormationCustomResourceResponse.Reason")?
                 },
                 "PhysicalResourceId" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.physical_resource_id = text_at(bytes, mut at, depth)?
+                    out.physical_resource_id = text_at(bytes, mut at, depth, "CloudFormationCustomResourceResponse.PhysicalResourceId")?
                 },
                 "StackId" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.stack_id = text_at(bytes, mut at, depth)?
+                    out.stack_id = text_at(bytes, mut at, depth, "CloudFormationCustomResourceResponse.StackId")?
                 },
                 "RequestId" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.request_id = text_at(bytes, mut at, depth)?
+                    out.request_id = text_at(bytes, mut at, depth, "CloudFormationCustomResourceResponse.RequestId")?
                 },
                 "LogicalResourceId" => {
                     aws.internal.json_once(mut seen, 5, found, key)?
-                    out.logical_resource_id = text_at(bytes, mut at, depth)?
+                    out.logical_resource_id = text_at(bytes, mut at, depth, "CloudFormationCustomResourceResponse.LogicalResourceId")?
                 },
                 "NoEcho" => {
                     aws.internal.json_once(mut seen, 6, found, key)?
-                    out.no_echo = flag_at(bytes, mut at, depth)?
+                    out.no_echo = flag_at(bytes, mut at, depth, "CloudFormationCustomResourceResponse.NoEcho")?
                 },
                 "Data" => {
                     aws.internal.json_once(mut seen, 7, found, key)?
-                    out.data = opt_at<std.json.Value>(bytes, mut at, depth, key)?
+                    out.data = opt_value_at<std.json.Value>(bytes, mut at, depth, "CloudFormationCustomResourceResponse.Data")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "CloudFormationCustomResourceResponse.Status")?
+        need(seen, 2, open, "CloudFormationCustomResourceResponse.PhysicalResourceId")?
+        need(seen, 3, open, "CloudFormationCustomResourceResponse.StackId")?
+        need(seen, 4, open, "CloudFormationCustomResourceResponse.RequestId")?
+        need(seen, 5, open, "CloudFormationCustomResourceResponse.LogicalResourceId")?
+        need(seen, 6, open, "CloudFormationCustomResourceResponse.NoEcho")?
         out
     }
 
     fn absent() -> CloudFormationCustomResourceResponse fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("CloudFormationCustomResourceResponse")
     }
 }
 
@@ -2348,6 +2493,7 @@ impl std.Json for FirehoseKinesisMetadata {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> FirehoseKinesisMetadata fails { std.json.Bad } {
         let out: FirehoseKinesisMetadata = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -2357,32 +2503,37 @@ impl std.Json for FirehoseKinesisMetadata {
             match key {
                 "shardId" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.shard_id = text_at(bytes, mut at, depth)?
+                    out.shard_id = text_at(bytes, mut at, depth, "FirehoseKinesisMetadata.shardId")?
                 },
                 "partitionKey" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.partition_key = text_at(bytes, mut at, depth)?
+                    out.partition_key = text_at(bytes, mut at, depth, "FirehoseKinesisMetadata.partitionKey")?
                 },
                 "sequenceNumber" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.sequence_number = text_at(bytes, mut at, depth)?
+                    out.sequence_number = text_at(bytes, mut at, depth, "FirehoseKinesisMetadata.sequenceNumber")?
                 },
                 "subsequenceNumber" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.subsequence_number = int_at(bytes, mut at, depth)?
+                    out.subsequence_number = int_at(bytes, mut at, depth, "FirehoseKinesisMetadata.subsequenceNumber")?
                 },
                 "approximateArrivalTimestamp" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.approximate_arrival_timestamp = int_at(bytes, mut at, depth)?
+                    out.approximate_arrival_timestamp = int_at(bytes, mut at, depth, "FirehoseKinesisMetadata.approximateArrivalTimestamp")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "FirehoseKinesisMetadata.shardId")?
+        need(seen, 1, open, "FirehoseKinesisMetadata.partitionKey")?
+        need(seen, 2, open, "FirehoseKinesisMetadata.sequenceNumber")?
+        need(seen, 3, open, "FirehoseKinesisMetadata.subsequenceNumber")?
+        need(seen, 4, open, "FirehoseKinesisMetadata.approximateArrivalTimestamp")?
         out
     }
 
     fn absent() -> FirehoseKinesisMetadata fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("FirehoseKinesisMetadata")
     }
 }
 
@@ -2403,6 +2554,7 @@ impl std.Json for FirehoseRecord {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> FirehoseRecord fails { std.json.Bad } {
         let out: FirehoseRecord = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -2412,28 +2564,31 @@ impl std.Json for FirehoseRecord {
             match key {
                 "recordId" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.record_id = text_at(bytes, mut at, depth)?
+                    out.record_id = text_at(bytes, mut at, depth, "FirehoseRecord.recordId")?
                 },
                 "approximateArrivalTimestamp" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.approximate_arrival_timestamp = int_at(bytes, mut at, depth)?
+                    out.approximate_arrival_timestamp = int_at(bytes, mut at, depth, "FirehoseRecord.approximateArrivalTimestamp")?
                 },
                 "data" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.data = blob_at(bytes, mut at, depth)?
+                    out.data = blob_at(bytes, mut at, depth, "FirehoseRecord.data")?
                 },
                 "kinesisRecordMetadata" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.kinesis_record_metadata = opt_at<FirehoseKinesisMetadata>(bytes, mut at, depth, key)?
+                    out.kinesis_record_metadata = opt_value_at<FirehoseKinesisMetadata>(bytes, mut at, depth, "FirehoseRecord.kinesisRecordMetadata")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "FirehoseRecord.recordId")?
+        need(seen, 1, open, "FirehoseRecord.approximateArrivalTimestamp")?
+        need(seen, 2, open, "FirehoseRecord.data")?
         out
     }
 
     fn absent() -> FirehoseRecord fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("FirehoseRecord")
     }
 }
 
@@ -2455,6 +2610,7 @@ impl std.Json for FirehoseEvent {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> FirehoseEvent fails { std.json.Bad } {
         let out: FirehoseEvent = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -2464,32 +2620,36 @@ impl std.Json for FirehoseEvent {
             match key {
                 "invocationId" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.invocation_id = text_at(bytes, mut at, depth)?
+                    out.invocation_id = text_at(bytes, mut at, depth, "FirehoseEvent.invocationId")?
                 },
                 "deliveryStreamArn" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.delivery_stream_arn = text_at(bytes, mut at, depth)?
+                    out.delivery_stream_arn = text_at(bytes, mut at, depth, "FirehoseEvent.deliveryStreamArn")?
                 },
                 "sourceKinesisStreamArn" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.source_kinesis_stream_arn = opt_text_at(bytes, mut at, depth)?
+                    out.source_kinesis_stream_arn = opt_text_at(bytes, mut at, depth, "FirehoseEvent.sourceKinesisStreamArn")?
                 },
                 "region" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.aws_region = text_at(bytes, mut at, depth)?
+                    out.aws_region = text_at(bytes, mut at, depth, "FirehoseEvent.region")?
                 },
                 "records" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.records = of_at<Vec<FirehoseRecord>>(bytes, mut at, depth, key)?
+                    out.records = value_at<Vec<FirehoseRecord>>(bytes, mut at, depth, "FirehoseEvent.records")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "FirehoseEvent.invocationId")?
+        need(seen, 1, open, "FirehoseEvent.deliveryStreamArn")?
+        need(seen, 3, open, "FirehoseEvent.region")?
+        need(seen, 4, open, "FirehoseEvent.records")?
         out
     }
 
     fn absent() -> FirehoseEvent fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("FirehoseEvent")
     }
 }
 
@@ -2509,6 +2669,7 @@ impl std.Json for FirehoseOtfMetadata {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> FirehoseOtfMetadata fails { std.json.Bad } {
         let out: FirehoseOtfMetadata = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -2518,24 +2679,27 @@ impl std.Json for FirehoseOtfMetadata {
             match key {
                 "destinationDatabaseName" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.destination_database_name = text_at(bytes, mut at, depth)?
+                    out.destination_database_name = text_at(bytes, mut at, depth, "FirehoseOtfMetadata.destinationDatabaseName")?
                 },
                 "destinationTableName" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.destination_table_name = text_at(bytes, mut at, depth)?
+                    out.destination_table_name = text_at(bytes, mut at, depth, "FirehoseOtfMetadata.destinationTableName")?
                 },
                 "operation" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.operation = text_at(bytes, mut at, depth)?
+                    out.operation = text_at(bytes, mut at, depth, "FirehoseOtfMetadata.operation")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "FirehoseOtfMetadata.destinationDatabaseName")?
+        need(seen, 1, open, "FirehoseOtfMetadata.destinationTableName")?
+        need(seen, 2, open, "FirehoseOtfMetadata.operation")?
         out
     }
 
     fn absent() -> FirehoseOtfMetadata fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("FirehoseOtfMetadata")
     }
 }
 
@@ -2563,11 +2727,11 @@ impl std.Json for FirehoseResponseMetadata {
             match key {
                 "partitionKeys" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.partition_keys = opt_text_map_at(bytes, mut at, depth)?
+                    out.partition_keys = opt_value_at<Map<str, str>>(bytes, mut at, depth, "FirehoseResponseMetadata.partitionKeys")?
                 },
                 "otfMetadata" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.otf_metadata = opt_at<FirehoseOtfMetadata>(bytes, mut at, depth, key)?
+                    out.otf_metadata = opt_value_at<FirehoseOtfMetadata>(bytes, mut at, depth, "FirehoseResponseMetadata.otfMetadata")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
@@ -2576,7 +2740,7 @@ impl std.Json for FirehoseResponseMetadata {
     }
 
     fn absent() -> FirehoseResponseMetadata fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("FirehoseResponseMetadata")
     }
 }
 
@@ -2597,6 +2761,7 @@ impl std.Json for FirehoseResponseRecord {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> FirehoseResponseRecord fails { std.json.Bad } {
         let out: FirehoseResponseRecord = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -2606,28 +2771,31 @@ impl std.Json for FirehoseResponseRecord {
             match key {
                 "recordId" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.record_id = text_at(bytes, mut at, depth)?
+                    out.record_id = text_at(bytes, mut at, depth, "FirehoseResponseRecord.recordId")?
                 },
                 "result" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.result = text_at(bytes, mut at, depth)?
+                    out.result = text_at(bytes, mut at, depth, "FirehoseResponseRecord.result")?
                 },
                 "data" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.data = blob_at(bytes, mut at, depth)?
+                    out.data = blob_at(bytes, mut at, depth, "FirehoseResponseRecord.data")?
                 },
                 "metadata" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.metadata = opt_at<FirehoseResponseMetadata>(bytes, mut at, depth, key)?
+                    out.metadata = opt_value_at<FirehoseResponseMetadata>(bytes, mut at, depth, "FirehoseResponseRecord.metadata")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "FirehoseResponseRecord.recordId")?
+        need(seen, 1, open, "FirehoseResponseRecord.result")?
+        need(seen, 2, open, "FirehoseResponseRecord.data")?
         out
     }
 
     fn absent() -> FirehoseResponseRecord fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("FirehoseResponseRecord")
     }
 }
 
@@ -2645,6 +2813,7 @@ impl std.Json for FirehoseResponse {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> FirehoseResponse fails { std.json.Bad } {
         let out: FirehoseResponse = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -2654,16 +2823,17 @@ impl std.Json for FirehoseResponse {
             match key {
                 "records" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.records = of_at<Vec<FirehoseResponseRecord>>(bytes, mut at, depth, key)?
+                    out.records = value_at<Vec<FirehoseResponseRecord>>(bytes, mut at, depth, "FirehoseResponse.records")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "FirehoseResponse.records")?
         out
     }
 
     fn absent() -> FirehoseResponse fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("FirehoseResponse")
     }
 }
 
@@ -2671,9 +2841,9 @@ impl std.Json for SecretsManagerRotationEvent {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
         let more = false
         std.json.put(mut out, mut at, "{")
-        aws.internal.json_member<str>(mut out, mut at, mut more, "Step", x.step)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "SecretId", x.secret_id)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "ClientRequestToken", x.client_request_token)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "Step", x.step)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "SecretId", x.secret_id)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "ClientRequestToken", x.client_request_token)
         aws.internal.json_member_opt<str>(mut out, mut at, mut more, "RotationToken", x.rotation_token)
         std.json.put(mut out, mut at, "}")
     }
@@ -2693,19 +2863,19 @@ impl std.Json for SecretsManagerRotationEvent {
             match key {
                 "Step" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.step = text_at(bytes, mut at, depth)?
+                    out.step = opt_text_at(bytes, mut at, depth, "SecretsManagerRotationEvent.Step")?
                 },
                 "SecretId" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.secret_id = text_at(bytes, mut at, depth)?
+                    out.secret_id = opt_text_at(bytes, mut at, depth, "SecretsManagerRotationEvent.SecretId")?
                 },
                 "ClientRequestToken" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.client_request_token = text_at(bytes, mut at, depth)?
+                    out.client_request_token = opt_text_at(bytes, mut at, depth, "SecretsManagerRotationEvent.ClientRequestToken")?
                 },
                 "RotationToken" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.rotation_token = opt_text_at(bytes, mut at, depth)?
+                    out.rotation_token = opt_text_at(bytes, mut at, depth, "SecretsManagerRotationEvent.RotationToken")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
@@ -2714,6 +2884,6 @@ impl std.Json for SecretsManagerRotationEvent {
     }
 
     fn absent() -> SecretsManagerRotationEvent fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("SecretsManagerRotationEvent")
     }
 }

@@ -12,289 +12,281 @@
 /// Amazon CloudWatch Logs, Apache Kafka, Amazon SES, a custom resource of AWS
 /// CloudFormation, Amazon Data Firehose and a rotation of AWS Secrets Manager.
 ///
-/// A member AWS sends that a structure does not have is skipped, and one AWS leaves out is
-/// read as empty: an empty text, an empty list, 0, or nothing for an optional one. So an
-/// event of a source that gained a member is still read. For any other event, and for what
-/// these leave out, `E` of `run` is `std.json.Value`, or the handler reads the bytes
-/// (`run_raw`).
+/// From 1.6.0 also, in `events_1_6.blood`: the other triggers of a user pool, Amazon MQ, a
+/// change stream of Amazon DocumentDB and the two events of AWS IoT Core.
 ///
-/// A member AWS sends as `null`. The structures added in 1.4.0, and `S3Record` and
-/// `EventBridgeEvent`, read it as empty, and read a member of another type than expected
-/// where that can be done (`events_read.blood` has the rules). The other structures of
-/// 1.3.0 derive `std.Json` and keep the types they had: a `null` is nothing where the
-/// member is an `Option`, and no event of that structure where it is a plain text, list or
-/// map. `run` and `run_streaming` read such an event once more without its `null` members
-/// (`nulls.blood`).
+/// How an event is read, since 2.0.0 (`events_read.blood` has the rules, and the readers):
+///   - A member is either required or an `Option`. A required one that is left out or
+///     `null` fails the reading, and the failure names the structure and the member
+///     (`KinesisRecord.data, which is missing`). An `Option` that is left out or `null` is
+///     `.None`. No value is put where the event had none.
+///   - A member of another type than the structure has fails the reading, in an `Option`
+///     too: a text is no number, a number no text, `"true"` no flag, and a number with a
+///     fraction no whole number.
+///   - A member AWS sends that a structure does not have is skipped, so an event of a
+///     source that gained a member is still read.
+/// `run` and `run_streaming` report an event that is not read as `InvalidEvent`, and do not
+/// call the handler. For any other event, and for what these structures leave out, `E` of
+/// `run` is `std.json.Value`, or the handler reads the bytes (`run_raw`).
 ///
-/// What the structures of 1.4.0 were held against, since AWS's own declarations of an event
-/// do not agree on which members may be missing or `null`, nor always on their types; the
-/// most permissive reading of each member is the one taken, and a comment by a field says
-/// where they differ:
-///   - aws-lambda-go, `events/` and `events/testdata/`;
-///   - aws-lambda-rust-runtime, `lambda-events/src/event/` and `lambda-events/src/fixtures/`;
-///   - Powertools for AWS Lambda (Python), `aws_lambda_powertools/utilities/parser/models/`;
-///   - Powertools for AWS Lambda (TypeScript), `packages/parser/src/schemas/`;
-///   - aws-sam-cli, `samcli/lib/generated_sample_events/events/`, the templates of
-///     `sam local generate-event`, as samples.
+/// Up to 1.8.1 a member that was left out, `null` or of another type was read as empty
+/// (`""`, 0, `false`, an empty list), and an event that was not read was read again without
+/// its `null` members. A handler could not tell an event that said nothing from one that
+/// said the empty thing. That is gone, and so are the conversions between texts and
+/// numbers.
+///
+/// Which members are required, and which are an `Option`, is decided by what these declare,
+/// in this order, and by the samples they keep:
+///   1. Powertools for AWS Lambda (TypeScript), `packages/parser/src/schemas/`, and
+///      Powertools for AWS Lambda (Python), `aws_lambda_powertools/utilities/parser/models/`
+///      and `utilities/data_classes/`;
+///   2. aws-lambda-rust-runtime, `lambda-events/src/event/` and `lambda-events/src/fixtures/`.
+/// A member one of their samples leaves out or has as `null` is an `Option` whatever the
+/// declarations say; a member that only aws-lambda-rust-runtime declares is an `Option`,
+/// except the list or the object an event is made of. A comment by a field says where the
+/// declarations differ. The tests also read the samples of aws-lambda-go
+/// (`events/testdata/`) and the templates of `sam local generate-event` (aws-sam-cli,
+/// `samcli/lib/generated_sample_events/events/`).
+///
+/// A structure that is the answer of a function (`SqsBatchResponse`,
+/// `ApiGatewayProxyResponse`) keeps plain members for what Lambda requires of the answer,
+/// and is read as strictly as an event is.
 namespace aws.lambda_runtime.events
 
 
 // ---- Amazon API Gateway, HTTP API, payload format 2.0 (also a Lambda function URL)
 
 /// The HTTP request itself, as the `requestContext` of an HTTP API event says it.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct HttpDescription {
     /// `GET`, `POST`.
-    @std.Json(default: true)
     pub method: str
     /// The path, with the stage where the URL has one.
-    @std.Json(default: true)
     pub path: str
     /// `HTTP/1.1`.
-    @std.Json(default: true)
     pub protocol: str
     /// The address the request came from.
-    @std.Json(rename: "sourceIp", default: true)
+    /// In the event: `sourceIp`.
     pub source_ip: str
-    @std.Json(rename: "userAgent", default: true)
+    /// In the event: `userAgent`.
     pub user_agent: str
 }
 
 /// What API Gateway says of the request beside the request: `requestContext`.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct HttpRequestContext {
     /// The account that owns the API.
-    @std.Json(rename: "accountId", default: true)
+    /// In the event: `accountId`.
     pub account_id: str
-    @std.Json(rename: "apiId", default: true)
+    /// In the event: `apiId`.
     pub api_id: str
     /// The host the request was sent to.
-    @std.Json(rename: "domainName", default: true)
+    /// In the event: `domainName`.
     pub domain_name: str
     /// The first label of `domain_name`.
-    @std.Json(rename: "domainPrefix", default: true)
+    /// In the event: `domainPrefix`.
     pub domain_prefix: str
     /// The id API Gateway gave the request: not the id of the invocation.
-    @std.Json(rename: "requestId", default: true)
+    /// In the event: `requestId`.
     pub request_id: str
     /// The route that matched: `GET /items/{id}`, `$default`.
-    @std.Json(rename: "routeKey", default: true)
-    pub route_key: str
-    @std.Json(default: true)
-    pub stage: str
+    /// In the event: `routeKey`.
+    pub route_key: Option<str> = .None
+    pub stage: Option<str> = .None
     /// When the request came, as API Gateway writes it: `12/Mar/2020:19:03:58 +0000`.
-    @std.Json(default: true)
     pub time: str
     /// When the request came, in milliseconds since the Unix epoch.
-    @std.Json(rename: "timeEpoch", default: true)
+    /// In the event: `timeEpoch`.
     pub time_epoch: i64
-    @std.Json(default: true)
     pub http: HttpDescription
     /// What the authorizer of the route said, in the form of that authorizer (`jwt`, `lambda`,
     /// `iam`); nothing for a route without one.
-    @std.Json(omit_empty: true)
     pub authorizer: Option<std.json.Value> = .None
 }
 
 /// The event of an HTTP API of Amazon API Gateway with payload format 2.0, and of a Lambda
 /// function URL, which sends the same.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct ApiGatewayV2HttpRequest {
     /// `2.0`.
-    @std.Json(default: true)
     pub version: str
     /// The route that matched.
-    @std.Json(rename: "routeKey", default: true)
-    pub route_key: str
+    /// In the event: `routeKey`.
+    pub route_key: Option<str> = .None
     /// The path as it was sent.
-    @std.Json(rename: "rawPath", default: true)
+    /// In the event: `rawPath`.
     pub raw_path: str
     /// The query string as it was sent, without the `?`.
-    @std.Json(rename: "rawQueryString", default: true)
+    /// In the event: `rawQueryString`.
     pub raw_query_string: str
     /// The cookies, each as `name=value`.
-    @std.Json(omit_empty: true)
     pub cookies: Option<Vec<str>> = .None
     /// The headers, their names in lower case; the values of one sent several times are joined
     /// with commas.
-    @std.Json(default: true)
     pub headers: Map<str, str>
     /// The query parameters; the values of one given several times are joined with commas.
-    @std.Json(rename: "queryStringParameters", omit_empty: true)
+    /// In the event: `queryStringParameters`.
     pub query_string_parameters: Option<Map<str, str>> = .None
     /// What the variables of the route matched.
-    @std.Json(rename: "pathParameters", omit_empty: true)
+    /// In the event: `pathParameters`.
     pub path_parameters: Option<Map<str, str>> = .None
-    @std.Json(rename: "stageVariables", omit_empty: true)
+    /// In the event: `stageVariables`.
     pub stage_variables: Option<Map<str, str>> = .None
-    @std.Json(rename: "requestContext", default: true)
+    /// In the event: `requestContext`.
     pub request_context: HttpRequestContext
     /// The body: as text, or in base64 when `is_base64_encoded` says so.
-    @std.Json(omit_empty: true)
     pub body: Option<str> = .None
     /// Whether `body` is base64 of the bytes that were sent.
-    @std.Json(rename: "isBase64Encoded")
-    pub is_base64_encoded: bool = false
+    /// In the event: `isBase64Encoded`.
+    pub is_base64_encoded: Option<bool> = .None
 }
 
 /// What a function answers an HTTP API with payload format 2.0, or a function URL.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct ApiGatewayV2HttpResponse {
     /// The HTTP status: 200.
-    @std.Json(rename: "statusCode", default: true)
+    /// In the event: `statusCode`.
     pub status_code: u16
-    @std.Json(omit_empty: true)
     pub headers: Option<Map<str, str>> = .None
     /// Each as a `Set-Cookie` header would hold it.
-    @std.Json(omit_empty: true)
     pub cookies: Option<Vec<str>> = .None
-    @std.Json(omit_empty: true)
     pub body: Option<str> = .None
     /// Whether `body` is base64 of the bytes to send.
-    @std.Json(rename: "isBase64Encoded")
+    /// In the event: `isBase64Encoded`.
     pub is_base64_encoded: bool = false
 }
 
 // ---- Amazon SQS
 
 /// One attribute a sender gave a message.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct SqsMessageAttribute {
-    @std.Json(rename: "stringValue", omit_empty: true)
+    /// In the event: `stringValue`.
     pub string_value: Option<str> = .None
-    @std.Json(rename: "binaryValue", omit_empty: true)
+    /// In the event: `binaryValue`.
     pub binary_value: Option<aws.Blob> = .None
     /// `String`, `Number`, `Binary`, or one of them with a label of the sender's.
-    @std.Json(rename: "dataType", default: true)
+    /// In the event: `dataType`.
     pub data_type: str
 }
 
 /// One message of a batch.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct SqsMessage {
     /// What a `BatchItemFailure` names the message by.
-    @std.Json(rename: "messageId", default: true)
+    /// In the event: `messageId`.
     pub message_id: str
-    @std.Json(rename: "receiptHandle", default: true)
+    /// In the event: `receiptHandle`.
     pub receipt_handle: str
-    @std.Json(default: true)
     pub body: str
-    @std.Json(rename: "md5OfBody", default: true)
+    /// In the event: `md5OfBody`.
     pub md5_of_body: str
     /// New in 1.4.0. The MD5 of the attributes the sender gave; nothing for a message
     /// without any. aws-lambda-go and aws-lambda-rust-runtime both declare it.
-    @std.Json(rename: "md5OfMessageAttributes", omit_empty: true)
+    /// In the event: `md5OfMessageAttributes`.
     pub md5_of_message_attributes: Option<str> = .None
     /// What SQS says of the message: `ApproximateReceiveCount`, `SentTimestamp` (milliseconds
     /// since the Unix epoch, as text), `SenderId`, and for a FIFO queue `MessageGroupId`.
-    @std.Json(default: true)
     pub attributes: Map<str, str>
     /// What the sender said of it.
-    @std.Json(rename: "messageAttributes", default: true)
+    /// In the event: `messageAttributes`.
     pub message_attributes: Map<str, SqsMessageAttribute>
     /// `aws:sqs`.
-    @std.Json(rename: "eventSource", default: true)
+    /// In the event: `eventSource`.
     pub event_source: str
     /// The ARN of the queue.
-    @std.Json(rename: "eventSourceARN", default: true)
+    /// In the event: `eventSourceARN`.
     pub event_source_arn: str
-    @std.Json(rename: "awsRegion", default: true)
+    /// In the event: `awsRegion`.
     pub aws_region: str
 }
 
 /// A batch of messages from an Amazon SQS queue.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct SqsEvent {
-    @std.Json(rename: "Records", default: true)
+    /// In the event: `Records`.
     pub records: Vec<SqsMessage>
 }
 
 /// One message of a batch that was not processed, or one record of a batch of a stream.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct BatchItemFailure {
     /// The `message_id` of the message; for a record of Kinesis or of DynamoDB Streams, its
     /// `sequence_number`.
-    @std.Json(rename: "itemIdentifier", default: true)
+    /// In the event: `itemIdentifier`.
     pub item_identifier: str
 }
 
 /// What a function answers a batch with when its event source mapping reports failures by
 /// item (`ReportBatchItemFailures`): the messages to hand over again. An empty list says the
 /// whole batch is done.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct SqsBatchResponse {
-    @std.Json(rename: "batchItemFailures", default: true)
+    /// In the event: `batchItemFailures`.
     pub batch_item_failures: Vec<BatchItemFailure>
 }
 
 // ---- Amazon S3 event notifications
 
 /// Who: the owner of a bucket, or the caller of the request that made the event.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct S3Identity {
-    @std.Json(rename: "principalId", default: true)
+    /// In the event: `principalId`.
     pub principal_id: str
 }
 
 /// What S3 says of the request that made the event.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct S3RequestParameters {
     /// The address the request came from.
-    @std.Json(rename: "sourceIPAddress", default: true)
+    /// In the event: `sourceIPAddress`.
     pub source_ip_address: str
 }
 
 /// The bucket an event is about.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct S3Bucket {
-    @std.Json(default: true)
     pub name: str
-    @std.Json(rename: "ownerIdentity", default: true)
+    /// In the event: `ownerIdentity`.
     pub owner_identity: S3Identity
-    @std.Json(default: true)
     pub arn: str
 }
 
 /// The object an event is about.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct S3Object {
     /// The key, URL-encoded as S3 sends it: a blank is `+`, and `test/key` may come as
     /// `test%2Fkey`. Decode it before it goes into a request.
-    @std.Json(default: true)
     pub key: str
     /// The size in bytes; nothing for an event that removes the object.
-    @std.Json(omit_empty: true)
     pub size: Option<i64> = .None
-    @std.Json(rename: "eTag", omit_empty: true)
+    /// In the event: `eTag`.
     pub e_tag: Option<str> = .None
     /// For a bucket with versioning.
-    @std.Json(rename: "versionId", omit_empty: true)
+    /// In the event: `versionId`.
     pub version_id: Option<str> = .None
     /// Orders the events of one key: a greater value, compared as hexadecimal, is a later
     /// event.
-    @std.Json(default: true)
-    pub sequencer: str
+    pub sequencer: Option<str> = .None
 }
 
 /// What the event is about.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct S3Entity {
-    @std.Json(rename: "s3SchemaVersion", default: true)
+    /// In the event: `s3SchemaVersion`.
     pub schema_version: str
     /// The id of the notification configuration that matched.
-    @std.Json(rename: "configurationId", default: true)
+    /// In the event: `configurationId`.
     pub configuration_id: str
-    @std.Json(default: true)
     pub bucket: S3Bucket
-    @std.Json(default: true)
-    pub object: S3Object
+    pub object: Option<S3Object> = .None
 }
 
 /// One event of a notification.
 pub struct S3Record {
     pub event_version: str
     /// `aws:s3`.
-    pub event_source: str
+    pub event_source: Option<str> = .None
     pub aws_region: str
     /// When S3 finished the request.
     pub event_time: std.time.Timestamp = std.time.Timestamp { ns: 0 }
@@ -314,7 +306,7 @@ impl std.Json for S3Record {
         let more = false
         std.json.put(mut out, mut at, "{")
         aws.internal.json_member<str>(mut out, mut at, mut more, "eventVersion", x.event_version)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "eventSource", x.event_source)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "eventSource", x.event_source)
         aws.internal.json_member<str>(mut out, mut at, mut more, "awsRegion", x.aws_region)
         aws.internal.json_member<aws.internal.WireDateTime>(mut out, mut at, mut more, "eventTime", aws.internal.Wire.of(x.event_time))
         aws.internal.json_member<str>(mut out, mut at, mut more, "eventName", x.event_name)
@@ -331,30 +323,66 @@ impl std.Json for S3Record {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> S3Record fails { std.json.Bad } {
         let out: S3Record = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
-        let seen0: u64 = 0
+        let seen: u64 = 0
         loop {
             let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
             match key {
-                "eventVersion" => out.event_version = lenient_text(bytes, mut at, depth, key, found, mut seen0, 0)?,
-                "eventSource" => out.event_source = lenient_text(bytes, mut at, depth, key, found, mut seen0, 1)?,
-                "awsRegion" => out.aws_region = lenient_text(bytes, mut at, depth, key, found, mut seen0, 2)?,
-                "eventTime" => out.event_time = lenient_instant(bytes, mut at, depth, key, found, mut seen0, 3)?,
-                "eventName" => out.event_name = lenient_text(bytes, mut at, depth, key, found, mut seen0, 4)?,
-                "userIdentity" => out.user_identity = lenient_of<S3Identity>(bytes, mut at, depth, key, found, mut seen0, 5)?,
-                "requestParameters" => out.request_parameters = lenient_of<S3RequestParameters>(bytes, mut at, depth, key, found, mut seen0, 6)?,
-                "responseElements" => out.response_elements = lenient_text_map(bytes, mut at, depth, key, found, mut seen0, 7)?,
-                "s3" => out.s3 = lenient_of<S3Entity>(bytes, mut at, depth, key, found, mut seen0, 8)?,
+                "eventVersion" => {
+                    aws.internal.json_once(mut seen, 0, found, key)?
+                    out.event_version = text_at(bytes, mut at, depth, "S3Record.eventVersion")?
+                },
+                "eventSource" => {
+                    aws.internal.json_once(mut seen, 1, found, key)?
+                    out.event_source = opt_text_at(bytes, mut at, depth, "S3Record.eventSource")?
+                },
+                "awsRegion" => {
+                    aws.internal.json_once(mut seen, 2, found, key)?
+                    out.aws_region = text_at(bytes, mut at, depth, "S3Record.awsRegion")?
+                },
+                "eventTime" => {
+                    aws.internal.json_once(mut seen, 3, found, key)?
+                    out.event_time = instant_at(bytes, mut at, depth, "S3Record.eventTime")?
+                },
+                "eventName" => {
+                    aws.internal.json_once(mut seen, 4, found, key)?
+                    out.event_name = text_at(bytes, mut at, depth, "S3Record.eventName")?
+                },
+                "userIdentity" => {
+                    aws.internal.json_once(mut seen, 5, found, key)?
+                    out.user_identity = value_at<S3Identity>(bytes, mut at, depth, "S3Record.userIdentity")?
+                },
+                "requestParameters" => {
+                    aws.internal.json_once(mut seen, 6, found, key)?
+                    out.request_parameters = value_at<S3RequestParameters>(bytes, mut at, depth, "S3Record.requestParameters")?
+                },
+                "responseElements" => {
+                    aws.internal.json_once(mut seen, 7, found, key)?
+                    out.response_elements = value_at<Map<str, str>>(bytes, mut at, depth, "S3Record.responseElements")?
+                },
+                "s3" => {
+                    aws.internal.json_once(mut seen, 8, found, key)?
+                    out.s3 = value_at<S3Entity>(bytes, mut at, depth, "S3Record.s3")?
+                },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 0, open, "S3Record.eventVersion")?
+        need(seen, 2, open, "S3Record.awsRegion")?
+        need(seen, 3, open, "S3Record.eventTime")?
+        need(seen, 4, open, "S3Record.eventName")?
+        need(seen, 5, open, "S3Record.userIdentity")?
+        need(seen, 6, open, "S3Record.requestParameters")?
+        need(seen, 7, open, "S3Record.responseElements")?
+        need(seen, 8, open, "S3Record.s3")?
         out
     }
 
     fn absent() -> S3Record fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("S3Record")
     }
 }
 
@@ -374,9 +402,9 @@ impl std.Default for S3Record {
 }
 
 /// A notification of Amazon S3.
-@derive(std.Json, Default)
+@derive(Default)
 pub struct S3Event {
-    @std.Json(rename: "Records", default: true)
+    /// In the event: `Records`.
     pub records: Vec<S3Record>
 }
 
@@ -385,7 +413,7 @@ pub struct S3Event {
 /// An event of Amazon EventBridge: one a rule matched, or one a schedule made.
 pub struct EventBridgeEvent {
     /// `0`.
-    pub version: str
+    pub version: Option<str> = .None
     pub id: str
     /// What kind of event it is, in the words of its source: `Scheduled Event`,
     /// `EC2 Instance State-change Notification`.
@@ -408,7 +436,7 @@ impl std.Json for EventBridgeEvent {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
         let more = false
         std.json.put(mut out, mut at, "{")
-        aws.internal.json_member<str>(mut out, mut at, mut more, "version", x.version)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "version", x.version)
         aws.internal.json_member<str>(mut out, mut at, mut more, "id", x.id)
         aws.internal.json_member<str>(mut out, mut at, mut more, "detail-type", x.detail_type)
         aws.internal.json_member<str>(mut out, mut at, mut more, "source", x.source)
@@ -426,30 +454,65 @@ impl std.Json for EventBridgeEvent {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> EventBridgeEvent fails { std.json.Bad } {
         let out: EventBridgeEvent = std.Default.default()
+        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
-        let seen0: u64 = 0
+        let seen: u64 = 0
         loop {
             let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
             match key {
-                "version" => out.version = lenient_text(bytes, mut at, depth, key, found, mut seen0, 0)?,
-                "id" => out.id = lenient_text(bytes, mut at, depth, key, found, mut seen0, 1)?,
-                "detail-type" => out.detail_type = lenient_text(bytes, mut at, depth, key, found, mut seen0, 2)?,
-                "source" => out.source = lenient_text(bytes, mut at, depth, key, found, mut seen0, 3)?,
-                "account" => out.account = lenient_text(bytes, mut at, depth, key, found, mut seen0, 4)?,
-                "time" => out.time = lenient_instant(bytes, mut at, depth, key, found, mut seen0, 5)?,
-                "region" => out.aws_region = lenient_text(bytes, mut at, depth, key, found, mut seen0, 6)?,
-                "resources" => out.resources = lenient_texts(bytes, mut at, depth, key, found, mut seen0, 7)?,
-                "detail" => out.detail = aws.internal.json_field<Option<std.json.Value>>(bytes, mut at, depth, key, found, mut seen0, 8)?,
+                "version" => {
+                    aws.internal.json_once(mut seen, 0, found, key)?
+                    out.version = opt_text_at(bytes, mut at, depth, "EventBridgeEvent.version")?
+                },
+                "id" => {
+                    aws.internal.json_once(mut seen, 1, found, key)?
+                    out.id = text_at(bytes, mut at, depth, "EventBridgeEvent.id")?
+                },
+                "detail-type" => {
+                    aws.internal.json_once(mut seen, 2, found, key)?
+                    out.detail_type = text_at(bytes, mut at, depth, "EventBridgeEvent.detail-type")?
+                },
+                "source" => {
+                    aws.internal.json_once(mut seen, 3, found, key)?
+                    out.source = text_at(bytes, mut at, depth, "EventBridgeEvent.source")?
+                },
+                "account" => {
+                    aws.internal.json_once(mut seen, 4, found, key)?
+                    out.account = text_at(bytes, mut at, depth, "EventBridgeEvent.account")?
+                },
+                "time" => {
+                    aws.internal.json_once(mut seen, 5, found, key)?
+                    out.time = instant_at(bytes, mut at, depth, "EventBridgeEvent.time")?
+                },
+                "region" => {
+                    aws.internal.json_once(mut seen, 6, found, key)?
+                    out.aws_region = text_at(bytes, mut at, depth, "EventBridgeEvent.region")?
+                },
+                "resources" => {
+                    aws.internal.json_once(mut seen, 7, found, key)?
+                    out.resources = value_at<Vec<str>>(bytes, mut at, depth, "EventBridgeEvent.resources")?
+                },
+                "detail" => {
+                    aws.internal.json_once(mut seen, 8, found, key)?
+                    out.detail = opt_value_at<std.json.Value>(bytes, mut at, depth, "EventBridgeEvent.detail")?
+                },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
+        need(seen, 1, open, "EventBridgeEvent.id")?
+        need(seen, 2, open, "EventBridgeEvent.detail-type")?
+        need(seen, 3, open, "EventBridgeEvent.source")?
+        need(seen, 4, open, "EventBridgeEvent.account")?
+        need(seen, 5, open, "EventBridgeEvent.time")?
+        need(seen, 6, open, "EventBridgeEvent.region")?
+        need(seen, 7, open, "EventBridgeEvent.resources")?
         out
     }
 
     fn absent() -> EventBridgeEvent fails { std.json.Bad } {
-        std.Default.default()
+        fail absent_structure("EventBridgeEvent")
     }
 }
 
@@ -519,7 +582,7 @@ pub struct ApiGatewayProxyRequestContext {
     /// In the event: `apiId`.
     pub api_id: str
     /// In the event: `resourceId`.
-    pub resource_id: str
+    pub resource_id: Option<str> = .None
     /// The resource that matched, with its variables: `/{proxy+}`.
     /// In the event: `resourcePath`.
     pub resource_path: str
@@ -527,9 +590,9 @@ pub struct ApiGatewayProxyRequestContext {
     /// In the event: `httpMethod`.
     pub http_method: str
     /// The path as it was sent, with the stage where the URL has one.
-    pub path: str
+    pub path: Option<str> = .None
     /// `HTTP/1.1`.
-    pub protocol: str
+    pub protocol: Option<str> = .None
     pub stage: str
     /// The host the request was sent to; left out by the test of the console.
     /// In the event: `domainName`.
@@ -543,12 +606,11 @@ pub struct ApiGatewayProxyRequestContext {
     pub extended_request_id: Option<str> = .None
     /// When the request came, as API Gateway writes it: `15/May/2020:06:01:09 +0000`.
     /// In the event: `requestTime`.
-    pub request_time: str
+    pub request_time: Option<str> = .None
     /// When the request came, in milliseconds since the Unix epoch.
     /// In the event: `requestTimeEpoch`.
-    /// aws-lambda-go and aws-lambda-rust-runtime both have a whole number here; it is read
-    /// from a text and from a number with a fraction as well.
-    pub request_time_epoch: i64
+    /// A whole number in every declaration: a text, or a number that is not whole, is refused.
+    pub request_time_epoch: Option<i64> = .None
     pub identity: ApiGatewayIdentity
     /// What the authorizer of the method said, in the form of that authorizer (a Lambda
     /// authorizer: `principalId` and what it put in its context; a Cognito user pool:
@@ -593,8 +655,8 @@ pub struct ApiGatewayProxyRequest {
     /// Whether `body` is base64 of the bytes that were sent.
     /// In the event: `isBase64Encoded`.
     /// aws-lambda-go leaves it out when it is false (`omitempty`), and
-    /// aws-lambda-rust-runtime takes `null` for false: both are read as false.
-    pub is_base64_encoded: bool = false
+    /// aws-lambda-rust-runtime takes `null`: both are none here, and not false.
+    pub is_base64_encoded: Option<bool> = .None
 }
 
 /// What a function answers a REST API with, or an HTTP API with the payload format 1.0.
@@ -620,8 +682,8 @@ pub struct ApiGatewayProxyResponse {
 @derive(Default)
 pub struct AlbTargetGroup {
     /// In the event: `targetGroupArn`.
-    /// Required in aws-lambda-go, optional in aws-lambda-rust-runtime: empty when it is not
-    /// there.
+    /// Required in aws-lambda-go and in both Powertools, optional in aws-lambda-rust-runtime:
+    /// required here.
     pub target_group_arn: str
 }
 
@@ -654,8 +716,7 @@ pub struct AlbTargetGroupRequest {
     pub multi_value_headers: Option<Map<str, Vec<str>>> = .None
     /// In the event: `requestContext`.
     pub request_context: AlbRequestContext
-    /// The body: as text, or in base64 when `is_base64_encoded` says so. Empty for a request
-    /// without one.
+    /// The body: as text, or in base64 when `is_base64_encoded` says so.
     /// A text in aws-lambda-go, a text that may be missing or `null` in
     /// aws-lambda-rust-runtime.
     pub body: Option<str> = .None
@@ -707,7 +768,7 @@ pub struct SnsMessage {
     pub message_id: str
     /// In the event: `TopicArn`.
     pub topic_arn: str
-    /// What the publisher gave as the subject; `null`, and so nothing, when it gave none.
+    /// What the publisher gave as the subject; `null`, and so none, when it gave none.
     /// In the event: `Subject`.
     pub subject: Option<str> = .None
     /// What was published.
@@ -719,16 +780,17 @@ pub struct SnsMessage {
     /// event when it is none: it is kept as the text it is.
     pub timestamp: str
     /// In the event: `SignatureVersion`.
-    pub signature_version: str
+    pub signature_version: Option<str> = .None
     /// In the event: `Signature`.
     /// Required in aws-lambda-go, optional in both Powertools (a FIFO topic sends none):
-    /// empty when it is not there. The same for `SignatureVersion`.
-    pub signature: str
+    /// none when it is not there. The same for `SignatureVersion`.
+    pub signature: Option<str> = .None
     /// Where the certificate the message was signed with is (`SigningCertUrl`; SNS also
-    /// writes the name `SigningCertURL`, which is read as well).
+    /// writes the name `SigningCertURL`, which is read as well: `events_json.blood` says
+    /// where each name is documented).
     /// In the event: `SigningCertUrl`.
     /// aws-lambda-go reads `SigningCertUrl` only, aws-lambda-rust-runtime both names.
-    pub signing_cert_url: str
+    pub signing_cert_url: Option<str> = .None
     /// `UnsubscribeUrl`, or `UnsubscribeURL`.
     /// In the event: `UnsubscribeUrl`.
     pub unsubscribe_url: str
@@ -786,12 +848,12 @@ pub struct DynamoDbStreamRecord {
     /// In the event: `ApproximateCreationDateTime`.
     /// A number of seconds that may have a fraction in both aws-lambda-go (which may leave it
     /// out) and aws-lambda-rust-runtime; AWS's sample has a whole number.
-    pub approximate_creation_date_time: f64
+    pub approximate_creation_date_time: Option<f64> = .None
     /// The key of the item.
     /// In the event: `Keys`.
     /// aws-lambda-go and aws-lambda-rust-runtime each read the attributes into a type of their
     /// own, and take `null` or a missing member for no attributes.
-    pub keys: Map<str, std.json.Value>
+    pub keys: Option<Map<str, std.json.Value>> = .None
     /// The item after the change, for a stream that keeps it (`NEW_IMAGE`,
     /// `NEW_AND_OLD_IMAGES`) and a change that left one.
     /// In the event: `NewImage`.
@@ -803,13 +865,13 @@ pub struct DynamoDbStreamRecord {
     /// What a `BatchItemFailure` names the record by.
     /// In the event: `SequenceNumber`.
     /// Required in aws-lambda-go, optional in aws-lambda-rust-runtime (as is
-    /// `StreamViewType`): empty when it is not there.
-    pub sequence_number: str
+    /// `StreamViewType`): none when it is not there.
+    pub sequence_number: Option<str> = .None
     /// In the event: `SizeBytes`.
     pub size_bytes: i64
     /// `KEYS_ONLY`, `NEW_IMAGE`, `OLD_IMAGE`, `NEW_AND_OLD_IMAGES`.
     /// In the event: `StreamViewType`.
-    pub stream_view_type: str
+    pub stream_view_type: Option<str> = .None
 }
 
 /// One record of a batch.
@@ -821,9 +883,9 @@ pub struct DynamoDbRecord {
     /// In the event: `eventName`.
     pub event_name: str
     /// In the event: `eventVersion`.
-    /// A text in aws-lambda-go and aws-lambda-rust-runtime, a number in Powertools
-    /// (Python): a number is read as its text.
-    pub event_version: str
+    /// A text in aws-lambda-go and aws-lambda-rust-runtime, a number in the parser model
+    /// of Powertools (Python), whose samples have a text: a number is refused.
+    pub event_version: Option<str> = .None
     /// `aws:dynamodb`.
     /// In the event: `eventSource`.
     pub event_source: str
@@ -832,7 +894,7 @@ pub struct DynamoDbRecord {
     pub dynamodb: DynamoDbStreamRecord
     /// The ARN of the stream.
     /// In the event: `eventSourceARN`.
-    pub event_source_arn: str
+    pub event_source_arn: Option<str> = .None
     /// In the event: `userIdentity`.
     pub user_identity: Option<DynamoDbIdentity> = .None
     /// The table, and the format of the record (`application/json`): sent only for a change
@@ -892,8 +954,8 @@ pub struct KinesisEventRecord {
     pub kinesis: KinesisRecord
     /// `aws:kinesis`.
     /// In the event: `eventSource`.
-    /// Every text of this record is required in aws-lambda-go and optional in
-    /// aws-lambda-rust-runtime: empty when it is not there.
+    /// Every text of this record is required in aws-lambda-go and in both Powertools, and
+    /// optional in aws-lambda-rust-runtime: required here.
     pub event_source: str
     /// In the event: `eventVersion`.
     pub event_version: str
@@ -938,12 +1000,13 @@ pub struct KinesisBatchResponse {
 /// The job a task belongs to.
 @derive(Default)
 pub struct S3BatchJob {
-    pub id: str
+    pub id: Option<str> = .None
     /// What the job was given for the function when it was made; schema version 2.0 only,
     /// and nothing for a job that was given none.
     /// In the event: `userArguments`.
-    /// A map of texts in aws-lambda-go, a map of anything in Powertools (Python), and not
-    /// there in aws-lambda-rust-runtime: a value that is no text is read as its JSON.
+    /// A map of texts in aws-lambda-go and in the data class of Powertools (Python), a map
+    /// of anything in its parser model, and not there in aws-lambda-rust-runtime: a value
+    /// that is no text is refused.
     pub user_arguments: Option<Map<str, str>> = .None
 }
 
@@ -955,12 +1018,12 @@ pub struct S3BatchJob {
 pub struct S3BatchJobTask {
     /// What a `S3BatchJobResult` names the task by.
     /// In the event: `taskId`.
-    pub task_id: str
+    pub task_id: Option<str> = .None
     /// The key of the object, URL-encoded as S3 sends it. Decode it before it goes into a
     /// request.
     /// In the event: `s3Key`.
-    pub s3_key: str
-    /// The version of the object; `null`, and so nothing, for a job that names none.
+    pub s3_key: Option<str> = .None
+    /// The version of the object; `null`, and so none, for a job that names none.
     /// In the event: `s3VersionId`.
     /// A text in aws-lambda-go, a text that may be missing or `null` in
     /// aws-lambda-rust-runtime, as is every text of this event there.
@@ -981,10 +1044,10 @@ pub struct S3BatchJobTask {
 pub struct S3BatchJobEvent {
     /// `1.0` or `2.0`: what the job was made to send.
     /// In the event: `invocationSchemaVersion`.
-    pub invocation_schema_version: str
+    pub invocation_schema_version: Option<str> = .None
     /// The answer gives it back.
     /// In the event: `invocationId`.
-    pub invocation_id: str
+    pub invocation_id: Option<str> = .None
     pub job: S3BatchJob
     /// The objects of this invocation: one, as S3 Batch Operations invokes today.
     pub tasks: Vec<S3BatchJobTask>

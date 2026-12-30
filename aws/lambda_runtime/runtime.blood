@@ -142,18 +142,31 @@ pub fn endpoint() -> str needs { std.sys.Env } fails { aws.Error } {
     }
 }
 
-/// The failure Lambda is told for an event that was not read. Where the reading that gave
-/// up was one of the event written again (`Unread.again`), the byte it names is one of that
-/// copy: the message says so, and names the member where the reading knows it, which is
-/// the same member in the event as it came.
-priv fn invalid_event(u: Unread) -> aws.Error {
-    let b = u.bad
-    let message = if !u.again {
-        "the event is not what this function reads: expected ${b.expected} at byte ${b.at}"
-    } else {
-        let member = if b.field is .Some(name) { " in the member `${name}`" } else { "" }
-        "the event is not what this function reads: expected ${b.expected}${member}, at byte ${b.at} of the event as it was read again (without the `null` members, and with the whole numbers written plainly, that stopped a reading before): that is not the byte of the event as it came"
+/// The event `payload` as an `E`, read once and as it stands.
+///
+/// Until 2.0.0 an event that was not read was read again, without the `null` members and
+/// with the whole numbers written with a fraction (`1.0`) written plainly, that stopped a
+/// reading. That put a value the event did not have where the structure asked for one. An
+/// event is now what its structure reads, or the invocation fails as `InvalidEvent`: a
+/// member that AWS may leave out or send as `null` is an `Option` in the structure.
+priv fn read_event<E: std.Json>(payload: [u8]) -> E fails { std.json.Bad } {
+    std.json.decode_bytes<E>(payload)?
+}
+
+/// The failure Lambda is told for an event that was not read: what the reading expected,
+/// the member where the reading names one, and the byte of the event it stopped at. The
+/// structures of `aws.lambda_runtime.events` say the structure and the member in what
+/// they expected (`KinesisRecord.data, which is missing`).
+priv fn invalid_event(b: std.json.Bad) -> aws.Error {
+    let member = ""
+    if b.field is .Some(name) {
+        if !std.text.contains(b.expected, name) { member = " in the member `${name}`" }
     }
+    // `std.json` says of a member that is not there what it expected, and not that it found none.
+    if b.found is .Missing {
+        if !std.text.contains(b.expected, "missing") { member.push(", which is missing,") }
+    }
+    let message = "the event is not what this function reads: expected ${b.expected}${member} at byte ${b.at}"
     aws.Error { kind: .Serialization, code: aws.lambda_runtime.error.INVALID_EVENT, message }
 }
 
@@ -215,7 +228,7 @@ pub fn run<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws.Erro
     loop {
         let .Some(inv) = RuntimeApi.next()? else { break }
         let id = inv.context.request_id.clone()
-        let read: Result<E, Unread> = try read_event<E>(inv.payload)
+        let read: Result<E, std.json.Bad> = try read_event<E>(inv.payload)
         match read {
             .Err(b) => RuntimeApi.report(id, Failure.of(invalid_event(b)))?,
             .Ok(event) => {

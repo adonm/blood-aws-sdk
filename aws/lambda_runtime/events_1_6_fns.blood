@@ -2,25 +2,63 @@
 /// a change of Amazon DocumentDB, and the text of a header of a message of RabbitMQ.
 namespace aws.lambda_runtime.events
 
-/// A whole number as `int_at` reads one, or nothing for `null`.
-priv fn opt_int_at(bytes: [u8], mut at: u64, depth: u64) -> Option<i64> fails { std.json.Bad } {
+/// The `expiration` of a message of ActiveMQ: a whole number, which Lambda is documented
+/// to write in two forms. A JSON number in aws-lambda-rust-runtime
+/// (`lambda-events/src/event/activemq/mod.rs`, `expiration: i64`, and its fixture
+/// `example-activemq-event.json`: `"expiration": 0`); a text of digits in the sample event
+/// of the AWS Lambda Developer Guide ("Using Lambda with Amazon MQ", with-mq.html:
+/// `"expiration": "60000"`). Either is read, as the number it says: a text has to be digits
+/// and nothing else (no sign, no blank, no fraction), or it is refused.
+priv fn digits_at(bytes: [u8], mut at: u64, depth: u64, what: str) -> i64 fails { std.json.Bad } {
+    not_null(bytes, at, what)?
+    let start = std.json.skip_ws(bytes, at)
+    if start >= bytes.len() || bytes[start] != '"' { return int_at(bytes, mut at, depth, what)? }
+    at = start
+    let text = std.json.get_str(bytes, mut at)?
+    if text.is_empty() { fail refused(bytes, start, what, "a whole number, or a text of digits,") }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < '0' || c > '9' { fail refused(bytes, start, what, "a whole number, or a text of digits,") }
+    }
+    let parsed: Option<i64> = try std.num.parse_i64(text)
+    let .Some(value) = parsed else { fail refused(bytes, start, what, "a whole number an i64 holds") }
+    value
+}
+
+priv fn opt_digits_at(bytes: [u8], mut at: u64, depth: u64, what: str) -> Option<i64> fails { std.json.Bad } {
     if null_at(bytes, mut at) { return .None }
-    .Some(int_at(bytes, mut at, depth)?)
+    .Some(digits_at(bytes, mut at, depth, what)?)
+}
+
+priv fn helper_refused(message: str) -> aws.Error {
+    aws.Error { kind: .Serialization, code: aws.lambda_runtime.error.INVALID_EVENT, message: message.clone() }
 }
 
 // ---- Amazon DocumentDB: when a change was made
 
 /// New in 1.6.0. When the change was made: the seconds of `cluster_time`
 /// (`{"$$timestamp":{"t":1676588775,"i":9}}`, where `t` counts seconds since the Unix epoch
-/// and `i` the changes within one second). Nothing for an event without a cluster time, and
-/// for one that is not written that way.
-pub fn DocumentDbChange.changed_at(change: DocumentDbChange) -> Option<std.time.Timestamp> {
+/// and `i` the changes within one second). Nothing for an event without a cluster time.
+///
+/// Since 2.0.0 it fails, with the code `InvalidEvent`, for a cluster time that is not
+/// written that way: no `$$timestamp`, a `t` that is no whole number of seconds, or one
+/// before the Unix epoch or beyond what an instant holds. Before, such a cluster time was
+/// nothing, as a missing one is, and a `t` that came as a text was read as a number.
+pub fn DocumentDbChange.changed_at(change: DocumentDbChange) -> Option<std.time.Timestamp> fails { aws.Error } {
     let .Some(time) = change.cluster_time else { return .None }
-    let .Some(parts) = time.get_view("$$timestamp") else { return .None }
-    let .Some(t) = parts.get_view("t") else { return .None }
-    let seconds: i64 = t.as_i64() ?? ((try std.num.parse_i64((t.as_str() ?? "").trim())).ok() ?? -1)
+    let .Some(parts) = time.get_view("$$timestamp") else {
+        fail helper_refused("`clusterTime` of a change of DocumentDB has no `$$timestamp`: ${time.encode()}")
+    }
+    let .Some(t) = parts.get_view("t") else {
+        fail helper_refused("`clusterTime.$$timestamp` of a change of DocumentDB has no `t`: ${time.encode()}")
+    }
+    let .Some(seconds) = t.as_i64() else {
+        fail helper_refused("`clusterTime.$$timestamp.t` of a change of DocumentDB is no whole number: ${time.encode()}")
+    }
     // Beyond what the nanoseconds hold there is no instant to give.
-    if seconds < 0 || seconds > 9_000_000_000 { return .None }
+    if seconds < 0 || seconds > 9_000_000_000 {
+        fail helper_refused("`clusterTime.$$timestamp.t` of a change of DocumentDB is no second an instant holds: ${seconds}")
+    }
     .Some(std.time.Timestamp { ns: seconds * 1_000_000_000 })
 }
 
@@ -28,21 +66,46 @@ pub fn DocumentDbChange.changed_at(change: DocumentDbChange) -> Option<std.time.
 
 /// New in 1.6.0. The header `name` of a message of RabbitMQ as a text. Lambda writes a
 /// header that is a text as an object with the list of its bytes (`{"bytes":[118,97]}`),
-/// which is read as the text those bytes are in UTF-8; a header that came as a text is
-/// given as it is, and any other (a number, a list) as its JSON. Nothing for a header the
-/// message does not have, and for one that is `null`.
-pub fn RabbitMqBasicProperties.header_text(properties: RabbitMqBasicProperties, name: str) -> Option<str> {
-    let .Some(value) = (try properties.headers.get(name)).ok() else { return .None }
+/// which is read as the text those bytes are in UTF-8; a header that came as a JSON text
+/// is given as it is. Nothing for a message without headers, for a header the message
+/// does not have, and for one that is `null`.
+///
+/// Since 2.0.0 it fails, with the code `InvalidEvent`, for a header that is neither: a
+/// number or a list (read `headers` itself for those), an object without `bytes`, a
+/// `bytes` with an item that is no whole number from -128 to 255, and bytes that are no
+/// UTF-8. Before, such a header was given as its JSON, an item that is no number was read
+/// as the byte 0, any number was folded into a byte, and bytes that are no UTF-8 were
+/// given with replacement characters.
+///
+/// A byte is written as a number from -128 to 127 by Lambda, which is Java's byte
+/// (aws-lambda-rust-runtime reads the bytes of a header of Kafka as `i8`,
+/// `lambda-events/src/event/kafka/mod.rs`); Powertools for AWS Lambda (Python) reads
+/// numbers from 0 to 255 (`bytes(...)`, `parser/models/kafka.py`). Both are taken: each
+/// number in -128..255 is one byte and no other.
+pub fn RabbitMqBasicProperties.header_text(properties: RabbitMqBasicProperties, name: str) -> Option<str> fails { aws.Error } {
+    let .Some(headers) = properties.headers else { return .None }
+    let .Some(value) = (try headers.get(name)).ok() else { return .None }
     if value.is_null() { return .None }
     if value.as_str() is .Some(text) { return .Some(text) }
-    if value.get_view("bytes") is .Some(list) && list.is_array() {
-        let bytes: Vec<u8> = []
-        for i in 0..list.len() {
-            let n: i64 = if list.at_view(i) is .Some(item) { item.as_i64() ?? 0 } else { 0 }
-            // A byte above 127 comes as the negative number Java has for it, as for Kafka.
-            bytes.push((((n % 256) + 256) % 256).to_u8())
-        }
-        return .Some(std.text.from_utf8_lossy(bytes.view_of()))
+    let .Some(list) = value.get_view("bytes") else {
+        fail helper_refused("the header `${name}` of a message of RabbitMQ is no text and no object with `bytes`: ${value.encode()}")
     }
-    .Some(value.encode())
+    if !list.is_array() {
+        fail helper_refused("`bytes` of the header `${name}` of a message of RabbitMQ is no list: ${value.encode()}")
+    }
+    let bytes: Vec<u8> = []
+    for i in 0..list.len() {
+        let n: Option<i64> = if list.at_view(i) is .Some(item) { item.as_i64() } else { .None }
+        let .Some(byte) = n else {
+            fail helper_refused("`bytes` of the header `${name}` of a message of RabbitMQ has an item that is no whole number: ${value.encode()}")
+        }
+        if byte < -128 || byte > 255 {
+            fail helper_refused("`bytes` of the header `${name}` of a message of RabbitMQ has ${byte}, which is no byte")
+        }
+        bytes.push((if byte < 0 { byte + 256 } else { byte }).to_u8())
+    }
+    let .Ok(text) = (try std.text.from_utf8(bytes)) else {
+        fail helper_refused("the bytes of the header `${name}` of a message of RabbitMQ are no UTF-8")
+    }
+    .Some(text)
 }

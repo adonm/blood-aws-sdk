@@ -3,9 +3,11 @@
 /// Amazon SES, a custom resource of AWS CloudFormation, a transformation of Amazon Data
 /// Firehose and a rotation of AWS Secrets Manager.
 ///
-/// They are read as the events of 1.4.0 are (`events_read.blood` has the rules): a member
-/// AWS sends that a structure does not have is skipped, and one that is left out, `null`, or
-/// of another type than expected is read as empty. They were held against the same
+/// They are read as every event is since 2.0.0 (the head of `events.blood` says how, and
+/// `events_read.blood` has the rules): a member AWS sends that a structure does not have is
+/// skipped, a required member that is left out or `null` fails the reading by its name, an
+/// `Option` that is left out or `null` is none, and a member of another type fails the
+/// reading. They were held against the same
 /// declarations as those (the head of `events.blood` lists them), and a comment by a field
 /// says where they differ.
 ///
@@ -41,10 +43,10 @@ pub struct CognitoCallerContext {
     /// The SDK the application called with.
     /// In the event: `awsSdkVersion`.
     pub aws_sdk_version: str = ""
-    /// The app client; empty where there is none (an administrator's call). A text in
+    /// The app client; none where there is none (an administrator's call). A text in
     /// aws-lambda-go, optional in the others.
     /// In the event: `clientId`.
-    pub client_id: str = ""
+    pub client_id: Option<str> = .None
 }
 
 /// What Cognito says of a sign-up before it takes it.
@@ -52,7 +54,7 @@ pub struct CognitoCallerContext {
 pub struct CognitoPreSignupRequest {
     /// The attributes of the user, by name: `email`, `sub`, `custom:...`. A map of texts in
     /// aws-lambda-go and aws-lambda-rust-runtime, of anything in both Powertools: a value that
-    /// is no text is read as its JSON.
+    /// is no text is refused.
     /// In the event: `userAttributes`.
     pub user_attributes: Map<str, str>
     /// What the application gave for validation; nothing when it gave none.
@@ -69,13 +71,13 @@ pub struct CognitoPreSignupRequest {
 pub struct CognitoPreSignupResponse {
     /// Confirm the user without a code.
     /// In the event: `autoConfirmUser`.
-    pub auto_confirm_user: bool = false
+    pub auto_confirm_user: Option<bool> = .None
     /// Count the e-mail address as verified; only with `auto_confirm_user`.
     /// In the event: `autoVerifyEmail`.
-    pub auto_verify_email: bool = false
+    pub auto_verify_email: Option<bool> = .None
     /// Count the phone number as verified; only with `auto_confirm_user`.
     /// In the event: `autoVerifyPhone`.
-    pub auto_verify_phone: bool = false
+    pub auto_verify_phone: Option<bool> = .None
 }
 
 /// The pre sign-up trigger: `PreSignUp_SignUp`, `PreSignUp_AdminCreateUser`,
@@ -91,10 +93,10 @@ pub struct CognitoPreSignupEvent {
     pub aws_region: str = ""
     /// In the event: `userPoolId`.
     pub user_pool_id: str = ""
-    /// The user name; empty where Cognito sends none. Optional in Powertools (Python), a text
+    /// The user name; none where Cognito sends none. Optional in Powertools (Python), a text
     /// in aws-lambda-go.
     /// In the event: `userName`.
-    pub user_name: str = ""
+    pub user_name: Option<str> = .None
     /// In the event: `callerContext`.
     pub caller_context: CognitoCallerContext
     pub request: CognitoPreSignupRequest
@@ -105,10 +107,10 @@ pub struct CognitoPreSignupEvent {
 @derive(Default)
 pub struct CognitoPostConfirmationRequest {
     /// The attributes of the user, by name: `email`, `sub`, `custom:...`. A map of texts in
-    /// aws-lambda-go and aws-lambda-rust-runtime, of anything in both Powertools: a value that
-    /// is no text is read as its JSON.
+    /// aws-lambda-go and aws-lambda-rust-runtime, of anything in both Powertools, whose samples
+    /// have flags among them: the values are any JSON here.
     /// In the event: `userAttributes`.
-    pub user_attributes: Map<str, str>
+    pub user_attributes: Map<str, std.json.Value>
     /// What the application gave with the request that started this; nothing when it gave none
     /// (`null` in the event, or left out).
     /// In the event: `clientMetadata`.
@@ -129,10 +131,10 @@ pub struct CognitoPostConfirmationEvent {
     pub aws_region: str = ""
     /// In the event: `userPoolId`.
     pub user_pool_id: str = ""
-    /// The user name; empty where Cognito sends none. Optional in Powertools (Python), a text
+    /// The user name; none where Cognito sends none. Optional in Powertools (Python), a text
     /// in aws-lambda-go.
     /// In the event: `userName`.
-    pub user_name: str = ""
+    pub user_name: Option<str> = .None
     /// In the event: `callerContext`.
     pub caller_context: CognitoCallerContext
     pub request: CognitoPostConfirmationRequest
@@ -143,7 +145,7 @@ pub struct CognitoPostConfirmationEvent {
 pub struct CognitoPreAuthenticationRequest {
     /// The attributes of the user, by name: `email`, `sub`, `custom:...`. A map of texts in
     /// aws-lambda-go and aws-lambda-rust-runtime, of anything in both Powertools: a value that
-    /// is no text is read as its JSON.
+    /// is no text is refused.
     /// In the event: `userAttributes`.
     pub user_attributes: Map<str, str>
     /// What the application gave for validation; nothing when it gave none.
@@ -152,7 +154,7 @@ pub struct CognitoPreAuthenticationRequest {
     /// True when the app client hides that a user does not exist and this one does not. A flag
     /// in aws-lambda-go, optional in Powertools: false when it is not there.
     /// In the event: `userNotFound`.
-    pub user_not_found: bool = false
+    pub user_not_found: Option<bool> = .None
 }
 
 /// The pre authentication trigger: `PreAuthentication_Authentication`. A failure of the handler
@@ -168,10 +170,10 @@ pub struct CognitoPreAuthenticationEvent {
     pub aws_region: str = ""
     /// In the event: `userPoolId`.
     pub user_pool_id: str = ""
-    /// The user name; empty where Cognito sends none. Optional in Powertools (Python), a text
+    /// The user name; none where Cognito sends none. Optional in Powertools (Python), a text
     /// in aws-lambda-go.
     /// In the event: `userName`.
-    pub user_name: str = ""
+    pub user_name: Option<str> = .None
     /// In the event: `callerContext`.
     pub caller_context: CognitoCallerContext
     pub request: CognitoPreAuthenticationRequest
@@ -182,10 +184,10 @@ pub struct CognitoPreAuthenticationEvent {
 pub struct CognitoPostAuthenticationRequest {
     /// Whether the user signed in from a device Cognito had not seen.
     /// In the event: `newDeviceUsed`.
-    pub new_device_used: bool = false
+    pub new_device_used: Option<bool> = .None
     /// The attributes of the user, by name: `email`, `sub`, `custom:...`. A map of texts in
     /// aws-lambda-go and aws-lambda-rust-runtime, of anything in both Powertools: a value that
-    /// is no text is read as its JSON.
+    /// is no text is refused.
     /// In the event: `userAttributes`.
     pub user_attributes: Map<str, str>
     /// What the application gave with the request that started this; nothing when it gave none
@@ -207,10 +209,10 @@ pub struct CognitoPostAuthenticationEvent {
     pub aws_region: str = ""
     /// In the event: `userPoolId`.
     pub user_pool_id: str = ""
-    /// The user name; empty where Cognito sends none. Optional in Powertools (Python), a text
+    /// The user name; none where Cognito sends none. Optional in Powertools (Python), a text
     /// in aws-lambda-go.
     /// In the event: `userName`.
-    pub user_name: str = ""
+    pub user_name: Option<str> = .None
     /// In the event: `callerContext`.
     pub caller_context: CognitoCallerContext
     pub request: CognitoPostAuthenticationRequest
@@ -236,13 +238,13 @@ pub struct CognitoGroupConfiguration {
 pub struct CognitoPreTokenGenerationRequest {
     /// The attributes of the user, by name: `email`, `sub`, `custom:...`. A map of texts in
     /// aws-lambda-go and aws-lambda-rust-runtime, of anything in both Powertools: a value that
-    /// is no text is read as its JSON.
+    /// is no text is refused.
     /// In the event: `userAttributes`.
     pub user_attributes: Map<str, str>
     /// aws-lambda-rust-runtime takes `null` here, and has a sample of it; aws-lambda-go does
     /// too, as an empty one.
     /// In the event: `groupConfiguration`.
-    pub group_configuration: CognitoGroupConfiguration
+    pub group_configuration: Option<CognitoGroupConfiguration> = .None
     /// What the application gave with the request that started this; nothing when it gave none
     /// (`null` in the event, or left out).
     /// In the event: `clientMetadata`.
@@ -285,10 +287,10 @@ pub struct CognitoPreTokenGenerationEvent {
     pub aws_region: str = ""
     /// In the event: `userPoolId`.
     pub user_pool_id: str = ""
-    /// The user name; empty where Cognito sends none. Optional in Powertools (Python), a text
+    /// The user name; none where Cognito sends none. Optional in Powertools (Python), a text
     /// in aws-lambda-go.
     /// In the event: `userName`.
-    pub user_name: str = ""
+    pub user_name: Option<str> = .None
     /// In the event: `callerContext`.
     pub caller_context: CognitoCallerContext
     pub request: CognitoPreTokenGenerationRequest
@@ -300,18 +302,18 @@ pub struct CognitoPreTokenGenerationEvent {
 pub struct CognitoPreTokenGenerationV2Request {
     /// The attributes of the user, by name: `email`, `sub`, `custom:...`. A map of texts in
     /// aws-lambda-go and aws-lambda-rust-runtime, of anything in both Powertools: a value that
-    /// is no text is read as its JSON.
+    /// is no text is refused.
     /// In the event: `userAttributes`.
     pub user_attributes: Map<str, str>
     /// In the event: `groupConfiguration`.
-    pub group_configuration: CognitoGroupConfiguration
+    pub group_configuration: Option<CognitoGroupConfiguration> = .None
     /// What the application gave with the request that started this; nothing when it gave none
     /// (`null` in the event, or left out).
     /// In the event: `clientMetadata`.
     pub client_metadata: Option<Map<str, str>> = .None
     /// The scopes of the access token. A list in aws-lambda-go and aws-lambda-rust-runtime,
-    /// optional in Powertools (Python): empty when it is not there.
-    pub scopes: Vec<str> = []
+    /// optional in Powertools (Python): none when it is not there.
+    pub scopes: Option<Vec<str>> = .None
 }
 
 /// What the function changes in the ID token: versions 2 and 3.
@@ -373,10 +375,10 @@ pub struct CognitoPreTokenGenerationV2Event {
     pub aws_region: str = ""
     /// In the event: `userPoolId`.
     pub user_pool_id: str = ""
-    /// The user name; empty where Cognito sends none. Optional in Powertools (Python), a text
+    /// The user name; none where Cognito sends none. Optional in Powertools (Python), a text
     /// in aws-lambda-go.
     /// In the event: `userName`.
-    pub user_name: str = ""
+    pub user_name: Option<str> = .None
     /// In the event: `callerContext`.
     pub caller_context: CognitoCallerContext
     pub request: CognitoPreTokenGenerationV2Request
@@ -387,12 +389,11 @@ pub struct CognitoPreTokenGenerationV2Event {
 @derive(Default)
 pub struct CognitoCustomMessageRequest {
     /// The attributes of the user, by name: `email`, `sub`, `custom:...`. A map of texts in
-    /// aws-lambda-go and aws-lambda-rust-runtime, of anything in both Powertools: a value that
-    /// is no text is read as its JSON.
+    /// aws-lambda-go and aws-lambda-rust-runtime, of anything in both Powertools, whose samples
+    /// have flags among them: the values are any JSON here.
     /// In the event: `userAttributes`.
-    pub user_attributes: Map<str, str>
-    /// What to put in the message where the code goes: `{####}`. Empty where Cognito sends
-    /// `null`.
+    pub user_attributes: Map<str, std.json.Value>
+    /// What to put in the message where the code goes: `{####}`.
     /// In the event: `codeParameter`.
     pub code_parameter: str = ""
     /// What to put where the link goes: `{##Click Here##}`. In both Powertools and in what AWS
@@ -438,10 +439,10 @@ pub struct CognitoCustomMessageEvent {
     pub aws_region: str = ""
     /// In the event: `userPoolId`.
     pub user_pool_id: str = ""
-    /// The user name; empty where Cognito sends none. Optional in Powertools (Python), a text
+    /// The user name; none where Cognito sends none. Optional in Powertools (Python), a text
     /// in aws-lambda-go.
     /// In the event: `userName`.
-    pub user_name: str = ""
+    pub user_name: Option<str> = .None
     /// In the event: `callerContext`.
     pub caller_context: CognitoCallerContext
     pub request: CognitoCustomMessageRequest
@@ -524,7 +525,7 @@ pub struct KafkaSchemaMetadata {
     /// In the event: `dataFormat`.
     pub data_format: str = ""
     /// In the event: `schemaId`.
-    pub schema_id: str = ""
+    pub schema_id: Option<str> = .None
 }
 
 /// One record of a batch.
@@ -542,11 +543,10 @@ pub struct KafkaRecord {
     /// The key of the record: the bytes, read from the base64 Lambda sends; nothing for a
     /// record without a key. aws-lambda-go and aws-lambda-rust-runtime keep the base64 as a
     /// text; Powertools decodes it, as here. A key that is no base64, which Lambda does not
-    /// send, is the bytes of the text as it came: the record is read either way. A handler
-    /// that has to tell the two apart reads the event as `std.json.Value`.
+    /// send, is refused.
     pub key: Option<aws.Blob> = .None
     /// The value of the record: the bytes, read from the base64 Lambda sends; nothing for a
-    /// record without one (a tombstone). One that is no base64 is read as `key` is.
+    /// record without one (a tombstone). One that is no base64 is refused.
     pub value: Option<aws.Blob> = .None
     /// The headers of the record, in their order. In the event each is an object of one member,
     /// its value a list of numbers, one for each byte.
@@ -566,14 +566,14 @@ pub struct KafkaEvent {
     /// `aws:kafka` or `SelfManagedKafka`.
     /// In the event: `eventSource`.
     pub event_source: str = ""
-    /// The ARN of the cluster of Amazon MSK; empty for a self-managed cluster, which sends
+    /// The ARN of the cluster of Amazon MSK; none for a self-managed cluster, which sends
     /// none.
     /// In the event: `eventSourceArn`.
-    pub event_source_arn: str = ""
+    pub event_source_arn: Option<str> = .None
     /// The brokers, as Lambda sends them: one text, with a comma between two. A text in
     /// aws-lambda-go and aws-lambda-rust-runtime; both Powertools cut it into a list.
     /// In the event: `bootstrapServers`.
-    pub bootstrap_servers: str = ""
+    pub bootstrap_servers: Option<str> = .None
     /// The records, by topic and partition: `mytopic-0`.
     pub records: Map<str, Vec<KafkaRecord>>
 }
@@ -592,25 +592,25 @@ pub struct SesHeader {
     pub value: str = ""
 }
 
-/// The headers most e-mails have, read out of `headers`. A list that the e-mail does not have
-/// is empty: both Powertools make every member here optional, aws-lambda-go none.
+/// The headers most e-mails have, read out of `headers`. A header that the e-mail does not have
+/// is none: both Powertools make every member here optional, aws-lambda-go none.
 @derive(Default)
 pub struct SesCommonHeaders {
-    pub from: Vec<str> = []
-    pub to: Vec<str> = []
-    pub cc: Vec<str> = []
-    pub bcc: Vec<str> = []
-    pub sender: Vec<str> = []
+    pub from: Option<Vec<str>> = .None
+    pub to: Option<Vec<str>> = .None
+    pub cc: Option<Vec<str>> = .None
+    pub bcc: Option<Vec<str>> = .None
+    pub sender: Option<Vec<str>> = .None
     /// In both Powertools; aws-lambda-go and aws-lambda-rust-runtime do not declare `bcc`,
     /// `sender` nor this one, and the latter not `cc`.
     /// In the event: `replyTo`.
-    pub reply_to: Vec<str> = []
+    pub reply_to: Option<Vec<str>> = .None
     /// In the event: `returnPath`.
-    pub return_path: str = ""
+    pub return_path: Option<str> = .None
     /// In the event: `messageId`.
-    pub message_id: str = ""
-    pub date: str = ""
-    pub subject: str = ""
+    pub message_id: Option<str> = .None
+    pub date: Option<str> = .None
+    pub subject: Option<str> = .None
 }
 
 /// The e-mail: `mail`.
@@ -683,14 +683,14 @@ pub struct SesReceipt {
     pub virus_verdict: SesVerdict
     /// In the event: `spfVerdict`.
     pub spf_verdict: SesVerdict
-    /// Required in aws-lambda-go, optional in Powertools (Python): empty when it is not there.
+    /// Required in aws-lambda-go, optional in Powertools (Python): none when it is not there.
     /// In the event: `dkimVerdict`.
-    pub dkim_verdict: SesVerdict
+    pub dkim_verdict: Option<SesVerdict> = .None
     /// In the event: `dmarcVerdict`.
-    pub dmarc_verdict: SesVerdict
-    /// `none`, `quarantine`, `reject`; empty where the domain publishes none.
+    pub dmarc_verdict: Option<SesVerdict> = .None
+    /// `none`, `quarantine`, `reject`; none where the domain publishes none.
     /// In the event: `dmarcPolicy`.
-    pub dmarc_policy: str = ""
+    pub dmarc_policy: Option<str> = .None
     pub action: SesReceiptAction
 }
 
@@ -751,9 +751,10 @@ pub struct CloudFormationCustomResourceRequest {
     /// In the event: `RequestType`.
     pub request_type: str = ""
     /// The ARN of the function. Required in Powertools, optional in aws-lambda-rust-runtime,
-    /// not declared in aws-lambda-go: empty when it is not there.
+    /// not declared in aws-lambda-go, and not there in the template of
+    /// `sam local generate-event`: none when it is not there.
     /// In the event: `ServiceToken`.
-    pub service_token: str = ""
+    pub service_token: Option<str> = .None
     /// Where the answer goes.
     /// In the event: `ResponseURL`.
     pub response_url: str = ""
@@ -842,8 +843,7 @@ pub struct FirehoseRecord {
     /// In the event: `approximateArrivalTimestamp`.
     pub approximate_arrival_timestamp: i64 = 0
     /// What was put on the stream: the bytes, read from the base64 Firehose sends. Data
-    /// that is no base64, which Firehose does not send, is the bytes of the text as it came:
-    /// the batch is read either way, and the record can be answered with `ProcessingFailed`.
+    /// that is no base64, which Firehose does not send, is refused.
     pub data: aws.Blob
     /// Nothing for a stream that is written to directly. A plain structure in aws-lambda-go,
     /// optional in the others.
@@ -923,13 +923,13 @@ pub struct FirehoseResponse {
 pub struct SecretsManagerRotationEvent {
     /// `createSecret`, `setSecret`, `testSecret` or `finishSecret`.
     /// In the event: `Step`.
-    pub step: str = ""
+    pub step: Option<str> = .None
     /// The ARN of the secret.
     /// In the event: `SecretId`.
-    pub secret_id: str = ""
+    pub secret_id: Option<str> = .None
     /// The version of the secret this rotation makes.
     /// In the event: `ClientRequestToken`.
-    pub client_request_token: str = ""
+    pub client_request_token: Option<str> = .None
     /// Only for a rotation with a role in another account. In aws-lambda-go;
     /// aws-lambda-rust-runtime does not declare it.
     /// In the event: `RotationToken`.

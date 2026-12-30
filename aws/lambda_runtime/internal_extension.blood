@@ -175,7 +175,7 @@ pub fn run_then<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws
     loop {
         let .Some(inv) = RuntimeApi.next()? else { break }
         let id = inv.context.request_id.clone()
-        let read: Result<E, Unread> = try read_event<E>(inv.payload)
+        let read: Result<E, std.json.Bad> = try read_event<E>(inv.payload)
         match read {
             .Err(b) => RuntimeApi.report(id, Failure.of(invalid_event(b)))?,
             .Ok(event) => {
