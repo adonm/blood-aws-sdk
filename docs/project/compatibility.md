@@ -292,7 +292,7 @@ These may change in any release:
 ## When Blood moves {#blood}
 
 Each release names one version of Blood, in <SourceLink path="workspace.blood" />, and is built
-and tested with that one. 1.7.1 is written for Blood {{ $facts.blood_version }}. A release is
+and tested with that one. 1.8.0 is written for Blood {{ $facts.blood_version }}. A release is
 promised for the Blood it names and for no other.
 
 <table>
@@ -316,9 +316,10 @@ of the runtime, and 0.0.25 refuses them too, so neither takes a release before 1
 renamed their types, which forced ten declarations of `aws.otlp` to change:
 [From 1.6.0 to 1.7.0](/guide/upgrading#otlp-1-7-0) lists them with what to write instead.
 
-Blood 0.0.27 is the third such move, in the release after 1.7.1. It forced no declaration to
-change: <SourceLink path="api/surface.txt" /> is the file of 1.7.1. What it asks is of the
-project, and for one with telemetry of its manifest:
+Blood 0.0.27 is the third such move, in 1.8.0. It forced no declaration to
+change: <SourceLink path="api/surface.txt" /> is the file of 1.7.1, and 1.8.0 adds no
+feature. What it asks is of the project, and for one with telemetry of its manifest:
+[From 1.7.1 to 1.8.0](/guide/upgrading#to-1-8-0) and
 [Moving your project to Blood 0.0.27](/guide/your-project#blood-0-0-27).
 
 Blood is pre-alpha. A new version of it can refuse code the last one took.
@@ -517,7 +518,8 @@ release carries a `baws`, is as its page says: the promise adds no system.
 **1.7.0 is the last feature release that is planned.** After it a release is upkeep: a minor
 when a new Blood breaks source or when AWS's models bring something worth having, a patch for a
 bug, and a new feature only when a user asks for one.
-[After 1.7.0](/project/roadmap#after-1-7-0) says it in full.
+[After 1.7.0](/project/roadmap#after-1-7-0) says it in full. 1.7.1 was such a patch, and
+1.8.0 is such a minor: it follows Blood to 0.0.27 and adds no feature.
 
 - A fix goes into a new release on top of the latest one. No earlier release gets one, a security
   fix included, and there is no window during which an older line is kept.

@@ -45,6 +45,11 @@ every run of the table is of the code of 1.7.0 or of a commit before it. What 1.
 the proof itself is [who may update the stack](#run), which role a run may assume, and that
 the jobs which hold credentials of AWS read no cache.
 
+**Nothing of 1.8.0 was run against AWS either.** 1.8.0 is 1.7.1 on Blood 0.0.27: the runs
+of the table were built by Blood 0.0.26, and the proof was not run again with the newer
+compiler. No code of the runtime, of the binding or of a generated client changed for it,
+comments aside, and it is tested offline.
+
 What those passes showed, with figures of the run of 29 December 2026 in which each part
 passed:
 

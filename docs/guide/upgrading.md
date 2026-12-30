@@ -14,7 +14,9 @@ nothing of the code either and has [two things to read](#behaviour-1-5-0), [from
 [nothing that behaves differently in the library](#behaviour-1-6-0), and
 [from 1.6.0 to 1.7.0](#to-1-7-0), which asks for nothing of the code and
 [removes one script](#behaviour-1-7-0), and [from 1.7.0 to 1.7.1](#to-1-7-1), a patch
-release, which asks for nothing and has [six things to read](#behaviour-1-7-1). A program on
+release, which asks for nothing and has [six things to read](#behaviour-1-7-1), and
+[from 1.7.1 to 1.8.0](#to-1-8-0), which asks for Blood 0.0.27 and, of a project with
+telemetry, for [three changes](#telemetry-1-8-0). A program on
 [a release before 0.7.0](#before-0-7) has more to read, at the end.
 
 1.0.0 is the first version that [promises to keep programs compiling](/project/compatibility).
@@ -1250,6 +1252,106 @@ To move `baws` itself, install the one of `v1.7.1`: [Getting it](/reference/baws
 Whoever deployed the stack of [the proof on AWS](/project/aws-proof#run) in an account of
 their own from the template of 1.7.0 deploys the template of 1.7.1: it no longer makes the
 role `blood-aws-proof-deployer`, and CloudFormation deletes it.
+
+## From 1.7.1 to 1.8.0 {#to-1-8-0}
+
+1.8.0 is 1.7.1 on Blood 0.0.27, and nothing else. It is a minor release because a new Blood
+can ask something of a program's source or of its manifest, which a patch release may not:
+[After 1.7.0](/project/roadmap#after-1-7-0). No feature was added, and
+<SourceLink path="api/surface.txt" /> is the file of 1.7.1: no public declaration was added,
+changed or removed. 1.7.0 remains the last feature release that is planned.
+
+1. Install Blood 0.0.27, and give the project its pin.
+2. Write `v1.8.0` where `package.blood` says `v1.7.1`, in the line of every package of blood-aws.
+3. Fetch, and check.
+
+```sh
+blood toolchain use 0.0.27
+blood pkg update
+blood check
+```
+
+`blood pkg update` and not `blood pkg lock`: Blood's own packages, where a project has some,
+move to the tag of the new compiler. A project that calls AWS and has no telemetry has
+nothing else to do, unless one of the two rules below meets its own code. One
+[with telemetry](#telemetry-1-8-0) changes its manifest before the three commands, since
+Blood 0.0.27 refuses the manifest as it is.
+
+What stays as it was: AWS's models, the commit of 28 December 2026, with 458 services and
+20,866 operations; the checked-in clients, but for the line that records the generator;
+clients you generated into your project, which compile as they are; the nine libraries of
+the CRT, their pins and the patch, and `aws/crt/shim.c`, byte for byte, so an installed CRT
+of 1.7.0 or 1.7.1 serves a program on 1.8.0; and every command and option of `baws`.
+
+**Nothing of 1.8.0 was run against AWS.** It is tested offline, and
+[the proof on AWS](/project/aws-proof#ran) was not run again: what has run on AWS is the code
+of 1.7.0, on Blood 0.0.26.
+
+### Two rules of Blood 0.0.27 that may meet your code {#blood-1-8-0}
+
+Neither is of this library, and `blood check` finds both.
+[Moving your project to Blood 0.0.27](/guide/your-project#blood-0-0-27) has each with the
+code and with what Blood says.
+
+- **A `fork` may not use a layer with state that is provided inside its `scope`.** Of this
+  library those are the layers that are given something: `aws.crt.Live(options)`,
+  `aws.Call.Live(config)`, `aws.Call.Retry(policy)` and the like. Blood refuses it as
+  `service_wiring`. Move the `provide` outside the `scope`, which is how the examples and
+  the pages of this guide are written. The `Live` of a generated client holds nothing and
+  may stay where it is.
+- **A text that starts as a literal and is assigned later is owned.** Where another text is
+  assigned to it and used again, Blood asks for `.clone()` in that place.
+
+### A project with telemetry {#telemetry-1-8-0}
+
+For a project that depends on Blood's `http` and `otel.http`, for `aws.otel` or `aws.otlp`.
+`aws.otel`, `aws.metrics` and `aws.otlp` themselves did not change, nor what they ask for.
+In the manifest the grants are in, `package.blood` or the `workspace.blood` of a workspace:
+
+1. **Every grant says where its package comes from**: `source: .Blood` after its `via`.
+   Blood 0.0.27 refuses a `Grant` without it, and Blood 0.0.26 refuses one with it, so no
+   manifest with grants serves both.
+2. **The grant with `via: ["http", "tls"]` is removed**, and Blood's `tls` becomes a
+   dependency of the project itself: `Dep { name: "tls", source: .Blood, caps: [.Fs] }`.
+   Blood's HTTP client now asks for its TLS as a service, `tls.Tls`, and the program that
+   names a layer of it has to depend on `tls`.
+3. **The program provides a layer of `tls.Tls`** in the `provide` that has
+   `http.ClientFetch`: `tls.Unaudited`, which is the TLS the client used before, or
+   `tls.Disabled` for a collector that is reached without TLS.
+
+```blood
+grants: [
+    Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+    Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    Grant { via: ["otel.http", "log"], source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+]
+```
+
+```blood
+provide { tls.Unaudited, http.DnsLookup, http.ClientFetch(to_collector) } {
+    ...
+}
+```
+
+Then the three commands above. `baws add otel` and `baws add otlp` of 1.8.0 add `tls` first
+and write these three grants. On a project that still has the lines of Blood 0.0.26 they
+stop, say which line to change and how, and change nothing: `add` rewrites no grant that is
+there. Once the grants are changed and the pin is 0.0.27, the same command adds `tls`.
+[A project with telemetry](/guide/your-project#blood-0-0-27-telemetry) has what Blood says
+where a step is missing.
+
+### What behaves differently {#behaviour-1-8-0}
+
+Nothing in this library. Two things in Blood's own packages, at run time, which no type
+check shows:
+
+- **The `timeout` of an `otel.http.Config` bounds a whole export of Blood's exporter**, every
+  try and every pause between two together, where it bounded each try; and its pauses have
+  jitter unless `jitter: false` says otherwise. `aws.otlp.Exporter` sends the metrics with
+  tries of its own, as it did: there `timeout` is still for one try.
+- **`otel.resource_from_env` puts what the environment says over the standard resource**,
+  which has `service.name=unknown_service` and three `telemetry.sdk.*` attributes. A program
+  that used it without naming its service now sends that name.
 
 ## From a release before 0.7.0 {#before-0-7}
 
