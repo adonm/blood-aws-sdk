@@ -421,3 +421,37 @@ test "a service that stops listening says why in the events of its answer, which
         assert next is .Err(e) && e.kind == .Service && e.code == "ThrottlingException" && e.message == "slow down"
     }
 }
+
+/// A transport whose `end` fails, as that of a connection that broke, around another that
+/// takes everything else.
+priv layer EndCut: Transport needs { Transport } {
+    fn end(upload: u64) fails { Error } {
+        fail Error { kind: .Transport, code: "ConnectionError", message: "the end of the request ${upload} was not written", retryable: true }
+    }
+    ..
+}
+
+test "an end that failed is not said twice: the last message of the events goes out once" {
+    provide {
+        std.sys.Random.Fixed,
+        std.sys.Clock.Test,
+        CredentialsProvider.Static(talk_creds()),
+        Signer.SigV4,
+        Talker(200, tape_of_ticks(), 0),
+        EndCut,
+        Call.Live(Config { region_name: "eu-west-1" }),
+    } {
+        let call = talk(AUTH_SIGV4)?
+        defer call.close()
+        call.send(tick(1))?
+        let first = try call.end()
+        assert first is .Err(e) && e.code == "ConnectionError"
+        // The event, and the message that ends a signed stream behind it.
+        let out = TalkerCtl.written().len()
+        let again = try call.end()
+        assert again is .Err(e) && e.code == "InvalidRequest" && std.text.contains(e.message, "a write of its events failed before")
+        let late = try call.send(tick(2))
+        assert late is .Err(e) && e.code == "InvalidRequest"
+        assert TalkerCtl.written().len() == out
+    }
+}

@@ -172,7 +172,9 @@ priv fn duplex_write<I, O, E>(mut d: Duplex<I, O, E>, message: Vec<u8>) needs { 
 ///
 /// After a failure the sending is over: an event that went out in part, or not at all, breaks
 /// the order the events are signed in, so every later `send` is refused. The answer can still
-/// be read.
+/// be read where the service is what ended the sending. A write that the transport failed
+/// (`Timeout`, `Cancelled`, a connection that broke) closes the exchange, and the answer with
+/// it.
 ///
 /// An event that is too large to send is refused before anything of it is signed or goes out,
 /// as `InvalidRequest`, and the next event can still be sent: its message may be
@@ -201,7 +203,8 @@ pub fn Duplex.send<I: EventInput, O, E>(mut d: Duplex<I, O, E>, event: I) needs 
 
 /// Says that there are no more events. The service then finishes its answer: the events of
 /// `answer` come to their end. Ending again after the end went out does nothing; after an end
-/// that failed it fails again, since the service was not told.
+/// that failed it fails again, as `InvalidRequest`, and sends nothing: the service was not
+/// told, and what it has of the end is not known.
 pub fn Duplex.end<I, O, E>(mut d: Duplex<I, O, E>) needs { Call } fails { Error } {
     if d.ended { return }
     d.ending = true
@@ -212,7 +215,13 @@ pub fn Duplex.end<I, O, E>(mut d: Duplex<I, O, E>) needs { Call } fails { Error 
     // A stream that is signed ends with the signature of nothing.
     let none: Vec<u8> = []
     duplex_write<I, O, E>(mut d, none)?
-    Call.end(d.id)?
+    // The last message is out, and an end that failed is not said again behind it: a second
+    // `end` would sign and send that message once more.
+    let ended = try Call.end(d.id)
+    if ended is .Err(e) {
+        d.broken = true
+        fail same(e)
+    }
     d.ended = true
 }
 
@@ -220,6 +229,18 @@ pub fn Duplex.end<I, O, E>(mut d: Duplex<I, O, E>) needs { Call } fails { Error 
 /// waits for the service to begin its answer, which some do at once and some after the first
 /// events, and fails with the error of the service when it answers with one. A call answers
 /// once.
+///
+/// The wait has no bound of its own while the call is open for more events: the time of the
+/// transport (`aws.crt.Options.request_timeout_ms`) does not run while the next move is the
+/// program's, which it is from the moment the connection is there until `end`, whenever no
+/// event is on its way out. A program that asks for the answer of a service that answers after
+/// the first events, and sends none, waits for good: send first or from another task, or put
+/// a `with_timeout` around the call, which ends the exchange as `Cancelled`. After `end` the
+/// wait is bounded as every wait for a response is.
+///
+/// Over HTTP/2 the end of the answer shows once the exchange is over, which is after `end`:
+/// the events come as the service sends them, and the `next` that says there are no more
+/// when the program has ended its own.
 ///
 /// Close what it returns, as any `aws.Events`: that ends the exchange.
 pub fn Duplex.answer<I, O: RestOutput, E>(mut d: Duplex<I, O, E>) -> Events<O, E> needs { Call } fails { Error } {
