@@ -817,16 +817,20 @@ priv fn serve_two_then_watch(listener: std.os.Fd, gone: std.sync.WaitFlag, stop:
             if (try echo_request(conn)) is .Ok(_) { answered = answered + 1 }
             if answered == 1 && (try echo_request(conn)) is .Ok(_) { answered = answered + 1 }
             // No third request comes. A read that does not block says whether the connection is
-            // still open (nothing to read yet) or closed (the end: no byte, and no error).
+            // still open (nothing to read yet) or closed (the end, or an error such as a reset).
             let rest = std.bytes.Bytes.new()
             if (try std.sys.Net.set_nonblocking(conn, true)) is .Ok(_) {
                 loop {
                     let more = try std.sys.Net.recv_upto(conn, mut rest, 4096)
-                    if more is .Ok(n) && n == 0 {
+                    // Closed is the end (no byte), or an error that is not "nothing yet": a
+                    // connection closed with a reset says so by an error, and is closed all the
+                    // same. Bytes nobody asked for change nothing: it looks again.
+                    let nothing_yet = more is .Err(e) && e.kind == .WouldBlock
+                    let bytes = more is .Ok(n) && n > 0
+                    if !nothing_yet && !bytes {
                         gone.notify_all()
                         break
                     }
-                    if !(more is .Err(e) && e.kind == .WouldBlock) { break }
                     if stop.wait_timeout(20_000_000) { break }
                 }
             }
