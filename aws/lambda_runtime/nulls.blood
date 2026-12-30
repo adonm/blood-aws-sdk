@@ -165,24 +165,40 @@ priv fn without_null_at(payload: [u8], target: u64) -> Option<Vec<u8>> {
     .Some(out)
 }
 
+/// Why an event was not read: `read_event`.
+priv struct Unread {
+    /// What the reading that gave up said.
+    priv bad: std.json.Bad
+    /// That reading was of the event without some of its `null` members: `bad.at` counts
+    /// the bytes of that copy, and not those of the event.
+    priv bare: bool = false
+}
+
 /// The event `payload` as an `E`: as it stands, or else without the `null` members that
-/// stop the reading, one place of them at a time. What is no `E` that way either fails
-/// with what the first reading said.
-priv fn read_event<E: std.Json>(payload: [u8]) -> E fails { std.json.Bad } {
+/// stop the reading, one place of them at a time.
+///
+/// What is no `E` as it stands, and stops at no `null` member that can be left out, fails
+/// with what that reading said. What stops, once such members were left out, at something
+/// else fails with what that later reading said (new in 1.7.1: before it the failure was
+/// always the first one, which named a `null` that had been dealt with and said nothing
+/// of what was wrong). The place of a later failure is one in the copy without those
+/// members, which `Unread.bare` says.
+priv fn read_event<E: std.Json>(payload: [u8]) -> E fails { Unread } {
     let read: Result<E, std.json.Bad> = try std.json.decode_bytes<E>(payload)
     let bad = match read {
         .Ok(event) => return event,
         .Err(b) => b,
     }
-    let .Some(bare) = without_null_at(payload, bad.at) else { fail bad }
+    let .Some(bare) = without_null_at(payload, bad.at) else { fail Unread { bad } }
     for _ in 0..NULL_ROUNDS_MOST {
         let again: Result<E, std.json.Bad> = try std.json.decode_bytes<E>(bare)
         let stopped = match again {
             .Ok(event) => return event,
-            .Err(b) => b.at,
+            .Err(b) => b,
         }
-        let .Some(next) = without_null_at(bare, stopped) else { fail bad }
+        let .Some(next) = without_null_at(bare, stopped.at) else { fail Unread { bad: stopped, bare: true } }
         bare = next
     }
-    fail bad
+    // More places of `null` than are followed: what the event as it stands stopped at.
+    fail Unread { bad }
 }

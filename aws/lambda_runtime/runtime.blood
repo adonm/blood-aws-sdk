@@ -142,12 +142,19 @@ pub fn endpoint() -> str needs { std.sys.Env } fails { aws.Error } {
     }
 }
 
-priv fn invalid_event(b: std.json.Bad) -> aws.Error {
-    aws.Error {
-        kind: .Serialization,
-        code: aws.lambda_runtime.error.INVALID_EVENT,
-        message: "the event is not what this function reads: expected ${b.expected} at byte ${b.at}",
+/// The failure Lambda is told for an event that was not read. Where the reading that gave
+/// up was one of the event without some of its `null` members (`Unread.bare`), the byte it
+/// names is one of that copy: the message says so, and names the member where the reading
+/// knows it, which is the same member in the event as it came.
+priv fn invalid_event(u: Unread) -> aws.Error {
+    let b = u.bad
+    let message = if !u.bare {
+        "the event is not what this function reads: expected ${b.expected} at byte ${b.at}"
+    } else {
+        let member = if b.field is .Some(name) { " in the member `${name}`" } else { "" }
+        "the event is not what this function reads: expected ${b.expected}${member}, at byte ${b.at} of the event as it is without the `null` members that were left out to read it (the bytes of the event as it came count otherwise)"
     }
+    aws.Error { kind: .Serialization, code: aws.lambda_runtime.error.INVALID_EVENT, message }
 }
 
 /// What Lambda is told as the type of the failure of an invocation whose answer it did not
@@ -208,7 +215,7 @@ pub fn run<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws.Erro
     loop {
         let .Some(inv) = RuntimeApi.next()? else { break }
         let id = inv.context.request_id.clone()
-        let read: Result<E, std.json.Bad> = try read_event<E>(inv.payload)
+        let read: Result<E, Unread> = try read_event<E>(inv.payload)
         match read {
             .Err(b) => RuntimeApi.report(id, Failure.of(invalid_event(b)))?,
             .Ok(event) => {

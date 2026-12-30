@@ -697,7 +697,45 @@ priv struct Loose {
 }
 
 priv fn read_loose(text: str) -> Result<Loose, std.json.Bad> {
-    try read_event<Loose>(std.bytes.of_str(text))
+    let read: Result<Loose, Unread> = try read_event<Loose>(std.bytes.of_str(text))
+    match read {
+        .Ok(loose) => .Ok(loose),
+        .Err(u) => .Err(u.bad),
+    }
+}
+
+/// Why `text` is no `E`, as Lambda is told; `-` when it is one.
+priv fn unread_as<E: std.Json>(text: str) -> str {
+    let read: Result<E, Unread> = try read_event<E>(std.bytes.of_str(text))
+    match read {
+        .Ok(_) => "-",
+        .Err(u) => invalid_event(u).message,
+    }
+}
+
+// New in 1.7.1: before it this event failed as "expected an object at byte 42", the `null`
+// of `headers` that the second reading leaves out, and said nothing of `timeEpoch`.
+test "an event that is not read once its null members were left out fails with what that reading said, and says which reading it was" {
+    let event = "{\"version\":\"2.0\",\"rawPath\":\"/p\",\"headers\":null,\"requestContext\":{\"accountId\":7}}"
+    let said = unread_as<aws.lambda_runtime.events.ApiGatewayV2HttpRequest>(event)
+    // The member that is wrong, by its name; the byte is one of the copy that was read,
+    // `{"version":"2.0","rawPath":"/p","requestContext":{"accountId":7}}`, and is said to be.
+    assert said == "the event is not what this function reads: expected str in the member `accountId`, at byte 62 of the event as it is without the `null` members that were left out to read it (the bytes of the event as it came count otherwise)"
+    // The same through the loop: it is what Lambda is told.
+    provide { RuntimeApi.Scripted([Invocation.of("r1", event)]) } {
+        run<aws.lambda_runtime.events.ApiGatewayV2HttpRequest, Said>({ request, _ctx => .Ok(path_of_request(request)) })?
+        let told = Recorded.told()
+        assert told.len() == 1 && told[0].what == "error" && std.text.contains(told[0].body, "\"errorType\":\"InvalidEvent\"")
+        assert std.text.contains(told[0].body, "expected str in the member `accountId`, at byte 62 of the event as it is without")
+        ()
+    }
+    // What stops the first reading, and is no `null` to leave out, fails as it always did:
+    // the byte is one of the event.
+    assert unread_as<aws.lambda_runtime.events.ApiGatewayV2HttpRequest>("{\"version\":\"2.0\",\"requestContext\":{\"accountId\":7}}") == "the event is not what this function reads: expected str at byte 47"
+    // A `null` in a list is none to leave out: after the member before it was, the failure is
+    // that one, in the copy.
+    assert unread_as<Loose>("{\"headers\":null,\"payload\":1,\"attrs\":{},\"list\":[],\"records\":[null]}") == "the event is not what this function reads: expected LooseRecord in the member `records`, at byte 45 of the event as it is without the `null` members that were left out to read it (the bytes of the event as it came count otherwise)"
+    assert unread_as<Loose>("{\"headers\":null,\"payload\":1,\"attrs\":{},\"list\":[]}") == "-"
 }
 
 test "the second reading leaves out the null member the first one stopped at, and no other" {
