@@ -443,7 +443,7 @@ priv fn check_provenance(file: str, name: str, attestation: str, of: Release, as
         let auth = Tools.run(ToolCall { program: "gh", args: ["auth", "status"] })
         if !auth.missing.is_empty() {
             why = not_installed
-            how = how_install
+            how = how_install.clone()
         } else if auth.code != 0 {
             why = "gh is installed, but `gh auth status` fails: it is not logged in, or its token is no longer taken"
             how = HOW_LOGIN
@@ -458,7 +458,7 @@ priv fn check_provenance(file: str, name: str, attestation: str, of: Release, as
         let ran = Tools.run(ToolCall { program: "gh", args: gh_verify_args(file, of) })
         if !ran.missing.is_empty() {
             why = not_installed
-            how = how_install
+            how = how_install.clone()
         } else if ran.code != 0 {
             let log = all_said(ran)
             if !log.is_empty() { std.sys.Stdio.eprintln(log) }

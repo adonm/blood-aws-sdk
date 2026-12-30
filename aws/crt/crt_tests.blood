@@ -763,7 +763,7 @@ priv fn code_of<T>(r: Result<T, aws.Error>) -> str {
     }
 }
 
-test "a task that outlives its layer is told that the runtime is closed" {
+test "a task that is still running when its runtime is closed is told that the runtime is closed" {
     provide {
         std.sys.Net.Live,
         std.sys.Poll.Live,
@@ -777,25 +777,26 @@ test "a task that outlives its layer is told that the runtime is closed" {
         let port: u16 = std.sys.Net.local_port(listener)?
         let req = aws.HttpRequest { method: "GET", url: "http://127.0.0.1:${port}/" }
 
-        let block_over = std.sync.WaitFlag.new()
+        // What a layer of this package holds, and closes when its block ends. Blood refuses a
+        // `fork` that uses such a layer when the block of the layer can end before the task is
+        // joined, so the task here holds the number itself and calls what the operations of the
+        // layers call.
+        let handle: Handle = open_handle(Options { proxy_from_env: false, request_timeout_ms: 5_000, credentials_timeout_ms: 5_000 })?
+        let closed = std.sync.WaitFlag.new()
         let started = std.sys.Clock.now()
         let outcome = scope {
-            // A task is linear: it can be handed out of the block of the layer it was forked in,
-            // and the operations it calls still name the runtime of that layer.
-            let late: std.tasks.Task<Vec<str>, std.tasks.NoError> = provide { Live(Options { proxy_from_env: false, request_timeout_ms: 5_000, credentials_timeout_ms: 5_000 }) } {
-                let t: std.tasks.Task<Vec<str>, std.tasks.NoError> = fork {
-                    let _ = block_over.wait_timeout(30_000_000_000)
-                    let codes: Vec<str> = []
-                    codes.push(code_of(try aws.Transport.send(req)))
-                    codes.push(code_of(try aws.Signer.sign(req, "eu-west-1", "sqs")))
-                    codes.push(code_of(try aws.CredentialsProvider.credentials()))
-                    codes.push(code_of(try aws.Signer.account_id()))
-                    codes.push(code_of(try aws.Signer.key_id()))
-                    codes
-                }
-                t
+            let late: std.tasks.Task<Vec<str>, std.tasks.NoError> = fork {
+                let _ = closed.wait_timeout(30_000_000_000)
+                let codes: Vec<str> = []
+                codes.push(code_of(try send_on(handle, req, 5_000, .OnDescriptor)))
+                codes.push(code_of(try sign_with_chain_on(handle, SIGN_V4, req, "eu-west-1", "sqs", req.signing_time(std.sys.Clock.wall()), 5_000)))
+                codes.push(code_of(try credentials_on(handle, 5_000)))
+                codes.push(code_of(try identity_on(handle, 5_000)))
+                codes.push(code_of(try sso_token_on(handle, 5_000)))
+                codes
             }
-            block_over.notify_all()
+            close_handle(handle)
+            closed.notify_all()
             std.tasks.Task.join_ok(move late)
         }
         let took_ms = (std.sys.Clock.now() - started) / 1_000_000
