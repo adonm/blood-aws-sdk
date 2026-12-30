@@ -12,10 +12,13 @@
 ///     is a JSON string, a number a JSON number, `true` and `false` are themselves. No
 ///     text is made from a number, no number from a text, nothing is trimmed, and a value
 ///     of another type is refused with the name of the member, never read as empty;
-///   - a whole number is a JSON number whose value is whole and fits the type. It may be
-///     written with a fraction or an exponent (`1.0`, `1.5E3`). Whether it is whole is
-///     decided from the digits as they are written and not through a floating-point
-///     number, so every digit of `9007199254740993` is kept; `1.9` is refused;
+///   - a whole number is a JSON number written as an integer: an optional `-`, then
+///     digits only, within what the type holds. It is read from its digits as they are
+///     written, so every digit of `9007199254740993` is kept. One written with a fraction
+///     or an exponent is refused, whatever its value (`1.0`, `1.5E3`, `1.9`): no example
+///     event of Powertools for AWS Lambda or of aws-lambda-rust-runtime writes a member
+///     that is a whole number that way. A member that is a number with a fraction (an
+///     `f64`) takes any JSON number;
 ///   - an instant is a text in the form of RFC 3339 (`2015-10-08T16:53:06Z`), and a blob
 ///     a text in base64; one that is not is refused;
 ///   - a member the structure does not have is skipped: events grow;
@@ -127,113 +130,39 @@ priv fn opt_flag_at(bytes: [u8], mut at: u64, depth: u64, what: str) -> Option<b
     .Some(flag_at(bytes, mut at, depth, what)?)
 }
 
-/// The most digits a whole number is written out with (`whole_digits`): more than an
-/// `i64` has, so that a number no integer holds is still written, and refused for its
-/// size.
-priv const WHOLE_DIGITS_MOST: u64 = 40
-
-/// The JSON number `token` as the plain digits of a whole number, with its sign: `12` is
-/// `12`, `1.0` is `1`, `1.58E12` is `1580000000000`, `-2.50e+1` is `-25`. Nothing for a
-/// number whose value is not whole (`1.5`, `25e-1`), and for what is no JSON number. The
-/// value is the same, digit for digit: nothing is rounded, and no floating-point number is
-/// made on the way.
-priv fn whole_digits(token: [u8]) -> Option<str> {
-    let n = token.len()
-    let i: u64 = 0
-    let negative = n > 0 && token[0] == '-'
-    if negative { i = 1 }
-    // The digits before and after the point, as one row, and how many stand after it.
-    let digits: Vec<u8> = []
-    let after: u64 = 0
-    while i < n && token[i] >= '0' && token[i] <= '9' {
-        digits.push(token[i])
-        i += 1
-    }
-    if digits.is_empty() { return .None }
-    if i < n && token[i] == '.' {
-        i += 1
-        while i < n && token[i] >= '0' && token[i] <= '9' {
-            digits.push(token[i])
-            after += 1
-            i += 1
-        }
-        if after == 0 { return .None }
-    }
-    let exponent: u64 = 0
-    let down = false
-    if i < n && (token[i] == 'e' || token[i] == 'E') {
-        i += 1
-        if i < n && (token[i] == '+' || token[i] == '-') {
-            down = token[i] == '-'
-            i += 1
-        }
-        let from = i
-        while i < n && token[i] >= '0' && token[i] <= '9' {
-            // Beyond this no number is written out: the count stays there.
-            if exponent < 1000 { exponent = exponent * 10 + (token[i] - '0').to_u64() }
-            i += 1
-        }
-        if i == from { return .None }
-    }
-    if i != n { return .None }
-    // Zero is zero wherever its point stands.
-    let zero = true
-    for d in digits {
-        if d != '0' { zero = false }
-    }
-    if zero { return .Some("0") }
-    // The point moves right by the exponent and left by the digits after it.
-    let right: u64 = if down { 0 } else { exponent }
-    let left: u64 = if down { exponent + after } else { after }
-    if right >= left {
-        if digits.len() + (right - left) > WHOLE_DIGITS_MOST { return .None }
-        for _ in 0..(right - left) { digits.push('0') }
-    } else {
-        // What falls behind the point has to be zeros, or the number is not whole.
-        let behind = left - right
-        let keep: u64 = if behind >= digits.len() { 0 } else { digits.len() - behind }
-        for k in keep..digits.len() {
-            if digits[k] != '0' { return .None }
-        }
-        digits.truncate(keep)
-    }
-    let first: u64 = 0
-    while first < digits.len() && digits[first] == '0' { first += 1 }
-    if first == digits.len() { return .Some("0") }
-    if digits.len() - first > WHOLE_DIGITS_MOST { return .None }
-    let out = if negative { "-" } else { "" }
-    // Digits only: the text is what they are.
-    let .Ok(text) = (try std.text.from_utf8(std.slice.to_vec(digits[first..digits.len()]))) else { return .None }
-    out.push(text)
-    .Some(out)
-}
-
 /// True when the byte at `p` starts a JSON number.
 priv fn number_starts(bytes: [u8], p: u64) -> bool {
     p < bytes.len() && (bytes[p] == '-' || (bytes[p] >= '0' && bytes[p] <= '9'))
 }
 
-/// A whole number: a JSON number whose value is whole and that an `i64` holds. It is read
-/// from its digits as they are written (`whole_digits`), so none is lost. A number with a
-/// fraction that is not zero, one beyond an `i64`, and anything that is no JSON number (a
-/// text that holds one as well) are refused.
+/// A whole number: a JSON number written as an integer (an optional `-`, then digits
+/// only) that an `i64` holds. It is read from its digits as they are written, so none is
+/// lost. A number written with a fraction or an exponent is refused whatever its value
+/// (`1.0`, `1.5E3`, `1.9`), and so are a number beyond an `i64` and anything that is no
+/// JSON number (a text that holds one as well).
 ///
-/// A whole number written with a fraction or an exponent is taken (`1.0`, `1.5E3`). What
-/// the example events of the references show is AWS writing whole values that way in
-/// members that are numbers with a fraction here: `"ApproximateCreationDateTime":
-/// 1693997155.0` of DynamoDB Streams (Powertools for AWS Lambda (TypeScript),
+/// Why `1.0` is refused: no example event of Powertools for AWS Lambda or of
+/// aws-lambda-rust-runtime writes a member that is a whole number here that way. Where
+/// their example events do write a whole value with a fraction, the member is a number
+/// with a fraction here (`float_at`): `"ApproximateCreationDateTime": 1693997155.0` of
+/// DynamoDB Streams (Powertools for AWS Lambda (TypeScript),
 /// `packages/parser/tests/events/dynamodb/base.json`; (Python),
 /// `tests/events/dynamoStreamEvent.json`) and `"approximateArrivalTimestamp":
 /// 1607497475.000` of Kinesis (Powertools (Python),
-/// `tests/events/kinesisStreamTumblingWindowEvent.json`). None of their example events has
-/// a member that is a whole number here written that way.
+/// `tests/events/kinesisStreamTumblingWindowEvent.json`).
 priv fn int_at(bytes: [u8], mut at: u64, depth: u64, what: str) -> i64 fails { std.json.Bad } {
     not_null(bytes, at, what)?
     let start = std.json.skip_ws(bytes, at)
     if !number_starts(bytes, start) { fail refused(bytes, start, what, "a whole number") }
     let end = start
     std.json.skip_value_at(bytes, mut end, depth + 1)?
-    let .Some(plain) = whole_digits(bytes[start..end]) else { fail refused(bytes, start, what, "a whole number") }
+    let first = if bytes[start] == '-' { start + 1 } else { start }
+    if first == end { fail refused(bytes, start, what, "a whole number") }
+    for i in first..end {
+        if bytes[i] < '0' || bytes[i] > '9' { fail refused(bytes, start, what, "a whole number written without a fraction or an exponent") }
+    }
+    // Digits only: the text is what they are.
+    let .Ok(plain) = (try std.text.from_utf8(std.slice.to_vec(bytes[start..end]))) else { fail refused(bytes, start, what, "a whole number") }
     let parsed: Option<i64> = try std.num.parse_i64(plain)
     let .Some(value) = parsed else { fail refused(bytes, start, what, "a whole number an i64 holds") }
     at = end

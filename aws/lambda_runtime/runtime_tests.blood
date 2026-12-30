@@ -773,29 +773,39 @@ priv fn size_of(event: aws.lambda_runtime.events.S3Event) -> Said {
     Said { greeting: sizes }
 }
 
-// The structures of the events read a whole number from its digits, in the spelling of a
-// number with a fraction too (`events_read.blood`, `int_at`): no second reading does it.
-test "the time of an HTTP API request and the size of an S3 object are read from a whole number written with an exponent or a fraction" {
+// The structures of the events read a whole number from its digits, and one written with a
+// fraction or an exponent is refused, whole or not (`events_read.blood`, `int_at`): no second
+// reading writes it plainly.
+test "the time of an HTTP API request and the size of an S3 object are read from digits, and refused when written with an exponent or a fraction" {
     let events: Vec<Invocation> = [
+        Invocation.of("r0", "{\"version\":\"2.0\",\"rawPath\":\"/p\",\"rawQueryString\":\"\",\"headers\":{},\"requestContext\":{\"accountId\":\"123456789012\",\"apiId\":\"api-id\",\"domainName\":\"d\",\"domainPrefix\":\"p\",\"requestId\":\"id\",\"time\":\"12/Mar/2020:19:03:58 +0000\",\"timeEpoch\":1580000000000,\"http\":{\"method\":\"GET\",\"path\":\"/\",\"protocol\":\"HTTP/1.1\",\"sourceIp\":\"192.0.2.1\",\"userAgent\":\"agent\"}}}"),
         Invocation.of("r1", "{\"version\":\"2.0\",\"rawPath\":\"/p\",\"rawQueryString\":\"\",\"headers\":{},\"requestContext\":{\"accountId\":\"123456789012\",\"apiId\":\"api-id\",\"domainName\":\"d\",\"domainPrefix\":\"p\",\"requestId\":\"id\",\"time\":\"12/Mar/2020:19:03:58 +0000\",\"timeEpoch\":1.58E12,\"http\":{\"method\":\"GET\",\"path\":\"/\",\"protocol\":\"HTTP/1.1\",\"sourceIp\":\"192.0.2.1\",\"userAgent\":\"agent\"}}}"),
         Invocation.of("r2", "{\"version\":\"2.0\",\"rawPath\":\"/q\",\"rawQueryString\":\"\",\"headers\":{},\"requestContext\":{\"accountId\":\"123456789012\",\"apiId\":\"api-id\",\"domainName\":\"d\",\"domainPrefix\":\"p\",\"requestId\":\"id\",\"time\":\"12/Mar/2020:19:03:58 +0000\",\"timeEpoch\":1583348638390.0,\"http\":{\"method\":\"PUT\",\"path\":\"/\",\"protocol\":\"HTTP/1.1\",\"sourceIp\":\"192.0.2.1\",\"userAgent\":\"agent\"}}}"),
-        // Half a millisecond is no whole number.
+        // Half a millisecond is no whole number at all.
         Invocation.of("r3", "{\"version\":\"2.0\",\"rawPath\":\"/q\",\"rawQueryString\":\"\",\"headers\":{},\"requestContext\":{\"accountId\":\"123456789012\",\"apiId\":\"api-id\",\"domainName\":\"d\",\"domainPrefix\":\"p\",\"requestId\":\"id\",\"time\":\"12/Mar/2020:19:03:58 +0000\",\"timeEpoch\":1583348638390.5,\"http\":{\"method\":\"PUT\",\"path\":\"/\",\"protocol\":\"HTTP/1.1\",\"sourceIp\":\"192.0.2.1\",\"userAgent\":\"agent\"}}}"),
     ]
     provide { RuntimeApi.Scripted(events) } {
         run<aws.lambda_runtime.events.ApiGatewayV2HttpRequest, Said>({ request, _ctx => .Ok(time_of_request(request)) })?
         let told = Recorded.told()
-        assert told.len() == 3 && told[0].what == "response" && told[0].body == "{\"greeting\":\"/p 1580000000000 GET\"}"
-        assert told[1].what == "response" && told[1].body == "{\"greeting\":\"/q 1583348638390 PUT\"}"
-        assert told[2].what == "error" && std.text.contains(told[2].body, "expected a whole number for HttpRequestContext.timeEpoch at byte ")
+        assert told.len() == 4 && told[0].what == "response" && told[0].body == "{\"greeting\":\"/p 1580000000000 GET\"}"
+        for n in 1..4 {
+            assert told[n].what == "error" && std.text.contains(told[n].body, "\"errorType\":\"InvalidEvent\"") && std.text.contains(told[n].body, "expected a whole number written without a fraction or an exponent for HttpRequestContext.timeEpoch at byte ")
+        }
         ()
     }
     // In each record of the batch: one that removes an object has no size, and one names no object.
-    let batch = "{\"Records\":[{\"eventVersion\":\"2.1\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"1970-01-01T00:00:01.500Z\",\"eventName\":\"ObjectCreated:Put\",\"userIdentity\":{\"principalId\":\"EXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"127.0.0.1\"},\"responseElements\":{},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"c\",\"bucket\":{\"name\":\"b\",\"ownerIdentity\":{\"principalId\":\"EXAMPLE\"},\"arn\":\"arn:aws:s3:::b\"},\"object\":{\"key\":\"a\",\"size\":1.024E3}}},{\"eventVersion\":\"2.1\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"1970-01-01T00:00:01.500Z\",\"eventName\":\"ObjectRemoved:Delete\",\"userIdentity\":{\"principalId\":\"EXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"127.0.0.1\"},\"responseElements\":{},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"c\",\"bucket\":{\"name\":\"b\",\"ownerIdentity\":{\"principalId\":\"EXAMPLE\"},\"arn\":\"arn:aws:s3:::b\"},\"object\":{\"key\":\"b\"}}},{\"eventVersion\":\"2.1\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"1970-01-01T00:00:01.500Z\",\"eventName\":\"ObjectCreated:Put\",\"userIdentity\":{\"principalId\":\"EXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"127.0.0.1\"},\"responseElements\":{},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"c\",\"bucket\":{\"name\":\"b\",\"ownerIdentity\":{\"principalId\":\"EXAMPLE\"},\"arn\":\"arn:aws:s3:::b\"},\"object\":{\"key\":\"c\",\"size\":2048.0}}},{\"eventVersion\":\"2.1\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"1970-01-01T00:00:01.500Z\",\"eventName\":\"ObjectRestore:Delete\",\"userIdentity\":{\"principalId\":\"EXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"127.0.0.1\"},\"responseElements\":{},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"c\",\"bucket\":{\"name\":\"b\",\"ownerIdentity\":{\"principalId\":\"EXAMPLE\"},\"arn\":\"arn:aws:s3:::b\"}}}]}"
+    let batch = "{\"Records\":[{\"eventVersion\":\"2.1\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"1970-01-01T00:00:01.500Z\",\"eventName\":\"ObjectCreated:Put\",\"userIdentity\":{\"principalId\":\"EXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"127.0.0.1\"},\"responseElements\":{},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"c\",\"bucket\":{\"name\":\"b\",\"ownerIdentity\":{\"principalId\":\"EXAMPLE\"},\"arn\":\"arn:aws:s3:::b\"},\"object\":{\"key\":\"a\",\"size\":1024}}},{\"eventVersion\":\"2.1\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"1970-01-01T00:00:01.500Z\",\"eventName\":\"ObjectRemoved:Delete\",\"userIdentity\":{\"principalId\":\"EXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"127.0.0.1\"},\"responseElements\":{},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"c\",\"bucket\":{\"name\":\"b\",\"ownerIdentity\":{\"principalId\":\"EXAMPLE\"},\"arn\":\"arn:aws:s3:::b\"},\"object\":{\"key\":\"b\"}}},{\"eventVersion\":\"2.1\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"1970-01-01T00:00:01.500Z\",\"eventName\":\"ObjectCreated:Put\",\"userIdentity\":{\"principalId\":\"EXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"127.0.0.1\"},\"responseElements\":{},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"c\",\"bucket\":{\"name\":\"b\",\"ownerIdentity\":{\"principalId\":\"EXAMPLE\"},\"arn\":\"arn:aws:s3:::b\"},\"object\":{\"key\":\"c\",\"size\":2048}}},{\"eventVersion\":\"2.1\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"1970-01-01T00:00:01.500Z\",\"eventName\":\"ObjectRestore:Delete\",\"userIdentity\":{\"principalId\":\"EXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"127.0.0.1\"},\"responseElements\":{},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"c\",\"bucket\":{\"name\":\"b\",\"ownerIdentity\":{\"principalId\":\"EXAMPLE\"},\"arn\":\"arn:aws:s3:::b\"}}}]}"
     provide { RuntimeApi.Scripted([Invocation.of("r1", batch)]) } {
         run<aws.lambda_runtime.events.S3Event, Said>({ event, _ctx => .Ok(size_of(event)) })?
         let told = Recorded.told()
         assert told.len() == 1 && told[0].what == "response" && told[0].body == "{\"greeting\":\"1024 -1 2048 -2 \"}"
+        ()
+    }
+    // The same batch with the first size written with an exponent is refused, by the name of the member.
+    provide { RuntimeApi.Scripted([Invocation.of("r1", batch.replace("\"size\":1024}", "\"size\":1.024E3}"))]) } {
+        run<aws.lambda_runtime.events.S3Event, Said>({ event, _ctx => .Ok(size_of(event)) })?
+        let told = Recorded.told()
+        assert told.len() == 1 && told[0].what == "error" && std.text.contains(told[0].body, "expected a whole number written without a fraction or an exponent for S3Object.size at byte ")
         ()
     }
 }

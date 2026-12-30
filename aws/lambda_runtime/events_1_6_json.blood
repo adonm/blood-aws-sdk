@@ -593,7 +593,7 @@ impl std.Json for CognitoMigrateUserRequest {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
         let more = false
         std.json.put(mut out, mut at, "{")
-        aws.internal.json_member<str>(mut out, mut at, mut more, "password", x.password)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "password", x.password)
         aws.internal.json_member_opt<Map<str, str>>(mut out, mut at, mut more, "validationData", x.validation_data)
         aws.internal.json_member_opt<Map<str, str>>(mut out, mut at, mut more, "clientMetadata", x.client_metadata)
         std.json.put(mut out, mut at, "}")
@@ -605,7 +605,6 @@ impl std.Json for CognitoMigrateUserRequest {
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CognitoMigrateUserRequest fails { std.json.Bad } {
         let out: CognitoMigrateUserRequest = std.Default.default()
-        let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
         let found: u64 = 0
@@ -615,7 +614,7 @@ impl std.Json for CognitoMigrateUserRequest {
             match key {
                 "password" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.password = text_at(bytes, mut at, depth, "CognitoMigrateUserRequest.password")?
+                    out.password = opt_text_at(bytes, mut at, depth, "CognitoMigrateUserRequest.password")?
                 },
                 "validationData" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
@@ -628,7 +627,6 @@ impl std.Json for CognitoMigrateUserRequest {
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
-        need(seen, 0, open, "CognitoMigrateUserRequest.password")?
         out
     }
 

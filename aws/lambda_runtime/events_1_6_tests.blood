@@ -74,7 +74,7 @@ test "the three triggers of a custom challenge of Cognito are read, and answered
 test "the migrate user trigger of Cognito is read, and its answer leaves out what the function does not set" {
     // aws-lambda-go, cognito-event-userpools-migrateuser.json
     let e: CognitoMigrateUserEvent = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"UserMigration_Authentication\",\"region\":\"<region>\",\"userPoolId\":\"<userPoolId>\",\"userName\":\"<userName>\",\"callerContext\":{\"awsSdkVersion\":\"<calling aws sdk with version>\",\"clientId\":\"<apps client id>\"},\"request\":{\"password\":\"<password>\",\"validationData\":{\"exampleMetadataKey\":\"example metadata value\"},\"clientMetadata\":{\"exampleMetadataKey\":\"example metadata value\"}},\"response\":{\"userAttributes\":{\"email\":\"<email>\",\"phone_number\":\"<phone_number>\"},\"finalUserStatus\":\"<final_user_status>\",\"messageAction\":\"<message-action>\",\"desiredDeliveryMediums\":[\"<desired-delivery-mediums-1>\",\"<desired-delivery-mediums-2>\"],\"forceAliasCreation\":true}}")?
-    assert e.trigger_source == "UserMigration_Authentication" && e.user_name == "<userName>" && e.request.password == "<password>"
+    assert e.trigger_source == "UserMigration_Authentication" && e.user_name == "<userName>" && e.request.password == .Some("<password>")
     assert ((e.request.validation_data ?? Map.new()).get("exampleMetadataKey") ?? "") == "example metadata value"
     assert ((e.request.client_metadata ?? Map.new()).get("exampleMetadataKey") ?? "") == "example metadata value"
     assert ((e.response.user_attributes ?? Map.new()).get("email") ?? "") == "<email>" && e.response.final_user_status == .Some("<final_user_status>")
@@ -83,8 +83,14 @@ test "the migrate user trigger of Cognito is read, and its answer leaves out wha
     // aws-lambda-rust-runtime, example-cognito-event-userpools-migrateuser-null-fields.json
     let nulls: CognitoMigrateUserEvent = std.json.decode("{\"version\":\"1\",\"triggerSource\":\"UserMigration_Authentication\",\"region\":\"<region>\",\"userPoolId\":\"<userPoolId>\",\"userName\":\"<userName>\",\"callerContext\":{\"awsSdkVersion\":\"<calling aws sdk with version>\",\"clientId\":\"<apps client id>\"},\"request\":{\"password\":\"<password>\",\"validationData\":{\"exampleMetadataKey\":\"example metadata value\"},\"clientMetadata\":{\"exampleMetadataKey\":\"example metadata value\"}},\"response\":{\"userAttributes\":null,\"finalUserStatus\":\"<final_user_status>\",\"messageAction\":\"<message-action>\",\"desiredDeliveryMediums\":[\"<desired-delivery-mediums-1>\",\"<desired-delivery-mediums-2>\"],\"forceAliasCreation\":null}}")?
     assert nulls.response.user_attributes is .None && nulls.response.force_alias_creation is .None
-    // A request whose password is `null` is refused: the password is required. The answer is written with what the function set.
-    refuses<CognitoMigrateUserRequest>("{\"password\":null,\"validationData\":null,\"clientMetadata\":null}", "CognitoMigrateUserRequest.password, which is `null`")
+    assert nulls.request.password == .Some("<password>")
+    // A request whose password is `null`, or that has none, is read as one without a password: the references do
+    // not agree that it is always there. It is written back without one. A password that is no text is refused.
+    let unsaid: CognitoMigrateUserRequest = std.json.decode("{\"password\":null,\"validationData\":null,\"clientMetadata\":null}")?
+    let left_out: CognitoMigrateUserRequest = std.json.decode("{}")?
+    assert unsaid.password is .None && left_out.password is .None && std.json.encode(unsaid) == "{}"
+    refuses<CognitoMigrateUserRequest>("{\"password\":7}", "a text for CognitoMigrateUserRequest.password")
+    // The answer is written with what the function set.
     let forgot = nulls
     let found: Map<str, str> = Map.new()
     found.insert("email", "ada@example.com")
@@ -178,7 +184,7 @@ test "a batch of ActiveMQ is read from the sample of AWS's page and from those o
     refuses<ActiveMqMessage>("{\"data\":\"not base64!\"}", "base64 for ActiveMqMessage.data")
     refuses<ActiveMqMessage>("{\"expiration\":\"60 000\"}", "a whole number, or a text of digits, for ActiveMqMessage.expiration")
     refuses<ActiveMqMessage>("{\"expiration\":\"-1\"}", "a whole number, or a text of digits, for ActiveMqMessage.expiration")
-    refuses<ActiveMqMessage>("{\"expiration\":1.5}", "a whole number for ActiveMqMessage.expiration")
+    refuses<ActiveMqMessage>("{\"expiration\":1.5}", "a whole number written without a fraction or an exponent for ActiveMqMessage.expiration")
     refuses<ActiveMqMessage>("{\"properties\":{\"n\":1}}", "str for ActiveMqMessage.properties")
     let plain: ActiveMqMessage = std.json.decode("{\"expiration\":null}")?
     assert plain.expiration is .None && plain.data is .None && plain.properties is .None

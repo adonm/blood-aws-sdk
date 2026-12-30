@@ -222,10 +222,11 @@ pub struct CognitoVerifyAuthChallengeEvent {
 /// New in 1.6.0. What Cognito says of a user it does not have, who signs in or asks for a new password.
 @derive(Default)
 pub struct CognitoMigrateUserRequest {
-    /// The password the user entered at the sign-in. Required in both Powertools and here;
-    /// optional in aws-lambda-rust-runtime, and AWS's page says Cognito does not send it in
-    /// the forgot-password flow: an event without it is refused.
-    pub password: str = ""
+    /// The password the user entered at the sign-in; nothing when the event leaves it out or
+    /// says `null`. Both Powertools declare it required, aws-lambda-rust-runtime declares it
+    /// optional, and Cognito is said not to send it in the forgot-password flow: it is not
+    /// known for sure to be always there. A password that is no text is refused.
+    pub password: Option<str> = .None
     /// What the application gave for validation with the sign-in; nothing when it gave none.
     /// In the event: `validationData`.
     pub validation_data: Option<Map<str, str>> = .None
