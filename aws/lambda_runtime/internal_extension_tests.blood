@@ -63,6 +63,12 @@ priv fn plays_inside_on(function: std.os.Fd, extension: std.os.Fd, mut asked: Ve
     // The registration, which Lambda answers at once.
     if !took(mut asked, "extension", extension)? { return }
     send_reply(extension, registered_reply(INSIDE_ID, "{\"functionName\":\"greeter\",\"functionVersion\":\"$$LATEST\",\"handler\":\"bootstrap\"}\n"))?
+    plays_invocations_on(function, extension, mut asked)?
+}
+
+/// What `plays_inside_on` does once the extension is registered: two invocations, and the
+/// end of the function.
+priv fn plays_invocations_on(function: std.os.Fd, extension: std.os.Fd, mut asked: Vec<str>) needs { std.sys.Net } fails { std.sys.IoError } {
     for id in ["r-1", "r-2"] {
         // The extension says it is ready, and is not answered: then the function asks.
         if !took(mut asked, "extension", extension)? { return }
@@ -182,5 +188,85 @@ test "a registration of an internal extension that Lambda refuses, and a name th
         let ended = outcome?
         assert asked.len() == 2
         assert ended is .Err(e) && e.status == 403 && std.text.contains(e.message, "Extension.RegistrationClosed")
+    }
+}
+
+/// Takes the registration on `extension`, answers it with `registered` and closes that
+/// connection, as `registered` is to say Lambda does.
+priv fn registers_and_closes(move extension: std.os.Fd, registered: Reply, mut asked: Vec<str>) -> bool needs { std.sys.Net } {
+    let done: Result<bool, std.sys.IoError> = try {
+        let came = took(mut asked, "extension", extension)?
+        if came { send_reply(extension, registered)? }
+        came
+    }
+    std.sys.Net.close(move extension) ?? ()
+    done.ok() ?? false
+}
+
+/// `plays_inside` of a Lambda that closes the connection the extension registered on once
+/// it answered with `registered`: it then plays on the connection the extension opens
+/// next, and what it was asked there is marked `extension again`. Where no such connection
+/// comes, what was asked until then comes back.
+priv fn plays_inside_closing(listener: std.os.Fd, registered: Reply) -> Vec<str> needs { std.sys.Net, std.sys.Poll } {
+    let asked: Vec<str> = []
+    let done: Result<(), std.sys.IoError> = try {
+        let function: std.os.Fd = std.sys.Net.accept(listener)?
+        defer { std.sys.Net.close(move function) ?? () }
+        let extension: std.os.Fd = std.sys.Net.accept(listener)?
+        if registers_and_closes(move extension, registered, mut asked) && comes_soon(listener) {
+            let again: std.os.Fd = std.sys.Net.accept(listener)?
+            defer { std.sys.Net.close(move again) ?? () }
+            let after: Vec<str> = []
+            plays_invocations_on(function, again, mut after)?
+            for line in after { asked.push(line.replace("extension: ", "extension again: ")) }
+        }
+    }
+    let _ = done
+    asked
+}
+
+// New in 1.7.1: before it, the request for the first event of the extension was written on
+// the connection Lambda had closed, the function served one invocation, and its next
+// `next` failed with "the connection was closed before the answer was whole".
+test "a registration of an internal extension that Lambda answers as it closes the connection is followed on a new connection" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let closing = registered_reply(INSIDE_ID, "{}")
+        closing.headers.push(aws.Header { name: "Connection", value: "close" })
+        // An answer of HTTP/1.0 that does not say `keep-alive` says the same without a header.
+        let old = registered_reply(INSIDE_ID, "{}")
+        old.http10 = true
+        let both: Vec<Reply> = [closing, old]
+        for registered in both {
+            let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+            defer { std.sys.Net.close(move listener) ?? () }
+            let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+            let log = new_log()
+            let asked: Vec<str> = []
+            let outcome = scope {
+                let client: std.tasks.Task<Result<(), aws.Error>, std.tasks.NoError> = fork { serves_inside(endpoint, log) }
+                asked = plays_inside_closing(listener, registered)
+                std.tasks.Task.join(move client)
+            }
+            let seen = std.sync.Mutex.into_inner(move log)
+            let ended = outcome?
+            // Both invocations were served, and the function ended as Lambda said, not for a
+            // connection that was gone.
+            assert ended is .Err(e) && e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.status == 500
+            assert seen == ["handler r-1", "after r-1", "handler r-2", "after r-2"]
+            // The registration, with its body, where it was asked; everything the extension
+            // said after it on the connection it opened then.
+            assert asked.len() == 10 && asked[0] == "extension: POST /2020-01-01/extension/register HTTP/1.1"
+            assert asked[2..] == [
+                "extension again: GET /2020-01-01/extension/event/next HTTP/1.1",
+                "function: GET /2018-06-01/runtime/invocation/next HTTP/1.1",
+                "function: POST /2018-06-01/runtime/invocation/r-1/response HTTP/1.1",
+                "extension again: GET /2020-01-01/extension/event/next HTTP/1.1",
+                "function: GET /2018-06-01/runtime/invocation/next HTTP/1.1",
+                "function: POST /2018-06-01/runtime/invocation/r-2/response HTTP/1.1",
+                "extension again: GET /2020-01-01/extension/event/next HTTP/1.1",
+                "function: GET /2018-06-01/runtime/invocation/next HTTP/1.1",
+            ]
+            assert none_waits(listener)
+        }
     }
 }

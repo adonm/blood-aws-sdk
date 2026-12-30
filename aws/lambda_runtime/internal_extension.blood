@@ -37,16 +37,21 @@ priv struct InternalLink {
     priv pending: bool = false
 }
 
-/// Registers the extension `name` for `INVOKE` on `conn`, and gives the id Lambda answers.
-priv fn register_inside(conn: std.os.Fd, endpoint: str, name: str) -> str needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+/// Registers the extension `name` for `INVOKE` on the connection `l`, and gives the id
+/// Lambda answers. As after any other answer (`ask_on`), the connection is opened anew when
+/// Lambda answered before it had the request whole, or said that it closes the connection
+/// (`Connection: close`): the request for the first event of the extension is written on
+/// the new one. Before 1.7.1 this did not look, and that request went to the connection
+/// that was closed.
+priv fn register_inside(mut l: Option<std.os.Fd>, endpoint: str, name: str) -> str needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
     if !header_text_ok(name) || std.text.contains(name, "/") || name.is_empty() { fail bad_internal_name(name) }
     let headers: Vec<aws.Header> = [
         aws.Header { name: EXTENSION_NAME_HEADER, value: name.clone() },
         aws.Header { name: "Content-Type", value: "application/json" },
     ]
     // `INVOKE` alone: Lambda refuses an internal extension that asks for `SHUTDOWN`.
-    let asked = exchange(conn, endpoint, "POST", extension_path("register"), headers, std.bytes.of_str(events_json(ExtensionEvents { shutdown: false })), 0)?
-    registration_of(asked.answer)?.extension_id
+    let answer = ask_on(mut l, endpoint, "POST", extension_path("register"), headers, std.bytes.of_str(events_json(ExtensionEvents { shutdown: false })), 0)?
+    registration_of(answer)?.extension_id
 }
 
 priv fn bad_internal_name(name: str) -> aws.Error {
@@ -59,12 +64,12 @@ priv fn bad_internal_name(name: str) -> aws.Error {
 
 /// Connects to the Extensions API and registers. What fails here fails the layer.
 priv fn open_internal(endpoint: str, name: str) -> std.sync.Mutex<InternalLink> needs { std.sys.Net } fails { aws.Error } {
-    let conn = connect(endpoint)?
-    let registered: Result<str, aws.Error> = provide { NoPoll } { try register_inside(conn, endpoint, name) }
+    let conn: Option<std.os.Fd> = .Some(connect(endpoint)?)
+    let registered: Result<str, aws.Error> = provide { NoPoll } { try register_inside(mut conn, endpoint, name) }
     match registered {
-        .Ok(id) => std.sync.Mutex.new(InternalLink { conn: .Some(conn), id }),
+        .Ok(id) => std.sync.Mutex.new(InternalLink { conn, id }),
         .Err(e) => {
-            std.sys.Net.close(move conn) ?? ()
+            close_fd(move conn)
             fail e
         },
     }
