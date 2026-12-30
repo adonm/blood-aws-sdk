@@ -1188,7 +1188,7 @@ that cannot be read gives the variant of the code with no member set.
 
 The model lists the errors of each operation, and a `fails` row of Blood can name several types. A
 row for each operation, `fails { aws.Error, aws.dynamodb.ConditionalCheckFailedException }`, was
-not written, because of three things Blood 0.0.27 does:
+not written, because of three things Blood 0.0.28 does:
 
 - **`try` wraps one failure.** `let r = try call(...)` gives a `Result<T, E>` for a call that names
   one failure, and is refused for a call whose row names two. Such a call is caught with
@@ -1236,7 +1236,7 @@ with `std.tasks.for_n_bounded`, as <SourceLink path="examples/sqs.blood" /> does
 The wait for a response keeps no worker of Blood's task pool, and a `with_timeout` around a call ends
 it. Three things are still done inside a C call, which keeps its worker until it returns: signing,
 resolving credentials, and on Windows the wait for a response itself, which a `with_timeout` ends
-there too. A task that waits for a response is a parked thread, of which Blood 0.0.27 allows 254 on a
+there too. A task that waits for a response is a parked thread, of which Blood 0.0.28 allows 254 on a
 machine of up to 16 processors, and it holds three descriptors of the process besides its socket. See
 [what blocks, and for how long](/guide/pagination-concurrency#what-blocks-and-for-how-long).
 

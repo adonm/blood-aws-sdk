@@ -569,7 +569,7 @@ written out.
 ### Structures too wide to derive {#wide-json}
 
 `@derive(std.Json)` has a bound of its own. What it writes nests deeper with every member, and the
-compiler takes an expression of 512 levels and no more: on Blood 0.0.27 a
+compiler takes an expression of 512 levels and no more: on Blood 0.0.28 a
 structure of 250 members is derived, one of 260 is refused when its members are required, and one of
 500 when they are optional. The generator stops asking at 200. For a
 wider structure it writes `impl std.Json` out, one line for a member each way, with the functions of

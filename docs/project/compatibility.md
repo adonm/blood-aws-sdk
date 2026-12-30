@@ -72,7 +72,7 @@ checked-in clients. They are released together, at one commit.
 
 | Release | May | A program that moves to it |
 |---|---|---|
-| **A patch**, 1.0.x | Fix. Carry an update of AWS's models that [only adds](#generated) to the checked-in clients | Compiles unchanged, if it follows [the rules below](#your-side) |
+| **A patch**, 1.0.x | Fix. Carry an update of AWS's models that [only adds](#generated) to the checked-in clients. Follow a new Blood that [asks nothing of a program](#blood) | Compiles unchanged, if it follows [the rules below](#your-side) |
 | **A minor**, 1.x.0 | Add. Carry an update of the models that changes or removes, listed line by line. Follow a new Blood. Change a default that follows the AWS SDKs. Rename a diagnostic error code or a support item | Compiles unchanged, but for the changes its release notes list under the models and under Blood |
 | **A major**, 2.0.0 | Change or remove anything | Follows a page that says how to move, as [Upgrading](/guide/upgrading) does for 1.0.0 |
 
@@ -324,8 +324,9 @@ feature. What it asks is of the project, and for one with telemetry of its manif
 
 Blood is pre-alpha. A new version of it can refuse code the last one took.
 
-- **A release of blood-aws follows a version of Blood that it needs a change for.** It is a
-  minor.
+- **A release of blood-aws follows a new version of Blood.** It is a minor when the new Blood
+  asks for a change in a program's source or in its manifest, beyond the pin, and a patch
+  when it asks for none.
 - **Where the new Blood takes the same code**, nothing else changes, and the promise holds across
   the move.
 - **Where the new Blood forces a change in what blood-aws declares**, that minor carries it, and
@@ -517,7 +518,7 @@ release carries a `baws`, is as its page says: the promise adds no system.
 
 **1.7.0 is the last feature release that is planned.** After it a release is upkeep: a minor
 when a new Blood breaks source or when AWS's models bring something worth having, a patch for a
-bug, and a new feature only when a user asks for one.
+bug or for a new Blood that breaks nothing, and a new feature only when a user asks for one.
 [After 1.7.0](/project/roadmap#after-1-7-0) says it in full. 1.7.1 was such a patch, and
 1.8.0 is such a minor: it follows Blood to 0.0.27 and adds no feature.
 

@@ -24,10 +24,10 @@ Short answers:
 
 Everything below was checked against Blood 0.0.19, which the first release was written against,
 and the sources named in [Sources](#sources). The project moved to Blood 0.0.22 after that, and
-then to 0.0.23, to 0.0.25, to 0.0.26 and to 0.0.27: what [the first move](#what-blood-0-0-22-changed),
+then to 0.0.23, to 0.0.25, to 0.0.26, to 0.0.27 and to 0.0.28: what [the first move](#what-blood-0-0-22-changed),
 [the second](#what-blood-0-0-23-changed), [the third](#what-blood-0-0-25-changed),
-[the fourth](#what-blood-0-0-26-changed) and [the fifth](#what-blood-0-0-27-changed) changed
-is one short section each.
+[the fourth](#what-blood-0-0-26-changed), [the fifth](#what-blood-0-0-27-changed) and
+[the sixth](#what-blood-0-0-28-changed) changed is one short section each.
 
 ## Blood, as far as this project needs it
 
@@ -997,6 +997,55 @@ and a package outside the directory of `workspace.blood` is taken neither as a `
 dependency nor as a member. Not tried again: the lock over every script of the test layer of
 EC2, and anything about Windows or macOS.
 
+### What Blood 0.0.28 changed {#what-blood-0-0-28-changed}
+
+The move from 0.0.27 to 0.0.28 changed no line of source in either workspace: the pin, the
+sums CI holds Blood's archives against, and `telemetry/package.lock`, which is at the tag
+`v0.0.28`. `blood check`, the linter and the tests pass on code that was written for 0.0.27.
+
+- **Blood's two packages over OpenSSL are gone.** `crypto.openssl` and `tls.openssl` are
+  replaced by `crypto.awslc` and `tls.awslc`. Nothing here depends on any of the four: the
+  library reaches AWS through the CRT, which has its own TLS, and the example of the
+  telemetry packages provides `tls.Unaudited`, a layer of Blood's `tls`, which is as it was.
+  A project that names `crypto.openssl` or `tls.openssl` itself changes its manifest and its
+  `provide`, as Blood's notes on 0.0.28 say.
+- **Blood's exporters name themselves.** By Blood's notes, `otel.http` and `otel.grpc` send a
+  `User-Agent`, `OTel-OTLP-Exporter-blood/0.0.28`, where the caller gives none. That is the
+  exporter of spans a program gets from Blood. `aws.otlp`, which sends the metrics, builds
+  its own request, and no line of it changed.
+- **A typed C pointer in an FFI signature is told by where its type comes from**,
+  `std.ffi.Ptr`, `MutPtr` and `CFn`, and no longer by its name. The binding to the CRT
+  type-checks as it is.
+- **Blood's own migration changed no file.** `blood rewrite --to 0.0.28 --from 0.0.27` found
+  no source to rewrite in either workspace. In `telemetry/` it ran after
+  `blood pkg update` and `blood pkg fetch`, which is the order `scripts/watch-blood.sh --apply`
+  has had since 0.0.27.
+- **The linter finds nothing new.** Its rule on names looks at more suffixes under a setting,
+  `"lexicon": true`, which this repository does not have.
+- **What is stored is read as before.** By Blood's notes the formats of its store, of its
+  cache and of its wire are those of 0.0.27.
+- **The checked-in clients are as they were.** The thirteen come out of the generator byte
+  for byte, from AWS's models at the pinned commit, and type-check.
+- **A program on `v1.8.0` was moved by its pin alone.** A project with the runtime, the
+  binding and a client of that tag, which pins 0.0.27, was given `blood toolchain use 0.0.28`:
+  its lock file stayed byte for byte what it was, it type-checks and builds, and
+  `blood pkg update` says `unchanged`. The same project with one of Blood's own packages in
+  its lock file, `otel`, is refused by `blood check` until `blood pkg update` has moved that
+  package to the tag `v0.0.28`. A new project on 0.0.28 fetches the tag `v1.8.0`, builds and
+  runs, and `baws add otel`, `metrics`, `otlp` and `xray_sampler` add the telemetry packages
+  of that tag to one.
+
+Looked at again and as they were, each tried on 0.0.28: `try` wraps one failure and `?`
+converts nothing, a function that names a type parameter in its `fails` row is refused,
+`std.Json` has no form for a `std.time.Timestamp` and `Box<T>` has neither `std.Json` nor
+`std.Default`, the JSON deriver takes 253 required members or 498 optional ones, a task pool
+lets 254 threads hold a task and starts one for a task that waits behind C calls about every
+0.4 seconds, a function that forks in a loop and calls a closure it was given is refused,
+`BLOOD_NO_RELR` is read, and a package outside the directory of `workspace.blood` is taken
+neither as a `.Path` dependency nor as a member. Not tried again here: whether each of the
+458 clients of AWS's models type-checks, which CI does on every push, how long a check and
+the tests take, and anything about Windows or macOS.
+
 ## What is left
 
 Done since the first version of this document: restJson1, restXml with S3, awsQuery and
@@ -1046,7 +1095,7 @@ arrive. What remains, in rough order of value:
    of its error, and `error.of(e)` reads the members from the response `aws.Error` keeps:
    6,051 errors in 456 services, and 1,833,222 generated lines where there were 1,728,574.
    The operations still fail with one `aws.Error`. A `fails { }` row for each operation is
-   not what Blood 0.0.27 takes: `try` wraps one failure, a function cannot fail with a type
+   not what Blood 0.0.28 takes: `try` wraps one failure, a function cannot fail with a type
    it is given as a parameter, and `?` converts nothing between error types.
 5. **Pagination and waiters**, generated from the `paginated` and `waitable` traits: 4,062
    and 257 operations. Done in 0.5.0: each
@@ -1107,7 +1156,7 @@ them.
 
 ## Sources
 
-- Blood: <https://github.com/anomalyco/blood> at tags `v0.0.19`, `v0.0.22`, `v0.0.23`, `v0.0.24`, `v0.0.25`, `v0.0.26` and `v0.0.27` (README, `docs/`, `std/`,
+- Blood: <https://github.com/anomalyco/blood> at tags `v0.0.19`, `v0.0.22`, `v0.0.23`, `v0.0.24`, `v0.0.25`, `v0.0.26`, `v0.0.27` and `v0.0.28` (README, `docs/`, `std/`,
   `pkg/`, and the toolchain's bundled language reference; `docs/guide/packages.md` and the
   fetcher in `compiler/drive/pkg_git/` for how packages are published and fetched)
 - zio-aws: <https://github.com/zio/zio-aws> (README, `docs/wrappers.md`, `docs/aspects.md`,
