@@ -8,14 +8,15 @@
 // `scripts/telemetry.sh check`, not `blood check`, unless the copy is known to be fresh.
 //
 // The grants are those a project of your own writes for `otel.http` (docs/guide/telemetry.md),
-// as Blood names them for a project that depends on `http` directly, which the program here
-// does.
+// as Blood names them for a project that depends on `tls` and `http` directly, which the
+// program here does: it provides `http.ClientFetch`, and beside it a layer of `tls.Tls`,
+// which Blood 0.0.27 has a program name. Each grant says where its package comes from,
+// `source: .Blood`, which 0.0.27 asks of every grant.
 Workspace {
     members: ["aws", "aws/crt", "aws/sqs", "aws/dynamodb", "aws/lambda_runtime", "aws/xray", "aws/xraytest", "aws/xray_sampler", "otel", "metrics", "otlp", "example"]
     toolchain: "0.0.27"
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
-        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }
         Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
         Grant { via: ["otel.http", "log"], source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
     ]

@@ -227,7 +227,11 @@ pub fn main() -> u8 needs { std.sys.Host } {
         let to_collector = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
         // What an exporter of deltas keeps between two exports; this program makes one.
         let between = aws.otlp.DeltaState.new()
-        let (sent, counted) = provide { http.DnsLookup, http.ClientFetch(to_collector) } {
+        // The TLS of an address that starts with https is a layer the program names, from
+        // Blood 0.0.27: `tls.Unaudited` is Blood's own TLS 1.3, the one its HTTP client used
+        // without being told up to 0.0.26. A program whose collector is reached without TLS
+        // can say `tls.Disabled`, which makes no connection.
+        let (sent, counted) = provide { tls.Unaudited, http.DnsLookup, http.ClientFetch(to_collector) } {
             (spans_taken(spans), metrics_taken(registry, resource, started_ns, mut between))
         }
         // #endregion telemetry-collector

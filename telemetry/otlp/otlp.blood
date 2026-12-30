@@ -933,11 +933,13 @@ priv fn send_points(e: Exporter, families: [metrics.MetricFamily], asked: Points
 /// one that fails loses nothing: the next one carries what it would have.
 ///
 /// A program that runs for long calls this from a task of its own, every minute or so, and
-/// once more before it ends. It needs an `http.Client`, as the exporter of the spans does:
+/// once more before it ends. It needs an `http.Client`, as the exporter of the spans does,
+/// and Blood's own client needs a layer of `tls.Tls` beside it from Blood 0.0.27
+/// (`tls.Disabled` for a collector that is reached without TLS):
 ///
 /// ```blood
 /// let exporter = aws.otlp.Exporter.new(aws.otlp.config_from_env()?, resource, otel.Scope.new("blood-aws", aws.VERSION))
-/// provide { http.DnsLookup, http.ClientFetch(to_collector) } {
+/// provide { tls.Unaudited, http.DnsLookup, http.ClientFetch(to_collector) } {
 ///     exporter.export(registry)?
 /// }
 /// ```
