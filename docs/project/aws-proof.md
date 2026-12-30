@@ -478,7 +478,6 @@ from one runner, and is no benchmark.
 | `aws-proof/role.yaml` | The CloudFormation template: the role of the workflow and what it may do |
 | `aws-proof/README.md` | For the owner of the account |
 | `.github/workflows/aws-proof.yml` | The workflow |
-| `.github/workflows/aws-proof-deploy.yml` | The workflow that updates the stack of the role, for an account whose owner lets `main` do that |
 | `aws-proof/compact.py` | The template as compact JSON, which is what is deployed: CloudFormation takes 51,200 bytes from a command |
 | `aws-proof/requirements.txt` | What `compact.py` needs, `cfn-flip` and what it depends on, each at one version and by its SHA-256: CI installs it with `pip install --require-hashes` |
 | `aws-proof/run.sh`, `aws-proof/parts/` | A part: what it makes, and its checks |
