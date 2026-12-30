@@ -687,6 +687,11 @@ whose declaration was renamed or removed, so documentation that quotes code cann
 silently. On the default branch it also publishes the site to GitHub Pages.
 See [This website](/project/website#publishing).
 
+The packages the site is built with are updated by [Dependabot](#dependabot-merges) with nobody
+reading them, so the workflows install them without their install scripts
+(`npm ci --ignore-scripts`; the build needs none), in a job that may only read the repository and
+keeps no token in its checkout. The job that publishes runs none of them.
+
 New in 1.7.0. The links that leave the site are asked for once a week, on Tuesdays at 04:11 UTC, by
 <SourceLink path=".github/workflows/links.yml" />, which runs
 [`scripts/watch-links.sh`](/reference/scripts#watch-links). A link is dead when its site answers 404

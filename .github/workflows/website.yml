@@ -6,6 +6,13 @@ name: Website
 # leave the site are asked for once a week, by links.yml. A pull request from a
 # branch of this repository is already built by its pushes, so the `pull_request` runs are for
 # forks only (see `if:` on the build job). The default branch also publishes it to GitHub Pages.
+#
+# The packages the site is built with are code this repository does not write, and their
+# patch and minor updates are merged with nobody reading them (dependabot.yml). So the job
+# that runs them may read the repository and nothing else, keeps no token in the checkout,
+# and installs them without their install scripts (`npm ci --ignore-scripts`: the build
+# needs none; esbuild's program comes as a package of its own). The job that publishes
+# runs nothing of them: it has no checkout and no npm, and hands the artifact to Pages.
 on:
   push:
   pull_request:
@@ -31,6 +38,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
@@ -38,7 +47,7 @@ jobs:
           cache-dependency-path: docs/package-lock.json
       - name: Install the site's dependencies
         working-directory: docs
-        run: npm ci
+        run: npm ci --ignore-scripts
       - name: Build the site
         working-directory: docs
         env:
