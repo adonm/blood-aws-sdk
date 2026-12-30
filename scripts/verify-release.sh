@@ -16,7 +16,7 @@
 #       failed, the issue "Release TAG: verification failed" (label `release`) is opened, or
 #       rewritten when it is open already; when none did, an open one is closed. PART=RESULT
 #       names a part that had to report and how its job ended (success, failure,
-#       cancelled, skipped): a part that is named and has no result in DIR is a failure,
+#       cancelled, skipped, abandoned): a part that is named and has no result in DIR is a failure,
 #       "did not report". Run with --print in place of --issue, it prints the `gh` commands
 #       that write, and runs only those that read.
 #   scripts/verify-release.sh --self-test
@@ -408,7 +408,7 @@ issue_of() {
         part=${pair%%=*}
         how_ended=${pair#*=}
         is_part "$part" || usage
-        case $how_ended in success | failure | cancelled | skipped) ;; *) usage ;; esac
+        case $how_ended in success | failure | cancelled | skipped | abandoned) ;; *) usage ;; esac
         parts="$parts $part"
         if [ ! -f "$dir/$part.result" ] && [ "$how_ended" != skipped ]; then
             failures=$((failures + 1))
