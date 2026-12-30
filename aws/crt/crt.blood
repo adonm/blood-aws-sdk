@@ -337,10 +337,12 @@ pub fn Options.from_env() -> Options needs { std.sys.Env } {
 /// holds one bare: outside it a runtime is the linear `Runtime`, and each layer below closes its
 /// own in a `defer`.
 ///
-/// It is a number and not an address because the operations of a layer can outlive its runtime,
-/// in a task that is still running when the block of the layer has ended. `shim.c` looks the
-/// number up on every call, and gives no number out twice: such a call is told that the runtime
-/// is closed, where an address would have led into freed memory or into another runtime.
+/// It is a number and not an address because a call can come after its runtime is closed, from
+/// a task that is still running then. `shim.c` looks the number up on every call, and gives no
+/// number out twice: such a call is told that the runtime is closed, where an address would
+/// have led into freed memory or into another runtime. Blood 0.0.27 refuses the plain way
+/// there, a `fork` that uses a layer provided inside its `scope`; the number is what holds
+/// whatever the compiler lets through.
 priv struct Handle {
     id: u64
 }
@@ -389,7 +391,7 @@ priv fn failure(code: i32, message: str, resolving: bool) -> aws.Error {
         return aws.Error { kind: .Transport, code: aws.error.CANCELLED, message: message.clone() }
     }
     if code == ERR_CLOSED {
-        // The program's mistake, and the same on every try: a task outlived the layer it uses.
+        // The program's mistake, and the same on every try: a task called a runtime that is closed.
         return aws.Error { kind: .Config, code: aws.error.RUNTIME_CLOSED, message: message.clone() }
     }
     aws.Error { kind: .Transport, code: aws.error.TRANSPORT_FAILED, message: message.clone() }

@@ -16,7 +16,7 @@
 # built and how `baws add` builds the generator of another release. So the packages that
 # need Blood's are members of a workspace of their own.
 #
-# Why this script. They depend on the runtime, `aws`, and Blood 0.0.26 takes a package of
+# Why this script. They depend on the runtime, `aws`, and Blood 0.0.27 takes a package of
 # this repository only from inside the workspace: a `Dep` with `source: .Path` that leaves
 # the directory of workspace.blood is refused ("does not resolve to a workspace member;
 # declare both packages in a workspace at their common ancestor"), a member `../aws` is
