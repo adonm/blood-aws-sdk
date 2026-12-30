@@ -457,6 +457,14 @@ test "what is not presigned: too long a time, a URL presigned before, a URL with
     let again = presign(req, creds, "us-east-1", "s3", now, 60)?
     let .Some(e) = (try presign(aws.HttpRequest { method: "GET", url: again.url }, creds, "us-east-1", "s3", now, 60)).err() else { fail std.NotFound {} }
     assert std.text.contains(e.message, "presigned already")
+    // Whatever the case its parameters are written in.
+    for url in ["https://example.amazonaws.com/?x-amz-signature=abc", "https://example.amazonaws.com/?a=b&X-AMZ-ALGORITHM=AWS4-HMAC-SHA256", "https://example.amazonaws.com/?x-Amz-signature=abc"] {
+        let .Some(e) = (try presign(aws.HttpRequest { method: "GET", url: url.clone() }, creds, "us-east-1", "s3", now, 60)).err() else { fail std.NotFound {} }
+        assert std.text.contains(e.message, "presigned already")
+    }
+    // The rest of the query is signed in the case it was written in.
+    let mixed = presign(aws.HttpRequest { method: "GET", url: "https://example.amazonaws.com/?VersionId=AbC" }, creds, "us-east-1", "s3", now, 60)?
+    assert std.text.contains(mixed.url, "VersionId=AbC")
     let .Some(e) = (try presign(aws.HttpRequest { method: "GET", url: "https://me:pw@example.amazonaws.com/" }, creds, "us-east-1", "s3", now, 60)).err() else { fail std.NotFound {} }
     assert std.text.contains(e.message, "user information")
     assert !std.text.contains(e.message, "pw")

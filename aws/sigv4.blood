@@ -551,8 +551,10 @@ priv fn presigned_with(req: aws.HttpRequest, creds: aws.Credentials, signing_reg
     let url = try { std.url.parse(req.url)? } catch {
         std.Malformed { .. } => fail bad("the URL of the request is not an absolute URL"),
     }
+    // Whatever the case the names are written in: a URL that carries either was signed.
     let query = url.query ?? ""
-    if std.text.contains(query, "X-Amz-Signature=") || std.text.contains(query, "X-Amz-Algorithm=") {
+    let lower_query = std.text.ascii_lower_str(query)
+    if std.text.contains(lower_query, "x-amz-signature=") || std.text.contains(lower_query, "x-amz-algorithm=") {
         fail bad("the URL is presigned already: a request is presigned once")
     }
     let amz_date = std.time.format_civil(std.time.utc(now), "%Y%m%dT%H%M%SZ")
