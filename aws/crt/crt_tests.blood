@@ -824,12 +824,32 @@ priv fn closed_within(conn: std.os.Fd, pause: std.sync.WaitFlag, rounds: u64) ->
     }
 }
 
+/// `echo_request`, with 30 ms between the request and the answer. The runtime does not keep a
+/// connection whose answer was whole no later than its request was noted as written (the shim:
+/// `call->early`), which a server on the same machine that answers at once can bring about,
+/// and did on Linux arm64. A test that needs the connection kept answers like a server that
+/// is not in the same process.
+priv fn echo_request_unhurried(conn: std.os.Fd, pause: std.sync.WaitFlag) needs { std.sys.Net } fails { std.sys.IoError } {
+    let seen = std.bytes.Bytes.new()
+    loop {
+        let text = std.text.from_utf8_lossy(seen.view_of())
+        let head_end = try std.text.find(text, "\r\n\r\n")
+        if head_end is .Ok(end) {
+            if seen.len() >= end + 4 + content_length(text[0..end]) { break }
+        }
+        if std.sys.Net.recv_upto(conn, mut seen, 4096)? == 0 { break }
+    }
+    let _ = pause.wait_timeout(30_000_000)
+    std.sys.Net.send(conn, "HTTP/1.1 201 Created\r\ncontent-type: text/plain\r\nx-served-by: blood\r\ncontent-length: ${seen.len()}\r\n\r\n")?
+    std.sys.Net.send(conn, seen.view_of())?
+}
+
 /// Accepts one connection, answers two requests on it, and hands the connection over, open
 /// and set not to block.
-priv fn serve_two(listener: std.os.Fd) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+priv fn serve_two(listener: std.os.Fd, pause: std.sync.WaitFlag) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
     let one: std.os.Fd = std.sys.Net.accept(listener)?
-    let first = try echo_request(one)
-    let second = try echo_request(one)
+    let first = try echo_request_unhurried(one, pause)
+    let second = try echo_request_unhurried(one, pause)
     if first is .Err(e) { std.sys.Net.close(move one) ?? (); fail e }
     if second is .Err(e) { std.sys.Net.close(move one) ?? (); fail e }
     // What follows only looks at it, and a look must not wait.
@@ -870,7 +890,7 @@ test "the end of the block of Live closes the runtime, and with it the connectio
                     let both: Vec<u16> = [first.status, second.status]
                     both
                 }
-                let served = try serve_two(listener)
+                let served = try serve_two(listener, pause)
                 let statuses = std.tasks.Task.join(move client)
                 assert statuses is .Ok(codes) && codes == [201, 201]
                 served?
