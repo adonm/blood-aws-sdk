@@ -578,6 +578,44 @@ test "a temporary directory that is not there is not made: the command fails, as
     }
 }
 
+test "a temporary directory named from the directory baws is in gives scratch directories named from the root" {
+    // A name from the root is left as it was written, links and all.
+    provide { std.sim.SimDisk(), std.sys.SimFs } {
+        assert from_the_root(linux(), "/var/tmp/me") == "/var/tmp/me"
+        assert from_the_root(windows_machine(), "D:\\t") == "D:\\t"
+        ()
+    }
+    // `TMPDIR=reltmp`: what is built there is built by a `blood` that is started in the
+    // project, where `reltmp/...` would be another place. On a disk that has a directory to
+    // be in; the other name of this machine's temporary directory is written with `..`,
+    // which needs no drive to be the same.
+    if std.os.windows() { return }
+    provide { std.sys.SystemFs, std.sys.Env.Test, std.sys.Random.Fixed } {
+        let here = std.sys.Fs.resolve(".")?
+        let base = under(std.sys.Fs.resolve(std.sys.temp_dir())?, "baws-test-reltmp")
+        let _ = try std.sys.Fs.remove_tree(base)
+        std.sys.Fs.make_dir_all(base)?
+        let relative = ""
+        for part in std.text.split(here, "/") {
+            if !part.is_empty() { relative.push("../") }
+        }
+        relative.push(base[1..base.len()])
+        assert !relative.starts_with("/") && std.sys.Fs.resolve(relative)? == base
+        std.sys.Env.TestControl.set("TMPDIR", relative)
+        assert temp_on(linux()) == relative && from_the_root(linux(), relative) == base
+        let scratch = scratch_dir(linux())?
+        assert scratch.starts_with("${base}/aws-baws.") && std.sys.Fs.stat(scratch)?.kind == .Dir
+        let work = make_work(linux())?
+        assert work.starts_with("${base}/crt-install.") && std.sys.Fs.stat("${work}/got")?.kind == .Dir
+        // A directory that is not there has no full name, and is said by the name it was given.
+        std.sys.Env.TestControl.set("TMPDIR", "${relative}/none")
+        let none = try scratch_dir(linux())
+        assert none is .Err(e) && e.message == "cannot make a scratch directory in `${relative}/none`: there is no such directory"
+        std.sys.Fs.remove_tree(base)?
+        ()
+    }
+}
+
 test "a command that fails because a signal ended the program it ran is interrupted, whatever it said" {
     // Ctrl-C at a terminal goes to curl as well as to baws: curl ends, and baws sees a
     // curl that did not run.

@@ -108,6 +108,18 @@ priv fn temp_on(m: Machine) -> str needs { std.sys.Env } {
     std.sys.temp_dir_for(flavor_of(m))
 }
 
+/// The directory `dir`, which is there, by a name that says the same from any directory:
+/// itself when it is written from the root, its full name when it is written from the
+/// directory `baws` is in, as a `TMPDIR` can be. What is made under it goes to programs
+/// that are started in another directory, the project's, where a name written from this
+/// one would lead elsewhere. Empty when the full name cannot be read.
+priv fn from_the_root(m: Machine, dir: str) -> str needs { std.sys.Fs } {
+    if std.path.OsPath.from_str(dir).is_absolute_in(flavor_of(m)) { return dir.clone() }
+    let full = (try std.sys.Fs.resolve(dir)).ok() ?? ""
+    // A full name that is none from the root is none.
+    if std.path.OsPath.from_str(full).is_absolute_in(flavor_of(m)) { full } else { "" }
+}
+
 /// The processor an archive is named after, for what a system calls it: `x86_64` is also
 /// `AMD64` (Windows) and `x64`; `arm64` is also `aarch64` and `ARM64`. Anything else is
 /// `unknown`.

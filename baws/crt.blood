@@ -254,6 +254,10 @@ priv fn make_work(m: Machine) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Ra
     // A temporary directory that is not there is not made: it would get the modes of any
     // directory, in a place somebody chose by a variable. `mktemp -d` fails there too.
     if !is_dir(base) { fail refuse(["no temporary directory could be made in ${base}: there is no such directory"]) }
+    // By a name that holds wherever a tool is started with what is made here.
+    let named = base
+    let base = from_the_root(m, named)
+    if base.is_empty() { fail refuse(["no temporary directory could be made in ${named}: the full name of that directory cannot be read"]) }
     let tries: u64 = 0
     loop {
         let random = try std.sys.Random.bytes(8)

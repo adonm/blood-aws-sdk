@@ -81,12 +81,18 @@ priv fn build_generator(dep: Locked, pin: str, work: str) -> str needs { Tools, 
 /// A scratch directory of this run, under the temporary directory of the machine `m`: made now, for this user alone
 /// (0700), under a name nobody can tell beforehand, as `mktemp -d` makes one. A name that
 /// is there already, whatever is under it, is not taken: another one is tried. Where the
-/// temporary directory itself is not there, none is made.
+/// temporary directory itself is not there, none is made. What is given is a name from the
+/// root, whatever the temporary directory was named by.
 priv fn scratch_dir(m: Machine) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Random } fails { Halt } {
     let base = temp_on(m)
     // A temporary directory that is not there is not made: it would get the modes of any
     // directory, in a place somebody chose by a variable. `mktemp -d` fails there too.
     if !is_dir(base) { fail halt(1, "cannot make a scratch directory in `${base}`: there is no such directory") }
+    // By a name that holds in the project's directory too, where `blood` is started with
+    // what is made here: a temporary directory can be named from the one `baws` is in.
+    let named = base
+    let base = from_the_root(m, named)
+    if base.is_empty() { fail halt(1, "cannot make a scratch directory in `${named}`: the full name of that directory cannot be read") }
     let tries: u64 = 0
     loop {
         let random = try std.sys.Random.bytes(12)
