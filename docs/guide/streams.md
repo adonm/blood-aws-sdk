@@ -267,6 +267,12 @@ that comes before the body was whole is no success: it fails as `UploadCut`, a `
 
 After a `write` or a `finish` that failed, the upload is over, and `close` is what is left.
 
+A `write` that the transport failed, as `Timeout`, as `Cancelled` or for a connection that broke,
+gives the request up there and then: some of the piece may be out and some not, so the body is not
+ended, the service stores nothing, and every later `write` and `finish` is refused as
+`InvalidRequest` and sends nothing. Up to 1.7.0 such an upload could be written to again and
+finished, and a body that said no length was then stored with a hole or a repeat in it.
+
 ### What the layers do with an upload {#upload-layers}
 
 An upload does not go through `send`. `aws.Call` has four operations for it, which `aws.Call.Live`
@@ -299,7 +305,9 @@ takes to bring the next piece does not count. An upload may take hours, as long 
 A `write` that the service took nothing of for that long fails as `Timeout`, and the request is
 closed, unfinished. That is the end of the upload, unlike [a read that timed out](#waiting): a body
 in chunks that was ended there would pass for whole. A task that is cancelled fails its `write` or
-its `finish` as `Cancelled`, and `defer` closes the upload on the way out.
+its `finish` as `Cancelled`, and `defer` closes the upload on the way out. A `with_timeout` around
+one `write` does the same to the whole upload: the request is closed with the write that was cut,
+and [nothing more is written](#refused-upload).
 
 ## A call that goes both ways {#duplex}
 
@@ -347,6 +355,21 @@ After `end`, a `send` fails as `InvalidRequest`, and so does a second `answer`.
 transport has taken the event, and waits while the connection takes no more. The events of the
 answer are read under the same bound as [any stream](#bytes).
 
+**`answer` waits for as long as the call is yours to continue.** Once the connection is there and
+until `end`, the next move is the program's, and [`request_timeout_ms`](/guide/configuration#timeouts)
+does not run while no event is on its way out: a program may send its next event whenever it has
+one. So `answer()` has no bound of its own there. A service that begins its answer only after the
+first events keeps a program waiting for good that asks for the answer and sends nothing. Send
+first, or from another task; or put a `with_timeout` around `answer()`, which
+[ends the call as `Cancelled`](/guide/pagination-concurrency) when its time is up, the exchange
+with it. After `end` the wait for the answer is bounded by `request_timeout_ms` again.
+
+**The answer ends after the events do.** Over HTTP/2 the transport shows the end of the answer,
+the `next()` that gives `.None`, once the whole exchange is over, and that is after `end`: the last
+event of the answer is handed over as it comes, and the end behind it only when the program has
+said that it sends no more. A loop that reads to the end without an `end` before it gets a
+`Timeout` from `next()` every `request_timeout_ms` instead, with the answer still open.
+
 **Nothing is sent twice.** A call that goes both ways is sent once and never again:
 [`aws.Call.Retry`](/guide/retries-logging) passes it on. A failure is the caller's to start again,
 from the first event.
@@ -357,7 +380,7 @@ from the first event.
 |---|---|
 | The service answers with an error, before any event or instead of reading on | `answer` fails with the `aws.Error` of the service. A `send` that finds the exchange over fails with that error too, when the answer was not taken before |
 | The service ends the exchange while events are still being sent, with a success or after its answer was taken | `send` fails as `StreamEnded`, a `Transport` error. `answer` still gives the events of the answer, which is where a service says why it stopped listening |
-| A `send` or an `end` fails, for whatever reason | The sending is over: every later `send` and `end` is refused as `InvalidRequest`, since the events are signed one after the other. The answer can still be read |
+| A `send` or an `end` fails, for whatever reason | The sending is over: every later `send` and `end` is refused as `InvalidRequest`, since the events are signed one after the other. The answer can still be read where the service is what ended the sending, as in the two rows above. A `send` that the transport failed, as `Timeout`, as `Cancelled` or for a connection that broke, closes the exchange, and the answer with it: reading on fails as `ResponseClosed` |
 | The credentials change while the call is open | The next `send` fails as `CredentialsChanged`: the events are checked with the key of the request. The call is begun again |
 | The service sends an error in the stream of its answer | `next()` of the answer fails with it, as [for any stream of events](#events) |
 | The endpoint, or a proxy on the way, speaks HTTP/1.1 only | A `Transport` error, and the request is not sent: no other version is settled for |
