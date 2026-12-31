@@ -3,22 +3,32 @@
 /// log what Lambda reports of each invocation and how many lines the function wrote. With
 /// `WATCHER_TELEMETRY=tcp` (new in 1.7.0) it asks for the same over TCP.
 ///
-/// The emulator AWS publishes takes the subscription and sends nothing, and the extension
-/// says so: `scripts/check-lambda.sh` checks that much. What it does with a delivery is
+/// The emulator AWS publishes answers the subscription with 202 and has sent nothing when
+/// this was run under it; the extension says the status: `scripts/check-lambda.sh` checks
+/// that much. What it does with a delivery is
 /// tested against a scripted Telemetry API; nothing here has run on AWS Lambda itself.
 namespace examples.lambda_extension
 
 // #region telemetry
-/// What the extension says of the telemetry Lambda sent: the report of each invocation.
-/// It gives how many lines of the function were among it.
-priv fn tell(telemetry: Vec<aws.lambda_runtime.TelemetryEvent>) -> u64 needs { std.sys.Stdio } {
+/// What the extension says of the telemetry Lambda sent: the report of each invocation,
+/// and whatever the listener did not take or could not read as an event. It gives how many
+/// lines of the function were among it. A report that lacks what AWS's schema requires of
+/// one fails it.
+priv fn tell(telemetry: aws.lambda_runtime.TelemetryReceived) -> u64 needs { std.sys.Stdio } fails { aws.Error } {
     let lines: u64 = 0
-    for t in telemetry {
+    for t in telemetry.events {
         if t.is_function_log() { lines += 1 }
-        if t.report() is .Some(r) {
-            note("report ${r.request_id}: ${r.metrics.duration_ms} ms, ${r.metrics.max_memory_used_mb} MB of ${r.metrics.memory_size_mb}")
+        if t.report()? is .Some(r) {
+            // The memory is not in every report: Lambda Managed Instances send the duration alone.
+            let memory = match (r.metrics.max_memory_used_mb, r.metrics.memory_size_mb) {
+                (.Some(used), .Some(size)) => ", ${used} MB of ${size}",
+                _ => "",
+            }
+            note("report ${r.request_id}: ${r.metrics.duration_ms} ms${memory}")
         }
     }
+    for r in telemetry.refused { note("telemetry that was not taken, ${r.times} times and ${r.bytes} bytes: ${r.last}") }
+    for m in telemetry.malformed { note("telemetry that is no event: ${m.why}") }
     lines
 }
 
@@ -31,19 +41,19 @@ priv fn watch_telemetry() needs { aws.lambda_runtime.ExtensionsApi, aws.lambda_r
             note("registered beside ${said.function_name} (${said.function_version})")
             set_up()?
             let subscribed = aws.lambda_runtime.TelemetryApi.subscribe(aws.lambda_runtime.TelemetrySubscription {})?
-            if subscribed.delivers {
+            if subscribed.status == 200 {
                 note("telemetry: Lambda sends it to ${subscribed.destination}")
             } else {
-                // 202: a local testing environment, as AWS documents it.
-                note("telemetry: the subscription was taken and nothing is sent here (${subscribed.status})")
+                // "202 – Request accepted. Subscription request response in local testing environment".
+                note("telemetry: the subscription was taken with the status ${subscribed.status}, which is not the 200 of Lambda")
             }
             let lines: u64 = 0
             // After the shutdown Lambda sends what it still holds: half a second for it.
-            let last_wait_ms: u64 = if subscribed.delivers { 500 } else { 0 }
-            aws.lambda_runtime.run_telemetry_extension(last_wait_ms, { event, telemetry =>
-                lines += tell(telemetry)
-                if event.shutdown_reason is .Some(reason) { note("shutdown (${reason}) after ${lines} lines of the function") }
-                .Ok(())
+            aws.lambda_runtime.run_telemetry_extension(500, { event, telemetry =>
+                try {
+                    lines += tell(telemetry)?
+                    if event.shutdown_reason is .Some(reason) { note("shutdown (${reason}) after ${lines} lines of the function") }
+                }
             })?
         }
     })?

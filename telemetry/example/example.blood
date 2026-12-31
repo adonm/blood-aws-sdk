@@ -28,9 +28,10 @@ priv fn failed(what: str) -> aws.Error {
 // #region telemetry-sampling
 /// Starts the span of a piece of work that begins a trace, recorded or not as the sampling
 /// rules of AWS X-Ray say of `request`: the sampler decides, and `aws.otel.start_decided`
-/// starts the span by what it said. The spans under it follow it.
-priv fn start_sampled(mut tracer: otel.Tracer, name: str, request: aws.xray_sampler.Request) -> (otel.Span, aws.xray_sampler.Decision) needs { aws.xray_sampler.Sampler, std.sys.Clock } {
-    let said = aws.xray_sampler.Sampler.decide(request)
+/// starts the span by what it said. The spans under it follow it. A sampler that cannot
+/// decide fails (no random bytes, a clock before 1970), and so does this.
+priv fn start_sampled(mut tracer: otel.Tracer, name: str, request: aws.xray_sampler.Request) -> (otel.Span, aws.xray_sampler.Decision) needs { aws.xray_sampler.Sampler, std.sys.Clock } fails { aws.Error } {
+    let said = aws.xray_sampler.Sampler.decide(request)?
     let now_ns = std.sys.Clock.wall().ns.to_u64()
     (aws.otel.start_decided(mut tracer, name, .Internal, .None, said.sampled, now_ns), said)
 }
@@ -55,7 +56,7 @@ priv fn keep_sampling() needs { aws.xray_sampler.Sampler, std.sys.Clock } {
 /// the span of each call a child of it. The client is provided with `aws.Call.Traced`: a
 /// layer is wired where it is provided, and `Sqs.Live` holds nothing, so that costs nothing.
 priv fn list_queues(mut tracer: otel.Tracer, spans: otel.SharedBatchProcessor) -> (u64, aws.xray_sampler.Decision) needs { aws.Call, aws.xray_sampler.Sampler, std.sys.Clock } fails { aws.Error } {
-    let (span, said) = start_sampled(mut tracer, "list-queues", aws.xray_sampler.Request { service_name: SERVICE_NAME })
+    let (span, said) = start_sampled(mut tracer, "list-queues", aws.xray_sampler.Request { service_name: SERVICE_NAME })?
     let parent = aws.TraceParent { context: span.context.span }
     let listed = provide { aws.Call.Traced(parent), aws.sqs.Sqs.Live } {
         try aws.sqs.Sqs.list_queues(aws.sqs.ListQueuesRequest { max_results: .Some(100) })
@@ -96,6 +97,8 @@ priv fn export_metrics(registry: metrics.Registry, resource: otel.Resource, star
         resource: resource.clone(),
         scope: otel.Scope.new("blood-aws", aws.VERSION),
         start_ns,
+        // The units are named: none is guessed from the name of a metric.
+        units: aws.metrics.units(),
     }
     exporter.export_as(settings.temporality, registry, mut state)?.metrics
 }

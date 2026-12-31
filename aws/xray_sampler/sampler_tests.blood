@@ -19,7 +19,7 @@ fn orders() -> Request {
 
 test "before the rules were fetched the sampler decides by the default" {
     provide { std.sys.Clock.Test, std.sys.Random.Fixed, aws.xray.XRay.Test(aws.xray.XRayScript {}), Sampler.Live(Options {}) } {
-        let first = Sampler.decide(orders())
+        let first = Sampler.decide(orders())?
         assert first == Decision { sampled: true, rule: "", how: .Borrowed }
         assert aws.xray.XRayTest.script().get_sampling_rules.requests.is_empty()
     }
@@ -33,7 +33,7 @@ test "rules that cannot be fetched leave the default, and say what failed" {
         assert refreshed.failure is .Some(e) && e.code == aws.error.NOT_PROVIDED
         // It is tried again after ten seconds, not after five minutes.
         assert refreshed.wait_ms == 10_000
-        assert Sampler.decide(orders()).rule == ""
+        assert Sampler.decide(orders())?.rule == ""
         assert Sampler.refresh().failure is .None
         assert aws.xray.XRayTest.script().get_sampling_rules.requests.len() == 1
         std.sys.Clock.Test.advance(std.time.seconds(10))
@@ -61,9 +61,9 @@ test "the sampler fetches every page of the rules, reports after ten seconds, an
 
         // Borrowing: the first request of the rule, and not the second.
         let pay = Request { service_name: "shop", http_method: "POST", url_path: "/checkout" }
-        assert Sampler.decide(pay) == Decision { sampled: true, rule: "checkout", how: .Borrowed }
-        assert Sampler.decide(pay) == Decision { sampled: false, rule: "checkout", how: .NotSampled }
-        assert Sampler.decide(orders()).rule == "Default"
+        assert Sampler.decide(pay)? == Decision { sampled: true, rule: "checkout", how: .Borrowed }
+        assert Sampler.decide(pay)? == Decision { sampled: false, rule: "checkout", how: .NotSampled }
+        assert Sampler.decide(orders())?.rule == "Default"
 
         // Nothing is due yet.
         std.sys.Clock.Test.advance(std.time.seconds(9))
@@ -86,9 +86,9 @@ test "a report tells X-Ray what was decided, and its answer sets the quota and t
     provide { std.sys.Clock.Test, std.sys.Random.Fixed, aws.xray.XRay.Test(script), Sampler.Live(Options { client_id: CLIENT_ID }) } {
         assert wall() == 0
         assert Sampler.refresh().fetched_rules
-        assert Sampler.decide(orders()).how == .Borrowed
-        assert !Sampler.decide(orders()).sampled
-        assert !Sampler.decide(orders()).sampled
+        assert Sampler.decide(orders())?.how == .Borrowed
+        assert !Sampler.decide(orders())?.sampled
+        assert !Sampler.decide(orders())?.sampled
 
         std.sys.Clock.Test.advance(std.time.seconds(10))
         let refreshed = Sampler.refresh()
@@ -102,12 +102,16 @@ test "a report tells X-Ray what was decided, and its answer sets the quota and t
         assert documents[0].request_count == .Some(3) && documents[0].sampled_count == .Some(1) && documents[0].borrow_count == .Some(1)
         assert documents[0].timestamp == std.time.Timestamp { ns: 10_000_000_000 }
 
-        // The quota: two a second, from a reservoir that starts empty.
-        assert !Sampler.decide(orders()).sampled
+        // The quota: two in each second of the clock, from the start of the second, as the
+        // AWS X-Ray SDK for Java gives it (`CentralizedReservoir.java:79-98`). Before 2.0.0
+        // the first came half a second after the quota.
+        assert Sampler.decide(orders())? == Decision { sampled: true, rule: "checkout", how: .Reservoir }
+        assert Sampler.decide(orders())?.how == .Reservoir
+        assert !Sampler.decide(orders())?.sampled
         std.sys.Clock.Test.advance(std.time.seconds(1))
-        assert Sampler.decide(orders()) == Decision { sampled: true, rule: "checkout", how: .Reservoir }
-        assert Sampler.decide(orders()).how == .Reservoir
-        assert !Sampler.decide(orders()).sampled
+        assert Sampler.decide(orders())? == Decision { sampled: true, rule: "checkout", how: .Reservoir }
+        assert Sampler.decide(orders())?.how == .Reservoir
+        assert !Sampler.decide(orders())?.sampled
 
         // Nothing is due before the 20 seconds X-Ray named are over.
         std.sys.Clock.Test.advance(std.time.seconds(18))
@@ -115,8 +119,8 @@ test "a report tells X-Ray what was decided, and its answer sets the quota and t
         std.sys.Clock.Test.advance(std.time.seconds(1))
         let changed = Sampler.refresh()
         assert changed.reported && changed.fetched_rules && changed.rules == 1
-        assert aws.xray.XRayTest.script().get_sampling_targets.requests[1].sampling_statistics_documents[0].request_count == .Some(4)
-        assert Sampler.decide(orders()).rule == "other"
+        assert aws.xray.XRayTest.script().get_sampling_targets.requests[1].sampling_statistics_documents[0].request_count == .Some(6)
+        assert Sampler.decide(orders())?.rule == "other"
     }
 }
 
@@ -127,14 +131,14 @@ test "a report that fails is counted again, and goes with the next one" {
     script.get_sampling_targets.returns(answer([], 0))
     provide { std.sys.Clock.Test, std.sys.Random.Fixed, aws.xray.XRay.Test(script), Sampler.Live(Options { client_id: CLIENT_ID }) } {
         assert Sampler.refresh().fetched_rules
-        assert Sampler.decide(orders()).sampled
+        assert Sampler.decide(orders())?.sampled
         std.sys.Clock.Test.advance(std.time.seconds(10))
         let failed = Sampler.refresh()
         assert !failed.reported
         assert failed.failure is .Some(e) && e.code == "ThrottledException"
         assert failed.wait_ms == 10_000
         // The sampler goes on with the rules it has.
-        assert Sampler.decide(orders()).rule == "checkout"
+        assert Sampler.decide(orders())?.rule == "checkout"
         std.sys.Clock.Test.advance(std.time.seconds(10))
         assert Sampler.refresh().reported
         let told = aws.xray.XRayTest.script().get_sampling_targets.requests
@@ -154,9 +158,9 @@ test "an hour after the rules were last fetched the default decides again" {
         std.sys.Clock.Test.advance(std.time.seconds(300))
         let again = Sampler.refresh()
         assert again.reported && !again.fetched_rules && again.failure is .Some(_) && again.rules == 1
-        assert Sampler.decide(orders()).rule == "checkout"
+        assert Sampler.decide(orders())?.rule == "checkout"
         std.sys.Clock.Test.advance(std.time.seconds(3301))
-        assert Sampler.decide(orders()) == Decision { sampled: true, rule: "", how: .Borrowed }
+        assert Sampler.decide(orders())? == Decision { sampled: true, rule: "", how: .Borrowed }
         // Rules that are not decided by are not reported on either.
         let told = aws.xray.XRayTest.script().get_sampling_targets.requests.len()
         assert !Sampler.refresh().reported
@@ -236,10 +240,10 @@ test "more rules than one call takes are reported in several, under a name drawn
 test "the scripted sampler answers with what the test gave it, and says what it was asked" {
     let decisions: Vec<Decision> = [Decision { sampled: true, rule: "checkout", how: .Reservoir }, Decision { sampled: false, rule: "health", how: .NotSampled }]
     provide { Sampler.Scripted(decisions) } {
-        assert Sampler.decide(orders()) == Decision { sampled: true, rule: "checkout", how: .Reservoir }
-        assert Sampler.decide(Request { url_path: "/health" }).rule == "health"
+        assert Sampler.decide(orders())? == Decision { sampled: true, rule: "checkout", how: .Reservoir }
+        assert Sampler.decide(Request { url_path: "/health" })?.rule == "health"
         // Past the script nothing is recorded.
-        assert Sampler.decide(orders()) == Decision {}
+        assert Sampler.decide(orders())? == Decision {}
         assert Sampler.refresh().wait_ms == 10_000
         let asked = Asked.requests()
         assert asked.len() == 3
@@ -290,5 +294,84 @@ test "a sampler that cannot draw its name fetches and reports nothing, and says 
     named.get_sampling_rules.returns(aws.xray.GetSamplingRulesResult { sampling_rule_records: .Some([record(rule("checkout", 10))]) })
     provide { std.sys.Clock.Test, NoRandom, aws.xray.XRay.Test(named), Sampler.Live(Options { client_id: CLIENT_ID }) } {
         assert Sampler.refresh().fetched_rules
+    }
+}
+
+// Of this package, new in 2.0.0. Before it, a sampler without random bytes drew the largest
+// number for every request, which no fixed rate under 1 takes: no request was recorded by a
+// rate, and nothing said why. The AWS X-Ray SDK for Java draws for every request
+// (`rule/CentralizedRule.java:182`).
+test "a sampler that cannot draw for a fixed rate fails the decision, and does not decide against the request" {
+    let script = aws.xray.XRayScript {}
+    script.get_sampling_rules.returns(aws.xray.GetSamplingRulesResult { sampling_rule_records: .Some([record(rule("checkout", 10))]) })
+    provide { std.sys.Clock.Test, NoRandom, aws.xray.XRay.Test(script), Sampler.Live(Options { client_id: CLIENT_ID }) } {
+        assert Sampler.refresh().fetched_rules
+        let said = try Sampler.decide(orders())
+        assert said is .Err(e) && e.failed_as(aws.error.INVALID_INPUT) && std.text.contains(e.message, "the sampler cannot decide: the system gave no random bytes (errno 38)")
+        // Nothing was counted for a decision that was not made.
+        std.sys.Clock.Test.advance(std.time.seconds(10))
+        let _ = Sampler.refresh()
+        assert aws.xray.XRayTest.script().get_sampling_targets.requests[0].sampling_statistics_documents[0].request_count == .Some(0)
+    }
+}
+
+/// A wall clock that is five nanoseconds before 1970.
+priv layer Before1970: std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp {
+        std.time.Timestamp { ns: -5 }
+    }
+
+    ..
+}
+
+priv fn before_1970() -> (Result<Decision, aws.Error>, Refreshed) needs { aws.xray.XRay, std.sys.Clock, std.sys.Random } {
+    provide { Before1970, Sampler.Live(Options { client_id: CLIENT_ID }) } {
+        let said = try Sampler.decide(orders())
+        (said, Sampler.refresh())
+    }
+}
+
+// Of this package, new in 2.0.0. Before it such a clock was read as 1970 itself.
+test "a clock before 1970 fails a decision and a refresh, and is not read as 1970" {
+    let script = aws.xray.XRayScript {}
+    script.get_sampling_rules.returns(aws.xray.GetSamplingRulesResult { sampling_rule_records: .Some([record(rule("checkout", 10))]) })
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, aws.xray.XRay.Test(script) } {
+        let (said, refreshed) = before_1970()
+        assert said is .Err(e) && std.text.contains(e.message, "the wall clock is -5 ns before 1970")
+        assert !refreshed.fetched_rules && refreshed.wait_ms == 10_000
+        assert refreshed.failure is .Some(e) && std.text.contains(e.message, "before 1970")
+        assert aws.xray.XRayTest.script().get_sampling_rules.requests.is_empty()
+    }
+}
+
+// Of this package, new in 2.0.0: before it nothing said that a rule was left out, or that
+// the statistics of two failed reports in a row were let go.
+test "a refresh says which rules it left out, and how many requests the statistics it dropped were of" {
+    let script = aws.xray.XRayScript {}
+    let newer = rule("v2", 2)
+    newer.version = .Some(2)
+    let no_method = rule("no-method", 3)
+    no_method.http_method = .None
+    script.get_sampling_rules.returns(aws.xray.GetSamplingRulesResult { sampling_rule_records: .Some([record(newer), record(rule("checkout", 10)), record(no_method)]) })
+    script.get_sampling_targets.fails_with(aws.Error { kind: .Service, code: "ThrottledException", message: "slow down", status: 429 })
+    script.get_sampling_targets.fails_with(aws.Error { kind: .Service, code: "ThrottledException", message: "slow down", status: 429 })
+    script.get_sampling_targets.returns(answer([], 0))
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, aws.xray.XRay.Test(script), Sampler.Live(Options { client_id: CLIENT_ID }) } {
+        let first = Sampler.refresh()
+        assert first.fetched_rules && first.rules == 1
+        assert first.left_out == ["v2: its `Version` is 2, and this sampler reads version 1", "no-method: it has no `HTTPMethod`"]
+        for _i in 0..3 { let _ = Sampler.decide(orders())? }
+        std.sys.Clock.Test.advance(std.time.seconds(10))
+        let once = Sampler.refresh()
+        assert once.failure is .Some(_) && once.dropped_requests == 0 && once.left_out.is_empty()
+        let _ = Sampler.decide(orders())?
+        std.sys.Clock.Test.advance(std.time.seconds(10))
+        // The second report in a row that fails: the three of the first are let go, and said.
+        let twice = Sampler.refresh()
+        assert twice.failure is .Some(_) && twice.dropped_requests == 3
+        std.sys.Clock.Test.advance(std.time.seconds(10))
+        let told = Sampler.refresh()
+        assert told.reported && told.dropped_requests == 0
+        assert aws.xray.XRayTest.script().get_sampling_targets.requests[2].sampling_statistics_documents[0].request_count == .Some(1)
     }
 }

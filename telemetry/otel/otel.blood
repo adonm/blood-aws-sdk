@@ -25,8 +25,31 @@ pub const SCHEMA_URL: str = "https://opentelemetry.io/schemas/1.46.0"
 /// for AWS. So the spans carry the three as that page has them, and not `rpc.system.name`.
 pub const RPC_SYSTEM: str = "aws-api"
 
-/// The name of the event a span holds for each try of its call.
-pub const ATTEMPT_EVENT: str = "aws.attempt"
+/// The name of the event a span holds for each try of its call. No semantic convention
+/// has an event for the try of an SDK call, so the name is this library's own, under a
+/// prefix that is its own too: for a name of one's own "it is recommended to prefix the
+/// attribute name by your application name", and "not recommended to use existing
+/// OpenTelemetry semantic convention namespace as a prefix" (`docs/general/naming.md:191-203`
+/// of `open-telemetry/semantic-conventions` at `v1.46.0`). Before 2.0.0 the event was
+/// `aws.attempt`, a name in the namespace the conventions keep for AWS (`model/aws/`).
+pub const ATTEMPT_EVENT: str = "blood_aws.attempt"
+
+/// New in 2.0.0. The attribute of that event that says which try it was: 1 for the first
+/// (`aws.TelemetryAttempt.number`). The library's own, as the event is. Before 2.0.0 the
+/// event had `http.request.resend_count`, one less: the conventions define that attribute
+/// for the span of an HTTP client (`model/http/spans.yaml:32`), and nothing puts it on an
+/// event.
+pub const ATTEMPT_NUMBER: str = "blood_aws.attempt.number"
+
+/// New in 2.0.0. The attribute of that event that says how long the call paused before the
+/// try, in milliseconds; it is left out of a try that did not pause. The library's own.
+/// Before 2.0.0 it was `aws.attempt.paused_ms`.
+pub const ATTEMPT_PAUSED_MS: str = "blood_aws.attempt.paused_ms"
+
+/// New in 2.0.0. The attribute a span has, with the value `true`, when the `tracestate` its
+/// parent came with could not be read and was left out (`parent_context`). The library's
+/// own.
+pub const TRACESTATE_DISCARDED: str = "blood_aws.tracestate.discarded"
 
 /// How `aws.otel.Tracing` records.
 @derive(Copy)
@@ -36,20 +59,22 @@ pub struct Options {
     /// (`aws.TraceParent.xray`). A call whose parent came with that header is sent with it
     /// whatever this says.
     pub xray: bool = false
-    /// Records each try of a call as an event of its span (`aws.attempt`), when
+    /// Records each try of a call as an event of its span (`blood_aws.attempt`), when
     /// `aws.Call.Observed.Attempts` is provided to tell of them.
     pub attempt_events: bool = true
 }
 
-/// The span of a call that has not ended.
-priv struct Open {
+/// Support. The span of a call that has not ended. It is here for the tests of the package.
+struct Open {
     call: u64
     span: otel.Span
     /// When the span started, by the wall clock, in nanoseconds since 1970.
     started_ns: u64
 }
 
-priv struct Recording {
+/// Support. The spans of the calls that have not ended, with the tracer that makes them.
+/// It is here for the tests of the package.
+struct Recording {
     tracer: otel.Tracer
     open: Vec<Open>
 }
@@ -63,10 +88,16 @@ priv fn wall_ns() -> u64 needs { std.sys.Clock } {
     if ns < 0 { 0 } else { ns.to_u64() }
 }
 
-/// The parent of a span, as `otel` holds one. A `tracestate` that is not one is left out.
-priv fn parent_context(parent: aws.TraceParent) -> otel.TraceContext {
-    let trace_state = (try otel.parse_tracestate(parent.tracestate)).ok() ?? otel.TraceState.empty()
-    otel.TraceContext { span: parent.context, trace_state }
+/// The parent of a span, as `otel` holds one, and whether its `tracestate` was left out
+/// because it could not be read: "If the `tracestate` header cannot be parsed the vendor MAY
+/// discard the entire header" (W3C Trace Context, `spec/30-processing-model.md:29` of
+/// `w3c/trace-context` at commit `acab820`). W3C lets it go without a word; here the span
+/// says so (`TRACESTATE_DISCARDED`), which before 2.0.0 nothing did.
+priv fn parent_context(parent: aws.TraceParent) -> (otel.TraceContext, bool) {
+    match try otel.parse_tracestate(parent.tracestate) {
+        .Ok(trace_state) => (otel.TraceContext { span: parent.context, trace_state }, false),
+        .Err(_) => (otel.TraceContext { span: parent.context, trace_state: otel.TraceState.empty() }, true),
+    }
 }
 
 /// New in 1.6.0. Starts a span of `tracer` whose trace is recorded or not as something other
@@ -74,7 +105,7 @@ priv fn parent_context(parent: aws.TraceParent) -> otel.TraceContext {
 /// `aws.xray_sampler.Sampler`, which decides by the sampling rules of AWS X-Ray.
 ///
 /// ```blood
-/// let said = aws.xray_sampler.Sampler.decide(request)
+/// let said = aws.xray_sampler.Sampler.decide(request)?
 /// let span = aws.otel.start_decided(mut tracer, "GET /orders", .Server, parent, said.sampled, now_ns)
 /// ```
 ///
@@ -109,11 +140,20 @@ pub fn error_type(result: aws.TelemetryResult) -> str {
     "_OTHER"
 }
 
-/// Starts the span of `call` and keeps it until the call ends.
-priv fn Recording.start(mut r: Recording, call: aws.TelemetryCall, xray: bool, now_ns: u64) -> aws.TraceParent {
-    let parent: Option<otel.TraceContext> = if call.parent is .Some(p) { .Some(parent_context(p)) } else { .None }
+/// Support. Starts the span of `call` and keeps it until the call ends. It is here for the
+/// tests of the package.
+fn Recording.start(mut r: Recording, call: aws.TelemetryCall, xray: bool, now_ns: u64) -> aws.TraceParent {
+    let discarded = false
+    let parent: Option<otel.TraceContext> = if call.parent is .Some(p) {
+        let (context, left_out) = parent_context(p)
+        discarded = left_out
+        .Some(context)
+    } else {
+        .None
+    }
     let came_with_xray = if call.parent is .Some(p) { p.xray } else { false }
     let span = r.tracer.start_span(span_name(call), .Client, parent, now_ns)
+    if discarded { span.set_attribute(TRACESTATE_DISCARDED, otel.AttrValue.Bool(true)) }
     span.set_str("rpc.system", RPC_SYSTEM)
     span.set_str("rpc.service", call.service)
     span.set_str("rpc.method", call.operation)
@@ -154,9 +194,8 @@ priv fn outcome_attributes(result: aws.TelemetryResult) -> Vec<otel.Attribute> {
 priv fn Recording.tried(mut r: Recording, attempt: aws.TelemetryAttempt, result: aws.TelemetryResult, now_ns: u64) {
     let .Some(at) = r.at(attempt.call) else { return }
     let attributes = outcome_attributes(result)
-    // The number of the resend, as HTTP spans count: 0 for the first request of the call.
-    attributes.push(otel.Attribute.int("http.request.resend_count", attempt.number.to_i64() - 1))
-    if attempt.paused_ms != 0 { attributes.push(otel.Attribute.int("aws.attempt.paused_ms", attempt.paused_ms.to_i64())) }
+    attributes.push(otel.Attribute.int(ATTEMPT_NUMBER, attempt.number.to_i64()))
+    if attempt.paused_ms != 0 { attributes.push(otel.Attribute.int(ATTEMPT_PAUSED_MS, attempt.paused_ms.to_i64())) }
     r.open[at].span.add_event(ATTEMPT_EVENT, now_ns, move attributes)
 }
 
@@ -204,7 +243,8 @@ priv fn Recording.end(mut r: Recording, call: aws.TelemetryCall, result: aws.Tel
 /// `http.response.status_code`, `aws.request_id` and `aws.extended_request_id`. A call that
 /// fails has the status `ERROR` and `error.type`, the code of its error; one that succeeds,
 /// at whichever try, leaves the status unset. Each try is an event of the span
-/// (`aws.attempt`), with the status, the request id and the error of that try.
+/// (`blood_aws.attempt`, a name of this library's own), with the status, the request id
+/// and the error of that try, and its number (`blood_aws.attempt.number`).
 /// `cloud.region` is the region of the settings (`TelemetryCall.region_name`): a call that
 /// `aws.Call.S3Redirect` sent on to the region of its bucket still has the one it was made in.
 ///
@@ -220,6 +260,11 @@ priv fn Recording.end(mut r: Recording, call: aws.TelemetryCall, result: aws.Tel
 /// two layers provided with the same tracer would give the same ids. `spans` stays the
 /// program's, which releases it when it is done.
 ///
+/// A span `spans` does not take, because its queue is full or it was shut down, is not
+/// exported, and the layer has no one to tell: `spans` counts it, and the program reads the
+/// count (`spans.stats().dropped`, beside `rejected` and `export_errors` for what an export
+/// did not deliver; they are Blood's `otel.BatchStats`).
+///
 /// It reads the wall clock, for the times of the spans: a `main` that needs `std.sys.Host`
 /// has one.
 pub layer Tracing(tracer: otel.Tracer, spans: otel.SharedBatchProcessor, options: Options): aws.Telemetry needs { std.sys.Clock } {
@@ -233,6 +278,9 @@ pub layer Tracing(tracer: otel.Tracer, spans: otel.SharedBatchProcessor, options
     fn call_ended(call: aws.TelemetryCall, result: aws.TelemetryResult) {
         let ended = recording.with { mut r => r.end(call, result) }
         if ended is .Some(data) {
+            // `false` is a span the processor did not take: it has counted it by then
+            // (`otel.BatchStats.dropped`), which is where the program sees it. A span that
+            // is not sampled does not come here (`Recording.end`).
             let _ = spans.on_end(move data)
         }
     }

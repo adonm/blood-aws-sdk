@@ -19,9 +19,11 @@
 /// follows the AWS X-Ray SDKs against that sampler: a pattern matches without regard to case
 /// (`wildcard_match`), and, from 2.0.0, what a rule does while no quota holds and what a
 /// target changes of it (`Applied.decide`, `Applied.assign`), which are those of the AWS
-/// X-Ray SDK for Java (`aws/aws-xray-sdk-java` at commit `4cfad39`). How a reservoir counts
-/// its second is still the OpenTelemetry sampler's (`Reservoir.take`), where the SDK for
-/// Java counts by the second of the clock (`CentralizedReservoir.take`).
+/// X-Ray SDK for Java (`aws/aws-xray-sdk-java` at commit `4cfad39`; its files are named
+/// below from `aws-xray-recorder-sdk-core/src/main/java/com/amazonaws/xray/strategy/sampling/`).
+/// From 2.0.0 a reservoir counts its second as that SDK does as well (`Reservoir.take`,
+/// `Fallback.take`), and the rules that are left out are those it leaves out, with two
+/// exceptions that `Rules.update` names.
 namespace aws.xray_sampler
 
 /// The reservoir of the default when the rules of X-Ray are not known: one request a second.
@@ -154,7 +156,7 @@ pub fn attributes_match(rule: Map<str, str>, attributes: Map<str, str>) -> bool 
 ///
 /// Every member of a rule X-Ray answers with is an `Option`. A rule that names no attributes
 /// asks nothing of them. A rule without one of the six patterns matches no request: no
-/// pattern is made up for it (`Rules.update` leaves such a rule out).
+/// pattern is made up for it (`Rules.update` leaves such a rule out, and says so).
 pub fn rule_matches(rule: aws.xray.SamplingRule, request: Request) -> bool {
     if rule.attributes is .Some(named) && !attributes_match(named, request.attributes) { return false }
     let .Some(url_path) = rule.url_path else { return false }
@@ -267,39 +269,70 @@ pub struct Decision {
     pub how: How = .NotSampled
 }
 
-/// Support. A reservoir: so many requests a second, and never more than one second's worth
-/// saved up. It is here for the tests of the package, which hold it against the rate limiter
-/// of the OpenTelemetry sampler; a program meets it through `Rules`. It is counted in whole
-/// numbers, a billionth of a second times the quota, so that thirty a second is thirty and
-/// not twenty-nine.
+/// Support. The reservoir of a rule: so many requests in each second of the clock, as
+/// `CentralizedReservoir` of the AWS X-Ray SDK for Java counts them
+/// (`reservoir/CentralizedReservoir.java:79-98`): a request in another second than the last
+/// starts the count anew, and one is taken while the quota is more than what was taken in
+/// this second. Nothing is saved up and nothing is spread over the second. It is here for
+/// the tests of the package; a program meets it through `Rules`.
+///
+/// Before 2.0.0 it was the rate limiter of the OpenTelemetry sampler, which gives a quota
+/// of thirty one request every thirtieth of a second.
 struct Reservoir {
     priv quota: u64
-    /// What is saved up, in nanoseconds times `quota`: one request costs a second of it.
-    priv credit: u64
-    priv at_ns: u64
+    /// The second of the clock the count is of, in seconds since 1970.
+    priv second: u64 = 0
+    priv used: u64 = 0
 }
 
-/// A reservoir that has nothing saved up at `now_ns`: the first request it takes comes
-/// after `1 / quota` seconds. It is how the OpenTelemetry sampler starts each of them
-/// (`_RateLimiter` in `_rate_limiter.py`).
-fn Reservoir.empty(quota: u64, now_ns: u64) -> Reservoir {
-    Reservoir { quota, credit: 0, at_ns: now_ns }
-}
-
-/// A reservoir that has its second saved up at `now_ns`, so that it takes the first
-/// requests it sees. It is how borrowing and the default start here: "record the first
-/// request each second" (xray-api-sampling.html).
-fn Reservoir.full(quota: u64, now_ns: u64) -> Reservoir {
-    Reservoir { quota, credit: NS.saturating_mul(quota), at_ns: now_ns }
+/// A reservoir of `quota` requests a second, of which none is taken yet.
+fn Reservoir.of(quota: u64) -> Reservoir {
+    Reservoir { quota }
 }
 
 fn Reservoir.take(mut r: Reservoir, now_ns: u64) -> bool {
-    if r.quota == 0 { return false }
-    let passed = std.num.min<u64>(now_ns.saturating_sub(r.at_ns), NS)
-    r.credit = std.num.min<u64>(r.credit.saturating_add(passed.saturating_mul(r.quota)), NS.saturating_mul(r.quota))
-    if now_ns > r.at_ns { r.at_ns = now_ns }
-    if r.credit < NS { return false }
-    r.credit -= NS
+    let second = now_ns / NS
+    // "We have moved to a new epoch. Reset reservoir." (`CentralizedReservoir.java:80-83`);
+    // a clock that went back is in another second as well (`!=`).
+    if second != r.second {
+        r.second = second
+        r.used = 0
+    }
+    if r.quota > r.used {
+        r.used += 1
+        return true
+    }
+    false
+}
+
+/// Support. The reservoir of the default, which decides while the rules of X-Ray are not
+/// known: `Reservoir` of the AWS X-Ray SDK for Java, which is the one of its local rules
+/// (`reservoir/Reservoir.java:44-67`). Its second is not one of the clock: it starts with
+/// the first request after the last one ended, and `FALLBACK_RESERVOIR` requests are taken
+/// in it at any time ("For a reservoir of less than 10, we permit draining it completely at
+/// any time in the second", line 81). What that file does for ten and more a second is not
+/// here: the default has one.
+///
+/// That SDK reads a clock that does not go back (`System.nanoTime`). `Rules` is given one
+/// time, the one X-Ray's own times are on, and this counts on it: the library's own choice.
+struct Fallback {
+    priv next_reset_ns: u64
+    priv used: u64 = 0
+}
+
+/// As `Reservoir(int tracesPerSecond)` starts (`reservoir/Reservoir.java:40-41`): the first
+/// second is the one from `now_ns`, and nothing is taken of it.
+fn Fallback.at(now_ns: u64) -> Fallback {
+    Fallback { next_reset_ns: now_ns.saturating_add(NS) }
+}
+
+fn Fallback.take(mut f: Fallback, now_ns: u64) -> bool {
+    if now_ns >= f.next_reset_ns {
+        f.next_reset_ns = now_ns.saturating_add(NS)
+        f.used = 0
+    }
+    if f.used >= FALLBACK_RESERVOIR { return false }
+    f.used += 1
     true
 }
 
@@ -326,15 +359,21 @@ priv struct Applied {
     /// No quota holds, as far as the last decision or target knew: the reservoir is
     /// borrowed from.
     priv borrowing: bool
-    /// Until when the quota holds, in nanoseconds since 1970; none before X-Ray gave a time,
-    /// which is a quota that does not hold (the SDK for Java starts at 1970 there,
-    /// `CentralizedReservoir.java:37`).
-    priv expires_ns: Option<u64>
-    priv requests: i32 = 0
-    priv sampled: i32 = 0
-    priv borrowed: i32 = 0
+    /// Until when the quota holds, in nanoseconds since 1970, as X-Ray gave it, a time before
+    /// 1970 too; none before X-Ray gave a time, which is a quota that does not hold (the SDK
+    /// for Java starts at 1970 there, `reservoir/CentralizedReservoir.java:37`).
+    priv expires_ns: Option<i64>
+    /// What was decided since the last report. They are counted in 64 bits and a report has
+    /// 32 (`RequestCount` is an `Integer` of the model): what one report cannot hold stays
+    /// here for the next (`Rules.report`).
+    priv requests: u64 = 0
+    priv sampled: u64 = 0
+    priv borrowed: u64 = 0
     /// What the last report took of the three counts above: what `unreport` puts back.
     priv sent: Counted = Counted {}
+    /// What the last report carried from a report before it that did not reach X-Ray: what
+    /// `unreport` lets go, and counts.
+    priv carried: Counted = Counted {}
     /// What a report that did not reach X-Ray had counted: it goes with the next report,
     /// once.
     priv again: Counted = Counted {}
@@ -343,16 +382,21 @@ priv struct Applied {
 /// The three numbers of a report on one rule.
 @derive(Copy)
 priv struct Counted {
-    priv requests: i32 = 0
-    priv sampled: i32 = 0
-    priv borrowed: i32 = 0
+    priv requests: u64 = 0
+    priv sampled: u64 = 0
+    priv borrowed: u64 = 0
 }
+
+/// The most one number of a report holds: the model of X-Ray has them as `Integer`.
+priv const MOST_REPORTED: u64 = 2_147_483_647
 
 /// A rule as it is before X-Ray said anything of it: its own fixed rate, and, if it has a
 /// reservoir at all, one request a second borrowed from it "until X-Ray assigns a quota"
-/// (xray-api-sampling.html). `.None` for a rule without a name, a fixed rate or the size of
-/// its reservoir: there is nothing to decide by, and no value is made up for them.
-priv fn Applied.new(rule: aws.xray.SamplingRule, now_ns: u64) -> Option<Applied> {
+/// (xray-api-sampling.html): `isBorrow` gives one in each second of the clock to a rule whose
+/// reservoir is not 0 (`reservoir/CentralizedReservoir.java:50-57`). `.None` for a rule
+/// without a name, a fixed rate or the size of its reservoir: there is nothing to decide
+/// by, and no value is made up for them (`Rules.update` says which rule it left out so).
+priv fn Applied.new(rule: aws.xray.SamplingRule) -> Option<Applied> {
     let .Some(name) = rule.rule_name else { return .None }
     let .Some(fixed_rate) = rule.fixed_rate else { return .None }
     let .Some(reservoir_size) = rule.reservoir_size else { return .None }
@@ -360,15 +404,17 @@ priv fn Applied.new(rule: aws.xray.SamplingRule, now_ns: u64) -> Option<Applied>
         rule: rule.clone(),
         name: name.clone(),
         fixed_rate,
-        reservoir: Reservoir.empty(0, now_ns),
-        lender: if reservoir_size > 0 { Reservoir.full(1, now_ns) } else { Reservoir.empty(0, now_ns) },
+        reservoir: Reservoir.of(0),
+        lender: Reservoir.of(if reservoir_size != 0 { 1 } else { 0 }),
         borrowing: true,
         expires_ns: .None,
     })
 }
 
-priv fn bump(n: i32) -> i32 {
-    if n == std.i32.MAX { n } else { n + 1 }
+/// One more. A count of 64 bits that is full stays as it is: at a billion requests a second
+/// that is after five hundred years, and the library's own choice for it.
+priv fn bump(n: u64) -> u64 {
+    n.saturating_add(1)
 }
 
 /// What the rule makes of one request, as `CentralizedRule.doSampleCustomerRule` of the AWS
@@ -402,10 +448,6 @@ priv fn Applied.decide(mut a: Applied, draw: u64, now_ns: u64) -> Decision {
     Decision { sampled: false, rule: a.name.clone(), how: .NotSampled }
 }
 
-priv fn ns_of(t: std.time.Timestamp) -> u64 {
-    if t.ns < 0 { 0 } else { t.ns.to_u64() }
-}
-
 /// What a target of X-Ray makes of a rule: its fixed rate, a quota of the reservoir, and the
 /// time the quota holds until, each where the target has it and as it was where it has not
 /// (`CentralizedReservoir.update`, `reservoir/CentralizedReservoir.java:63-77` of
@@ -416,18 +458,24 @@ priv fn ns_of(t: std.time.Timestamp) -> u64 {
 /// without a quota was not read.
 ///
 /// A quota below 0 is one of 0: the SDK for Java takes nothing from it either (`quota > used`,
-/// line 85).
+/// line 85). A new quota does not give back what was taken in the second it comes in: that
+/// SDK sets the quota and leaves the count (line 64-66).
 priv fn Applied.assign(mut a: Applied, target: aws.xray.SamplingTargetDocument, now_ns: u64) {
     if target.fixed_rate is .Some(rate) { a.fixed_rate = rate }
-    if target.reservoir_quota is .Some(quota) { a.reservoir = Reservoir.empty(if quota > 0 { quota.to_u64() } else { 0 }, now_ns) }
-    if target.reservoir_quota_ttl is .Some(until) { a.expires_ns = .Some(ns_of(until)) }
+    if target.reservoir_quota is .Some(quota) { a.reservoir.quota = if quota > 0 { quota.to_u64() } else { 0 } }
+    if target.reservoir_quota_ttl is .Some(until) { a.expires_ns = .Some(until.ns) }
     a.borrowing = a.expired(now_ns)
+}
+
+/// Whether `now_ns` is after `t_ns`, a time of X-Ray, which may be one before 1970.
+priv fn is_after(now_ns: u64, t_ns: i64) -> bool {
+    t_ns < 0 || now_ns > t_ns.to_u64()
 }
 
 /// True while no quota holds at `now_ns`: X-Ray gave no time yet, or the time it gave is past.
 priv fn Applied.expired(a: Applied, now_ns: u64) -> bool {
     match a.expires_ns {
-        .Some(until) => now_ns > until,
+        .Some(until) => is_after(now_ns, until),
         .None => true,
     }
 }
@@ -500,7 +548,7 @@ pub struct Rules {
     priv client_id: str
     priv applied: Vec<Applied> = []
     /// The default: one request a second and `FALLBACK_RATE` of the others.
-    priv fallback: Reservoir
+    priv fallback: Fallback
     /// When the rules were last fetched; nothing before the first time.
     priv fetched_ns: Option<u64> = .None
 }
@@ -509,7 +557,7 @@ pub struct Rules {
 /// program to X-Ray in its reports: "a unique identifier for the service in hexadecimal",
 /// 24 digits (API_SamplingStatisticsDocument.html).
 pub fn Rules.new(client_id: str, now_ns: u64) -> Rules {
-    Rules { client_id: client_id.clone(), fallback: Reservoir.full(FALLBACK_RESERVOIR, now_ns) }
+    Rules { client_id: client_id.clone(), fallback: Fallback.at(now_ns) }
 }
 
 /// Whether the rules are not to be decided by: they were never fetched, or the last time is
@@ -556,21 +604,61 @@ pub fn Rules.decide(mut r: Rules, request: Request, draw: u64, now_ns: u64) -> D
     r.by_default(draw, now_ns)
 }
 
+/// Why a rule X-Ray answered with is not decided by, or nothing for one that is. The rules
+/// the AWS X-Ray SDK for Java leaves out (`CentralizedRule.isValid`,
+/// `rule/CentralizedRule.java:115-139`): one without a name, a priority, the size of its
+/// reservoir or a fixed rate, one of a version other than 1 (line 116-117), and one without
+/// one of the five patterns for the host, the service, the method, the path and the type
+/// (line 128-132). Two things are not as that SDK has them:
+///
+/// - It leaves out every rule whose `ResourceARN` is not `*` or that names attributes
+///   (line 123), since it matches neither. This sampler matches both, as AWS documents a
+///   rule ("Resource ARN", "Attributes" in xray-console-sampling.html), and keeps them.
+/// - A rule without a `ResourceARN` at all ends that SDK's whole fetch (line 123 reads it
+///   without asking); here that rule alone is left out. So is one whose name is empty,
+///   which that SDK takes: the library's own choice, as a decision names its rule by it.
+priv fn left_out_why(rule: aws.xray.SamplingRule) -> Option<str> {
+    let .Some(name) = rule.rule_name else { return .Some("it has no `RuleName`") }
+    if name.is_empty() { return .Some("its `RuleName` is empty") }
+    if rule.priority is .None { return .Some("it has no `Priority`") }
+    if rule.reservoir_size is .None { return .Some("it has no `ReservoirSize`") }
+    if rule.fixed_rate is .None { return .Some("it has no `FixedRate`") }
+    match rule.version {
+        .Some(1) => {},
+        .Some(other) => return .Some("its `Version` is ${other}, and this sampler reads version 1"),
+        .None => return .Some("it has no `Version`"),
+    }
+    if rule.host is .None { return .Some("it has no `Host`") }
+    if rule.service_name is .None { return .Some("it has no `ServiceName`") }
+    if rule.http_method is .None { return .Some("it has no `HTTPMethod`") }
+    if rule.url_path is .None { return .Some("it has no `URLPath`") }
+    if rule.service_type is .None { return .Some("it has no `ServiceType`") }
+    if rule.resource_arn is .None { return .Some("it has no `ResourceARN`") }
+    .None
+}
+
 /// Takes the rules `GetSamplingRules` answered at `now_ns`, all of them. They are put in
 /// the order they are tried in. A rule that is as it was keeps its reservoir, its quota and
 /// what was counted for it; one that is new or changed starts over, and one that is gone is
-/// dropped. A rule without a name, or of a version other than 1, is left out, as the
-/// OpenTelemetry sampler leaves it out (`_RuleCache.update_sampling_rules`).
+/// dropped.
 ///
-/// Every member of a rule X-Ray answers with is an `Option`. A rule that lacks a member the
-/// sampler decides by (its priority, its fixed rate, the size of its reservoir) is left out
-/// as well: nothing is made up for a member X-Ray did not send.
-pub fn Rules.update(mut r: Rules, rules: Vec<aws.xray.SamplingRule>, now_ns: u64) {
+/// Every member of a rule X-Ray answers with is an `Option`, and nothing is made up for one
+/// X-Ray did not send: a rule that lacks what the sampler decides by is left out, as the
+/// AWS X-Ray SDK for Java leaves it out (`left_out_why` has which, and where this differs).
+/// It returns each rule it left out and why, as `name: why` (`?` for one without a name):
+/// before 2.0.0 nothing said so, and a rule without one of its patterns was kept, matched
+/// no request and was reported on. That SDK writes a line to its log for each
+/// ("Detect invalid rule. Please check sampling rule format.").
+pub fn Rules.update(mut r: Rules, rules: Vec<aws.xray.SamplingRule>, now_ns: u64) -> Vec<str> {
+    let left_out: Vec<str> = []
     let sorted: Vec<Ranked> = []
     for rule in rules {
+        if left_out_why(rule) is .Some(why) {
+            left_out.push("${rule.rule_name ?? "?"}: ${why}")
+            continue
+        }
         let .Some(name) = rule.rule_name else { continue }
         let .Some(priority) = rule.priority else { continue }
-        if name.is_empty() || rule.version != .Some(1) { continue }
         sorted.push(Ranked { priority, name: name.clone(), rule: rule.clone() })
     }
     sorted.sort_by { a, b => rule_order(a, b) }
@@ -585,10 +673,19 @@ pub fn Rules.update(mut r: Rules, rules: Vec<aws.xray.SamplingRule>, now_ns: u64
         } else {
             false
         }
-        if !kept && Applied.new(ranked.rule, now_ns) is .Some(fresh) { next.push(fresh) }
+        if !kept && Applied.new(ranked.rule) is .Some(fresh) { next.push(fresh) }
     }
     r.applied = next
     r.fetched_ns = .Some(now_ns)
+    left_out
+}
+
+/// What of `counted` and `again` together one number of a report holds, and what is left
+/// of `counted` for the next report.
+priv fn reported(counted: u64, again: u64) -> (i32, u64) {
+    let all = counted.saturating_add(again)
+    let now = std.num.min<u64>(all, MOST_REPORTED)
+    (now.to_i32(), all - now)
 }
 
 /// What X-Ray is told of the decisions since the last report, one document for each rule,
@@ -597,27 +694,41 @@ pub fn Rules.update(mut r: Rules, rules: Vec<aws.xray.SamplingRule>, now_ns: u64
 /// (API_SamplingStatisticsDocument.html). Every rule is reported, one that matched nothing
 /// too, since the report is also how a quota is asked for. What `unreport` put back is in
 /// it as well.
+///
+/// A number of a report has 32 bits. What was counted beyond 2,147,483,647 is not in this
+/// report and stays counted for the next: the library's own choice, so that nothing is
+/// lost. Before 2.0.0 the count stopped there and the rest was never told; the AWS X-Ray
+/// SDK for Java counts in an `int` that goes round to a negative number
+/// (`rule/Statistics.java:25-38`).
 pub fn Rules.report(mut r: Rules, now_ns: u64) -> Vec<aws.xray.SamplingStatisticsDocument> {
     let out: Vec<aws.xray.SamplingStatisticsDocument> = []
     // X-Ray's time has whole seconds.
     let at = std.time.Timestamp { ns: ((now_ns / NS) * NS).to_i64() }
     for i in 0..r.applied.len() {
         let again = r.applied[i].again
+        let (requests, requests_left) = reported(r.applied[i].requests, again.requests)
+        let (sampled, sampled_left) = reported(r.applied[i].sampled, again.sampled)
+        let (borrowed, borrowed_left) = reported(r.applied[i].borrowed, again.borrowed)
         out.push(aws.xray.SamplingStatisticsDocument {
             rule_name: r.applied[i].name.clone(),
             client_id: r.client_id.clone(),
             timestamp: at,
             // The model gives the two counts a default, so they are optional members: they
             // are set here, and sent, whatever they count.
-            request_count: .Some(r.applied[i].requests.saturating_add(again.requests)),
-            sampled_count: .Some(r.applied[i].sampled.saturating_add(again.sampled)),
-            borrow_count: .Some(r.applied[i].borrowed.saturating_add(again.borrowed)),
+            request_count: .Some(requests),
+            sampled_count: .Some(sampled),
+            borrow_count: .Some(borrowed),
         })
-        r.applied[i].sent = Counted { requests: r.applied[i].requests, sampled: r.applied[i].sampled, borrowed: r.applied[i].borrowed }
+        r.applied[i].sent = Counted {
+            requests: r.applied[i].requests - std.num.min<u64>(requests_left, r.applied[i].requests),
+            sampled: r.applied[i].sampled - std.num.min<u64>(sampled_left, r.applied[i].sampled),
+            borrowed: r.applied[i].borrowed - std.num.min<u64>(borrowed_left, r.applied[i].borrowed),
+        }
+        r.applied[i].carried = again
         r.applied[i].again = Counted {}
-        r.applied[i].requests = 0
-        r.applied[i].sampled = 0
-        r.applied[i].borrowed = 0
+        r.applied[i].requests = requests_left
+        r.applied[i].sampled = sampled_left
+        r.applied[i].borrowed = borrowed_left
     }
     out
 }
@@ -626,16 +737,25 @@ pub fn Rules.report(mut r: Rules, now_ns: u64) -> Vec<aws.xray.SamplingStatistic
 /// did not reach X-Ray: what was counted since the report before it goes with the next
 /// report. It goes once. What that failed report itself carried from one before it is
 /// dropped, so a report never holds more than the decisions of two intervals, however long
-/// X-Ray cannot be reached. Both OpenTelemetry samplers drop the statistics of a report
-/// that failed at once.
-pub fn Rules.unreport(mut r: Rules, documents: Vec<aws.xray.SamplingStatisticsDocument>) {
+/// X-Ray cannot be reached: the library's own choice, as AWS's pages say nothing of a
+/// report that fails. Both OpenTelemetry samplers and the AWS X-Ray SDK for Java drop the
+/// statistics of a report that failed at once, and say nothing of it
+/// (`rule/CentralizedRule.java:162` counts from zero before the call is made).
+///
+/// It returns how many requests the statistics it dropped were of, so that the drop is
+/// seen (`Refreshed.dropped_requests`): before 2.0.0 nothing said so.
+pub fn Rules.unreport(mut r: Rules, documents: Vec<aws.xray.SamplingStatisticsDocument>) -> u64 {
+    let dropped: u64 = 0
     for document in documents {
         for i in 0..r.applied.len() {
             if r.applied[i].name != document.rule_name { continue }
+            dropped = dropped.saturating_add(r.applied[i].carried.requests)
             r.applied[i].again = r.applied[i].sent
             r.applied[i].sent = Counted {}
+            r.applied[i].carried = Counted {}
         }
     }
+    dropped
 }
 
 /// Takes an answer of `GetSamplingTargets`, at `now_ns`: each target gives the rule it names
@@ -662,7 +782,11 @@ pub fn Rules.assign(mut r: Rules, answer: aws.xray.GetSamplingTargetsResult, now
     }
     if shortest is .Some(least) { out.interval_s = least }
     if answer.last_rule_modification is .Some(changed) {
-        out.refresh_rules = ns_of(changed) > (r.fetched_ns ?? 0)
+        // Rules that were never fetched are to be fetched, whenever one was changed.
+        out.refresh_rules = match r.fetched_ns {
+            .Some(fetched) => changed.ns >= 0 && changed.ns.to_u64() > fetched,
+            .None => true,
+        }
     }
     for missed in answer.unprocessed_statistics ?? [] {
         out.unprocessed.push("${missed.rule_name ?? ""}: ${missed.error_code ?? ""} ${missed.message ?? ""}")

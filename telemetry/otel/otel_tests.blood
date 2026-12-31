@@ -126,15 +126,17 @@ test "a call that succeeds at its second try is one CLIENT span, named and descr
         // event and no more.
         assert span.status is .Unset
         assert span.events.len() == 2
-        assert span.events[0].name == "aws.attempt"
+        // A name of this library's own (`docs/general/naming.md:191-203` of the conventions
+        // at v1.46.0). Before 2.0.0: `aws.attempt`, with `http.request.resend_count`.
+        assert span.events[0].name == "blood_aws.attempt" && ATTEMPT_EVENT == "blood_aws.attempt"
         assert written(span.events[0].attributes) == [
             "http.response.status_code=503",
             "aws.request_id=r-failed",
             "aws.extended_request_id=ext-1",
             "error.type=ServiceUnavailable",
-            "http.request.resend_count=0",
+            "blood_aws.attempt.number=1",
         ]
-        assert written(span.events[1].attributes) == ["http.response.status_code=200", "aws.request_id=r-2", "http.request.resend_count=1"]
+        assert written(span.events[1].attributes) == ["http.response.status_code=200", "aws.request_id=r-2", "blood_aws.attempt.number=2"]
         // Two tries of 40 ms, from the second of the clock on.
         assert span.start_time_unix_nano == 1_000_000_000
         assert span.end_time_unix_nano == 1_080_000_000
@@ -281,7 +283,7 @@ test "what is exported has the shape of OTLP: the JSON and the protobuf of the s
     // (`STATUS_CODE_ERROR`), and in `flags` the trace flags with the bit that says whether
     // the parent is known to be remote or not (0x100).
     let attributes = "{\"key\":\"http.response.status_code\",\"value\":{\"intValue\":\"500\"}},{\"key\":\"aws.request_id\",\"value\":{\"stringValue\":\"r-failed\"}},{\"key\":\"aws.extended_request_id\",\"value\":{\"stringValue\":\"ext-1\"}},{\"key\":\"error.type\",\"value\":{\"stringValue\":\"InternalServerError\"}}"
-    let expected = "{\"resourceSpans\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"orders\"}}]},\"scopeSpans\":[{\"scope\":{\"name\":\"aws.otel.tests\",\"version\":\"1.4.0\"},\"spans\":[{\"traceId\":\"${trace_id}\",\"spanId\":\"${span_id}\",\"flags\":259,\"name\":\"DynamoDB.GetItem\",\"kind\":3,\"startTimeUnixNano\":\"1000000000\",\"endTimeUnixNano\":\"1040000000\",\"attributes\":[{\"key\":\"rpc.system\",\"value\":{\"stringValue\":\"aws-api\"}},{\"key\":\"rpc.service\",\"value\":{\"stringValue\":\"DynamoDB\"}},{\"key\":\"rpc.method\",\"value\":{\"stringValue\":\"GetItem\"}},{\"key\":\"cloud.region\",\"value\":{\"stringValue\":\"eu-west-1\"}},${attributes}],\"events\":[{\"timeUnixNano\":\"1040000000\",\"name\":\"aws.attempt\",\"attributes\":[${attributes},{\"key\":\"http.request.resend_count\",\"value\":{\"intValue\":\"0\"}}]}],\"status\":{\"code\":2}}]}]}]}"
+    let expected = "{\"resourceSpans\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"orders\"}}]},\"scopeSpans\":[{\"scope\":{\"name\":\"aws.otel.tests\",\"version\":\"1.4.0\"},\"spans\":[{\"traceId\":\"${trace_id}\",\"spanId\":\"${span_id}\",\"flags\":259,\"name\":\"DynamoDB.GetItem\",\"kind\":3,\"startTimeUnixNano\":\"1000000000\",\"endTimeUnixNano\":\"1040000000\",\"attributes\":[{\"key\":\"rpc.system\",\"value\":{\"stringValue\":\"aws-api\"}},{\"key\":\"rpc.service\",\"value\":{\"stringValue\":\"DynamoDB\"}},{\"key\":\"rpc.method\",\"value\":{\"stringValue\":\"GetItem\"}},{\"key\":\"cloud.region\",\"value\":{\"stringValue\":\"eu-west-1\"}},${attributes}],\"events\":[{\"timeUnixNano\":\"1040000000\",\"name\":\"blood_aws.attempt\",\"attributes\":[${attributes},{\"key\":\"blood_aws.attempt.number\",\"value\":{\"intValue\":\"1\"}}]}],\"status\":{\"code\":2}}]}]}]}"
     assert json == expected
     assert trace_id.len() == 32 && span_id.len() == 16
     assert !std.text.contains(json, "the message of the service")
@@ -293,7 +295,7 @@ test "what is exported has the shape of OTLP: the JSON and the protobuf of the s
     assert read.name == "DynamoDB.GetItem" && read.kind is .Client && read.status == .Error("")
     assert read.context.span.trace_id.to_hex() == trace_id && read.context.span.span_id.to_hex() == span_id
     assert written(read.attributes) == written(done[0].attributes)
-    assert read.events.len() == 1 && read.events[0].name == "aws.attempt"
+    assert read.events.len() == 1 && read.events[0].name == "blood_aws.attempt"
 }
 
 priv fn new_uploads() -> std.sync.Mutex<u64> {
@@ -416,4 +418,40 @@ test "a span started by a decision is recorded as the decision says, and a child
     assert under_recorded.context.span.trace_id == recorded.context.span.trace_id
     let under_dropped = start_decided(mut on, "child", .Internal, .Some(dropped.context.clone()), true, 1_700_000_000_000_000_001)
     assert !under_dropped.is_recording && !under_dropped.context.span.is_sampled()
+}
+
+// W3C Trace Context, spec/30-processing-model.md:29: "If the `tracestate` header cannot be
+// parsed the vendor MAY discard the entire header". Before 2.0.0 it was left out and
+// nothing said so. The layer is told here as `aws.Telemetry` tells it: a parent that came
+// through `aws.Call.Traced` has lost such a `tracestate` before (`aws.TraceParent.apply`).
+test "a tracestate that cannot be read is left out, and the span says that it was" {
+    let .Some(context) = std.log.SpanContext.parse_traceparent(std.bytes.of_str("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")) else {
+        assert false
+        return
+    }
+    let recording = Recording { tracer: tracer(otel.Sampler.always_on()), open: [] }
+    let bad = aws.TelemetryCall { id: 1, service: "DynamoDB", operation: "GetItem", parent: .Some(aws.TraceParent { context, tracestate: "no state at all, =" }) }
+    let sent = Recording.start(mut recording, bad, false, 1_000)
+    assert sent.tracestate == ""
+    assert written(recording.open[0].span.attributes).contains("blood_aws.tracestate.discarded=true")
+    // One that is read stays, and nothing is said of it.
+    let good = aws.TelemetryCall { id: 2, service: "DynamoDB", operation: "GetItem", parent: .Some(aws.TraceParent { context, tracestate: "vendor=a" }) }
+    assert Recording.start(mut recording, good, false, 1_000).tracestate == "vendor=a"
+    assert !written(recording.open[1].span.attributes).contains("blood_aws.tracestate.discarded=true")
+}
+
+// Of this package: what the layer cannot hand over is counted where the program reads it.
+test "a span the processor has no room for is counted by it, where the program reads the count" {
+    let spans = otel.SharedBatchProcessor.new(resource(), otel.BatchConfig { max_queue_size: 1 })
+    defer otel.SharedBatchProcessor.release(move spans)
+    provide {
+        std.sys.Clock.Test,
+        Scripted([ok("r-1"), ok("r-2"), ok("r-3")]),
+        Tracing(tracer(otel.Sampler.always_on()), spans, Options {}),
+        aws.Call.Observed(config()),
+    } {
+        for _i in 0..3 { let _ = aws.Call.send(get_item())? }
+        let stats = spans.stats()
+        assert stats.enqueued == 1 && stats.dropped == 2 && stats.queued == 1
+    }
 }

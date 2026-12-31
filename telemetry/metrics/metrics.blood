@@ -26,6 +26,17 @@ pub struct Instruments {
     pub errors: metrics.CounterVec
 }
 
+/// New in 2.0.0. The units of the three metrics, by their names, in the notation OTLP asks
+/// for (UCUM), for `aws.otlp.Exporter.units`: `s` for `CALL_DURATION`, which is observed in
+/// seconds (`Instruments.register` says so in its help). The two counters count tries and
+/// calls, for which this names no unit. The names are those of a registry without a
+/// prefix: with one, name the unit under the name the registry gives the metric.
+pub fn units() -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    out.insert(CALL_DURATION.clone(), "s")
+    out
+}
+
 /// Makes the three instruments in `registry`, under their names and after the prefix of the
 /// registry. The histogram has the buckets of `metrics.default_buckets`, from 5 ms to 10 s.
 /// It fails when the registry has a metric of one of the names already.

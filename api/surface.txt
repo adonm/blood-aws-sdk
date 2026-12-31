@@ -93,10 +93,13 @@ const aws.lambda_runtime.events.CLOUDWATCH_LOGS_MAX_BYTES: u64 = 67_108_864
 const aws.metrics.CALL_ATTEMPTS: str = "aws_call_attempts_total"
 const aws.metrics.CALL_DURATION: str = "aws_call_duration_seconds"
 const aws.metrics.CALL_ERRORS: str = "aws_call_errors_total"
-const aws.otel.ATTEMPT_EVENT: str = "aws.attempt"
+const aws.otel.ATTEMPT_EVENT: str = "blood_aws.attempt"
+const aws.otel.ATTEMPT_NUMBER: str = "blood_aws.attempt.number"
+const aws.otel.ATTEMPT_PAUSED_MS: str = "blood_aws.attempt.paused_ms"
 const aws.otel.RPC_SYSTEM: str = "aws-api"
 const aws.otel.SCHEMA_URL: str
 const aws.otel.SEMCONV_VERSION: str
+const aws.otel.TRACESTATE_DISCARDED: str = "blood_aws.tracestate.discarded"
 const aws.otlp.DEFAULT_METRICS_ENDPOINT: str = "http://localhost:4318/v1/metrics"
 const aws.otlp.TEMPORALITY_CUMULATIVE: i32 = 2
 const aws.otlp.TEMPORALITY_DELTA: i32 = 1
@@ -129,6 +132,8 @@ derive aws.lambda_runtime.StreamedHttpHead: Default
 derive aws.lambda_runtime.StreamedHttpHead: std.Json
 derive aws.lambda_runtime.TelemetryProtocol: Copy
 derive aws.lambda_runtime.TelemetryProtocol: std.Eq
+derive aws.lambda_runtime.TelemetryRefusal: Copy
+derive aws.lambda_runtime.TelemetryRefusal: std.Eq
 derive aws.lambda_runtime.events.ActiveMqDestination: Default
 derive aws.lambda_runtime.events.ActiveMqEvent: Default
 derive aws.lambda_runtime.events.ActiveMqMessage: Default
@@ -280,6 +285,7 @@ enum aws.ScriptedUpload<O>
 enum aws.XRaySampling
 enum aws.cloudfront_signer.Hash
 enum aws.lambda_runtime.TelemetryProtocol
+enum aws.lambda_runtime.TelemetryRefusal
 enum aws.otlp.Temporality
 enum aws.s3transfer.ObjectChecksum
 enum aws.s3transfer.UploadAnswer
@@ -471,64 +477,103 @@ field aws.lambda_runtime.Registration.handler: str
 field aws.lambda_runtime.StreamedHttpHead.cookies: Vec<str> = []
 field aws.lambda_runtime.StreamedHttpHead.headers: Option<Map<str, str>> = .None
 field aws.lambda_runtime.StreamedHttpHead.status_code: u16 = 200
-field aws.lambda_runtime.TelemetryBuffering.max_bytes: u64 = 0
-field aws.lambda_runtime.TelemetryBuffering.max_items: u64 = 0
-field aws.lambda_runtime.TelemetryBuffering.timeout_ms: u64 = 0
-field aws.lambda_runtime.TelemetryDropped.dropped_bytes: i64 = 0
-field aws.lambda_runtime.TelemetryDropped.dropped_records: i64 = 0
-field aws.lambda_runtime.TelemetryDropped.reason: str = ""
-field aws.lambda_runtime.TelemetryEvent.event_type: str = ""
-field aws.lambda_runtime.TelemetryEvent.record: std.json.Value = std.json.Value.Null
+field aws.lambda_runtime.TelemetryBuffering.max_bytes: Option<u64> = .None
+field aws.lambda_runtime.TelemetryBuffering.max_items: Option<u64> = .None
+field aws.lambda_runtime.TelemetryBuffering.timeout_ms: Option<u64> = .None
+field aws.lambda_runtime.TelemetryDropped.dropped_bytes: u64
+field aws.lambda_runtime.TelemetryDropped.dropped_records: u64
+field aws.lambda_runtime.TelemetryDropped.reason: str
+field aws.lambda_runtime.TelemetryEnd.request_id: str
+field aws.lambda_runtime.TelemetryEvent.event_type: str
+field aws.lambda_runtime.TelemetryEvent.record: std.json.Value
 field aws.lambda_runtime.TelemetryEvent.time: std.time.Timestamp = std.time.Timestamp { ns: 0 }
-field aws.lambda_runtime.TelemetryExtensionState.error_type: str = ""
-field aws.lambda_runtime.TelemetryExtensionState.events: Vec<str> = []
-field aws.lambda_runtime.TelemetryExtensionState.name: str = ""
-field aws.lambda_runtime.TelemetryExtensionState.state: str = ""
-field aws.lambda_runtime.TelemetryInitStart.function_name: str = ""
-field aws.lambda_runtime.TelemetryInitStart.function_version: str = ""
-field aws.lambda_runtime.TelemetryInitStart.initialization_type: str = ""
-field aws.lambda_runtime.TelemetryInitStart.instance_id: str = ""
-field aws.lambda_runtime.TelemetryInitStart.instance_max_memory: i64 = 0
-field aws.lambda_runtime.TelemetryInitStart.phase: str = ""
-field aws.lambda_runtime.TelemetryInitStart.runtime_version: str = ""
-field aws.lambda_runtime.TelemetryInitStart.runtime_version_arn: str = ""
-field aws.lambda_runtime.TelemetryInvocation.error_type: str = ""
-field aws.lambda_runtime.TelemetryInvocation.metrics: TelemetryMetrics = TelemetryMetrics {}
-field aws.lambda_runtime.TelemetryInvocation.request_id: str = ""
-field aws.lambda_runtime.TelemetryInvocation.span_id: str = ""
-field aws.lambda_runtime.TelemetryInvocation.spans: Vec<TelemetrySpan> = []
-field aws.lambda_runtime.TelemetryInvocation.status: str = ""
-field aws.lambda_runtime.TelemetryInvocation.trace_id: str = ""
-field aws.lambda_runtime.TelemetryInvocation.version: str = ""
-field aws.lambda_runtime.TelemetryMetrics.billed_duration_ms: f64 = 0.0
-field aws.lambda_runtime.TelemetryMetrics.duration_ms: f64 = 0.0
-field aws.lambda_runtime.TelemetryMetrics.init_duration_ms: f64 = 0.0
-field aws.lambda_runtime.TelemetryMetrics.max_memory_used_mb: i64 = 0
-field aws.lambda_runtime.TelemetryMetrics.memory_size_mb: i64 = 0
-field aws.lambda_runtime.TelemetryMetrics.produced_bytes: i64 = 0
-field aws.lambda_runtime.TelemetryMetrics.restore_duration_ms: f64 = 0.0
+field aws.lambda_runtime.TelemetryExtensionState.error_type: Option<str> = .None
+field aws.lambda_runtime.TelemetryExtensionState.events: Vec<str>
+field aws.lambda_runtime.TelemetryExtensionState.name: str
+field aws.lambda_runtime.TelemetryExtensionState.state: str
+field aws.lambda_runtime.TelemetryInitReport.duration_ms: f64
+field aws.lambda_runtime.TelemetryInitReport.error_type: Option<str> = .None
+field aws.lambda_runtime.TelemetryInitReport.initialization_type: str
+field aws.lambda_runtime.TelemetryInitReport.phase: Option<str> = .None
+field aws.lambda_runtime.TelemetryInitReport.spans: Option<Vec<TelemetrySpan>> = .None
+field aws.lambda_runtime.TelemetryInitReport.status: Option<str> = .None
+field aws.lambda_runtime.TelemetryInitRuntimeDone.error_type: Option<str> = .None
+field aws.lambda_runtime.TelemetryInitRuntimeDone.initialization_type: str
+field aws.lambda_runtime.TelemetryInitRuntimeDone.phase: Option<str> = .None
+field aws.lambda_runtime.TelemetryInitRuntimeDone.spans: Option<Vec<TelemetrySpan>> = .None
+field aws.lambda_runtime.TelemetryInitRuntimeDone.status: str
+field aws.lambda_runtime.TelemetryInitStart.function_name: Option<str> = .None
+field aws.lambda_runtime.TelemetryInitStart.function_version: Option<str> = .None
+field aws.lambda_runtime.TelemetryInitStart.initialization_type: str
+field aws.lambda_runtime.TelemetryInitStart.instance_id: Option<str> = .None
+field aws.lambda_runtime.TelemetryInitStart.instance_max_memory: Option<u64> = .None
+field aws.lambda_runtime.TelemetryInitStart.phase: str
+field aws.lambda_runtime.TelemetryInitStart.runtime_version: Option<str> = .None
+field aws.lambda_runtime.TelemetryInitStart.runtime_version_arn: Option<str> = .None
+field aws.lambda_runtime.TelemetryMalformed.raw: Vec<u8>
+field aws.lambda_runtime.TelemetryMalformed.why: str
 field aws.lambda_runtime.TelemetryOptions.host: str = "sandbox.localdomain"
 field aws.lambda_runtime.TelemetryOptions.port: u16 = 0
 field aws.lambda_runtime.TelemetryOptions.protocol: TelemetryProtocol = .Http
-field aws.lambda_runtime.TelemetryPhase.error_type: str = ""
-field aws.lambda_runtime.TelemetryPhase.initialization_type: str = ""
-field aws.lambda_runtime.TelemetryPhase.metrics: TelemetryMetrics = TelemetryMetrics {}
-field aws.lambda_runtime.TelemetryPhase.phase: str = ""
-field aws.lambda_runtime.TelemetryPhase.spans: Vec<TelemetrySpan> = []
-field aws.lambda_runtime.TelemetryPhase.status: str = ""
-field aws.lambda_runtime.TelemetrySpan.duration_ms: f64 = 0.0
-field aws.lambda_runtime.TelemetrySpan.name: str = ""
-field aws.lambda_runtime.TelemetrySpan.start: std.time.Timestamp = std.time.Timestamp { ns: 0 }
-field aws.lambda_runtime.TelemetrySubscribed.delivers: bool = false
-field aws.lambda_runtime.TelemetrySubscribed.destination: str = ""
-field aws.lambda_runtime.TelemetrySubscribed.said: str = ""
-field aws.lambda_runtime.TelemetrySubscribed.status: u16 = 0
+field aws.lambda_runtime.TelemetryReceived.events: Vec<TelemetryEvent>
+field aws.lambda_runtime.TelemetryReceived.malformed: Vec<TelemetryMalformed> = []
+field aws.lambda_runtime.TelemetryReceived.refused: Vec<TelemetryRefused> = []
+field aws.lambda_runtime.TelemetryRefused.bytes: u64
+field aws.lambda_runtime.TelemetryRefused.last: str
+field aws.lambda_runtime.TelemetryRefused.reason: TelemetryRefusal
+field aws.lambda_runtime.TelemetryRefused.times: u64
+field aws.lambda_runtime.TelemetryReport.error_type: Option<str> = .None
+field aws.lambda_runtime.TelemetryReport.metrics: TelemetryReportMetrics
+field aws.lambda_runtime.TelemetryReport.request_id: str
+field aws.lambda_runtime.TelemetryReport.spans: Option<Vec<TelemetrySpan>> = .None
+field aws.lambda_runtime.TelemetryReport.status: Option<str> = .None
+field aws.lambda_runtime.TelemetryReport.tracing: Option<TelemetryTracing> = .None
+field aws.lambda_runtime.TelemetryReportMetrics.billed_duration_ms: Option<f64> = .None
+field aws.lambda_runtime.TelemetryReportMetrics.billed_restore_duration_ms: Option<u64> = .None
+field aws.lambda_runtime.TelemetryReportMetrics.duration_ms: f64
+field aws.lambda_runtime.TelemetryReportMetrics.init_duration_ms: Option<f64> = .None
+field aws.lambda_runtime.TelemetryReportMetrics.max_memory_used_mb: Option<u64> = .None
+field aws.lambda_runtime.TelemetryReportMetrics.memory_size_mb: Option<u64> = .None
+field aws.lambda_runtime.TelemetryReportMetrics.restore_duration_ms: Option<f64> = .None
+field aws.lambda_runtime.TelemetryRestoreReport.duration_ms: Option<f64> = .None
+field aws.lambda_runtime.TelemetryRestoreReport.error_type: Option<str> = .None
+field aws.lambda_runtime.TelemetryRestoreReport.spans: Option<Vec<TelemetrySpan>> = .None
+field aws.lambda_runtime.TelemetryRestoreReport.status: Option<str> = .None
+field aws.lambda_runtime.TelemetryRestoreRuntimeDone.error_type: Option<str> = .None
+field aws.lambda_runtime.TelemetryRestoreRuntimeDone.spans: Option<Vec<TelemetrySpan>> = .None
+field aws.lambda_runtime.TelemetryRestoreRuntimeDone.status: str
+field aws.lambda_runtime.TelemetryRestoreStart.function_name: Option<str> = .None
+field aws.lambda_runtime.TelemetryRestoreStart.function_version: Option<str> = .None
+field aws.lambda_runtime.TelemetryRestoreStart.instance_id: Option<str> = .None
+field aws.lambda_runtime.TelemetryRestoreStart.instance_max_memory: Option<u64> = .None
+field aws.lambda_runtime.TelemetryRestoreStart.runtime_version: Option<str> = .None
+field aws.lambda_runtime.TelemetryRestoreStart.runtime_version_arn: Option<str> = .None
+field aws.lambda_runtime.TelemetryRuntimeDone.error_type: Option<str> = .None
+field aws.lambda_runtime.TelemetryRuntimeDone.metrics: Option<TelemetryRuntimeDoneMetrics> = .None
+field aws.lambda_runtime.TelemetryRuntimeDone.request_id: str
+field aws.lambda_runtime.TelemetryRuntimeDone.spans: Option<Vec<TelemetrySpan>> = .None
+field aws.lambda_runtime.TelemetryRuntimeDone.status: str
+field aws.lambda_runtime.TelemetryRuntimeDone.tracing: Option<TelemetryTracing> = .None
+field aws.lambda_runtime.TelemetryRuntimeDoneMetrics.duration_ms: f64
+field aws.lambda_runtime.TelemetryRuntimeDoneMetrics.produced_bytes: Option<u64> = .None
+field aws.lambda_runtime.TelemetrySpan.duration_ms: f64
+field aws.lambda_runtime.TelemetrySpan.name: str
+field aws.lambda_runtime.TelemetrySpan.start: std.time.Timestamp
+field aws.lambda_runtime.TelemetryStart.request_id: str
+field aws.lambda_runtime.TelemetryStart.tracing: Option<TelemetryTracing> = .None
+field aws.lambda_runtime.TelemetryStart.version: Option<str> = .None
+field aws.lambda_runtime.TelemetrySubscribed.body: Vec<u8>
+field aws.lambda_runtime.TelemetrySubscribed.destination: str
+field aws.lambda_runtime.TelemetrySubscribed.status: u16
 field aws.lambda_runtime.TelemetrySubscription.buffering: TelemetryBuffering = TelemetryBuffering {}
-field aws.lambda_runtime.TelemetrySubscription.schema_version: str = ""
+field aws.lambda_runtime.TelemetrySubscription.schema_version: Option<str> = .None
 field aws.lambda_runtime.TelemetrySubscription.types: TelemetryTypes = TelemetryTypes {}
-field aws.lambda_runtime.TelemetrySubscriptionState.name: str = ""
-field aws.lambda_runtime.TelemetrySubscriptionState.state: str = ""
-field aws.lambda_runtime.TelemetrySubscriptionState.types: Vec<str> = []
+field aws.lambda_runtime.TelemetrySubscriptionState.name: str
+field aws.lambda_runtime.TelemetrySubscriptionState.state: str
+field aws.lambda_runtime.TelemetrySubscriptionState.types: Vec<str>
+field aws.lambda_runtime.TelemetryTracing.span_id: Option<str> = .None
+field aws.lambda_runtime.TelemetryTracing.tracing_type: str
+field aws.lambda_runtime.TelemetryTracing.value: str
 field aws.lambda_runtime.TelemetryTypes.extension: bool = false
 field aws.lambda_runtime.TelemetryTypes.function: bool = true
 field aws.lambda_runtime.TelemetryTypes.platform: bool = true
@@ -1174,15 +1219,17 @@ field aws.otel.Options.xray: bool = false
 field aws.otlp.Exported.data_points: u64 = 0
 field aws.otlp.Exported.message: str = ""
 field aws.otlp.Exported.metrics: u64 = 0
-field aws.otlp.Exported.rejected: u64 = 0
+field aws.otlp.Exported.rejected: i64 = 0
 field aws.otlp.Exporter.config: otel.http.Config
 field aws.otlp.Exporter.resource: otel.Resource
 field aws.otlp.Exporter.scope: otel.Scope
 field aws.otlp.Exporter.start_ns: u64
+field aws.otlp.Exporter.units: Map<str, str> = Map.new()
 field aws.otlp.Points.gauge_start_ns: u64 = 0
 field aws.otlp.Points.now_ns: u64 = 0
 field aws.otlp.Points.start_ns: u64 = 0
 field aws.otlp.Points.temporality: i32 = TEMPORALITY_CUMULATIVE
+field aws.otlp.Points.units: Map<str, str> = Map.new()
 field aws.otlp.Settings.config: otel.http.Config
 field aws.otlp.Settings.temporality: Temporality = .Cumulative
 field aws.s3transfer.DownloadOptions.concurrency: u64 = DEFAULT_CONCURRENCY
@@ -1292,26 +1339,29 @@ fn aws.lambda_runtime.ResponseStream.set_http_head(mut s: ResponseStream, head: 
 fn aws.lambda_runtime.ResponseStream.write(mut s: ResponseStream, bytes: [u8]) needs { RuntimeApi } fails { aws.Error }
 fn aws.lambda_runtime.ResponseStream.write_text(mut s: ResponseStream, text: str) needs { RuntimeApi } fails { aws.Error }
 fn aws.lambda_runtime.ResponseStream.written(s: ResponseStream) -> u64
-fn aws.lambda_runtime.TelemetryEvent.batch(json: str) -> Vec<TelemetryEvent>
-fn aws.lambda_runtime.TelemetryEvent.end(e: TelemetryEvent) -> Option<TelemetryInvocation>
-fn aws.lambda_runtime.TelemetryEvent.extension_state(e: TelemetryEvent) -> Option<TelemetryExtensionState>
+fn aws.lambda_runtime.TelemetryEvent.batch(json: str) -> Vec<TelemetryEvent> fails { aws.Error }
+fn aws.lambda_runtime.TelemetryEvent.end(e: TelemetryEvent) -> Option<TelemetryEnd> fails { aws.Error }
+fn aws.lambda_runtime.TelemetryEvent.extension_state(e: TelemetryEvent) -> Option<TelemetryExtensionState> fails { aws.Error }
 fn aws.lambda_runtime.TelemetryEvent.function_log(line: str) -> TelemetryEvent
-fn aws.lambda_runtime.TelemetryEvent.init_report(e: TelemetryEvent) -> Option<TelemetryPhase>
-fn aws.lambda_runtime.TelemetryEvent.init_runtime_done(e: TelemetryEvent) -> Option<TelemetryPhase>
-fn aws.lambda_runtime.TelemetryEvent.init_start(e: TelemetryEvent) -> Option<TelemetryInitStart>
+fn aws.lambda_runtime.TelemetryEvent.init_report(e: TelemetryEvent) -> Option<TelemetryInitReport> fails { aws.Error }
+fn aws.lambda_runtime.TelemetryEvent.init_runtime_done(e: TelemetryEvent) -> Option<TelemetryInitRuntimeDone> fails { aws.Error }
+fn aws.lambda_runtime.TelemetryEvent.init_start(e: TelemetryEvent) -> Option<TelemetryInitStart> fails { aws.Error }
 fn aws.lambda_runtime.TelemetryEvent.is_extension_log(e: TelemetryEvent) -> bool
 fn aws.lambda_runtime.TelemetryEvent.is_function_log(e: TelemetryEvent) -> bool
 fn aws.lambda_runtime.TelemetryEvent.is_platform(e: TelemetryEvent) -> bool
 fn aws.lambda_runtime.TelemetryEvent.log_line(e: TelemetryEvent) -> Option<str>
-fn aws.lambda_runtime.TelemetryEvent.logs_dropped(e: TelemetryEvent) -> Option<TelemetryDropped>
-fn aws.lambda_runtime.TelemetryEvent.of(event_type: str, record_json: str) -> TelemetryEvent
-fn aws.lambda_runtime.TelemetryEvent.report(e: TelemetryEvent) -> Option<TelemetryInvocation>
-fn aws.lambda_runtime.TelemetryEvent.restore_report(e: TelemetryEvent) -> Option<TelemetryPhase>
-fn aws.lambda_runtime.TelemetryEvent.restore_runtime_done(e: TelemetryEvent) -> Option<TelemetryPhase>
-fn aws.lambda_runtime.TelemetryEvent.restore_start(e: TelemetryEvent) -> Option<TelemetryInitStart>
-fn aws.lambda_runtime.TelemetryEvent.runtime_done(e: TelemetryEvent) -> Option<TelemetryInvocation>
-fn aws.lambda_runtime.TelemetryEvent.start(e: TelemetryEvent) -> Option<TelemetryInvocation>
-fn aws.lambda_runtime.TelemetryEvent.subscription_state(e: TelemetryEvent) -> Option<TelemetrySubscriptionState>
+fn aws.lambda_runtime.TelemetryEvent.logs_dropped(e: TelemetryEvent) -> Option<TelemetryDropped> fails { aws.Error }
+fn aws.lambda_runtime.TelemetryEvent.of(event_type: str, record_json: str) -> TelemetryEvent fails { aws.Error }
+fn aws.lambda_runtime.TelemetryEvent.report(e: TelemetryEvent) -> Option<TelemetryReport> fails { aws.Error }
+fn aws.lambda_runtime.TelemetryEvent.restore_report(e: TelemetryEvent) -> Option<TelemetryRestoreReport> fails { aws.Error }
+fn aws.lambda_runtime.TelemetryEvent.restore_runtime_done(e: TelemetryEvent) -> Option<TelemetryRestoreRuntimeDone> fails { aws.Error }
+fn aws.lambda_runtime.TelemetryEvent.restore_start(e: TelemetryEvent) -> Option<TelemetryRestoreStart> fails { aws.Error }
+fn aws.lambda_runtime.TelemetryEvent.runtime_done(e: TelemetryEvent) -> Option<TelemetryRuntimeDone> fails { aws.Error }
+fn aws.lambda_runtime.TelemetryEvent.start(e: TelemetryEvent) -> Option<TelemetryStart> fails { aws.Error }
+fn aws.lambda_runtime.TelemetryEvent.subscription_state(e: TelemetryEvent) -> Option<TelemetrySubscriptionState> fails { aws.Error }
+fn aws.lambda_runtime.TelemetryReceived.is_whole(r: TelemetryReceived) -> bool
+fn aws.lambda_runtime.TelemetrySubscribed.said(s: TelemetrySubscribed) -> Option<str>
+fn aws.lambda_runtime.TelemetryTracing.trace_parent(t: TelemetryTracing) -> Option<aws.TraceParent>
 fn aws.lambda_runtime.endpoint() -> str needs { std.sys.Env } fails { aws.Error }
 fn aws.lambda_runtime.events.CloudFormationCustomResourceRequest.answer(request: CloudFormationCustomResourceRequest, status: str, physical_resource_id: str) -> CloudFormationCustomResourceResponse
 fn aws.lambda_runtime.events.CloudWatchLogsRawData.decode(raw: CloudWatchLogsRawData) -> CloudWatchLogsData fails { aws.Error }
@@ -1327,13 +1377,14 @@ fn aws.lambda_runtime.run_raw(handler: (Vec<u8>, Context) -> Result<Vec<u8>, aws
 fn aws.lambda_runtime.run_raw_then(handler: (Vec<u8>, Context) -> Result<Vec<u8>, aws.Error>, after: (Context) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error }
 fn aws.lambda_runtime.run_streaming<E: std.Json>(handler: (E, Context, mut ResponseStream) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error }
 fn aws.lambda_runtime.run_streaming_raw(handler: (Vec<u8>, Context, mut ResponseStream) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error }
-fn aws.lambda_runtime.run_telemetry_extension(last_wait_ms: u64, handler: (ExtensionEvent, Vec<TelemetryEvent>) -> Result<(), aws.Error>) needs { ExtensionsApi, TelemetryApi } fails { aws.Error }
+fn aws.lambda_runtime.run_telemetry_extension(last_wait_ms: u64, handler: (ExtensionEvent, TelemetryReceived) -> Result<(), aws.Error>) needs { ExtensionsApi, TelemetryApi } fails { aws.Error }
 fn aws.lambda_runtime.run_then<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws.Error>, after: (Context) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error }
 fn aws.lambda_runtime.start(body: () -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error }
 fn aws.lambda_runtime.start_extension(events: ExtensionEvents, body: (Registration) -> Result<(), aws.Error>) needs { ExtensionsApi } fails { aws.Error }
 fn aws.metrics.Instruments.close(move i: Instruments)
 fn aws.metrics.Instruments.register(registry: metrics.Registry) -> Instruments fails { metrics.Error }
 fn aws.metrics.error_type(result: aws.TelemetryResult) -> str
+fn aws.metrics.units() -> Map<str, str>
 fn aws.otel.error_type(result: aws.TelemetryResult) -> str
 fn aws.otel.span_name(call: aws.TelemetryCall) -> str
 fn aws.otel.start_decided(mut tracer: otel.Tracer, name: str, kind: otel.SpanKind, parent: Option<otel.TraceContext>, sampled: bool, start_time_unix_nano: u64) -> otel.Span
@@ -1344,7 +1395,7 @@ fn aws.otlp.Exporter.export_as(e: Exporter, temporality: Temporality, registry: 
 fn aws.otlp.Exporter.export_delta(e: Exporter, registry: metrics.Registry, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error, otel.http.Error }
 fn aws.otlp.Exporter.export_delta_families(e: Exporter, families: [metrics.MetricFamily], now_ns: u64, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error, otel.http.Error }
 fn aws.otlp.Exporter.export_families(e: Exporter, families: [metrics.MetricFamily], now_ns: u64) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error, otel.http.Error }
-fn aws.otlp.Exporter.new(config: otel.http.Config, resource: otel.Resource, scope: otel.Scope) -> Exporter needs { std.sys.Clock }
+fn aws.otlp.Exporter.new(config: otel.http.Config, resource: otel.Resource, scope: otel.Scope) -> Exporter needs { std.sys.Clock } fails { otel.Error }
 fn aws.otlp.Settings.from_env() -> Settings needs { std.sys.Env } fails { otel.Error }
 fn aws.otlp.Temporality.from_env() -> Temporality needs { std.sys.Env } fails { otel.Error }
 fn aws.otlp.Temporality.is_delta(t: Temporality) -> bool
@@ -1353,14 +1404,13 @@ fn aws.otlp.config_from_env() -> otel.http.Config needs { std.sys.Env } fails { 
 fn aws.otlp.data_points(families: [metrics.MetricFamily]) -> u64
 fn aws.otlp.decode_response(body: [u8], protocol: otel.http.Protocol) -> Exported fails { otel.Error }
 fn aws.otlp.deltas(previous: [metrics.MetricFamily], families: [metrics.MetricFamily]) -> Vec<metrics.MetricFamily>
-fn aws.otlp.encode_json(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], start_ns: u64, now_ns: u64) -> str
-fn aws.otlp.encode_json_points(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], points: Points) -> str
+fn aws.otlp.encode_json(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], start_ns: u64, now_ns: u64) -> str fails { otel.Error }
+fn aws.otlp.encode_json_points(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], points: Points) -> str fails { otel.Error }
 fn aws.otlp.encode_proto(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], start_ns: u64, now_ns: u64) -> Vec<u8>
 fn aws.otlp.encode_proto_points(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], points: Points) -> Vec<u8>
 fn aws.otlp.histogram_aggregation_from_env() needs { std.sys.Env } fails { otel.Error }
 fn aws.otlp.metrics_endpoint(base: str) -> str
 fn aws.otlp.metrics_with_points(families: [metrics.MetricFamily]) -> u64
-fn aws.otlp.unit_of(name: str) -> str
 fn aws.s3transfer.download(input: aws.s3.GetObjectRequest, options: DownloadOptions, sink: [u8] -> Result<(), aws.Error>) -> Downloaded needs { aws.s3.S3, std.tasks.Tasks } fails { aws.Error }
 fn aws.s3transfer.download_bytes(input: aws.s3.GetObjectRequest, options: DownloadOptions) -> (Vec<u8>, Downloaded) needs { aws.s3.S3, std.tasks.Tasks } fails { aws.Error }
 fn aws.s3transfer.download_file(input: aws.s3.GetObjectRequest, options: DownloadOptions, path: str) -> Downloaded needs { aws.s3.S3, std.tasks.Tasks, std.sys.Fs } fails { aws.Error }
@@ -1541,7 +1591,7 @@ layer aws.lambda_runtime.RuntimeApi.Live.Bounded(endpoint: str, options: LiveOpt
 layer aws.lambda_runtime.RuntimeApi.Scripted(events: Vec<Invocation>): RuntimeApi, Recorded
 layer aws.lambda_runtime.RuntimeApi.WithExtension(endpoint: str, name: str): RuntimeApi needs { RuntimeApi, std.sys.Net } fails { aws.Error }
 layer aws.lambda_runtime.TelemetryApi.Live(endpoint: str, name: str, options: TelemetryOptions): ExtensionsApi, TelemetryApi needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { aws.Error }
-layer aws.lambda_runtime.TelemetryApi.Scripted(batches: Vec<Vec<TelemetryEvent>>): TelemetryApi, TelemetryRecorded
+layer aws.lambda_runtime.TelemetryApi.Scripted(batches: Vec<TelemetryReceived>): TelemetryApi, TelemetryRecorded
 layer aws.metrics.Recorded(instruments: Instruments): aws.Telemetry needs { aws.Telemetry }
 layer aws.otel.Tracing(tracer: otel.Tracer, spans: otel.SharedBatchProcessor, options: Options): aws.Telemetry needs { std.sys.Clock }
 linear struct aws.Body
@@ -1598,7 +1648,7 @@ op aws.lambda_runtime.RuntimeApi.init_failed(failure: Failure) fails { aws.Error
 op aws.lambda_runtime.RuntimeApi.next() -> Option<Invocation> fails { aws.Error }
 op aws.lambda_runtime.RuntimeApi.report(request_id: str, failure: Failure) fails { aws.Error }
 op aws.lambda_runtime.RuntimeApi.respond(request_id: str, payload: Vec<u8>) fails { aws.Error }
-op aws.lambda_runtime.TelemetryApi.receive(wait_ms: u64) -> Vec<TelemetryEvent> fails { aws.Error }
+op aws.lambda_runtime.TelemetryApi.receive(wait_ms: u64) -> TelemetryReceived fails { aws.Error }
 op aws.lambda_runtime.TelemetryApi.subscribe(subscription: TelemetrySubscription) -> TelemetrySubscribed fails { aws.Error }
 op aws.lambda_runtime.TelemetryApi.subscribe_logs(subscription: TelemetrySubscription) -> TelemetrySubscribed fails { aws.Error }
 op aws.lambda_runtime.TelemetryRecorded.subscriptions() -> Vec<Told>
@@ -1660,17 +1710,29 @@ struct aws.lambda_runtime.ResponseStream
 struct aws.lambda_runtime.StreamedHttpHead
 struct aws.lambda_runtime.TelemetryBuffering
 struct aws.lambda_runtime.TelemetryDropped
+struct aws.lambda_runtime.TelemetryEnd
 struct aws.lambda_runtime.TelemetryEvent
 struct aws.lambda_runtime.TelemetryExtensionState
+struct aws.lambda_runtime.TelemetryInitReport
+struct aws.lambda_runtime.TelemetryInitRuntimeDone
 struct aws.lambda_runtime.TelemetryInitStart
-struct aws.lambda_runtime.TelemetryInvocation
-struct aws.lambda_runtime.TelemetryMetrics
+struct aws.lambda_runtime.TelemetryMalformed
 struct aws.lambda_runtime.TelemetryOptions
-struct aws.lambda_runtime.TelemetryPhase
+struct aws.lambda_runtime.TelemetryReceived
+struct aws.lambda_runtime.TelemetryRefused
+struct aws.lambda_runtime.TelemetryReport
+struct aws.lambda_runtime.TelemetryReportMetrics
+struct aws.lambda_runtime.TelemetryRestoreReport
+struct aws.lambda_runtime.TelemetryRestoreRuntimeDone
+struct aws.lambda_runtime.TelemetryRestoreStart
+struct aws.lambda_runtime.TelemetryRuntimeDone
+struct aws.lambda_runtime.TelemetryRuntimeDoneMetrics
 struct aws.lambda_runtime.TelemetrySpan
+struct aws.lambda_runtime.TelemetryStart
 struct aws.lambda_runtime.TelemetrySubscribed
 struct aws.lambda_runtime.TelemetrySubscription
 struct aws.lambda_runtime.TelemetrySubscriptionState
+struct aws.lambda_runtime.TelemetryTracing
 struct aws.lambda_runtime.TelemetryTypes
 struct aws.lambda_runtime.Told
 struct aws.lambda_runtime.events.ActiveMqDestination
@@ -1860,6 +1922,17 @@ variant aws.cloudfront_signer.Hash.Sha1
 variant aws.cloudfront_signer.Hash.Sha256
 variant aws.lambda_runtime.TelemetryProtocol.Http
 variant aws.lambda_runtime.TelemetryProtocol.Tcp
+variant aws.lambda_runtime.TelemetryRefusal.AnswerNotSent
+variant aws.lambda_runtime.TelemetryRefusal.Late
+variant aws.lambda_runtime.TelemetryRefusal.LineTooLong
+variant aws.lambda_runtime.TelemetryRefusal.ListenerFailed
+variant aws.lambda_runtime.TelemetryRefusal.NotADelivery
+variant aws.lambda_runtime.TelemetryRefusal.NotAList
+variant aws.lambda_runtime.TelemetryRefusal.PartialLine
+variant aws.lambda_runtime.TelemetryRefusal.QueueFull
+variant aws.lambda_runtime.TelemetryRefusal.StreamFailed
+variant aws.lambda_runtime.TelemetryRefusal.TooLargeForQueue
+variant aws.lambda_runtime.TelemetryRefusal.TooManyStreams
 variant aws.otlp.Temporality.Cumulative
 variant aws.otlp.Temporality.Delta
 variant aws.otlp.Temporality.LowMemory

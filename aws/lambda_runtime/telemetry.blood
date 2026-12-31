@@ -25,9 +25,14 @@
 ///   https://docs.aws.amazon.com/lambda/latest/dg/runtimes-logs-api.html
 ///
 /// Nothing here has run on AWS Lambda. The emulator AWS publishes (aws-lambda-rie) answers
-/// a subscription with 202 and `Telemetry.NotSupported`, and sends nothing: what is read of
-/// a delivery is tested against a server of the tests that plays Lambda
-/// (`telemetry_tests.blood`), with the examples of AWS's pages.
+/// a subscription with 202 and `Telemetry.NotSupported`, and sent nothing when this was
+/// run under it: what is read of a delivery is tested against a server of the tests that
+/// plays Lambda (`telemetry_tests.blood`), with the examples of AWS's pages.
+///
+/// From 2.0.0 this file follows AWS's pages and the OpenAPI documents they link, read on
+/// 2026-12-31, and names them where it does; AWS's extension client for Rust
+/// (aws-lambda-rust-runtime at a9c7007, crate `lambda-extension`) is named where the pages
+/// say nothing. What has no source is said to be this library's own.
 namespace aws.lambda_runtime
 
 /// New in 1.6.0. The version of the Telemetry API this package speaks, as its path names it.
@@ -43,7 +48,9 @@ pub const TELEMETRY_SCHEMA_VERSION: str = "2025-01-29"
 
 /// New in 1.6.0. The schema of events a subscription to the Logs API asks for where it
 /// names none: the later of the two AWS documents, which adds `platform.runtimeDone` to
-/// `2020-08-15`.
+/// `2020-08-15` ("Default value: "2020-08-15". Set to "2021-03-18" for the extension to
+/// receive platform.runtimeDone messages"). That this, and not Lambda's default, is what is
+/// asked for is this library's own choice.
 pub const LOGS_SCHEMA_VERSION: str = "2021-03-18"
 
 /// New in 1.6.0. The types of telemetry an extension asks for. `TelemetryTypes {}` asks for
@@ -58,17 +65,31 @@ pub struct TelemetryTypes {
     pub extension: bool = false
 }
 
-/// New in 1.6.0. How Lambda buffers events before it sends them. Lambda sends a batch when
-/// one of the three is reached. 0 leaves a member out of the subscription, and Lambda then
-/// uses its default.
+/// New in 1.6.0. How Lambda buffers events before it sends them ("buffering – The
+/// configuration settings for event buffering. Required: No",
+/// https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api-reference.html). A member that
+/// is `.None` is left out of the subscription, and Lambda uses its default ("Lambda uses the
+/// default value for any field that you do not specify",
+/// https://docs.aws.amazon.com/lambda/latest/dg/runtimes-logs-api.html). From 2.0.0 the
+/// members are `Option`: 0 meant "left out" before.
+///
+/// No number is checked here: what Lambda does not take, it refuses, and `subscribe` fails
+/// with what it said (`ValidationError`). AWS's pages do not agree on every bound: the
+/// reference gives 25 as the least `timeoutMs` and the OpenAPI document of the Logs API 100
+/// (`logs-api-request.yaml`), and the default of `maxItems` is 1,000 on one page and 10,000
+/// on another.
 pub struct TelemetryBuffering {
-    /// The most events in a batch (`maxItems`): 1,000 to 10,000.
-    pub max_items: u64 = 0
-    /// The most bytes of events in a batch (`maxBytes`): 262,144 to 1,048,576. A delivery
-    /// may be about twice that.
-    pub max_bytes: u64 = 0
-    /// The longest Lambda holds a batch back, in milliseconds (`timeoutMs`): 25 to 30,000.
-    pub timeout_ms: u64 = 0
+    /// `maxItems`: "The maximum number of events to buffer in memory", "Minimum: 1,000",
+    /// "Maximum: 10,000".
+    pub max_items: Option<u64> = .None
+    /// `maxBytes`: "The maximum volume of telemetry (in bytes) to buffer in memory",
+    /// "Minimum: 262,144", "Maximum: 1,048,576". A delivery may be larger: "anticipate
+    /// receiving payloads as large as 2 * maxBytes + metadataBytes"
+    /// (https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html).
+    pub max_bytes: Option<u64> = .None
+    /// `timeoutMs`: "The maximum time (in milliseconds) to buffer a batch", "Minimum: 25",
+    /// "Maximum: 30,000".
+    pub timeout_ms: Option<u64> = .None
 }
 
 /// New in 1.6.0. What an extension asks the Telemetry API, or the Logs API, for.
@@ -78,153 +99,406 @@ pub struct TelemetryBuffering {
 pub struct TelemetrySubscription {
     pub types: TelemetryTypes = TelemetryTypes {}
     pub buffering: TelemetryBuffering = TelemetryBuffering {}
-    /// The schema of the events (`schemaVersion`). Empty asks for `TELEMETRY_SCHEMA_VERSION`
-    /// from the Telemetry API and for `LOGS_SCHEMA_VERSION` from the Logs API.
-    pub schema_version: str = ""
+    /// The schema of the events (`schemaVersion`: "Valid values: "2025-01-29", "2022-12-13",
+    /// or "2022-07-01"" for the Telemetry API). `.None` asks for `TELEMETRY_SCHEMA_VERSION`
+    /// from the Telemetry API and for `LOGS_SCHEMA_VERSION` from the Logs API: which of
+    /// AWS's versions that is, is this library's own choice. From 2.0.0 an `Option`: an
+    /// empty text meant "none" before.
+    pub schema_version: Option<str> = .None
 }
 
-/// New in 1.6.0. What Lambda answered a subscription.
+/// New in 1.6.0. What Lambda answered a subscription it took. A subscription Lambda refuses
+/// fails `subscribe`.
+///
+/// From 2.0.0 there is no `delivers`: it said that an answer of 202 means that nothing is
+/// sent, which no page of AWS's says. What AWS documents of the two statuses:
+/// "200 – Request completed successfully" and "202 – Request accepted. Subscription request
+/// response in local testing environment"
+/// (https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api-reference.html). That the
+/// emulator AWS publishes (aws-lambda-rie) answers 202 and then sends nothing is what this
+/// library saw of it, and is not in that page.
 pub struct TelemetrySubscribed {
-    /// True when Lambda took the subscription and sends events (200). False for 202, which
-    /// AWS documents as the answer of a local testing environment: the emulator
-    /// (aws-lambda-rie) takes the request and sends nothing.
-    pub delivers: bool = false
-    /// The status of the answer: 200 or 202. Any other fails the subscription.
-    pub status: u16 = 0
-    /// What the answer said: `OK` from Lambda, and from the emulator
+    /// The status of the answer. Any status from 200 to 299 is a subscription that was
+    /// taken, as for AWS's extension client for Rust (`lambda-extension/src/extension.rs:336`
+    /// of aws-lambda-rust-runtime at a9c7007, `is_success`); AWS documents 200 and 202.
+    pub status: u16
+    /// The body of the answer, as it came: `"OK"` from Lambda, and from the emulator
     /// `{"errorMessage":"Telemetry API is not supported","errorType":"Telemetry.NotSupported"}`.
-    pub said: str = ""
+    /// From 2.0.0 the bytes: `said` reads them as text.
+    pub body: Vec<u8>
     /// Where Lambda was asked to send the events: `http://sandbox.localdomain:PORT`.
-    pub destination: str = ""
+    pub destination: str
 }
 
-/// New in 1.6.0. One span of a phase or of an invocation: a part of it with a name of its
-/// own (`responseLatency`, `responseDuration`, `runtimeOverhead`).
+/// The body of the answer as text; `.None` where it is not UTF-8 (`body` has the bytes).
+pub fn TelemetrySubscribed.said(s: TelemetrySubscribed) -> Option<str> {
+    (try std.text.from_utf8(s.body)).ok()
+}
+
+// ---- The records
+//
+// Which member of a record is always there is read from three things AWS publishes, in this
+// order of weight, on 2026-12-31:
+//
+//   1. the OpenAPI documents of the events the reference links: `events_http_schema_v2025_01_29.yaml`
+//      (https://docs.aws.amazon.com/lambda/latest/dg/samples/events_http_schema_v2025_01_29.zip)
+//      and, for the Logs API, `schema-2021-03-18.json`
+//      (https://docs.aws.amazon.com/lambda/latest/dg/samples/schema-2021-03-18.zip);
+//   2. the schema reference, where "a question mark (?) indicates that the attribute may not
+//      be present in the object"
+//      (https://docs.aws.amazon.com/lambda/latest/dg/telemetry-schema-reference.html);
+//   3. the examples of that page and of the page of the Logs API
+//      (https://docs.aws.amazon.com/lambda/latest/dg/runtimes-logs-api.html).
+//
+// A member is required here only where all three have it. Where one of them leaves it out,
+// it is an `Option`: the three do not agree on every member, and each such member says so
+// below. A member that is `null` is read as one that is not there, which is how the OpenAPI
+// document writes most optional members (`type: [string, "null"]`); for the optional
+// members it does not write so, that reading is this library's own. A required member that
+// is not there, or is of another type than the schema gives it, fails the accessor with an
+// error that names the event and the member: before 2.0.0 it was read as `""`, 0 or 1970.
+
+/// New in 1.6.0. One span of a phase or of an invocation ("Span": `name`, `start` and
+/// `durationMs`, all three required by the OpenAPI document).
 pub struct TelemetrySpan {
-    pub name: str = ""
+    pub name: str
     /// When it began (`start`).
-    pub start: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    pub start: std.time.Timestamp
     /// How long it took, in milliseconds (`durationMs`).
-    pub duration_ms: f64 = 0.0
+    pub duration_ms: f64
 }
 
-/// New in 1.6.0. The numbers of an event of the platform (`metrics`). What an event does
-/// not have is 0.
-pub struct TelemetryMetrics {
-    /// `durationMs`: how long the phase or the invocation took.
-    pub duration_ms: f64 = 0.0
-    /// `billedDurationMs`, of `platform.report`.
-    pub billed_duration_ms: f64 = 0.0
-    /// `initDurationMs`, of the `platform.report` of the first invocation of an environment.
-    pub init_duration_ms: f64 = 0.0
-    /// `restoreDurationMs`, of a `platform.report` after a restore of Lambda SnapStart.
-    pub restore_duration_ms: f64 = 0.0
-    /// `maxMemoryUsedMB`, of `platform.report`.
-    pub max_memory_used_mb: i64 = 0
-    /// `memorySizeMB`, of `platform.report`: the memory the function is configured with.
-    pub memory_size_mb: i64 = 0
-    /// `producedBytes`, of `platform.runtimeDone`: the size of the answer of the function.
-    pub produced_bytes: i64 = 0
+/// New in 2.0.0. The trace an event belongs to ("TraceContext": `type` and `value`
+/// required, `spanId?`).
+pub struct TelemetryTracing {
+    /// `type`: "Valid values – X-Amzn-Trace-Id". It is given as Lambda wrote it.
+    pub tracing_type: str
+    /// `value`: the tracing header.
+    pub value: str
+    /// `spanId`.
+    pub span_id: Option<str> = .None
 }
 
-/// New in 1.6.0. The start of an environment, or of its restore: the record of
-/// `platform.initStart` and of `platform.restoreStart`.
+/// The trace as `Context.trace_parent` gives it to a function; `.None` for a tracing of
+/// another type than `X-Amzn-Trace-Id`.
+pub fn TelemetryTracing.trace_parent(t: TelemetryTracing) -> Option<aws.TraceParent> {
+    if !std.text.eq_ignore_ascii_case(t.tracing_type, "X-Amzn-Trace-Id") { return .None }
+    aws.TraceParent.from_xray(t.value)
+}
+
+/// New in 1.6.0. The record of `platform.initStart` ("PlatformInitStart").
 pub struct TelemetryInitStart {
-    /// `on-demand`, `provisioned-concurrency` or `snap-start` (`initializationType`).
-    pub initialization_type: str = ""
-    /// `init` or `invoke` (`phase`): the second for an initialization Lambda runs again
-    /// with the first invocation, after one that failed.
-    pub phase: str = ""
-    pub function_name: str = ""
-    pub function_version: str = ""
-    /// The id of the environment (`instanceId`); empty where Lambda sends none.
-    pub instance_id: str = ""
-    /// The memory of the environment in megabytes (`instanceMaxMemory`); 0 where Lambda
-    /// sends none.
-    pub instance_max_memory: i64 = 0
-    pub runtime_version: str = ""
-    pub runtime_version_arn: str = ""
+    /// `initializationType`: `on-demand`, `provisioned-concurrency`, `snap-start` or
+    /// `lambda-managed-instances` in the OpenAPI document. Required.
+    pub initialization_type: str
+    /// `phase`: "Valid values – init|invoke|snap-start". Required.
+    pub phase: str
+    /// `functionName`: required by the schema reference, not by the OpenAPI document.
+    pub function_name: Option<str> = .None
+    /// `functionVersion`: required by the schema reference, not by the OpenAPI document.
+    pub function_version: Option<str> = .None
+    /// `instanceId?`.
+    pub instance_id: Option<str> = .None
+    /// `instanceMaxMemory?`, in megabytes.
+    pub instance_max_memory: Option<u64> = .None
+    /// `runtimeVersion?`.
+    pub runtime_version: Option<str> = .None
+    /// `runtimeVersionArn?`.
+    pub runtime_version_arn: Option<str> = .None
 }
 
-/// New in 1.6.0. The end of a phase, and its report: the record of
-/// `platform.initRuntimeDone`, `platform.initReport`, `platform.restoreRuntimeDone` and
-/// `platform.restoreReport`.
-pub struct TelemetryPhase {
-    pub initialization_type: str = ""
-    pub phase: str = ""
-    /// `success`, `failure`, `error` or `timeout` (`status`).
-    pub status: str = ""
-    /// What failed (`errorType`); empty for a phase that did not fail.
-    pub error_type: str = ""
-    pub metrics: TelemetryMetrics = TelemetryMetrics {}
-    pub spans: Vec<TelemetrySpan> = []
+/// New in 2.0.0. The record of `platform.restoreStart` ("PlatformRestoreStart", Lambda
+/// SnapStart). No member is required: the OpenAPI document requires none, and the page of
+/// the Logs API shows the record as `{}`. Before 2.0.0 it was read as a `TelemetryInitStart`.
+pub struct TelemetryRestoreStart {
+    pub function_name: Option<str> = .None
+    pub function_version: Option<str> = .None
+    pub instance_id: Option<str> = .None
+    /// `instanceMaxMemory?`: an integer in the OpenAPI document and in the example, a
+    /// "String" in the list of the schema reference. It is read as the integer.
+    pub instance_max_memory: Option<u64> = .None
+    pub runtime_version: Option<str> = .None
+    pub runtime_version_arn: Option<str> = .None
 }
 
-/// New in 1.6.0. An event of one invocation: the record of `platform.start`,
-/// `platform.runtimeDone` and `platform.report`, and of the `platform.end` of the Logs API.
-pub struct TelemetryInvocation {
-    pub request_id: str = ""
-    /// The version of the function (`version`), which `platform.start` has.
-    pub version: str = ""
-    /// `success`, `failure`, `error` or `timeout` (`status`); empty for `platform.start`.
-    pub status: str = ""
-    /// What failed (`errorType`); empty for an invocation that did not fail.
-    pub error_type: str = ""
-    pub metrics: TelemetryMetrics = TelemetryMetrics {}
-    pub spans: Vec<TelemetrySpan> = []
-    /// The AWS X-Ray tracing header of the invocation (`tracing.value`, where
-    /// `tracing.type` is `X-Amzn-Trace-Id`); empty where the function is not traced.
-    pub trace_id: str = ""
-    /// The span of AWS X-Ray this event belongs to (`tracing.spanId`); empty without one.
-    pub span_id: str = ""
+/// New in 2.0.0. The record of `platform.initRuntimeDone` ("PlatformInitRuntimeDone").
+pub struct TelemetryInitRuntimeDone {
+    /// `initializationType`. Required.
+    pub initialization_type: str
+    /// `phase`: required by the schema reference and the OpenAPI document, and left out of
+    /// the example of both pages.
+    pub phase: Option<str> = .None
+    /// `status`: "Valid status values – success|failure|error|timeout". Required.
+    pub status: str
+    /// `errorType`: "If the status is either failure or error, then the Status object also
+    /// contains an errorType field".
+    pub error_type: Option<str> = .None
+    /// `spans?`.
+    pub spans: Option<Vec<TelemetrySpan>> = .None
 }
 
-/// New in 1.6.0. What Lambda says of an extension: the record of `platform.extension`.
+/// New in 2.0.0. The record of `platform.initReport` ("PlatformInitReport").
+pub struct TelemetryInitReport {
+    /// `initializationType`. Required.
+    pub initialization_type: str
+    /// `phase`: required by the schema reference and the OpenAPI document, and left out of
+    /// the example of the page of the Logs API.
+    pub phase: Option<str> = .None
+    /// `status`: required by the schema reference, not by the OpenAPI document.
+    pub status: Option<str> = .None
+    /// `errorType?`.
+    pub error_type: Option<str> = .None
+    /// `metrics.durationMs` ("InitReportMetrics"). Required.
+    pub duration_ms: f64
+    /// `spans?`.
+    pub spans: Option<Vec<TelemetrySpan>> = .None
+}
+
+/// New in 2.0.0. The record of `platform.restoreRuntimeDone` ("PlatformRestoreRuntimeDone").
+pub struct TelemetryRestoreRuntimeDone {
+    /// `status`. Required.
+    pub status: str
+    /// `errorType?`.
+    pub error_type: Option<str> = .None
+    /// `spans?`.
+    pub spans: Option<Vec<TelemetrySpan>> = .None
+}
+
+/// New in 2.0.0. The record of `platform.restoreReport` ("PlatformRestoreReport").
+pub struct TelemetryRestoreReport {
+    /// `status`: required by the schema reference, not by the OpenAPI document.
+    pub status: Option<str> = .None
+    /// `errorType?`.
+    pub error_type: Option<str> = .None
+    /// `metrics.durationMs` ("RestoreReportMetrics"): `metrics?` in the schema reference,
+    /// required by the OpenAPI document. Where there are metrics, `durationMs` is required.
+    pub duration_ms: Option<f64> = .None
+    /// `spans?`.
+    pub spans: Option<Vec<TelemetrySpan>> = .None
+}
+
+/// New in 2.0.0. The record of `platform.start` ("PlatformStart"). The OpenAPI document
+/// has `functionArn` and `tenantId` beside these, which `TelemetryEvent.record` holds.
+pub struct TelemetryStart {
+    /// `requestId`. Required.
+    pub request_id: str
+    /// `version?`: the version of the function.
+    pub version: Option<str> = .None
+    /// `tracing?`.
+    pub tracing: Option<TelemetryTracing> = .None
+}
+
+/// New in 2.0.0. The numbers of `platform.runtimeDone` ("RuntimeDoneMetrics").
+pub struct TelemetryRuntimeDoneMetrics {
+    /// `durationMs`. Required.
+    pub duration_ms: f64
+    /// `producedBytes?`: the size of the answer of the function.
+    pub produced_bytes: Option<u64> = .None
+}
+
+/// New in 2.0.0. The record of `platform.runtimeDone` ("PlatformRuntimeDone"). "The
+/// platform.runtimeDone event is not supported for Lambda Managed Instances."
+pub struct TelemetryRuntimeDone {
+    /// `requestId`. Required.
+    pub request_id: str
+    /// `status`. Required.
+    pub status: str
+    /// `errorType?`.
+    pub error_type: Option<str> = .None
+    /// `metrics?`.
+    pub metrics: Option<TelemetryRuntimeDoneMetrics> = .None
+    /// `spans?`.
+    pub spans: Option<Vec<TelemetrySpan>> = .None
+    /// `tracing?`.
+    pub tracing: Option<TelemetryTracing> = .None
+}
+
+/// New in 2.0.0. The numbers of `platform.report` ("ReportMetrics"). The OpenAPI document
+/// requires `durationMs` alone, and for Lambda Managed Instances the schema reference says:
+/// "Only includes durationMs". The schema reference lists `billedDurationMs`,
+/// `maxMemoryUsedMB` and `memorySizeMB` without a question mark.
+pub struct TelemetryReportMetrics {
+    /// `durationMs`. Required.
+    pub duration_ms: f64
+    /// `billedDurationMs`: an integer in the OpenAPI document of the Telemetry API, a double
+    /// in that of the Logs API (`schema-2021-03-18.json`).
+    pub billed_duration_ms: Option<f64> = .None
+    /// `initDurationMs?`: "included in the log only if the invocation included a cold start".
+    pub init_duration_ms: Option<f64> = .None
+    /// `restoreDurationMs?`.
+    pub restore_duration_ms: Option<f64> = .None
+    /// `billedRestoreDurationMs`, which the OpenAPI document has and the reference has not.
+    pub billed_restore_duration_ms: Option<u64> = .None
+    /// `maxMemoryUsedMB`.
+    pub max_memory_used_mb: Option<u64> = .None
+    /// `memorySizeMB`: the memory the function is configured with.
+    pub memory_size_mb: Option<u64> = .None
+}
+
+/// New in 2.0.0. The record of `platform.report` ("PlatformReport").
+pub struct TelemetryReport {
+    /// `requestId`. Required.
+    pub request_id: str
+    /// `status`: required by the schema reference, not by the OpenAPI document nor by that
+    /// of the Logs API, and left out of the example of both pages.
+    pub status: Option<str> = .None
+    /// `errorType`.
+    pub error_type: Option<str> = .None
+    /// `metrics`. Required.
+    pub metrics: TelemetryReportMetrics
+    /// `spans?`.
+    pub spans: Option<Vec<TelemetrySpan>> = .None
+    /// `tracing?`.
+    pub tracing: Option<TelemetryTracing> = .None
+}
+
+/// New in 2.0.0. The record of the `platform.end` of the Logs API ("PlatformEnd" of
+/// `schema-2021-03-18.json`).
+pub struct TelemetryEnd {
+    /// `requestId`. Required.
+    pub request_id: str
+}
+
+/// New in 1.6.0. What Lambda says of an extension: the record of `platform.extension`
+/// ("PlatformExtension": `events`, `name` and `state` required).
 pub struct TelemetryExtensionState {
-    pub name: str = ""
+    pub name: str
     /// `Ready`, `Failed` and the like (`state`).
-    pub state: str = ""
+    pub state: str
     /// The events it registered for: `INVOKE`, `SHUTDOWN`.
-    pub events: Vec<str> = []
-    /// What failed (`errorType`); empty for an extension that is ready.
-    pub error_type: str = ""
+    pub events: Vec<str>
+    /// `errorType`, which the OpenAPI document has (`[string, "null"]`) and the reference
+    /// has not.
+    pub error_type: Option<str> = .None
 }
 
 /// New in 1.6.0. What Lambda says of a subscription: the record of
-/// `platform.telemetrySubscription`, and of the `platform.logsSubscription` of the Logs API.
+/// `platform.telemetrySubscription`, and of the `platform.logsSubscription` of the Logs API
+/// (`name`, `state` and `types` required).
 pub struct TelemetrySubscriptionState {
     /// The name of the extension that subscribed.
-    pub name: str = ""
+    pub name: str
     /// `Subscribed` and the like (`state`).
-    pub state: str = ""
+    pub state: str
     /// The types it subscribed to: `platform`, `function`, `extension`.
-    pub types: Vec<str> = []
+    pub types: Vec<str>
 }
 
 /// New in 1.6.0. Events Lambda could not send and dropped: the record of
-/// `platform.logsDropped`. An extension that takes its batches too slowly is told so.
+/// `platform.logsDropped` (`droppedBytes`, `droppedRecords` and `reason` required). "If the
+/// subscriber cannot process incoming telemetry fast enough, or if your function code
+/// generates very high log volume, Lambda might drop records".
 pub struct TelemetryDropped {
-    pub dropped_bytes: i64 = 0
-    pub dropped_records: i64 = 0
-    pub reason: str = ""
+    pub dropped_bytes: u64
+    pub dropped_records: u64
+    pub reason: str
 }
 
-/// New in 1.6.0. One event of the Telemetry API, or of the Logs API.
+/// New in 1.6.0. One event of the Telemetry API, or of the Logs API: "time", "type" and
+/// "record", all three required by the OpenAPI documents.
 ///
-/// It is read leniently: `event_type` is the type as Lambda wrote it, whatever it is, and
-/// `record` what came with it, as it came. What a record holds is read by the functions
-/// below, one for each type AWS documents, which give nothing for an event of another
-/// type, and read a member that is left out or of another type as empty. An event of a
-/// type this package does not know is still handed over.
+/// `event_type` is the type as Lambda wrote it, whatever it is, and `record` what came with
+/// it, as it came: an event of a type this package does not know is handed over as any
+/// other. What a record holds is read by the functions below, one for each type AWS
+/// documents: each gives `.None` for an event of another type, and fails for a record of
+/// its type that lacks a member the schema requires, or has one of another type.
 pub struct TelemetryEvent {
-    /// When it happened (`time`); the start of the Unix epoch where the event says none
-    /// that reads.
+    /// When Lambda made the event (`time`: "a timestamp in ISO 8601 format"). An event a
+    /// test writes without one has 1970 here; one Lambda sent always has its own, since an
+    /// item without a time that reads is no event (`TelemetryMalformed`).
     pub time: std.time.Timestamp = std.time.Timestamp { ns: 0 }
     /// `platform.start`, `platform.report`, `function`, `extension` and the like (`type`).
-    pub event_type: str = ""
+    pub event_type: str
     /// What the event says (`record`): an object for an event of the platform, a text for a
     /// line of a log, and an object for a line of a function whose log format is JSON.
-    pub record: std.json.Value = std.json.Value.Null
+    pub record: std.json.Value
+}
+
+/// New in 2.0.0. Something Lambda sent as an event that is none: an item of a delivery, or
+/// a line of a stream, that is no JSON object, or lacks `time`, `type` or `record`, or whose
+/// `time` is no instant. It is handed over as it came, beside the events. Before 2.0.0 such
+/// an item was an event with no type and the time 1970.
+///
+/// AWS's extension client for Rust refuses the whole delivery for one such item, with the
+/// status 400 and a line in its log (`lambda-extension/src/telemetry.rs:296-303` of
+/// aws-lambda-rust-runtime at a9c7007); here the events beside it are kept.
+pub struct TelemetryMalformed {
+    /// What is wrong with it.
+    pub why: str
+    /// The item: a line of a stream as its bytes, an item of a delivery as its JSON written
+    /// again (the same value, not always the same bytes).
+    pub raw: Vec<u8>
+}
+
+/// New in 2.0.0. Why the listener of `TelemetryApi.Live` did not take something. Every name
+/// here is this library's own: AWS documents none of them.
+@derive(std.Eq, Copy)
+pub enum TelemetryRefusal {
+    /// A delivery was whole and the queue had no room for it: answered 503. `receive`
+    /// makes room.
+    QueueFull,
+    /// A delivery was not whole in the time one has: answered 408.
+    Late,
+    /// A connection brought what is no HTTP request with a body, or one this does not read
+    /// (its head, its length, its encoding): answered 400.
+    NotADelivery,
+    /// The body of a delivery is no JSON list: answered 400. "Each POST request body
+    /// contains an array of Event objects".
+    NotAList,
+    /// A delivery, or a line of a stream, that alone is more than the queue ever holds: a
+    /// delivery is answered 400, a line is dropped.
+    TooLargeForQueue,
+    /// A line of a stream is longer than a line may be here, and was dropped.
+    LineTooLong,
+    /// A stream ended in the middle of a line: what stood behind its last line feed was
+    /// dropped.
+    PartialLine,
+    /// Reading a stream failed, and the stream was closed.
+    StreamFailed,
+    /// A connection came while as many streams as are read at a time were open, and was
+    /// closed.
+    TooManyStreams,
+    /// The listener failed to hand over a connection.
+    ListenerFailed,
+    /// The answer to a delivery could not be written: Lambda does not know what became of
+    /// the delivery, whatever that was.
+    AnswerNotSent,
+}
+
+/// New in 2.0.0. What the listener did not take since the last `receive`, for one reason.
+/// Before 2.0.0 none of it could be seen by the extension.
+pub struct TelemetryRefused {
+    pub reason: TelemetryRefusal
+    /// How many times it happened.
+    pub times: u64
+    /// The bytes that were read and then dropped for it, together: the body of a delivery
+    /// that was refused, the bytes of a line. Bytes that were never read are not in it.
+    pub bytes: u64
+    /// What the last of them was, in words.
+    pub last: str
+}
+
+/// New in 2.0.0. What `TelemetryApi.receive` gives: the events Lambda sent, and beside them
+/// everything that came and is no event (`malformed`) or was not taken (`refused`), so that
+/// nothing the listener met is lost without a word. `TelemetryReceived { events }` is one a
+/// test writes.
+///
+/// Whether Lambda sends again what was refused is Lambda's: AWS documents that it "retries
+/// to send telemetry (with backoff) in the absence of a listener, or if the POST request
+/// encounters an error" (https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html),
+/// and not which answers count as an error. Nothing can be answered on a stream.
+pub struct TelemetryReceived {
+    /// The events, in the order they came.
+    pub events: Vec<TelemetryEvent>
+    /// What came as an event and is none, in the order it came.
+    pub malformed: Vec<TelemetryMalformed> = []
+    /// What was not taken, one entry for each reason there was.
+    pub refused: Vec<TelemetryRefused> = []
+}
+
+/// True where nothing came that is no event and nothing was refused.
+pub fn TelemetryReceived.is_whole(r: TelemetryReceived) -> bool {
+    r.malformed.is_empty() && r.refused.is_empty()
 }
 
 /// True for an event of Lambda itself: `platform.start` and the others of that prefix.
@@ -243,9 +517,9 @@ pub fn TelemetryEvent.is_extension_log(e: TelemetryEvent) -> bool {
 }
 
 /// The line of a `function` or an `extension` event, and the text of the `platform.fault`
-/// of the Logs API: the record where it is a text, and its JSON where it is an object (a
-/// function whose log format is JSON, from the schema `2022-12-13` on). Nothing for any
-/// other event.
+/// of the Logs API: the record where it is a text, and its JSON where it is anything else
+/// ("The format of the record field depends on whether your function's logs are formatted
+/// in plain text or JSON format"). Nothing for any other event.
 pub fn TelemetryEvent.log_line(e: TelemetryEvent) -> Option<str> {
     if e.event_type != "function" && e.event_type != "extension" && e.event_type != "platform.fault" { return .None }
     if e.record.as_str() is .Some(text) { return .Some(text) }
@@ -253,104 +527,198 @@ pub fn TelemetryEvent.log_line(e: TelemetryEvent) -> Option<str> {
 }
 
 /// The record of `platform.initStart`.
-pub fn TelemetryEvent.init_start(e: TelemetryEvent) -> Option<TelemetryInitStart> {
+pub fn TelemetryEvent.init_start(e: TelemetryEvent) -> Option<TelemetryInitStart> fails { aws.Error } {
     if e.event_type != "platform.initStart" { return .None }
-    .Some(init_start_of(e.record))
+    let what = e.event_type
+    .Some(TelemetryInitStart {
+        initialization_type: need_text(e.record, what, "initializationType")?,
+        phase: need_text(e.record, what, "phase")?,
+        function_name: may_text(e.record, what, "functionName")?,
+        function_version: may_text(e.record, what, "functionVersion")?,
+        instance_id: may_text(e.record, what, "instanceId")?,
+        instance_max_memory: may_whole(e.record, what, "instanceMaxMemory")?,
+        runtime_version: may_text(e.record, what, "runtimeVersion")?,
+        runtime_version_arn: may_text(e.record, what, "runtimeVersionArn")?,
+    })
 }
 
 /// The record of `platform.restoreStart` (Lambda SnapStart).
-pub fn TelemetryEvent.restore_start(e: TelemetryEvent) -> Option<TelemetryInitStart> {
+pub fn TelemetryEvent.restore_start(e: TelemetryEvent) -> Option<TelemetryRestoreStart> fails { aws.Error } {
     if e.event_type != "platform.restoreStart" { return .None }
-    .Some(init_start_of(e.record))
+    let what = e.event_type
+    is_record(e.record, what)?
+    .Some(TelemetryRestoreStart {
+        function_name: may_text(e.record, what, "functionName")?,
+        function_version: may_text(e.record, what, "functionVersion")?,
+        instance_id: may_text(e.record, what, "instanceId")?,
+        instance_max_memory: may_whole(e.record, what, "instanceMaxMemory")?,
+        runtime_version: may_text(e.record, what, "runtimeVersion")?,
+        runtime_version_arn: may_text(e.record, what, "runtimeVersionArn")?,
+    })
 }
 
 /// The record of `platform.initRuntimeDone`: the runtime of the function has started.
-pub fn TelemetryEvent.init_runtime_done(e: TelemetryEvent) -> Option<TelemetryPhase> {
+pub fn TelemetryEvent.init_runtime_done(e: TelemetryEvent) -> Option<TelemetryInitRuntimeDone> fails { aws.Error } {
     if e.event_type != "platform.initRuntimeDone" { return .None }
-    .Some(phase_of(e.record))
+    let what = e.event_type
+    .Some(TelemetryInitRuntimeDone {
+        initialization_type: need_text(e.record, what, "initializationType")?,
+        phase: may_text(e.record, what, "phase")?,
+        status: need_text(e.record, what, "status")?,
+        error_type: may_text(e.record, what, "errorType")?,
+        spans: spans_of(e.record, what)?,
+    })
 }
 
 /// The record of `platform.initReport`: what the start of the environment took.
-pub fn TelemetryEvent.init_report(e: TelemetryEvent) -> Option<TelemetryPhase> {
+pub fn TelemetryEvent.init_report(e: TelemetryEvent) -> Option<TelemetryInitReport> fails { aws.Error } {
     if e.event_type != "platform.initReport" { return .None }
-    .Some(phase_of(e.record))
+    let what = e.event_type
+    let metrics = need_object(e.record, what, "metrics")?
+    .Some(TelemetryInitReport {
+        initialization_type: need_text(e.record, what, "initializationType")?,
+        phase: may_text(e.record, what, "phase")?,
+        status: may_text(e.record, what, "status")?,
+        error_type: may_text(e.record, what, "errorType")?,
+        duration_ms: need_number(metrics, what, "metrics.durationMs", "durationMs")?,
+        spans: spans_of(e.record, what)?,
+    })
 }
 
 /// The record of `platform.restoreRuntimeDone` (Lambda SnapStart).
-pub fn TelemetryEvent.restore_runtime_done(e: TelemetryEvent) -> Option<TelemetryPhase> {
+pub fn TelemetryEvent.restore_runtime_done(e: TelemetryEvent) -> Option<TelemetryRestoreRuntimeDone> fails { aws.Error } {
     if e.event_type != "platform.restoreRuntimeDone" { return .None }
-    .Some(phase_of(e.record))
+    let what = e.event_type
+    .Some(TelemetryRestoreRuntimeDone {
+        status: need_text(e.record, what, "status")?,
+        error_type: may_text(e.record, what, "errorType")?,
+        spans: spans_of(e.record, what)?,
+    })
 }
 
 /// The record of `platform.restoreReport` (Lambda SnapStart).
-pub fn TelemetryEvent.restore_report(e: TelemetryEvent) -> Option<TelemetryPhase> {
+pub fn TelemetryEvent.restore_report(e: TelemetryEvent) -> Option<TelemetryRestoreReport> fails { aws.Error } {
     if e.event_type != "platform.restoreReport" { return .None }
-    .Some(phase_of(e.record))
+    let what = e.event_type
+    is_record(e.record, what)?
+    let duration_ms: Option<f64> = .None
+    if may_object(e.record, what, "metrics")? is .Some(metrics) { duration_ms = .Some(need_number(metrics, what, "metrics.durationMs", "durationMs")?) }
+    .Some(TelemetryRestoreReport {
+        status: may_text(e.record, what, "status")?,
+        error_type: may_text(e.record, what, "errorType")?,
+        duration_ms,
+        spans: spans_of(e.record, what)?,
+    })
 }
 
 /// The record of `platform.start`: an invocation begins.
-pub fn TelemetryEvent.start(e: TelemetryEvent) -> Option<TelemetryInvocation> {
+pub fn TelemetryEvent.start(e: TelemetryEvent) -> Option<TelemetryStart> fails { aws.Error } {
     if e.event_type != "platform.start" { return .None }
-    .Some(invocation_record_of(e.record))
+    let what = e.event_type
+    .Some(TelemetryStart {
+        request_id: need_text(e.record, what, "requestId")?,
+        version: may_text(e.record, what, "version")?,
+        tracing: tracing_of(e.record, what)?,
+    })
 }
 
 /// The record of `platform.runtimeDone`: the function answered the invocation, or failed.
 /// AWS documents that Lambda Managed Instances do not send it.
-pub fn TelemetryEvent.runtime_done(e: TelemetryEvent) -> Option<TelemetryInvocation> {
+pub fn TelemetryEvent.runtime_done(e: TelemetryEvent) -> Option<TelemetryRuntimeDone> fails { aws.Error } {
     if e.event_type != "platform.runtimeDone" { return .None }
-    .Some(invocation_record_of(e.record))
+    let what = e.event_type
+    let metrics: Option<TelemetryRuntimeDoneMetrics> = .None
+    if may_object(e.record, what, "metrics")? is .Some(m) {
+        metrics = .Some(TelemetryRuntimeDoneMetrics {
+            duration_ms: need_number(m, what, "metrics.durationMs", "durationMs")?,
+            produced_bytes: may_whole_at(m, what, "metrics.producedBytes", "producedBytes")?,
+        })
+    }
+    .Some(TelemetryRuntimeDone {
+        request_id: need_text(e.record, what, "requestId")?,
+        status: need_text(e.record, what, "status")?,
+        error_type: may_text(e.record, what, "errorType")?,
+        metrics,
+        spans: spans_of(e.record, what)?,
+        tracing: tracing_of(e.record, what)?,
+    })
 }
 
 /// The record of `platform.report`: what the invocation took, as the line `REPORT` of the
 /// log says it.
-pub fn TelemetryEvent.report(e: TelemetryEvent) -> Option<TelemetryInvocation> {
+pub fn TelemetryEvent.report(e: TelemetryEvent) -> Option<TelemetryReport> fails { aws.Error } {
     if e.event_type != "platform.report" { return .None }
-    .Some(invocation_record_of(e.record))
+    let what = e.event_type
+    let m = need_object(e.record, what, "metrics")?
+    let metrics = TelemetryReportMetrics {
+        duration_ms: need_number(m, what, "metrics.durationMs", "durationMs")?,
+        billed_duration_ms: may_number(m, what, "metrics.billedDurationMs", "billedDurationMs")?,
+        init_duration_ms: may_number(m, what, "metrics.initDurationMs", "initDurationMs")?,
+        restore_duration_ms: may_number(m, what, "metrics.restoreDurationMs", "restoreDurationMs")?,
+        billed_restore_duration_ms: may_whole_at(m, what, "metrics.billedRestoreDurationMs", "billedRestoreDurationMs")?,
+        max_memory_used_mb: may_whole_at(m, what, "metrics.maxMemoryUsedMB", "maxMemoryUsedMB")?,
+        memory_size_mb: may_whole_at(m, what, "metrics.memorySizeMB", "memorySizeMB")?,
+    }
+    .Some(TelemetryReport {
+        request_id: need_text(e.record, what, "requestId")?,
+        status: may_text(e.record, what, "status")?,
+        error_type: may_text(e.record, what, "errorType")?,
+        metrics,
+        spans: spans_of(e.record, what)?,
+        tracing: tracing_of(e.record, what)?,
+    })
 }
 
 /// The record of the `platform.end` of the Logs API: the invocation is over. The Telemetry
 /// API has no such event.
-pub fn TelemetryEvent.end(e: TelemetryEvent) -> Option<TelemetryInvocation> {
+pub fn TelemetryEvent.end(e: TelemetryEvent) -> Option<TelemetryEnd> fails { aws.Error } {
     if e.event_type != "platform.end" { return .None }
-    .Some(invocation_record_of(e.record))
+    .Some(TelemetryEnd { request_id: need_text(e.record, e.event_type, "requestId")? })
 }
 
 /// The record of `platform.extension`.
-pub fn TelemetryEvent.extension_state(e: TelemetryEvent) -> Option<TelemetryExtensionState> {
+pub fn TelemetryEvent.extension_state(e: TelemetryEvent) -> Option<TelemetryExtensionState> fails { aws.Error } {
     if e.event_type != "platform.extension" { return .None }
+    let what = e.event_type
     .Some(TelemetryExtensionState {
-        name: member_text(e.record, "name"),
-        state: member_text(e.record, "state"),
-        events: member_texts(e.record, "events"),
-        error_type: member_text(e.record, "errorType"),
+        name: need_text(e.record, what, "name")?,
+        state: need_text(e.record, what, "state")?,
+        events: need_texts(e.record, what, "events")?,
+        error_type: may_text(e.record, what, "errorType")?,
     })
 }
 
 /// The record of `platform.telemetrySubscription`, and of the `platform.logsSubscription`
 /// of the Logs API.
-pub fn TelemetryEvent.subscription_state(e: TelemetryEvent) -> Option<TelemetrySubscriptionState> {
+pub fn TelemetryEvent.subscription_state(e: TelemetryEvent) -> Option<TelemetrySubscriptionState> fails { aws.Error } {
     if e.event_type != "platform.telemetrySubscription" && e.event_type != "platform.logsSubscription" { return .None }
-    .Some(TelemetrySubscriptionState { name: member_text(e.record, "name"), state: member_text(e.record, "state"), types: member_texts(e.record, "types") })
+    let what = e.event_type
+    .Some(TelemetrySubscriptionState { name: need_text(e.record, what, "name")?, state: need_text(e.record, what, "state")?, types: need_texts(e.record, what, "types")? })
 }
 
 /// The record of `platform.logsDropped`.
-pub fn TelemetryEvent.logs_dropped(e: TelemetryEvent) -> Option<TelemetryDropped> {
+pub fn TelemetryEvent.logs_dropped(e: TelemetryEvent) -> Option<TelemetryDropped> fails { aws.Error } {
     if e.event_type != "platform.logsDropped" { return .None }
+    let what = e.event_type
     .Some(TelemetryDropped {
-        dropped_bytes: member_int(e.record, "droppedBytes"),
-        dropped_records: member_int(e.record, "droppedRecords"),
-        reason: member_text(e.record, "reason"),
+        dropped_bytes: need_whole(e.record, what, "droppedBytes")?,
+        dropped_records: need_whole(e.record, what, "droppedRecords")?,
+        reason: need_text(e.record, what, "reason")?,
     })
 }
 
 /// The events of one delivery of Lambda: `json` is its body, a JSON list. For a test, which
 /// hands the batches of a recorded delivery to `TelemetryApi.Scripted`.
 ///
-/// Nothing of a delivery is lost and nothing fails it: an item that is no object is an
-/// event with no type and the item as its record, a body that is one object is one event,
-/// and a body that is no JSON is one event with no type and the text as its record.
-pub fn TelemetryEvent.batch(json: str) -> Vec<TelemetryEvent> {
-    telemetry_events_of(std.bytes.of_str(json))
+/// From 2.0.0 it fails for a body that is no JSON list, and for an item that is no event
+/// (no object, or one without `time`, `type` or `record`, or with a `time` that is no
+/// instant): before, such a body or item became an event with no type.
+pub fn TelemetryEvent.batch(json: str) -> Vec<TelemetryEvent> fails { aws.Error } {
+    let events: Vec<TelemetryEvent> = []
+    let malformed: Vec<TelemetryMalformed> = []
+    if !telemetry_items_of(std.bytes.of_str(json), mut events, mut malformed) { fail no_event("the body of a delivery is no JSON list") }
+    if !malformed.is_empty() { fail no_event(malformed[0].why) }
+    events
 }
 
 /// A line of the function, as a test hands one to `TelemetryApi.Scripted`.
@@ -359,135 +727,192 @@ pub fn TelemetryEvent.function_log(line: str) -> TelemetryEvent {
 }
 
 /// An event of the type `event_type` with the record `record_json`, as a test hands one to
-/// `TelemetryApi.Scripted`: `TelemetryEvent.of("platform.start", "{\"requestId\":\"r-1\"}")`.
-/// A record that is no JSON is kept as that text.
-pub fn TelemetryEvent.of(event_type: str, record_json: str) -> TelemetryEvent {
-    let record = (try std.json.Value.parse(record_json)).ok() ?? std.json.Value.Str { value: record_json.clone() }
+/// `TelemetryApi.Scripted`: `TelemetryEvent.of("platform.start", "{\"requestId\":\"r-1\"}")?`.
+/// From 2.0.0 a record that is no JSON fails; it was kept as a text before.
+pub fn TelemetryEvent.of(event_type: str, record_json: str) -> TelemetryEvent fails { aws.Error } {
+    let record = (try std.json.Value.parse(record_json)).ok() ?? fail no_event("the record given for an event of the type `${event_type}` is no JSON")
     TelemetryEvent { event_type: event_type.clone(), record }
 }
 
 // ---- Reading a record
 
-/// The member `key` of the object `v` as a number with a fraction: a number as it is, a
-/// text that is one as that number, and anything else as 0.
-priv fn member_float(v: std.json.Value, key: str) -> f64 {
-    let .Some(member) = v.get_view(key) else { return 0.0 }
-    member.as_f64() ?? ((try std.num.parse_f64((member.as_str() ?? "").trim())).ok() ?? 0.0)
+priv fn no_event(why: str) -> aws.Error {
+    aws.Error { kind: .Serialization, code: aws.error.MALFORMED_RESPONSE, message: "this is no event of the Telemetry API: ${why}" }
 }
 
-/// The member `key` of the object `v` as a whole number; 0 for what is none.
-priv fn member_int(v: std.json.Value, key: str) -> i64 {
-    let .Some(member) = v.get_view(key) else { return 0 }
-    if member.as_i64() is .Some(n) { return n }
-    let f = member.as_f64() ?? ((try std.num.parse_f64((member.as_str() ?? "").trim())).ok() ?? 0.0)
-    // Beyond what a whole number holds there is none to give.
-    if f > -9.0e18 && f < 9.0e18 { f.to_i64() } else { 0 }
+priv fn lacks(what: str, member: str) -> aws.Error {
+    aws.Error { kind: .Serialization, code: aws.error.MALFORMED_RESPONSE, message: "the record of a `${what}` event has no `${member}`, which AWS's schema of the event requires" }
 }
 
-/// The member `key` of the object `v` as a list of texts; what is no text in it is left out.
-priv fn member_texts(v: std.json.Value, key: str) -> Vec<str> {
+priv fn not_a(what: str, member: str, kind: str) -> aws.Error {
+    aws.Error { kind: .Serialization, code: aws.error.MALFORMED_RESPONSE, message: "the `${member}` of the record of a `${what}` event is no ${kind}" }
+}
+
+/// The record of an event no member of which is required is still an object.
+priv fn is_record(v: std.json.Value, what: str) fails { aws.Error } {
+    if !v.is_object() { fail aws.Error { kind: .Serialization, code: aws.error.MALFORMED_RESPONSE, message: "the record of a `${what}` event is no object" } }
+}
+
+/// The member `key` of the object `v`, where it is there and not `null`.
+priv fn member_of(v: std.json.Value, key: str) -> Option<view std.json.Value> {
+    let .Some(member) = v.get_view(key) else { return .None }
+    if member.is_null() { return .None }
+    .Some(member)
+}
+
+priv fn need_text(v: std.json.Value, what: str, key: str) -> str fails { aws.Error } {
+    let .Some(member) = member_of(v, key) else { fail lacks(what, key) }
+    member.as_str() ?? fail not_a(what, key, "text")
+}
+
+priv fn may_text(v: std.json.Value, what: str, key: str) -> Option<str> fails { aws.Error } {
+    let .Some(member) = member_of(v, key) else { return .None }
+    .Some(member.as_str() ?? fail not_a(what, key, "text"))
+}
+
+/// A number with a fraction, as JSON writes one; `named` is how an error names it.
+priv fn need_number(v: std.json.Value, what: str, named: str, key: str) -> f64 fails { aws.Error } {
+    let .Some(member) = member_of(v, key) else { fail lacks(what, named) }
+    if !member.is_number() { fail not_a(what, named, "number") }
+    member.as_f64() ?? fail not_a(what, named, "number")
+}
+
+priv fn may_number(v: std.json.Value, what: str, named: str, key: str) -> Option<f64> fails { aws.Error } {
+    let .Some(member) = member_of(v, key) else { return .None }
+    if !member.is_number() { fail not_a(what, named, "number") }
+    .Some(member.as_f64() ?? fail not_a(what, named, "number"))
+}
+
+/// A whole number that is not negative (`format: uint64` in the OpenAPI documents).
+priv fn need_whole(v: std.json.Value, what: str, key: str) -> u64 fails { aws.Error } {
+    let .Some(member) = member_of(v, key) else { fail lacks(what, key) }
+    member.as_u64() ?? fail not_a(what, key, "whole number from 0 on")
+}
+
+priv fn may_whole(v: std.json.Value, what: str, key: str) -> Option<u64> fails { aws.Error } {
+    may_whole_at(v, what, key, key)?
+}
+
+priv fn may_whole_at(v: std.json.Value, what: str, named: str, key: str) -> Option<u64> fails { aws.Error } {
+    let .Some(member) = member_of(v, key) else { return .None }
+    .Some(member.as_u64() ?? fail not_a(what, named, "whole number from 0 on"))
+}
+
+priv fn need_object(v: std.json.Value, what: str, key: str) -> std.json.Value fails { aws.Error } {
+    let .Some(member) = member_of(v, key) else { fail lacks(what, key) }
+    if !member.is_object() { fail not_a(what, key, "object") }
+    member.to_owned()
+}
+
+priv fn may_object(v: std.json.Value, what: str, key: str) -> Option<std.json.Value> fails { aws.Error } {
+    let .Some(member) = member_of(v, key) else { return .None }
+    if !member.is_object() { fail not_a(what, key, "object") }
+    .Some(member.to_owned())
+}
+
+/// The member `key` of the object `v` as a list of texts: one that is no list, or has an
+/// item that is no text, fails. Before 2.0.0 such an item was left out.
+priv fn need_texts(v: std.json.Value, what: str, key: str) -> Vec<str> fails { aws.Error } {
+    let .Some(list) = member_of(v, key) else { fail lacks(what, key) }
+    if !list.is_array() { fail not_a(what, key, "list") }
     let out: Vec<str> = []
-    let .Some(list) = v.get_view(key) else { return out }
-    if !list.is_array() { return out }
     for i in 0..list.len() {
-        if list.at_view(i) is .Some(item) && item.as_str() is .Some(text) { out.push(text) }
+        let .Some(item) = list.at_view(i) else { fail not_a(what, "${key}[${i}]", "text") }
+        out.push(item.as_str() ?? fail not_a(what, "${key}[${i}]", "text"))
     }
     out
 }
 
-/// An instant as the Telemetry API writes one (`2022-10-12T00:00:15.064Z`); the start of the
-/// Unix epoch for what is none.
-priv fn member_instant(v: std.json.Value, key: str) -> std.time.Timestamp {
-    std.time.Timestamp { ns: aws.internal.ns_of_rfc3339(member_text(v, key)) ?? 0 }
-}
-
-priv fn metrics_of(record: std.json.Value) -> TelemetryMetrics {
-    let .Some(m) = record.get_view("metrics") else { return TelemetryMetrics {} }
-    TelemetryMetrics {
-        duration_ms: member_float(m, "durationMs"),
-        billed_duration_ms: member_float(m, "billedDurationMs"),
-        init_duration_ms: member_float(m, "initDurationMs"),
-        restore_duration_ms: member_float(m, "restoreDurationMs"),
-        max_memory_used_mb: member_int(m, "maxMemoryUsedMB"),
-        memory_size_mb: member_int(m, "memorySizeMB"),
-        produced_bytes: member_int(m, "producedBytes"),
+/// An instant as the Telemetry API writes one (`2022-10-12T00:00:15.064Z`).
+priv fn instant_of(text: str) -> Option<std.time.Timestamp> {
+    match aws.internal.rfc3339_read(text) {
+        .At(ns) => .Some(std.time.Timestamp { ns }),
+        .Not => .None,
+        .Beyond => .None,
     }
 }
 
-priv fn spans_of(record: std.json.Value) -> Vec<TelemetrySpan> {
+priv fn spans_of(record: std.json.Value, what: str) -> Option<Vec<TelemetrySpan>> fails { aws.Error } {
+    let .Some(list) = member_of(record, "spans") else { return .None }
+    if !list.is_array() { fail not_a(what, "spans", "list") }
     let out: Vec<TelemetrySpan> = []
-    let .Some(list) = record.get_view("spans") else { return out }
-    if !list.is_array() { return out }
     for i in 0..list.len() {
-        if list.at_view(i) is .Some(item) && item.is_object() {
-            out.push(TelemetrySpan { name: member_text(item, "name"), start: member_instant(item, "start"), duration_ms: member_float(item, "durationMs") })
-        }
+        let at = "spans[${i}]"
+        let .Some(item) = list.at_view(i) else { fail not_a(what, at, "object") }
+        if !item.is_object() { fail not_a(what, at, "object") }
+        let start = need_text_at(item, what, "${at}.start", "start")?
+        out.push(TelemetrySpan {
+            name: need_text_at(item, what, "${at}.name", "name")?,
+            start: instant_of(start) ?? fail not_a(what, "${at}.start", "instant this reads (`${start}`)"),
+            duration_ms: need_number(item, what, "${at}.durationMs", "durationMs")?,
+        })
     }
-    out
+    .Some(out)
 }
 
-priv fn init_start_of(record: std.json.Value) -> TelemetryInitStart {
-    TelemetryInitStart {
-        initialization_type: member_text(record, "initializationType"),
-        phase: member_text(record, "phase"),
-        function_name: member_text(record, "functionName"),
-        function_version: member_text(record, "functionVersion"),
-        instance_id: member_text(record, "instanceId"),
-        instance_max_memory: member_int(record, "instanceMaxMemory"),
-        runtime_version: member_text(record, "runtimeVersion"),
-        runtime_version_arn: member_text(record, "runtimeVersionArn"),
-    }
+priv fn need_text_at(v: std.json.Value, what: str, named: str, key: str) -> str fails { aws.Error } {
+    let .Some(member) = member_of(v, key) else { fail lacks(what, named) }
+    member.as_str() ?? fail not_a(what, named, "text")
 }
 
-priv fn phase_of(record: std.json.Value) -> TelemetryPhase {
-    TelemetryPhase {
-        initialization_type: member_text(record, "initializationType"),
-        phase: member_text(record, "phase"),
-        status: member_text(record, "status"),
-        error_type: member_text(record, "errorType"),
-        metrics: metrics_of(record),
-        spans: spans_of(record),
-    }
-}
-
-priv fn invocation_record_of(record: std.json.Value) -> TelemetryInvocation {
-    let trace_id = ""
-    let span_id = ""
-    if record.get_view("tracing") is .Some(tracing) {
-        // The one type there is, as for an event of the Extensions API.
-        let kind = member_text(tracing, "type")
-        if kind.is_empty() || std.text.eq_ignore_ascii_case(kind, "X-Amzn-Trace-Id") { trace_id = member_text(tracing, "value") }
-        span_id = member_text(tracing, "spanId")
-    }
-    TelemetryInvocation {
-        request_id: member_text(record, "requestId"),
-        version: member_text(record, "version"),
-        status: member_text(record, "status"),
-        error_type: member_text(record, "errorType"),
-        metrics: metrics_of(record),
-        spans: spans_of(record),
-        trace_id,
+priv fn tracing_of(record: std.json.Value, what: str) -> Option<TelemetryTracing> fails { aws.Error } {
+    let .Some(t) = may_object(record, what, "tracing")? else { return .None }
+    let span_id: Option<str> = .None
+    if member_of(t, "spanId") is .Some(s) { span_id = .Some(s.as_str() ?? fail not_a(what, "tracing.spanId", "text")) }
+    .Some(TelemetryTracing {
+        tracing_type: need_text_at(t, what, "tracing.type", "type")?,
+        value: need_text_at(t, what, "tracing.value", "value")?,
         span_id,
+    })
+}
+
+/// One item of a delivery, or one line of a stream, as an event. It fails with what is
+/// wrong for what is none: `time`, `type` and `record` are required by the OpenAPI
+/// documents of both APIs (`required: [time]`, and `required: [type, record]` for each type).
+priv fn telemetry_event_of(item: std.json.Value) -> TelemetryEvent fails { aws.Error } {
+    if !item.is_object() { fail no_event("it is no JSON object") }
+    let .Some(time) = item.get_view("time") else { fail no_event("it has no `time`") }
+    let .Some(time_text) = time.as_str() else { fail no_event("its `time` is no text") }
+    let .Some(at) = instant_of(time_text) else { fail no_event("its `time` is no instant this reads (`${time_text}`)") }
+    let .Some(kind) = item.get_view("type") else { fail no_event("it has no `type`") }
+    let .Some(event_type) = kind.as_str() else { fail no_event("its `type` is no text") }
+    let .Some(record) = item.get_view("record") else { fail no_event("it has no `record`") }
+    TelemetryEvent { time: at, event_type, record: record.to_owned() }
+}
+
+/// Takes one item into `events`, or into `malformed` where it is no event.
+priv fn telemetry_item(item: std.json.Value, mut events: Vec<TelemetryEvent>, mut malformed: Vec<TelemetryMalformed>) {
+    let read = try telemetry_event_of(item)
+    match read {
+        .Ok(e) => events.push(e),
+        .Err(e) => malformed.push(TelemetryMalformed { why: e.message.clone(), raw: std.bytes.of_str(item.encode()) }),
     }
 }
 
-priv fn telemetry_event_of(item: std.json.Value) -> TelemetryEvent {
-    if !item.is_object() { return TelemetryEvent { record: item.clone() } }
-    let record: std.json.Value = std.json.Value.Null
-    if item.get_view("record") is .Some(r) { record = r.to_owned() }
-    TelemetryEvent { time: member_instant(item, "time"), event_type: member_text(item, "type"), record }
-}
-
-/// The events the body of one delivery holds, as `TelemetryEvent.batch` says.
-priv fn telemetry_events_of(body: [u8]) -> Vec<TelemetryEvent> {
-    let out: Vec<TelemetryEvent> = []
-    if body.is_empty() { return out }
-    let said = (try std.json.Value.parse_bytes(body)).ok() ?? return [TelemetryEvent { record: std.json.Value.Str { value: std.text.from_utf8_lossy(body) } }]
-    if !said.is_array() { return [telemetry_event_of(said)] }
+/// The items of the body of one delivery over HTTP: "Each POST request body contains an
+/// array of Event objects". False, and nothing taken, for a body that is no JSON list.
+priv fn telemetry_items_of(body: [u8], mut events: Vec<TelemetryEvent>, mut malformed: Vec<TelemetryMalformed>) -> bool {
+    let .Some(said) = (try std.json.Value.parse_bytes(body)).ok() else { return false }
+    if !said.is_array() { return false }
     for i in 0..said.len() {
-        if said.at_view(i) is .Some(item) { out.push(telemetry_event_of(item)) }
+        if said.at_view(i) is .Some(item) { telemetry_item(item, mut events, mut malformed) }
     }
-    out
+    true
+}
+
+/// One line of a stream: one event, or what is none, as its bytes.
+priv fn telemetry_line(line: [u8], mut events: Vec<TelemetryEvent>, mut malformed: Vec<TelemetryMalformed>) {
+    let read = try std.json.Value.parse_bytes(line)
+    match read {
+        .Ok(item) => {
+            let event = try telemetry_event_of(item)
+            match event {
+                .Ok(e) => events.push(e),
+                .Err(e) => malformed.push(TelemetryMalformed { why: e.message.clone(), raw: line.to_vec() }),
+            }
+        },
+        .Err(_) => malformed.push(TelemetryMalformed { why: no_event("the line is no JSON").message, raw: line.to_vec() }),
+    }
 }
 
 // ---- The subscription
@@ -503,22 +928,22 @@ priv fn subscription_json(subscription: TelemetrySubscription, schema: str, dest
 }
 
 /// The body of a subscription whose destination is the JSON object `destination_json`.
+/// A subscription that names no type is refused here, as Lambda refuses it ("types should
+/// not be empty" in the example of its answer; `minItems: 1` in `logs-api-request.yaml`).
 priv fn subscription_json_to(subscription: TelemetrySubscription, schema: str, destination_json: str) -> str fails { aws.Error } {
     let types: Vec<str> = []
     if subscription.types.platform { types.push("platform") }
     if subscription.types.function { types.push("function") }
     if subscription.types.extension { types.push("extension") }
     if types.is_empty() { fail nothing_to_subscribe() }
-    let version = if subscription.schema_version.is_empty() { schema.clone() } else { subscription.schema_version.clone() }
+    let version: str = subscription.schema_version ?? schema.clone()
     let out = "{\"schemaVersion\":${std.json.encode(version)},\"types\":${std.json.encode(types)}"
     let b = subscription.buffering
-    if b.max_items > 0 || b.max_bytes > 0 || b.timeout_ms > 0 {
-        let parts = ""
-        if b.max_items > 0 { parts.push("\"maxItems\":${b.max_items}") }
-        if b.max_bytes > 0 { parts.push("${if parts.is_empty() { "" } else { "," }}\"maxBytes\":${b.max_bytes}") }
-        if b.timeout_ms > 0 { parts.push("${if parts.is_empty() { "" } else { "," }}\"timeoutMs\":${b.timeout_ms}") }
-        out.push(",\"buffering\":{${parts}}")
-    }
+    let parts = ""
+    if b.max_items is .Some(n) { parts.push("\"maxItems\":${n}") }
+    if b.max_bytes is .Some(n) { parts.push("${if parts.is_empty() { "" } else { "," }}\"maxBytes\":${n}") }
+    if b.timeout_ms is .Some(n) { parts.push("${if parts.is_empty() { "" } else { "," }}\"timeoutMs\":${n}") }
+    if !parts.is_empty() { out.push(",\"buffering\":{${parts}}") }
     out.push(",\"destination\":${destination_json}}")
     out
 }
@@ -530,34 +955,38 @@ priv fn subscription_json_to(subscription: TelemetrySubscription, schema: str, d
 /// tests. The service is not `shareable`: the one task of the extension uses it.
 pub service TelemetryApi {
     /// Subscribes to the Telemetry API (`PUT /2022-07-01/telemetry`). An extension does it
-    /// once, after it registered and before it asks for its first event: AWS documents the
-    /// subscription as part of the initialization of the extension. It fails where Lambda
-    /// refuses it, and for a subscription that names no type (`InvalidInput`).
+    /// once, after it registered and before it asks for its first event ("Subscription
+    /// occurs during the extension initialization phase"). It fails where Lambda refuses
+    /// it, and for a subscription that names no type (`InvalidInput`).
     fn subscribe(subscription: TelemetrySubscription) -> TelemetrySubscribed fails { aws.Error }
 
     /// Subscribes to the Logs API (`PUT /2020-08-15/logs`), which the Telemetry API
     /// supersedes: for an extension that is to read what the Logs API sends. An extension
-    /// subscribes to one of the two; AWS documents that Lambda refuses the second.
+    /// subscribes to one of the two ("any attempt to subscribe using the other API returns
+    /// an error").
     fn subscribe_logs(subscription: TelemetrySubscription) -> TelemetrySubscribed fails { aws.Error }
 
-    /// The events Lambda has sent since the last call, in the order they came; none where
-    /// it sent none. With `wait_ms` above 0 it first waits that long at most for one more
-    /// delivery, and after one came, for as long as another follows within a tenth of a
-    /// second, never past `wait_ms`; a connection that brings no delivery does not end the
-    /// wait. That is for the end: after a `SHUTDOWN` event Lambda still sends what it
-    /// holds, and AWS documents 2 seconds at most for the extension to take it.
-    fn receive(wait_ms: u64) -> Vec<TelemetryEvent> fails { aws.Error }
+    /// What Lambda has sent since the last call: the events in the order they came, and
+    /// beside them what came and is no event, and what the listener did not take and why
+    /// (`TelemetryReceived`; from 2.0.0, where it gave the events alone). With `wait_ms`
+    /// above 0 it first waits that long at most for one more delivery, and after one came,
+    /// for as long as another follows within a tenth of a second, never past `wait_ms`; a
+    /// connection that brings no delivery does not end the wait. That is for the end: "your
+    /// extension code runs during function invocations, and also up to 2 seconds during the
+    /// shutdown phase" (https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html).
+    fn receive(wait_ms: u64) -> TelemetryReceived fails { aws.Error }
 }
 
 /// New in 1.6.0. Serves the events of an extension that takes telemetry, as `run_extension`
 /// serves those of one that does not: `handler` is given each event of the Extensions API
-/// with the telemetry Lambda sent up to then. After a `SHUTDOWN` event it waits `last_wait_ms`
-/// at most for a last delivery before it calls the handler, and returns after it.
+/// with what Lambda sent up to then, and what was not taken of it (`TelemetryReceived`,
+/// from 2.0.0). After a `SHUTDOWN` event it waits `last_wait_ms` at most for a last
+/// delivery before it calls the handler, and returns after it.
 ///
 /// The telemetry of an invocation comes after the invocation: the `platform.runtimeDone`
 /// and the `platform.report` of one are handed over with the next event, which may be much
 /// later, since Lambda freezes the environment in between.
-pub fn run_telemetry_extension(last_wait_ms: u64, handler: (ExtensionEvent, Vec<TelemetryEvent>) -> Result<(), aws.Error>) needs { ExtensionsApi, TelemetryApi } fails { aws.Error } {
+pub fn run_telemetry_extension(last_wait_ms: u64, handler: (ExtensionEvent, TelemetryReceived) -> Result<(), aws.Error>) needs { ExtensionsApi, TelemetryApi } fails { aws.Error } {
     loop {
         let .Some(event) = ExtensionsApi.next()? else { break }
         let last = event.is_shutdown()
@@ -574,12 +1003,12 @@ pub fn run_telemetry_extension(last_wait_ms: u64, handler: (ExtensionEvent, Vec<
 
 priv struct TelemetryTape {
     /// The batches still to hand out, the next one last.
-    priv left: Vec<Vec<TelemetryEvent>>
+    priv left: Vec<TelemetryReceived>
     priv told: Vec<Told> = []
 }
 
-priv fn new_telemetry_tape(batches: Vec<Vec<TelemetryEvent>>) -> std.sync.Mutex<TelemetryTape> {
-    let left: Vec<Vec<TelemetryEvent>> = []
+priv fn new_telemetry_tape(batches: Vec<TelemetryReceived>) -> std.sync.Mutex<TelemetryTape> {
+    let left: Vec<TelemetryReceived> = []
     let i = batches.len()
     while i > 0 {
         i -= 1
@@ -593,7 +1022,9 @@ priv const SCRIPTED_DESTINATION: str = "http://sandbox.localdomain:0"
 
 priv fn tape_subscribe(mut t: TelemetryTape, what: str, schema: str, subscription: TelemetrySubscription) -> TelemetrySubscribed fails { aws.Error } {
     t.told.push(Told { what: what.clone(), body: subscription_json(subscription, schema, SCRIPTED_DESTINATION)? })
-    TelemetrySubscribed { delivers: true, status: 200, said: "OK", destination: SCRIPTED_DESTINATION }
+    // "If the Subscribe request succeeds, the extension receives an HTTP 200 success
+    // response: HTTP/1.1 200 OK "OK"".
+    TelemetrySubscribed { status: 200, body: std.bytes.of_str("\"OK\""), destination: SCRIPTED_DESTINATION }
 }
 
 /// New in 1.6.0. Reads back what a `TelemetryApi.Scripted` was told. The layer gives it
@@ -606,13 +1037,15 @@ pub service TelemetryRecorded {
 }
 
 /// New in 1.6.0. A Telemetry API in memory, for the tests of an extension: each `receive`
-/// gives the next of `batches`, and none once they are used up; a subscription is answered
+/// gives the next of `batches`, and one with no events once they are used up. From 2.0.0 a
+/// batch is a `TelemetryReceived`, so that a test can say what was refused or malformed as
+/// well: `TelemetryReceived { events: [...] }` is a batch of events alone. A subscription is answered
 /// as Lambda answers one it takes, and kept for `TelemetryRecorded.subscriptions`. Nothing
 /// is opened and nothing waits, whatever `receive` is asked to wait.
 ///
 /// It goes beside `ExtensionsApi.Scripted`: under `run_telemetry_extension` the first batch
 /// is handed over with the first event, the second with the second.
-pub layer TelemetryApi.Scripted(batches: Vec<Vec<TelemetryEvent>>): TelemetryApi, TelemetryRecorded {
+pub layer TelemetryApi.Scripted(batches: Vec<TelemetryReceived>): TelemetryApi, TelemetryRecorded {
     let tape: std.sync.Mutex<TelemetryTape> = new_telemetry_tape(batches)
 
     fn subscribe(subscription: TelemetrySubscription) -> TelemetrySubscribed fails { aws.Error } {
@@ -625,18 +1058,11 @@ pub layer TelemetryApi.Scripted(batches: Vec<Vec<TelemetryEvent>>): TelemetryApi
         got?
     }
 
-    fn receive(wait_ms: u64) -> Vec<TelemetryEvent> fails { aws.Error } {
-        tape.with { mut t => t.left.try_pop() ?? [] }
+    fn receive(wait_ms: u64) -> TelemetryReceived fails { aws.Error } {
+        tape.with { mut t => t.left.try_pop() ?? TelemetryReceived { events: [] } }
     }
 
     fn subscriptions() -> Vec<Told> {
         tape.with { mut t => t.told.clone() }
     }
-}
-
-/// The member `key` of the object `v` as a text: a text as it is, and anything else, a
-/// member that is not there and `null` included, as `""`.
-priv fn member_text(v: std.json.Value, key: str) -> str {
-    let .Some(member) = v.get_view(key) else { return "" }
-    member.as_str() ?? ""
 }

@@ -9,13 +9,31 @@ test "a subscription over TCP names the port alone, as AWS's schema of the reque
     // with `port` and `protocol` required.
     assert tcp_destination_json(8080) == "{\"protocol\":\"TCP\",\"port\":8080}"
     assert (try subscription_json_to(TelemetrySubscription {}, TELEMETRY_SCHEMA_VERSION, tcp_destination_json(8080))).ok() == .Some("{\"schemaVersion\":\"2025-01-29\",\"types\":[\"platform\",\"function\"],\"destination\":{\"protocol\":\"TCP\",\"port\":8080}}")
-    // The least port of that schema is 1025; 0 asks the system for one.
-    assert (try check_protocol(TelemetryOptions { protocol: .Tcp, port: 1024 })) is .Err(e) && e.failed_as(aws.error.INVALID_INPUT) && std.text.contains(e.message, "from 1025 on")
-    assert (try check_protocol(TelemetryOptions { protocol: .Tcp, port: 1025 })).is_ok()
-    assert (try check_protocol(TelemetryOptions { protocol: .Tcp })).is_ok()
-    // Over HTTP the port is as it was in 1.6.0.
-    assert (try check_protocol(TelemetryOptions { port: 80 })).is_ok()
     assert TelemetryOptions {}.protocol == TelemetryProtocol.Http
+}
+
+test "a port under 1025 is not refused for TCP by this library: AWS's page names 9001 alone" {
+    // "Lambda reserves port 9001. There are no other port number restrictions or
+    // recommendations." Before 2.0.0 the ports 1 to 1024 were refused as `InvalidInput`,
+    // by the `minimum: 1025` of the OpenAPI document of the Logs API, which that sentence
+    // contradicts: Lambda is left to refuse what it does not take.
+    provide { std.sys.Net.Live } {
+        let low = try open_listener(TelemetryOptions { protocol: .Tcp, port: 1023 })
+        match low {
+            .Ok(l) => close_link(move l),
+            // Whoever runs the tests may not be allowed the port, or it may be taken: that
+            // is the system's refusal, and not this library's.
+            .Err(e) => { assert !e.failed_as(aws.error.INVALID_INPUT) },
+        }
+        let reserved = try open_listener(TelemetryOptions { protocol: .Tcp, port: 9001 })
+        match reserved {
+            .Ok(l) => {
+                close_link(move l)
+                assert false
+            },
+            .Err(e) => { assert e.failed_as(aws.error.INVALID_INPUT) },
+        }
+    }
 }
 
 /// The port a subscription over TCP names.
@@ -70,6 +88,8 @@ priv const TCP_LINE: str = "{\"time\":\"2022-10-12T00:03:50.000Z\",\"type\":\"fu
 priv const TCP_REPORT: str = "{\"time\":\"2022-10-12T00:01:16.000Z\",\"type\":\"platform.report\",\"record\":{\"requestId\":\"9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d\",\"status\":\"success\",\"metrics\":{\"durationMs\":101.51,\"billedDurationMs\":102,\"memorySizeMB\":512,\"maxMemoryUsedMB\":33}}}"
 priv const TCP_DROPPED: str = "{\"time\":\"2022-10-12T00:02:35.000Z\",\"type\":\"platform.logsDropped\",\"record\":{\"droppedBytes\":1,\"droppedRecords\":1,\"reason\":\"slow\"}}"
 
+priv const TCP_CUT: str = "{\"time\":\"2022-10-12T00:02:36.000Z\",\"type\":\"function\",\"rec"
+
 priv fn streams_on(conn: std.os.Fd, mut out: Played) needs { std.sys.Net } fails { std.sys.IoError } {
     let port = tcp_until_first_next(conn, mut out)?
     // One connection for all there is to send, as the emulator of AWS opens one.
@@ -84,10 +104,10 @@ priv fn streams_on(conn: std.os.Fd, mut out: Played) needs { std.sys.Net } fails
     // nothing in it, and the half of an event.
     writes(stream, "${TCP_REPORT}\r\n\n{\"time\":\"2022-10-12T00:02:35.000Z\",\"type\":\"platform.logs", 0)?
     send_reply(conn, event_reply(SHUTDOWN_EVENT))?
-    // After the shutdown, which is when the extension waits for the last: the other half.
-    writes(stream, "Dropped\",\"record\":{\"droppedBytes\":1,\"droppedRecords\":1,\"reason\":\"slow\"}}\n", 0)?
-    // What stands behind the last line feed when the connection ends is no event.
-    writes(stream, "{\"time\":\"2022-10-12T00:02:36.000Z\",\"type\":\"function\",\"rec", 0)?
+    // After the shutdown, which is when the extension waits for the last: the other half,
+    // a line that is no JSON, and, behind the last line feed, the start of an event that
+    // the end of the connection cuts.
+    writes(stream, "Dropped\",\"record\":{\"droppedBytes\":1,\"droppedRecords\":1,\"reason\":\"slow\"}}\nnot json\n${TCP_CUT}", 0)?
 }
 
 priv fn plays_streams(listener: std.os.Fd) -> Played needs { std.sys.Net } {
@@ -117,17 +137,23 @@ test "the live Telemetry API over TCP subscribes with a port, and reads the line
         let h = outcome?
         assert played.asked.len() == 4 && played.asked[1].starts_with("PUT /2022-07-01/telemetry HTTP/1.1\r\n")
         let port = tcp_port_in(played.asked[1])
-        assert port >= 1025 && played.asked[1].ends_with("\r\n\r\n{\"schemaVersion\":\"2025-01-29\",\"types\":[\"platform\",\"function\"],\"destination\":{\"protocol\":\"TCP\",\"port\":${port}}}")
-        assert h.subscribed.delivers && h.subscribed.destination == "tcp://localhost:${port}"
+        assert port != 0 && played.asked[1].ends_with("\r\n\r\n{\"schemaVersion\":\"2025-01-29\",\"types\":[\"platform\",\"function\"],\"destination\":{\"protocol\":\"TCP\",\"port\":${port}}}")
+        assert h.subscribed.status == 200 && h.subscribed.destination == "tcp://localhost:${port}"
         assert h.rounds.len() == 2 && h.rounds[0].event_type == "INVOKE" && h.rounds[1].event_type == "SHUTDOWN"
         let first = h.rounds[0].telemetry.clone()
-        assert first.len() == 2 && (first[0].start() ?? TelemetryInvocation {}).request_id == "9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d"
+        assert first.len() == 2 && first[0].start()? is .Some(s) && s.request_id == "9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d"
         assert first[1].log_line() == .Some("[INFO] Hello world, I am a function!")
+        assert h.rounds[0].malformed.is_empty() && h.rounds[0].refused.is_empty()
         // The report, and the event whose two halves came around the shutdown; the line
-        // with nothing in it is none, and neither is what no line feed ended.
+        // with nothing in it is none.
         let second = h.rounds[1].telemetry.clone()
-        assert second.len() == 2 && (second[0].report() ?? TelemetryInvocation {}).metrics.max_memory_used_mb == 33
-        assert (second[1].logs_dropped() ?? TelemetryDropped {}).reason == "slow"
+        assert second.len() == 2 && second[0].report()? is .Some(r) && r.metrics.max_memory_used_mb == .Some(33)
+        assert second[1].logs_dropped()? is .Some(d) && d.reason == "slow"
+        // The line that is no JSON is handed over as what it is, and what the end of the
+        // connection cut is counted with its bytes: before 2.0.0 the first was an event with
+        // no type, and the second was dropped without a word.
+        assert h.rounds[1].malformed.len() == 1 && std.text.from_utf8_lossy(h.rounds[1].malformed[0].raw.view_of()) == "not json"
+        assert refused_for(h.rounds[1], .PartialLine) == (1, TCP_CUT.len()) && h.rounds[1].refused.len() == 1
     }
 }
 
@@ -185,6 +211,15 @@ priv fn queued(queue: std.sync.Mutex<TelemetryQueue>) -> u64 {
     queue.with { mut q => q.events.len() }
 }
 
+/// How many times the queue counted `reason`, and the bytes it counted for it.
+priv fn counted(queue: std.sync.Mutex<TelemetryQueue>, reason: TelemetryRefusal) -> (u64, u64) {
+    let refused = queue.with { mut q => q.refused.clone() }
+    for x in refused {
+        if x.reason == reason { return (x.times, x.bytes) }
+    }
+    (0, 0)
+}
+
 test "a stream is bounded: a line that never ends, a line that is too much, and a queue that is full" {
     provide { std.sys.Net.Live } {
         // A stream is a connection: this one is to a listener of the test, and nothing is
@@ -204,9 +239,12 @@ test "a stream is bounded: a line that never ends, a line that is too much, and 
             if s.seen.len() > most { most = s.seen.len() }
         }
         assert most <= MAX_LINE + STREAM_PIECE && s.skipping && s.seen.is_empty() && queued(queue) == 0
+        // It is one line that was dropped, and every byte of it is counted.
+        assert counted(queue, .LineTooLong) == (1, 40 * 65_536)
         // Its line feed ends what is dropped, and the line behind it is an event again.
-        assert sees(mut s, queue, "tail of the long one\n${TCP_LINE}\n{\"type\":\"fun") == 1
-        assert !s.skipping && queued(queue) == 1 && s.seen.len() == 12
+        assert sees(mut s, queue, "tail of the long one\n${TCP_LINE}\n{\"time\":\"2022-10-12T00:03:50.000Z\",\"type\":\"fun") == 1
+        assert !s.skipping && queued(queue) == 1 && s.seen.len() == 46
+        assert counted(queue, .LineTooLong) == (1, 40 * 65_536 + 21)
 
         // A line that alone is more than the queue ever holds is dropped, and the one
         // behind it is taken: the half that waited, made whole, is a line of its own first.
@@ -214,8 +252,9 @@ test "a stream is bounded: a line that never ends, a line that is too much, and 
         for _i in 0..200_000 { many.push("0,") }
         many.push("0]")
         assert many.len() < MAX_LINE && delivery_cost(std.bytes.of_str(many)) > MAX_KEPT
-        assert sees(mut s, queue, "ction\"}\n${many}\n${TCP_REPORT}\n") == 2
+        assert sees(mut s, queue, "ction\",\"record\":\"\"}\n${many}\n${TCP_REPORT}\n") == 2
         assert queued(queue) == 3 && s.seen.is_empty() && !s.waits
+        assert counted(queue, .TooLargeForQueue) == (1, many.len())
 
         // A queue that has no room: the line stays in the stream with what follows it, and
         // the stream waits. Once `receive` took what the queue held, it is taken.
@@ -229,12 +268,18 @@ test "a stream is bounded: a line that never ends, a line that is too much, and 
         assert queue.with { mut q => q.cost <= MAX_KEPT }
         // Asked again without room, nothing moves.
         assert take_lines(mut s, queue) == 0 && s.waits && s.seen.len() == line.len()
-        let drained = queue.with { mut q =>
-            q.cost = 0
-            std.mem.take(mut q.events)
-        }
-        assert drained.len() == 3 + taken
+        // A line that waits is not lost, and so not counted as refused.
+        assert counted(queue, .QueueFull) == (0, 0)
+        let drained = drain_queue(queue)
+        assert drained.events.len() == 3 + taken && drained.refused.len() == 2 && drained.malformed.is_empty()
         assert take_lines(mut s, queue) == 1 && !s.waits && s.seen.is_empty() && queued(queue) == 1
+        // What a stream that ended left behind its last line feed is counted, and a line
+        // that is no event is kept as what it is.
+        assert sees(mut s, queue, "7\n{\"time\":\"2022") == 1 && queued(queue) == 1 && counted(queue, .PartialLine) == (0, 0)
+        s.ended = true
+        assert take_lines(mut s, queue) == 0 && s.seen.is_empty() && counted(queue, .PartialLine) == (1, 13)
+        let rest = drain_queue(queue)
+        assert rest.events.len() == 1 && rest.malformed.len() == 1 && std.text.contains(rest.malformed[0].why, "no JSON object") && !rest.is_whole()
         let _ = std.sync.Mutex.into_inner(move queue)
     }
 }
@@ -244,8 +289,8 @@ priv struct Pressed {
     priv asked: u64 = 0
     /// How long the extension took to ask for its next event after the first was sent.
     priv invoke_ns: u64 = 0
-    /// A fifth connection was taken, and one that is not Lambda's was closed for it.
-    priv fifth_taken: bool = false
+    /// A fifth connection was closed, and none of those that were open was.
+    priv fifth_refused: bool = false
     /// How many bytes the sender that drips had sent when it was done.
     priv dripped: u64 = 0
 }
@@ -291,13 +336,11 @@ priv fn presses_on(conn: std.os.Fd, mut out: Pressed, connected: std.sync.Mutex<
                 let _ = ready_within(stream, .Readable, 10_000_000)?
                 tries += 1
             }
-            // Four are open: a fifth takes the place of one that brought no event and said
-            // nothing for the longest, which is one of the two that stopped writing, and
-            // never Lambda's.
+            // Four are open: a fifth is closed, and the four stay.
             let fifth: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
             defer { std.sys.Net.close(move fifth) ?? () }
-            let gave_way = closed_by_peer(half, 5_000_000_000)? || closed_by_peer(endless, 5_000_000_000)?
-            out.fifth_taken = gave_way && !ready_within(fifth, .Readable, 0)? && !ready_within(stream, .Readable, 0)?
+            let closed = closed_by_peer(fifth, 5_000_000_000)?
+            out.fifth_refused = closed && !ready_within(half, .Readable, 0)? && !ready_within(endless, .Readable, 0)? && !ready_within(stream, .Readable, 0)?
             // The event of the Extensions API, while the bytes of the fourth still come.
             let from = std.sys.Clock.now()
             send_reply(conn, event_reply(INVOKE_EVENT))?
@@ -327,7 +370,19 @@ priv fn presses(listener: std.os.Fd, connected: std.sync.Mutex<u64>) -> Pressed 
     out
 }
 
-test "streams that are not Lambda's do not hold the event of the Extensions API back, and a fifth takes the place of one of them" {
+/// How often the rounds of `h` counted `reason` together, and the bytes.
+priv fn refused_in_all(h: Heard, reason: TelemetryRefusal) -> (u64, u64) {
+    let times: u64 = 0
+    let bytes: u64 = 0
+    for r in h.rounds {
+        let (t, b) = refused_for(r, reason)
+        times += t
+        bytes += b
+    }
+    (times, bytes)
+}
+
+test "streams that are not Lambda's do not hold the event of the Extensions API back, and a fifth is closed and counted" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
@@ -343,13 +398,18 @@ test "streams that are not Lambda's do not hold the event of the Extensions API 
         }
         let _ = std.sync.Mutex.into_inner(move connected)
         let h = outcome?
-        assert pressed.asked == 4 && pressed.fifth_taken
+        assert pressed.asked == 4 && pressed.fifth_refused
+        // The extension is told of the connection it closed, and of the line without an
+        // end it dropped: before 2.0.0 of neither.
+        assert refused_for(h.rounds[0], .TooManyStreams) == (1, 0)
+        let (long_lines, long_bytes) = refused_in_all(h, .LineTooLong)
+        assert long_lines == 1 && long_bytes > MAX_LINE
         // The extension asked for its next event while bytes still came: at once, and not
         // after them.
         assert pressed.invoke_ns < 2_000_000_000
         assert h.rounds.len() == 2 && h.rounds[0].event_type == "INVOKE" && h.rounds[1].event_type == "SHUTDOWN"
         // What Lambda wrote is there, each with its event, and nothing of the others is.
-        assert h.rounds[0].telemetry.len() == 1 && (h.rounds[0].telemetry[0].start() ?? TelemetryInvocation {}).request_id == "9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d"
+        assert h.rounds[0].telemetry.len() == 1 && h.rounds[0].telemetry[0].start()? is .Some(s) && s.request_id == "9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d"
         assert h.rounds[1].telemetry.len() == 1 && h.rounds[1].telemetry[0].log_line() == .Some("[INFO] Hello world, I am a function!")
         // The extension was done long before the sender that drips was: it ended it.
         assert pressed.dripped >= 1 && pressed.dripped < 300
@@ -364,6 +424,11 @@ priv fn quiet_stream(listener: std.os.Fd) -> TelemetryStream needs { std.sys.Net
     TelemetryStream { conn, seen: std.bytes.Bytes.new() }
 }
 
+/// The events and what came beside them that is no event, together.
+priv fn kept(queue: std.sync.Mutex<TelemetryQueue>) -> u64 {
+    queue.with { mut q => q.events.len() + q.malformed.len() }
+}
+
 test "a line is 1,048,576 bytes at most, whether its line feed came with it or after it" {
     provide { std.sys.Net.Live } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
@@ -373,16 +438,17 @@ test "a line is 1,048,576 bytes at most, whether its line feed came with it or a
         let queue = new_telemetry_queue()
 
         // A string of JSON of exactly as many bytes as a line may have, with its line feed in
-        // the same read: taken.
+        // the same read: taken. (A text is no event, and is kept as what it is.)
         let most = "\"${"x".repeat(MAX_LINE - 2)}\""
         assert most.len() == MAX_LINE
-        assert sees(mut s, queue, "${most}\n") == 1 && queued(queue) == 1 && s.seen.is_empty()
+        assert sees(mut s, queue, "${most}\n") == 1 && kept(queue) == 1 && s.seen.is_empty()
         // One byte more, the line feed again in the same read: dropped, and the line behind
         // it is an event.
         let over = "\"${"x".repeat(MAX_LINE - 1)}\""
         assert over.len() == MAX_LINE + 1
         assert sees(mut s, queue, "${over}\n${TCP_LINE}\n") == 1
-        assert queued(queue) == 2 && s.seen.is_empty() && !s.skipping
+        assert kept(queue) == 2 && s.seen.is_empty() && !s.skipping
+        assert counted(queue, .LineTooLong) == (1, MAX_LINE + 2)
         // The same two lines as reads of 65,536 bytes bring them: no different.
         let both = std.bytes.of_str("${most}\n${over}\n")
         let taken: u64 = 0
@@ -393,7 +459,9 @@ test "a line is 1,048,576 bytes at most, whether its line feed came with it or a
             taken += take_lines(mut s, queue)
             from = to
         }
-        assert taken == 1 && queued(queue) == 3 && s.seen.is_empty() && !s.skipping
+        assert taken == 1 && kept(queue) == 3 && s.seen.is_empty() && !s.skipping
+        // The same count, however the reads cut the line.
+        assert counted(queue, .LineTooLong) == (2, 2 * (MAX_LINE + 2))
         let _ = std.sync.Mutex.into_inner(move queue)
     }
 }
@@ -469,57 +537,50 @@ priv fn a_fifth_comes(mut streams: TelemetryStreams, queue: std.sync.Mutex<Telem
     defer { std.sys.Net.close(move listener) ?? () }
     std.sys.Net.set_nonblocking(listener, true)?
     let to = std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?)
-    // Four connections. The first is Lambda's, and brings an event; it then says nothing
-    // for longer than any other. The three others write what is no line: the second
-    // first, so it is the one that has said nothing for the longest among them.
+    // Four connections. The first brings an event and then says nothing for longer than
+    // any other, which is the one the rule before 2.0.0 could not tell from Lambda's own
+    // when it had brought none yet; the three others write what is no line.
     let first: std.os.Fd = std.sys.Net.connect(to, .None)?
     defer { std.sys.Net.close(move first) ?? () }
     std.sys.Net.send(first, "${TCP_START}\n")?
     assert looks_for(listener, mut streams, queue, 1)? == 1
-    let second: std.os.Fd = std.sys.Net.connect(to, .None)?
-    defer { std.sys.Net.close(move second) ?? () }
     let third: std.os.Fd = std.sys.Net.connect(to, .None)?
     defer { std.sys.Net.close(move third) ?? () }
     let fourth: std.os.Fd = std.sys.Net.connect(to, .None)?
     defer { std.sys.Net.close(move fourth) ?? () }
+    let second: std.os.Fd = std.sys.Net.connect(to, .None)?
+    defer { std.sys.Net.close(move second) ?? () }
     assert looks_for(listener, mut streams, queue, 0)? == 0 && streams.open.len() == 4
     std.sys.Net.send(second, "{\"half")?
-    assert looks_for(listener, mut streams, queue, 0)? == 0
     std.sys.Net.send(fourth, "{\"half")?
-    assert looks_for(listener, mut streams, queue, 0)? == 0
     std.sys.Net.send(third, "{\"half")?
-    assert looks_for(listener, mut streams, queue, 0)? == 0
+    assert looks_for(listener, mut streams, queue, 0)? == 0 && counted(queue, .TooManyStreams) == (0, 0)
 
-    // A fifth: it is taken, and the second is closed for it.
+    // A fifth: it is closed and counted, and none of the four is closed for it. Before
+    // 2.0.0 the second was closed, and what it had written was lost without a word.
     let fifth: std.os.Fd = std.sys.Net.connect(to, .None)?
     defer { std.sys.Net.close(move fifth) ?? () }
     assert looks_for(listener, mut streams, queue, 0)? == 0 && streams.open.len() == 4
-    assert closed_by_peer(second, 2_000_000_000)?
-    assert !ready_within(first, .Readable, 0)? && !ready_within(third, .Readable, 0)? && !ready_within(fourth, .Readable, 0)? && !ready_within(fifth, .Readable, 0)?
-    // What the fifth writes is read, and so is what Lambda's stream writes next.
-    std.sys.Net.send(fifth, "${TCP_LINE}\n")?
+    assert closed_by_peer(fifth, 2_000_000_000)?
+    assert !ready_within(first, .Readable, 0)? && !ready_within(second, .Readable, 0)? && !ready_within(third, .Readable, 0)? && !ready_within(fourth, .Readable, 0)?
+    assert counted(queue, .TooManyStreams) == (1, 0)
+    // What the open streams write is still read.
     std.sys.Net.send(first, "${TCP_REPORT}\n")?
-    assert looks_for(listener, mut streams, queue, 2)? == 2 && queued(queue) == 3
+    assert looks_for(listener, mut streams, queue, 1)? == 1 && queued(queue) == 2
 
-    // A sixth and a seventh: the fourth and the third go, in the order they last wrote.
+    // The second ends, in the middle of its line: its six bytes are counted, and there is
+    // room for a connection again.
+    std.sys.Net.shutdown_write(second)?
+    assert looks_for(listener, mut streams, queue, 0)? == 0 && streams.open.len() == 3
+    assert counted(queue, .PartialLine) == (1, 6)
     let sixth: std.os.Fd = std.sys.Net.connect(to, .None)?
     defer { std.sys.Net.close(move sixth) ?? () }
-    assert looks_for(listener, mut streams, queue, 0)? == 0 && streams.open.len() == 4
-    assert closed_by_peer(fourth, 2_000_000_000)? && !ready_within(third, .Readable, 0)?
-    let seventh: std.os.Fd = std.sys.Net.connect(to, .None)?
-    defer { std.sys.Net.close(move seventh) ?? () }
-    assert looks_for(listener, mut streams, queue, 0)? == 0 && streams.open.len() == 4
-    assert closed_by_peer(third, 2_000_000_000)?
-    // An eighth: the sixth and the seventh never wrote, and the sixth came first. The
-    // two that brought events stay.
-    let eighth: std.os.Fd = std.sys.Net.connect(to, .None)?
-    defer { std.sys.Net.close(move eighth) ?? () }
-    assert looks_for(listener, mut streams, queue, 0)? == 0 && streams.open.len() == 4
-    assert closed_by_peer(sixth, 2_000_000_000)?
-    assert !ready_within(first, .Readable, 0)? && !ready_within(fifth, .Readable, 0)?
+    std.sys.Net.send(sixth, "${TCP_LINE}\n")?
+    assert looks_for(listener, mut streams, queue, 1)? == 1 && streams.open.len() == 4 && queued(queue) == 3
+    assert counted(queue, .TooManyStreams) == (1, 0)
 }
 
-test "a fifth connection takes the place of the stream that said nothing for the longest, and not of one that brought events" {
+test "a fifth connection is closed and counted, and no open stream is closed for it" {
     provide { std.sys.Net.Live, std.sys.Poll.Live } {
         let queue = new_telemetry_queue()
         let streams = TelemetryStreams { open: std.Vec.new_linear<TelemetryStream>() }

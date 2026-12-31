@@ -627,8 +627,8 @@ check_extension() {
   start "$1" GREETING=hello WATCHER_TELEMETRY=1
   invoke "$(http_event /hello name=Ada '"queryStringParameters":{"name":"Ada"},')"
   expect "telemetry: the function beside an extension that listens is answered" '"statusCode":200' 'hello Ada'
-  logged "telemetry: the extension subscribed, and the emulator took it and sends nothing (202)" \
-    '[watcher] telemetry: the subscription was taken and nothing is sent here (202)'
+  logged "telemetry: the extension subscribed, and the emulator took it with the status 202" \
+    '[watcher] telemetry: the subscription was taken with the status 202, which is not the 200 of Lambda'
   invoke "$(http_event / '' '')"
   expect "telemetry: and the next invocation is answered" '"statusCode":200' 'hello world'
   end_emulator

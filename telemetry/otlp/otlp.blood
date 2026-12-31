@@ -5,6 +5,13 @@
 /// The registry is the one `aws.metrics.Instruments.register` made its three instruments in,
 /// so what a scrape reads as Prometheus text and what a collector is sent as OTLP are the
 /// same series, under the same names.
+///
+/// From 2.0.0 this file names what it follows where it does: the OTLP specification
+/// (`docs/specification.md` of `open-telemetry/opentelemetry-proto` at commit `0373fe8`),
+/// the OpenTelemetry specification (`open-telemetry/opentelemetry-specification` at commit
+/// `7ebe673`) and the JSON mapping of Protocol Buffers
+/// (`content/programming-guides/json.md` of `protocolbuffers/protocolbuffers.github.io` at
+/// commit `7ebe57b`). What has no source there is said to be this library's own.
 namespace aws.otlp
 
 /// Where the metrics go when nothing says otherwise: the OTLP/HTTP port of a collector on
@@ -221,13 +228,16 @@ pub fn Settings.from_env() -> Settings needs { std.sys.Env } fails { otel.Error 
     Settings { config, temporality }
 }
 
-/// The unit of a metric, by the end of its name, in the notation OTLP asks for (UCUM): `s`
-/// for a name that ends in `_seconds`, `By` for `_bytes`, and none otherwise. The names
-/// themselves are sent as the registry has them.
-pub fn unit_of(name: str) -> str {
-    if name.ends_with("_seconds") { return "s" }
-    if name.ends_with("_bytes") { return "By" }
-    ""
+/// The unit `points` names for the metric `name`, if it names one.
+///
+/// Before 2.0.0 the unit was guessed from the end of the name (`unit_of`: `s` for
+/// `_seconds`, `By` for `_bytes`). No specification says so: for a metric that comes from
+/// Prometheus, the unit of the OTLP metric is its "UNIT metadata, if present"
+/// (`specification/compatibility/prometheus_and_openmetrics.md:95-96`), and a family of
+/// Blood's `metrics` has none. So a unit is one the program names (`Exporter.units`,
+/// `Points.units`), and a metric it names none for is sent without one.
+priv fn unit_in(points: Points, name: str) -> Option<str> {
+    points.units.lookup(name)
 }
 
 /// How many data points `families` hold: one for each series of a counter or a gauge, and
@@ -358,7 +368,7 @@ priv fn proto_metric(mut w: proto.Writer, family: metrics.MetricFamily, points: 
     let metric = w.begin_message(2)
     w.string(1, family.name)
     w.string(2, family.help)
-    w.string(3, unit_of(family.name))
+    if unit_in(points, family.name) is .Some(unit) { w.string(3, unit) }
     match family.kind {
         .Counter => {
             let sum = w.begin_message(7)
@@ -420,6 +430,10 @@ pub struct Points {
     pub gauge_start_ns: u64 = 0
     /// The time of every point.
     pub now_ns: u64 = 0
+    /// New in 2.0.0. The unit of a metric, by its name, in the notation OTLP asks for
+    /// (UCUM, as `s` and `By`). A metric that is not named here is sent without a unit:
+    /// none is guessed from its name.
+    pub units: Map<str, str> = Map.new()
 }
 
 /// New in 1.7.0. `encode_proto` with the times and the temporality `points` names:
@@ -595,8 +609,7 @@ priv fn json_metric(mut out: std.bytes.Bytes, family: metrics.MetricFamily, poin
         out.push_str(",\"description\":")
         std.json.push_str(mut out, family.help)
     }
-    let unit = unit_of(family.name)
-    if !unit.is_empty() {
+    if unit_in(points, family.name) is .Some(unit) {
         out.push_str(",\"unit\":")
         std.json.push_str(mut out, unit)
     }
@@ -649,13 +662,16 @@ priv fn json_metric(mut out: std.bytes.Bytes, family: metrics.MetricFamily, poin
 /// `families` as the JSON of an OTLP `ExportMetricsServiceRequest`: what `encode_proto`
 /// writes, by the JSON mapping OTLP/HTTP asks for, where a 64-bit integer is a string and an
 /// enumeration a number.
-pub fn encode_json(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], start_ns: u64, now_ns: u64) -> str {
-    encode_json_points(resource, scope, families, Points { start_ns, gauge_start_ns: start_ns, now_ns })
+pub fn encode_json(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], start_ns: u64, now_ns: u64) -> str fails { otel.Error } {
+    encode_json_points(resource, scope, families, Points { start_ns, gauge_start_ns: start_ns, now_ns })?
 }
 
 /// New in 1.7.0. `encode_json` with the times and the temporality `points` names, as
 /// `encode_proto_points` is to `encode_proto`.
-pub fn encode_json_points(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], points: Points) -> str {
+///
+/// From 2.0.0 it fails (`otel.Error.Encode`) where what was written is no text: before, the
+/// request was then the empty text, and that was sent.
+pub fn encode_json_points(resource: otel.Resource, scope: otel.Scope, families: [metrics.MetricFamily], points: Points) -> str fails { otel.Error } {
     let out = std.bytes.Bytes.with_capacity(1024)
     out.push_str("{\"resourceMetrics\":[{\"resource\":{\"attributes\":")
     json_attributes(mut out, resource.attributes.view_of())
@@ -696,7 +712,8 @@ pub fn encode_json_points(resource: otel.Resource, scope: otel.Scope, families: 
         std.json.push_str(mut out, resource.schema_url)
     }
     out.push_str("}]}")
-    (try out.to_str()).ok() ?? ""
+    let .Ok(text) = (try out.to_str()) else { fail otel.Error.Encode { detail: "the request of metrics that was written as JSON is not UTF-8" } }
+    text
 }
 
 // ---------------------------------------------------------------------------
@@ -711,15 +728,29 @@ pub struct Exported {
     /// The data points that were sent (`data_points`).
     pub data_points: u64 = 0
     /// The data points the collector said it did not take, in an answer that is a success
-    /// otherwise (`partial_success.rejected_data_points`).
-    pub rejected: u64 = 0
+    /// otherwise (`partial_success.rejected_data_points`), as the collector said it: the
+    /// member is an `int64` (`opentelemetry/proto/collector/metrics/v1/metrics_service.proto`),
+    /// and from 2.0.0 a number below 0 is handed over as it is. Before, it was 0.
+    pub rejected: i64 = 0
     /// What the collector said about it, or a warning it gave with nothing rejected.
     pub message: str = ""
 }
 
 /// Reads the answer of a collector to an export of metrics, an
 /// `ExportMetricsServiceResponse`, into `rejected` and `message` of an `Exported`. An empty
-/// body is an answer that rejects nothing.
+/// body is an answer that rejects nothing: every member of the message has its default.
+///
+/// In JSON it is read by the JSON mapping of Protocol Buffers, which OTLP follows ("JSON
+/// Protobuf encoded payloads use proto3 standard defined JSON Mapping",
+/// `docs/specification.md:449-451`):
+///
+/// - `rejectedDataPoints`, an `int64`, is a string of decimal digits or a number: "JSON
+///   value will be a decimal string. Either numbers or strings are accepted"
+///   (`json.md:136-137`). Anything else fails, a number with a fraction too.
+/// - `errorMessage` is a string. From 2.0.0 anything else fails: before, it was passed
+///   over as if the collector had said nothing.
+/// - `null` is a member that is not there: "`null` is valid for any field and leaves the
+///   field unset" (`json.md:77`).
 pub fn decode_response(body: [u8], protocol: otel.http.Protocol) -> Exported fails { otel.Error } {
     if body.len() == 0 { return Exported {} }
     if protocol is .Protobuf {
@@ -727,8 +758,7 @@ pub fn decode_response(body: [u8], protocol: otel.http.Protocol) -> Exported fai
         // spans: a count as field 1 and a message as field 2.
         let read = otel.decode_export_trace_response(body)?
         let .Some(partial) = read.partial_success else { return Exported {} }
-        let rejected: u64 = if partial.rejected_spans > 0 { partial.rejected_spans.to_u64() } else { 0 }
-        return Exported { rejected, message: partial.error_message.clone() }
+        return Exported { rejected: partial.rejected_spans, message: partial.error_message.clone() }
     }
     let parsed = try std.json.Doc.parse_bytes(body)
     let .Ok(doc) = parsed else { fail otel.Error.Encode { detail: "the answer of the collector is not JSON" } }
@@ -739,19 +769,22 @@ pub fn decode_response(body: [u8], protocol: otel.http.Protocol) -> Exported fai
     if !partial.is_object() { fail otel.Error.Encode { detail: "partialSuccess in the answer of the collector is not an object" } }
     let out = Exported {}
     if partial.get("rejectedDataPoints") is .Some(count) {
-        // A 64-bit integer is a string by the JSON mapping, and a number is accepted too.
-        if count.as_u64() is .Some(n) {
+        if count.as_i64() is .Some(n) {
             out.rejected = n
         } else if count.as_str() is .Some(text) {
             let n: Option<i64> = try std.num.parse_i64(text)
-            let .Some(value) = n else { fail otel.Error.Encode { detail: "rejectedDataPoints in the answer of the collector is no number" } }
-            out.rejected = if value > 0 { value.to_u64() } else { 0 }
+            let .Some(value) = n else { fail otel.Error.Encode { detail: "rejectedDataPoints in the answer of the collector is no whole number of 64 bits" } }
+            out.rejected = value
         } else if !count.is_null() {
-            fail otel.Error.Encode { detail: "rejectedDataPoints in the answer of the collector is no number" }
+            fail otel.Error.Encode { detail: "rejectedDataPoints in the answer of the collector is no whole number of 64 bits" }
         }
     }
     if partial.get("errorMessage") is .Some(message) {
-        if message.as_str() is .Some(text) { out.message = text }
+        if message.as_str() is .Some(text) {
+            out.message = text
+        } else if !message.is_null() {
+            fail otel.Error.Encode { detail: "errorMessage in the answer of the collector is no string" }
+        }
     }
     out
 }
@@ -774,16 +807,25 @@ pub struct Exporter {
     /// histogram. `Exporter.new` takes the time it is called at, which is right for an
     /// exporter made where the registry is made.
     pub start_ns: u64
+    /// New in 2.0.0. The unit of a metric, by its name, in the notation OTLP asks for
+    /// (UCUM): `aws.metrics.units()` for the three of this library. A metric that is not
+    /// named here is sent without a unit; before 2.0.0 one was guessed from its name.
+    pub units: Map<str, str> = Map.new()
 }
 
-priv fn wall_ns() -> u64 needs { std.sys.Clock } {
+/// The time of the wall clock in nanoseconds since 1970, which is what OTLP counts the
+/// times of a point in (`fixed64 time_unix_nano`). A clock before 1970 has no such time and
+/// fails: before 2.0.0 it was sent as 1970 itself.
+priv fn wall_ns() -> u64 needs { std.sys.Clock } fails { otel.Error } {
     let ns = std.sys.Clock.wall().ns
-    if ns < 0 { 0 } else { ns.to_u64() }
+    if ns < 0 { fail otel.Error.InvalidConfig { detail: "the wall clock is ${ns} ns before 1970, and OTLP has no time before it" } }
+    ns.to_u64()
 }
 
-/// An exporter whose sums and histograms start now.
-pub fn Exporter.new(config: otel.http.Config, resource: otel.Resource, scope: otel.Scope) -> Exporter needs { std.sys.Clock } {
-    Exporter { config: config.clone(), resource: resource.clone(), scope: scope.clone(), start_ns: wall_ns() }
+/// An exporter whose sums and histograms start now. From 2.0.0 it fails where the wall
+/// clock is before 1970.
+pub fn Exporter.new(config: otel.http.Config, resource: otel.Resource, scope: otel.Scope) -> Exporter needs { std.sys.Clock } fails { otel.Error } {
+    Exporter { config: config.clone(), resource: resource.clone(), scope: scope.clone(), start_ns: wall_ns()? }
 }
 
 /// A duration of the settings in whole milliseconds, which is what the timeouts of `http`
@@ -859,7 +901,16 @@ priv fn jitter_draw() -> u64 needs { std.sys.Clock } {
 /// 502, 503, 504) and a failure of the connection are tried again, `config.max_retries`
 /// times at most, after the pause `Retry-After` names or one that doubles from
 /// `initial_backoff` up to `max_backoff`, with jitter: between half of it and all of
-/// it. Any other status fails at once. What the collector or the network did fails as
+/// it. Any other status fails at once.
+///
+/// "The client SHOULD honour the value specified in the "Retry-After" header if it is
+/// present" (`docs/specification.md:678-679`), and what the collector asked for is waited
+/// whole. Two answers are not waited for, and fail the export with what the collector
+/// said, both this library's own choice: a pause of more than `max_backoff`, which before
+/// 2.0.0 was cut to `max_backoff` without a word and tried again too early; and a
+/// `Retry-After` that is no number of seconds (the header "can be either an HTTP-date or a
+/// number of seconds", line 674-675, and a date is not read here), which before 2.0.0 was
+/// passed over for a pause of this exporter's own. What the collector or the network did fails as
 /// `otel.http.Error.Transport`, as an export of spans by `otel.http` does.
 priv fn post(config: otel.http.Config, body: Vec<u8>) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error, otel.http.Error } {
     let tries: u32 = 0
@@ -877,9 +928,19 @@ priv fn post(config: otel.http.Config, body: Vec<u8>) -> Exported needs { http.C
                 if !retryable || tries >= config.max_retries {
                     fail otel.http.Error.Transport { status: .Some(response.status), retryable, message: "the collector answered an export of metrics with the status ${response.status}" }
                 }
-                let asked: Option<u64> = if response.headers.get("Retry-After") is .Some(after) { http.parse_retry_after_secs(after) } else { .None }
                 // What the collector asked for is waited whole; a pause of this exporter's own has jitter.
-                let wait = if asked is .Some(seconds) { std.num.min<u64>(seconds.saturating_mul(1000), max_backoff_ms) } else { jittered(backoff, jitter_draw()) }
+                let wait: u64 = if response.headers.get("Retry-After") is .Some(after) {
+                    let .Some(seconds) = http.parse_retry_after_secs(after) else {
+                        fail otel.http.Error.Transport { status: .Some(response.status), retryable, message: "the collector answered an export of metrics with the status ${response.status} and a Retry-After that is no number of seconds, which this exporter does not read: it was not tried again" }
+                    }
+                    let asked_ms = seconds.saturating_mul(1000)
+                    if asked_ms > max_backoff_ms {
+                        fail otel.http.Error.Transport { status: .Some(response.status), retryable, message: "the collector answered an export of metrics with the status ${response.status} and asked for ${seconds} s before another try, more than the max_backoff of the settings (${max_backoff_ms} ms): it was not tried again" }
+                    }
+                    asked_ms
+                } else {
+                    jittered(backoff, jitter_draw())
+                }
                 pause(wait)
             },
             .Err(e) => {
@@ -912,6 +973,7 @@ priv fn send_points(e: Exporter, families: [metrics.MetricFamily], asked: Points
     let points = data_points(families)
     if points == 0 { return Exported {} }
     let window = Points {
+        units: e.units.clone(),
         temporality: asked.temporality,
         start_ns: std.num.min<u64>(asked.start_ns, asked.now_ns),
         gauge_start_ns: std.num.min<u64>(asked.gauge_start_ns, asked.now_ns),
@@ -919,7 +981,7 @@ priv fn send_points(e: Exporter, families: [metrics.MetricFamily], asked: Points
     }
     let encoded: Vec<u8> = match e.config.protocol {
         .Protobuf => encode_proto_points(e.resource, e.scope, families, window),
-        .Json => std.bytes.of_str(encode_json_points(e.resource, e.scope, families, window)),
+        .Json => std.bytes.of_str(encode_json_points(e.resource, e.scope, families, window)?),
     }
     let body: Vec<u8> = if e.config.compression is .Gzip { std.compress.gzip.compress(encoded.view_of()) } else { move encoded }
     let sent = post(e.config, body)?
@@ -945,7 +1007,7 @@ priv fn send_points(e: Exporter, families: [metrics.MetricFamily], asked: Points
 /// ```
 pub fn Exporter.export(e: Exporter, registry: metrics.Registry) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error, otel.http.Error } {
     let families = registry.gather()
-    e.export_families(families.view_of(), wall_ns())?
+    e.export_families(families.view_of(), wall_ns()?)?
 }
 
 // ---------------------------------------------------------------------------
@@ -1125,7 +1187,7 @@ pub fn Exporter.export_delta_families(e: Exporter, families: [metrics.MetricFami
 /// ```
 pub fn Exporter.export_delta(e: Exporter, registry: metrics.Registry, mut state: DeltaState) -> Exported needs { http.Client, std.sys.Clock } fails { otel.Error, otel.http.Error } {
     let families = registry.gather()
-    e.export_delta_families(families.view_of(), wall_ns(), mut state)?
+    e.export_delta_families(families.view_of(), wall_ns()?, mut state)?
 }
 
 /// New in 1.7.0. Sends what `registry` holds the way `temporality` asks for: `export` for

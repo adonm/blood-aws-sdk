@@ -60,7 +60,7 @@ priv fn decide(rule: str, service_name: str, count: u64) -> (u64, bool) needs { 
     let recorded: u64 = 0
     let borrowed = false
     for i in 0..count {
-        let said = aws.xray_sampler.Sampler.decide(aws.xray_sampler.Request { service_name: service_name.clone(), http_method: "GET", url_path: "/proof/${i}" })
+        let said = aws.xray_sampler.Sampler.decide(aws.xray_sampler.Request { service_name: service_name.clone(), http_method: "GET", url_path: "/proof/${i}" })?
         if said.rule != rule {
             fail proof.unexpected("a request of ${service_name} was decided by `${said.rule}` (empty is the default), and the rule ${rule} was to decide it")
         }
@@ -78,7 +78,7 @@ priv fn sample(rule: str, service_name: str) needs { aws.xray_sampler.Sampler, s
     let seen = for attempt in 0..20 {
         let fetched = aws.xray_sampler.Sampler.refresh()
         clean(fetched, "fetching the rules")?
-        let probe = aws.xray_sampler.Sampler.decide(aws.xray_sampler.Request { service_name: service_name.clone() })
+        let probe = aws.xray_sampler.Sampler.decide(aws.xray_sampler.Request { service_name: service_name.clone() })?
         proof.say("GetSamplingRules, try ${attempt + 1}: ${fetched.rules} rules (fetched now: ${fetched.fetched_rules}); a request of ${service_name} is decided by `${probe.rule}`")
         if fetched.rules == 0 { fail proof.unexpected("X-Ray answered with no rule at all, and every account has the rule Default") }
         if probe.rule == rule { break true }

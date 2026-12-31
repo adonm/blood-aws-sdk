@@ -270,10 +270,31 @@ test "a value the exporter does not know is refused, and so are deltas" {
     assert refused("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "lowmemory").starts_with("unsupported temporality preference: lowmemory")
 }
 
-test "the unit of a metric is read from the end of its name" {
-    assert unit_of("aws_call_duration_seconds") == "s"
-    assert unit_of("body_bytes") == "By"
-    assert unit_of("aws_call_attempts_total") == ""
+priv fn seconds() -> Map<str, str> {
+    let units: Map<str, str> = Map.new()
+    units.insert("aws_call_duration_seconds", "s")
+    units
+}
+
+// specification/compatibility/prometheus_and_openmetrics.md:95-96 of the OpenTelemetry
+// specification: the unit of a metric is its UNIT metadata "if present", and a family of
+// `metrics` has none. Before 2.0.0 `unit_of` read `s` from `_seconds` and `By` from `_bytes`.
+test "the unit of a metric is the one the program names, and none is guessed from the end of its name" {
+    let registry = metrics.Registry.new()
+    defer registry.close()
+    counted(registry)?
+    let body = registry.counter("body_bytes", "Bytes.")?
+    defer body.close()
+    body.inc()
+    let families = registry.gather()
+    let guessed = std.text.join(read_back(encode_proto(resource(), made_by(), families.view_of(), START, NOW).view_of())?, "\n")
+    assert !std.text.contains(guessed, "unit=") && std.text.contains(guessed, "metric aws_call_duration_seconds") && std.text.contains(guessed, "metric body_bytes")
+    assert !std.text.contains(encode_json(resource(), made_by(), families.view_of(), START, NOW)?, "\"unit\"")
+    let named = Points { start_ns: START, gauge_start_ns: START, now_ns: NOW, units: seconds() }
+    let said = std.text.join(read_back(encode_proto_points(resource(), made_by(), families.view_of(), named).view_of())?, "\n")
+    assert std.text.contains(said, "metric aws_call_duration_seconds (How long a call took.) unit=s") && !std.text.contains(said, "unit=By")
+    let json = encode_json_points(resource(), made_by(), families.view_of(), named)?
+    assert std.text.contains(json, "{\"name\":\"aws_call_duration_seconds\",\"description\":\"How long a call took.\",\"unit\":\"s\"") && !std.text.contains(json, "\"By\"")
 }
 
 test "the buckets of Prometheus become the buckets of OTLP: each its own count, and one above the last bound" {
@@ -297,7 +318,7 @@ test "a registry becomes one OTLP request in protobuf: sums, a histogram, the la
         "metric aws_call_attempts_total (The tries of the calls.)",
         "sum temporality=2 monotonic=true",
         "point start=1700000000000000000 time=1700000060000000000 value=4.0 {service=SQS,operation=ListQueues}",
-        "metric aws_call_duration_seconds (How long a call took.) unit=s",
+        "metric aws_call_duration_seconds (How long a call took.)",
         "histogram temporality=2",
         "point start=1700000000000000000 time=1700000060000000000 count=3 sum=3.3 buckets=[1, 1, 0, 1] bounds=[0.1, 0.5, 2.0] {service=SQS,operation=ListQueues,error_type=}",
         "metric aws_call_errors_total (The calls that failed.)",
@@ -320,11 +341,11 @@ test "a registry becomes one OTLP request in JSON, by the JSON mapping of the pr
     defer open.close()
     open.set(2)
     let families = registry.gather()
-    let json = encode_json(resource(), otel.Scope.new("blood-aws", "1.8.1", "https://opentelemetry.io/schemas/1.46.0"), families.view_of(), START, NOW)
+    let json = encode_json(resource(), otel.Scope.new("blood-aws", "1.8.1", "https://opentelemetry.io/schemas/1.46.0"), families.view_of(), START, NOW)?
     let times = ",\"startTimeUnixNano\":\"1700000000000000000\",\"timeUnixNano\":\"1700000060000000000\""
     let expected = "{\"resourceMetrics\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"orders\"}}]},\"scopeMetrics\":[{\"scope\":{\"name\":\"blood-aws\",\"version\":\"1.8.1\"},\"metrics\":["
     expected.push("{\"name\":\"aws_call_attempts_total\",\"description\":\"The tries.\",\"sum\":{\"dataPoints\":[{\"attributes\":[{\"key\":\"service\",\"value\":{\"stringValue\":\"SQS\"}},{\"key\":\"operation\",\"value\":{\"stringValue\":\"ListQueues\"}}]${times},\"asDouble\":4.0}],\"aggregationTemporality\":2,\"isMonotonic\":true}},")
-    expected.push("{\"name\":\"aws_call_duration_seconds\",\"unit\":\"s\",\"histogram\":{\"dataPoints\":[{\"attributes\":[{\"key\":\"service\",\"value\":{\"stringValue\":\"SQS\"}}]${times},\"count\":\"2\",\"sum\":1.75,\"bucketCounts\":[\"1\",\"1\"],\"explicitBounds\":[0.5]}],\"aggregationTemporality\":2}},")
+    expected.push("{\"name\":\"aws_call_duration_seconds\",\"histogram\":{\"dataPoints\":[{\"attributes\":[{\"key\":\"service\",\"value\":{\"stringValue\":\"SQS\"}}]${times},\"count\":\"2\",\"sum\":1.75,\"bucketCounts\":[\"1\",\"1\"],\"explicitBounds\":[0.5]}],\"aggregationTemporality\":2}},")
     expected.push("{\"name\":\"open_calls\",\"description\":\"Calls in flight.\",\"gauge\":{\"dataPoints\":[{\"attributes\":[]${times},\"asDouble\":2.0}]}}")
     expected.push("],\"schemaUrl\":\"https://opentelemetry.io/schemas/1.46.0\"}]}]}")
     assert json == expected
@@ -346,7 +367,7 @@ test "the attributes of a resource are written whatever their type" {
     defer made.close()
     made.inc()
     let families = registry.gather()
-    let json = encode_json(about, otel.Scope {}, families.view_of(), START, NOW)
+    let json = encode_json(about, otel.Scope {}, families.view_of(), START, NOW)?
     assert json.contains("{\"key\":\"process.pid\",\"value\":{\"intValue\":\"42\"}}")
     assert json.contains("{\"key\":\"debug\",\"value\":{\"boolValue\":true}}")
     assert json.contains("{\"key\":\"load\",\"value\":{\"doubleValue\":0.5}}")
@@ -422,7 +443,7 @@ test "an export in JSON with gzip sends the JSON, compressed, and says so" {
         assert requests[0].headers.get("Content-Type") == .Some("application/json")
         assert requests[0].headers.get("Content-Encoding") == .Some("gzip")
         let plain = std.compress.gzip.decompress(body_of(requests[0]).view_of(), 1_000_000)?
-        assert std.text.from_utf8(plain)? == encode_json(resource(), made_by(), registry.gather().view_of(), START, NOW)
+        assert std.text.from_utf8(plain)? == encode_json(resource(), made_by(), registry.gather().view_of(), START, NOW)?
     }
 }
 
@@ -456,7 +477,7 @@ test "a registry without a series sends nothing" {
     provide { std.sys.Clock.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
         let registry = metrics.Registry.new()
         defer registry.close()
-        let exporter = Exporter.new(otel.http.Config { endpoint: .Exact("http://collector.local:4318/v1/metrics") }, resource(), made_by())
+        let exporter = Exporter.new(otel.http.Config { endpoint: .Exact("http://collector.local:4318/v1/metrics") }, resource(), made_by())?
         assert exporter.export(registry)? == Exported {}
         assert http.ClientStubCtrl.request_count() == 0
     }
@@ -498,6 +519,23 @@ test "the answer of a collector is read in protobuf and in JSON" {
     assert decode_response("{\"partialSuccess\":{\"rejectedDataPoints\":\"7\",\"errorMessage\":\"why\"}}", .Json)? == Exported { rejected: 7, message: "why" }
     assert (try decode_response("not json", .Json)) is .Err(otel.Error.Encode { .. })
     assert (try decode_response("{\"partialSuccess\":{\"rejectedDataPoints\":\"many\"}}", .Json)) is .Err(otel.Error.Encode { .. })
+    // "`null` is valid for any field and leaves the field unset" (json.md:77 of the guide
+    // of Protocol Buffers).
+    assert decode_response("{\"partialSuccess\":{\"rejectedDataPoints\":null,\"errorMessage\":null}}", .Json)? == Exported {}
+    // The count is an `int64`, and is handed over as the collector said it. Before 2.0.0 a
+    // count below 0 was 0, in both encodings.
+    assert decode_response("{\"partialSuccess\":{\"rejectedDataPoints\":\"-3\"}}", .Json)? == Exported { rejected: -3 }
+    assert decode_response("{\"partialSuccess\":{\"rejectedDataPoints\":-4}}", .Json)? == Exported { rejected: -4 }
+    let below = proto.Writer.new()
+    let part = below.begin_message(1)
+    below.int64(1, -5)
+    below.end_message(1, part)
+    assert decode_response(below.finish().view_of(), .Protobuf)? == Exported { rejected: -5 }
+    // What is no whole number, and a message that is no string, fail. Before 2.0.0 such a
+    // message was passed over as if the collector had said nothing.
+    assert (try decode_response("{\"partialSuccess\":{\"rejectedDataPoints\":1.5}}", .Json)) is .Err(otel.Error.Encode { .. })
+    assert (try decode_response("{\"partialSuccess\":{\"rejectedDataPoints\":true}}", .Json)) is .Err(otel.Error.Encode { .. })
+    assert (try decode_response("{\"partialSuccess\":{\"rejectedDataPoints\":\"1\",\"errorMessage\":17}}", .Json)) is .Err(otel.Error.Encode { detail }) && detail == "errorMessage in the answer of the collector is no string"
     // ExportMetricsServiceResponse { partial_success { rejected_data_points: 3, error_message: "full" } }
     let w = proto.Writer.new()
     let partial = w.begin_message(1)
@@ -524,7 +562,7 @@ test "a family without a series is left out of the request, in both encodings" {
     let lines = read_back(encode_proto(resource(), made_by(), families.view_of(), START, NOW).view_of())?
     assert std.text.join(lines, "\n").contains("metric aws_call_attempts_total")
     assert !std.text.join(lines, "\n").contains("aws_call_errors_total")
-    let json = encode_json(resource(), made_by(), families.view_of(), START, NOW)
+    let json = encode_json(resource(), made_by(), families.view_of(), START, NOW)?
     assert json.contains("\"metrics\":[{\"name\":\"aws_call_attempts_total\"")
     assert !json.contains("aws_call_errors_total")
     // And a registry in which nothing counted sends nothing at all.
@@ -653,7 +691,7 @@ test "an export of deltas says so, and counts from the export before it" {
         attempts.add(["Get"], 4)?
         took.observe(["Get"], 0.25)?
         open.set(2)
-        let exporter = Exporter { config: otel.http.Config { endpoint: .Exact("http://collector.local:4318/v1/metrics") }, resource: resource(), scope: made_by(), start_ns: START }
+        let exporter = Exporter { config: otel.http.Config { endpoint: .Exact("http://collector.local:4318/v1/metrics") }, resource: resource(), scope: made_by(), start_ns: START, units: seconds() }
         let state = DeltaState.new()
         assert state.since_ns() == 0
         let first = exporter.export_delta_families(registry.gather().view_of(), NOW, mut state)?
@@ -811,5 +849,72 @@ test "export_as sends totals for cumulative, and deltas for delta and for lowmem
         assert std.text.from_utf8(body_of(requests[0]))?.contains("\"asDouble\":4.0}],\"aggregationTemporality\":2,")
         assert std.text.from_utf8(body_of(requests[1]))?.contains("\"asDouble\":4.0}],\"aggregationTemporality\":1,")
         assert std.text.from_utf8(body_of(requests[2]))?.contains("\"asDouble\":1.0}],\"aggregationTemporality\":1,")
+    }
+}
+
+priv fn asks(seconds: str) -> http.ClientHeaders fails { http.InvalidHeader } {
+    let headers = http.ClientHeaders.new()
+    headers.set("Retry-After", seconds)?
+    headers
+}
+
+/// What an export to `path` fails with, and how many requests it made.
+priv fn told(path: str, families: [metrics.MetricFamily]) -> (str, u64) needs { http.Client, http.ClientStubCtrl, std.sys.Clock } fails { otel.Error, otel.http.Error } {
+    http.ClientStubCtrl.clear_requests()
+    let exporter = Exporter { config: otel.http.Config { endpoint: .Exact("http://collector.local:4318${path}"), max_retries: 2, initial_backoff: std.time.millis(1), max_backoff: std.time.millis(1500) }, resource: resource(), scope: made_by(), start_ns: START }
+    let message = try {
+        let _ = exporter.export_families(families, NOW)?
+        ""
+    } catch {
+        otel.http.Error.Transport { message, .. } => message.clone(),
+        _ => ?,
+    }
+    (message, http.ClientStubCtrl.request_count())
+}
+
+// docs/specification.md:678-679 of opentelemetry-proto: "The client SHOULD honour the value
+// specified in the "Retry-After" header if it is present". Before 2.0.0 a pause of more
+// than `max_backoff` was cut to it and the export tried again too early, and a header
+// that is no number of seconds was passed over, both without a word.
+test "a Retry-After the exporter does not wait for fails the export with what the collector asked, and is not cut short" {
+    let stub = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.ok(.Post, .Exact { path: "/soon" }, 503, asks("1")?, std.bytes.of_str("busy")))
+        .with_route(http.StubRoute.ok(.Post, .Exact { path: "/later" }, 429, asks("120")?, std.bytes.of_str("busy")))
+        .with_route(http.StubRoute.ok(.Post, .Exact { path: "/dated" }, 503, asks("Wed, 21 Oct 2026 07:28:00 GMT")?, std.bytes.of_str("busy")))
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub) } {
+        let registry = metrics.Registry.new()
+        defer registry.close()
+        counted(registry)?
+        let families = registry.gather()
+        // One second is within the 1.5 s of the settings: waited, and tried again.
+        let (soon, tries) = told("/soon", families.view_of())?
+        assert tries == 3 && soon == "the collector answered an export of metrics with the status 503"
+        let (later, once) = told("/later", families.view_of())?
+        assert once == 1 && std.text.contains(later, "asked for 120 s before another try, more than the max_backoff of the settings (1500 ms)")
+        let (dated, one) = told("/dated", families.view_of())?
+        assert one == 1 && std.text.contains(dated, "a Retry-After that is no number of seconds")
+    }
+}
+
+/// A wall clock that is five nanoseconds before 1970.
+priv layer Before1970: std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp {
+        std.time.Timestamp { ns: -5 }
+    }
+
+    ..
+}
+
+priv fn made_before_1970() -> Result<u64, otel.Error> needs { std.sys.Clock } {
+    provide { Before1970 } {
+        try { Exporter.new(otel.http.Config {}, resource(), made_by())?.start_ns }
+    }
+}
+
+// OTLP counts a time in nanoseconds since 1970 (`fixed64 time_unix_nano`). Before 2.0.0 a
+// clock before it was sent as 1970 itself.
+test "an exporter is not made by a clock before 1970, which OTLP has no time for" {
+    provide { std.sys.Clock.Fixed } {
+        assert made_before_1970() is .Err(otel.Error.InvalidConfig { detail }) && std.text.contains(detail, "the wall clock is -5 ns before 1970")
     }
 }

@@ -130,11 +130,13 @@ test "the queue is bounded by what its deliveries cost, asked before a body is r
     assert queue.with { mut q => q.events.len() == taken * 1000 && q.cost == taken * cost && q.cost <= MAX_KEPT }
     assert keep_delivery(queue, std.bytes.of_str(batch)) is .Full
     assert queue.with { mut q => q.events.len() == taken * 1000 }
-    let drained = queue.with { mut q =>
-        q.cost = 0
-        std.mem.take(mut q.events)
-    }
-    assert drained.len() == taken * 1000 && keep_delivery(queue, std.bytes.of_str(batch)) is .Taken
+    let drained = drain_queue(queue)
+    assert drained.events.len() == taken * 1000 && keep_delivery(queue, std.bytes.of_str(batch)) is .Taken
+    // A body that is no JSON list is not taken, and the room asked for it is given back.
+    let held = queue.with { mut q => q.cost }
+    assert keep_delivery(queue, std.bytes.of_str("{\"time\":\"2022-10-12T00:03:50.000Z\",\"type\":\"function\",\"record\":\"alone\"}")) is .NotAList
+    assert keep_delivery(queue, std.bytes.of_str("not json")) is .NotAList && keep_delivery(queue, std.bytes.of_str("")) is .NotAList
+    assert queue.with { mut q => q.cost == held && q.events.len() == 1000 }
     let _ = std.sync.Mutex.into_inner(move queue)
 }
 
@@ -207,6 +209,10 @@ test "connections that say nothing do not hold the event of the Extensions API b
         assert held.asked == 4 && h.rounds.len() == 2 && h.rounds[0].event_type == "INVOKE" && h.rounds[1].event_type == "SHUTDOWN"
         // Each of the four had 5 seconds of its own before: 20 seconds for the event.
         assert held.waited_ns < 2_000_000_000
+        // What was given up as late is counted for the extension: before 2.0.0 it was
+        // answered 408 and the extension could not know.
+        let (late, _) = refused_in_all(h, .Late)
+        assert late >= 1 && late <= 4
     }
 }
 
@@ -250,6 +256,8 @@ test "the last wait of an extension goes on past what is no delivery, and takes 
         assert h.rounds.len() == 2 && h.rounds[1].event_type == "SHUTDOWN"
         let last = h.rounds[1].telemetry.clone()
         assert last.len() == 2 && last[0].log_line() == .Some("one") && last[1].log_line() == .Some("two")
+        // The request that is no delivery is counted, with the bytes that were read of it.
+        assert h.rounds[1].refused.len() == 1 && refused_for(h.rounds[1], .NotADelivery) == (1, "GET /health HTTP/1.1\r\nHost: sandbox.localdomain\r\n\r\n".len())
     }
 }
 
@@ -320,6 +328,9 @@ test "a listener that cannot hand over a connection is left alone for a while, a
     assert ran is .Ok((held, h)) && held.asked == 4 && h.rounds.len() == 2 && h.rounds[1].event_type == "SHUTDOWN"
     // Asked every tenth of a second, and not as fast as the processor goes.
     assert asked >= 2 && asked < 40
+    // Each time the listener failed is counted for the extension, with what the system said.
+    assert ran is .Ok((_, h)) && refused_in_all(h, .ListenerFailed).0 == asked
+    assert ran is .Ok((_, h)) && h.rounds[0].refused.len() == 1 && std.text.contains(h.rounds[0].refused[0].last, "could not hand over a connection")
 }
 
 test "the port Lambda reserves is refused when the layer is provided" {
@@ -330,5 +341,129 @@ test "the port Lambda reserves is refused when the layer is provided" {
         // docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html: "Lambda reserves port 9001."
         let reserved = try { provide { TelemetryApi.Live(endpoint, "watcher", TelemetryOptions { port: 9001 }) } { () } }
         assert reserved is .Err(e) && e.failed_as(aws.error.INVALID_INPUT) && std.text.contains(e.message, "9001")
+    }
+}
+
+/// A network that does not say the port of a listener.
+priv layer NoPort: std.sys.Net needs { std.sys.Net } {
+    fn local_port(fd: std.os.Fd) -> u16 fails { std.sys.IoError } {
+        fail std.sys.IoError { kind: .Other { code: 9 }, path: "" }
+    }
+
+    ..
+}
+
+priv fn port_unknown() -> Result<u16, aws.Error> needs { std.sys.Net } fails { aws.Error } {
+    provide { NoPort } {
+        let listener = open_listener(TelemetryOptions {})?
+        let port = try listener_port(listener)
+        close_link(move listener)
+        port
+    }
+}
+
+test "a listener whose port the system does not say fails the subscription, and none is sent with the port 0" {
+    provide { std.sys.Net.Live } {
+        // Before 2.0.0 the subscription then named `http://sandbox.localdomain:0`.
+        let port = port_unknown()?
+        assert port is .Err(e) && e.failed_as(aws.error.CONNECTION_ERROR) && std.text.contains(e.message, "no subscription was sent")
+        let closed: std.sync.Mutex<Option<std.os.Fd>> = std.sync.Mutex.new(.None)
+        let none = try listener_port(closed)
+        close_link(move closed)
+        assert none is .Err(e) && std.text.contains(e.message, "the listener is closed")
+    }
+}
+
+priv fn sends_one(port: u16, request: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let conn: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer { std.sys.Net.close(move conn) ?? () }
+    deliver_on(conn, request, 0)?
+}
+
+/// What `serve_delivery` answers `request`, with the queue as it is.
+priv fn serves(queue: std.sync.Mutex<TelemetryQueue>, request: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+    defer { std.sys.Net.close(move listener) ?? () }
+    let port = std.sys.Net.local_port(listener)?
+    let answer = scope {
+        let sender: std.tasks.Task<str, std.sys.IoError> = fork { sends_one(port, request)? }
+        let accepted = try std.sys.Net.accept(listener)
+        match accepted {
+            .Ok(conn) => {
+                let sweep = Sweep {}
+                let _ = serve_delivery(conn, queue, mut sweep)
+                std.sys.Net.close(move conn) ?? ()
+            },
+            .Err(_) => {},
+        }
+        std.tasks.Task.join(move sender)
+    }
+    answer?
+}
+
+priv fn refusals(queue: std.sync.Mutex<TelemetryQueue>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let one = "[{\"time\":\"2022-10-12T00:03:50.000Z\",\"type\":\"function\",\"record\":\"one\"}]"
+    assert serves(queue, post_of(one))?.starts_with("HTTP/1.1 200 ") && queue.with { mut q => q.refused.is_empty() }
+    // "Each POST request body contains an array of Event objects": one object is none.
+    let no_list = "{\"time\":\"2022-10-12T00:03:50.000Z\",\"type\":\"function\",\"record\":\"alone\"}"
+    assert serves(queue, post_of(no_list))?.starts_with("HTTP/1.1 400 ") && counted(queue, .NotAList) == (1, no_list.len())
+    // More than the queue holds when it is empty.
+    let many = "["
+    for _i in 0..200_000 { many.push("0,") }
+    many.push("0]")
+    assert serves(queue, post_of(many))?.starts_with("HTTP/1.1 400 ") && counted(queue, .TooLargeForQueue) == (1, many.len())
+    // No room now: twice.
+    let held = queue.with { mut q => std.mem.replace(mut q.cost, MAX_KEPT) }
+    assert serves(queue, post_of(one))?.starts_with("HTTP/1.1 503 ") && serves(queue, post_of(one))?.starts_with("HTTP/1.1 503 ")
+    assert counted(queue, .QueueFull) == (2, 2 * one.len())
+    queue.with { mut q => q.cost = held }
+    // What is no delivery.
+    let get = "GET /health HTTP/1.1\r\nHost: sandbox.localdomain\r\n\r\n"
+    assert serves(queue, get)?.starts_with("HTTP/1.1 400 ") && counted(queue, .NotADelivery) == (1, get.len())
+    // An item of a list that is no event is kept beside the events, and the delivery is taken.
+    assert serves(queue, post_of("[7,{\"time\":\"2022-10-12T00:03:51.000Z\",\"type\":\"function\",\"record\":\"two\"}]"))?.starts_with("HTTP/1.1 200 ")
+}
+
+test "a delivery that is not taken is answered so, and counted with its reason for the extension" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let queue = new_telemetry_queue()
+        let done = try refusals(queue)
+        // `receive` hands all of it over, and starts anew. Before 2.0.0 it gave the two
+        // events, and nothing told the extension of the five deliveries it did not get.
+        let got = drain_queue(queue)
+        let after = drain_queue(queue)
+        let _ = std.sync.Mutex.into_inner(move queue)
+        done?
+        assert got.events.len() == 2 && got.malformed.len() == 1 && got.refused.len() == 4 && !got.is_whole()
+        assert got.refused[0].reason == .NotAList && got.refused[3].reason == .NotADelivery && std.text.contains(got.refused[2].last, "no room")
+        assert after.events.is_empty() && after.is_whole()
+    }
+}
+
+/// A network on which no answer of the listener can be written.
+priv layer NoAnswer: std.sys.Net needs { std.sys.Net } {
+    fn send(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        if bytes.len() > 9 && bytes[0] == 'H' && bytes[1] == 'T' && bytes[5] == '1' { fail std.sys.IoError { kind: .Other { code: 32 }, path: "" } }
+        std.sys.Net.send(fd, bytes)?
+    }
+
+    ..
+}
+
+priv fn unanswered(queue: std.sync.Mutex<TelemetryQueue>) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    provide { NoAnswer } {
+        serves(queue, post_of("[{\"time\":\"2022-10-12T00:03:50.000Z\",\"type\":\"function\",\"record\":\"one\"}]"))?
+    }
+}
+
+test "an answer to a delivery that could not be written is counted: Lambda does not know the delivery was taken" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let queue = new_telemetry_queue()
+        let answer = try unanswered(queue)
+        let got = drain_queue(queue)
+        let _ = std.sync.Mutex.into_inner(move queue)
+        // The sender saw its connection closed without an answer; the event was taken.
+        assert answer is .Ok(a) && a.is_empty()
+        assert got.events.len() == 1 && got.refused.len() == 1 && got.refused[0].reason == .AnswerNotSent && got.refused[0].times == 1 && std.text.contains(got.refused[0].last, "200 OK")
     }
 }

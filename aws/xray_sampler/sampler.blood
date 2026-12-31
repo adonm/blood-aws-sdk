@@ -30,6 +30,13 @@ pub struct Refreshed {
     pub failure: Option<aws.Error> = .None
     /// The statistics X-Ray did not take, as `rule: code message` each.
     pub unprocessed: Vec<str> = []
+    /// The rules X-Ray answered with in this call that the sampler does not decide by, as
+    /// `rule: why` each (`Rules.update`). New in 2.0.0.
+    pub left_out: Vec<str> = []
+    /// How many requests the statistics were of that this call dropped, because the report
+    /// that carried them failed and the one before it had failed as well (`Rules.unreport`).
+    /// New in 2.0.0.
+    pub dropped_requests: u64 = 0
 }
 
 /// Says which requests are recorded, by the sampling rules of AWS X-Ray.
@@ -42,7 +49,11 @@ pub struct Refreshed {
 pub shareable service Sampler {
     /// Whether the trace that `request` starts is recorded, and by which rule. It never
     /// waits for a network: it decides by what the last `refresh` left.
-    fn decide(request: Request) -> Decision
+    ///
+    /// From 2.0.0 it fails where it cannot decide as the rules say: `Sampler.Live` without
+    /// random bytes of the system, which a fixed rate is drawn with, or with a clock that
+    /// is before 1970. What then becomes of the trace is the caller's to say.
+    fn decide(request: Request) -> Decision fails { aws.Error }
 
     /// Does what is due against X-Ray, and returns at once when nothing is: fetches the
     /// rules, the first time and every `Options.rules_interval_s` after it, or earlier when
@@ -65,7 +76,8 @@ priv struct LiveState {
 
 priv fn new_live(options: Options) -> std.sync.Mutex<LiveState> {
     std.sync.Mutex.new(LiveState {
-        // The default's reservoir has its second saved up from the start, whenever that is.
+        // The first second of the default is the one from 1970: by the time of the first
+        // request it is over, and that request starts the next.
         rules: Rules.new(options.client_id, 0),
         rules_interval_ns: std.num.max<u64>(options.rules_interval_s, 1).saturating_mul(1_000_000_000),
     })
@@ -86,19 +98,33 @@ priv fn due_documents(mut l: LiveState, now_ns: u64) -> Vec<aws.xray.SamplingSta
     documents
 }
 
-priv fn wall_ns() -> u64 needs { std.sys.Clock } {
+/// The time of the wall clock, in nanoseconds since 1970. A clock that is before 1970 is a
+/// failure: X-Ray's times are on that clock, and before 2.0.0 such a clock was read as
+/// 1970 itself, without a word.
+priv fn wall_ns() -> u64 needs { std.sys.Clock } fails { aws.Error } {
     let ns = std.sys.Clock.wall().ns
-    if ns < 0 { 0 } else { ns.to_u64() }
+    if ns < 0 { fail cannot_decide("the wall clock is ${ns} ns before 1970, and the times of X-Ray are on it") }
+    ns.to_u64()
 }
 
-/// A number that is this request's own. Without random bytes from the system it is the
-/// largest, which no fixed rate under 1 takes: the reservoirs still give their requests.
-priv fn draw() -> u64 needs { std.sys.Random } {
-    let .Ok(bytes) = (try std.sys.Random.bytes(8)) else { return std.u64.MAX }
-    if bytes.len() < 8 { return std.u64.MAX }
+/// A number that is this request's own. Without random bytes from the system there is
+/// none, and that is a failure: before 2.0.0 it was then the largest, which no fixed rate
+/// under 1 takes, so that no request was recorded by a rate and nothing said why. The AWS
+/// X-Ray SDK for Java draws for every request before it decides as well
+/// (`rule/CentralizedRule.java:182`).
+priv fn draw() -> u64 needs { std.sys.Random } fails { aws.Error } {
+    let bytes: Vec<u8> = match try std.sys.Random.bytes(8) {
+        .Ok(bytes) => bytes,
+        .Err(e) => fail cannot_decide("the system gave no random bytes (errno ${e.code}) to draw for a fixed rate with"),
+    }
+    if bytes.len() < 8 { fail cannot_decide("the system gave ${bytes.len()} random bytes of 8 to draw for a fixed rate with") }
     let n: u64 = 0
     for i in 0..8 { n = (n << 8) | bytes[i].to_u64() }
     n
+}
+
+priv fn cannot_decide(why: str) -> aws.Error {
+    aws.Error { kind: .Config, code: aws.error.INVALID_INPUT, message: "the sampler cannot decide: ${why}" }
 }
 
 /// 24 hexadecimal digits, drawn at random: the name this program reports under. Without
@@ -154,7 +180,7 @@ priv fn take_rules(live: std.sync.Mutex<LiveState>, mut out: Refreshed, now_ns: 
     match fetched {
         .Ok(rules) => {
             live.with { mut l =>
-                l.rules.update(rules, now_ns)
+                for line in l.rules.update(rules, now_ns) { out.left_out.push(line.clone()) }
                 l.rules_due_ns = now_ns.saturating_add(l.rules_interval_ns)
                 if l.targets_due_ns == 0 { l.targets_due_ns = now_ns.saturating_add(l.targets_interval_ns) }
             }
@@ -188,7 +214,7 @@ priv fn report(live: std.sync.Mutex<LiveState>, documents: Vec<aws.xray.Sampling
             .Err(e) => {
                 // What was not told goes with the next report, once (`Rules.unreport`).
                 let left: Vec<aws.xray.SamplingStatisticsDocument> = documents.slice(at, documents.len())
-                live.with { mut l => l.rules.unreport(left) }
+                out.dropped_requests = out.dropped_requests.saturating_add(live.with { mut l => l.rules.unreport(left) })
                 out.failure = .Some(e)
                 break
             },
@@ -218,10 +244,15 @@ priv fn report(live: std.sync.Mutex<LiveState>, documents: Vec<aws.xray.Sampling
 /// X-Ray assigns this program a quota, then that quota for as long as X-Ray says, and the
 /// fixed rate of the rule decides for the requests the reservoir did not take. Once a quota
 /// has ended the rule borrows one request a second again until the next, as the AWS X-Ray
-/// SDK for Java does (before 2.0.0 its reservoir gave nothing then).
+/// SDK for Java does (before 2.0.0 its reservoir gave nothing then). A second of a rule is
+/// one of the clock, and a quota is given from its start, as that SDK gives it (`Reservoir`).
+///
+/// `decide` fails without random bytes of the system or with a clock before 1970, and
+/// `refresh` says in `Refreshed` what it left out or dropped: `left_out`,
+/// `dropped_requests`, `unprocessed`, `failure`.
 ///
 /// A report that does not reach X-Ray goes with the next one, once: what two reports in a
-/// row could not tell is dropped.
+/// row could not tell is dropped, and counted in `Refreshed.dropped_requests`.
 ///
 /// It calls `GetSamplingRules` and `GetSamplingTargets`, which the credentials of the
 /// program have to be allowed (`xray:GetSamplingRules`, `xray:GetSamplingTargets`). It reads
@@ -231,15 +262,24 @@ priv fn report(live: std.sync.Mutex<LiveState>, documents: Vec<aws.xray.Sampling
 pub layer Sampler.Live(options: Options): Sampler needs { aws.xray.XRay, std.sys.Clock, std.sys.Random } {
     let live: std.sync.Mutex<LiveState> = new_live(options)
 
-    fn decide(request: Request) -> Decision {
-        let now_ns = wall_ns()
-        let own = draw()
+    fn decide(request: Request) -> Decision fails { aws.Error } {
+        let now_ns = wall_ns()?
+        let own = draw()?
         live.with { mut l => l.rules.decide(request, own, now_ns) }
     }
 
     fn refresh() -> Refreshed {
-        let now_ns = wall_ns()
         let out = Refreshed {}
+        let now_ns: u64 = match try wall_ns() {
+            .Ok(ns) => ns,
+            .Err(e) => {
+                // Nothing is fetched or reported by a clock X-Ray's times cannot be held
+                // against: the failure says so, and the next refresh reads it again.
+                out.failure = .Some(e)
+                out.wait_ms = TARGETS_INTERVAL_S * 1000
+                return out
+            },
+        }
         if (live.with { mut l => l.rules.client_id.is_empty() }) {
             match try random_client_id() {
                 .Ok(id) => live.with { mut l => l.rules.client_id = id.clone() },
@@ -313,7 +353,7 @@ priv fn tape_decide(mut t: Tape, request: Request) -> Decision {
 pub layer Sampler.Scripted(decisions: Vec<Decision>): Sampler, Asked {
     let tape: std.sync.Mutex<Tape> = new_tape(decisions)
 
-    fn decide(request: Request) -> Decision {
+    fn decide(request: Request) -> Decision fails { aws.Error } {
         tape.with { mut t => tape_decide(mut t, request) }
     }
 

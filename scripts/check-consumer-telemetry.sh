@@ -250,7 +250,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
     let registry = metrics.Registry.new()
     defer registry.close()
     let .Ok(config) = (try aws.otlp.config_from_env()) else { return 1 }
-    let exporter = aws.otlp.Exporter.new(config, otel.Resource.with_service_name("consumer"), otel.Scope.new("consumer", "1.0.0"))
+    // It fails by a wall clock before 1970, which OTLP has no time for.
+    let .Ok(exporter) = (try aws.otlp.Exporter.new(config, otel.Resource.with_service_name("consumer"), otel.Scope.new("consumer", "1.0.0"))) else { return 1 }
     // A registry without a series: `export` sends nothing, and says so.
     // `export` has two failures, those of `otel` and those of `otel.http`: a `catch` takes both.
     let sent: Option<aws.otlp.Exported> = provide { tls.Disabled, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true }) } {
@@ -262,7 +263,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
     // No client of X-Ray answers offline: the sampler has no rules, and decides by the default.
     provide { aws.Call.Offline, aws.xray.XRay.Live, aws.xray_sampler.Sampler.Live(aws.xray_sampler.Options {}) } {
         let refreshed = aws.xray_sampler.Sampler.refresh()
-        let said = aws.xray_sampler.Sampler.decide(aws.xray_sampler.Request { service_name: "consumer" })
+        // A decision fails without random bytes of the system, or by a clock before 1970.
+        let .Ok(said) = (try aws.xray_sampler.Sampler.decide(aws.xray_sampler.Request { service_name: "consumer" })) else { return 1 }
         std.sys.Stdio.write_out("metrics go to ${exporter.config.url(.Metrics)}, ${exported.metrics} now; ${refreshed.rules} rules, the first request recorded: ${said.sampled}\n") ?? ()
     }
     0
@@ -407,7 +409,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
     let .Ok(config) = (try aws.otlp.config_from_env()) else { return 1 }
     // One try: nothing listens where the metrics are sent.
     config.max_retries = 0
-    let exporter = aws.otlp.Exporter.new(config, otel.Resource.with_service_name("gauges"), otel.Scope.new("gauges", "1.0.0"))
+    // It fails by a wall clock before 1970, which OTLP has no time for.
+    let .Ok(exporter) = (try aws.otlp.Exporter.new(config, otel.Resource.with_service_name("gauges"), otel.Scope.new("gauges", "1.0.0"))) else { return 1 }
     let to = exporter.config.url(.Metrics)
     // What the collector did not take is a failure of `otel.http`, and `export` has those of
     // `otel` too: a `catch` takes both, and names the one that says whether to try again.

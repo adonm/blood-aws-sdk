@@ -10,16 +10,20 @@ test "the extension subscribes to telemetry, and says what Lambda reports of eac
     ]
     // What Lambda sent before each of the three events. The report of an invocation comes
     // with the event after it.
-    let batches: Vec<Vec<aws.lambda_runtime.TelemetryEvent>> = [
-        [aws.lambda_runtime.TelemetryEvent.of("platform.start", "{\"requestId\":\"r1\"}")],
-        aws.lambda_runtime.TelemetryEvent.batch("[{\"time\":\"2022-10-12T00:03:50.000Z\",\"type\":\"function\",\"record\":\"hello Ada\"},{\"time\":\"2022-10-12T00:03:50.100Z\",\"type\":\"platform.report\",\"record\":{\"requestId\":\"r1\",\"status\":\"success\",\"metrics\":{\"durationMs\":101.5,\"billedDurationMs\":102,\"memorySizeMB\":512,\"maxMemoryUsedMB\":33}}}]"),
-        [aws.lambda_runtime.TelemetryEvent.function_log("hello world"), aws.lambda_runtime.TelemetryEvent.of("platform.report", "{\"requestId\":\"r2\",\"metrics\":{\"durationMs\":2,\"memorySizeMB\":512,\"maxMemoryUsedMB\":34}}")],
+    let batches: Vec<aws.lambda_runtime.TelemetryReceived> = [
+        aws.lambda_runtime.TelemetryReceived { events: [aws.lambda_runtime.TelemetryEvent.of("platform.start", "{\"requestId\":\"r1\"}")?] },
+        aws.lambda_runtime.TelemetryReceived { events: aws.lambda_runtime.TelemetryEvent.batch("[{\"time\":\"2022-10-12T00:03:50.000Z\",\"type\":\"function\",\"record\":\"hello Ada\"},{\"time\":\"2022-10-12T00:03:50.100Z\",\"type\":\"platform.report\",\"record\":{\"requestId\":\"r1\",\"status\":\"success\",\"metrics\":{\"durationMs\":101.5,\"billedDurationMs\":102,\"memorySizeMB\":512,\"maxMemoryUsedMB\":33}}}]")? },
+        // With the last event: a delivery the listener had no room for, which is said.
+        aws.lambda_runtime.TelemetryReceived {
+            events: [aws.lambda_runtime.TelemetryEvent.function_log("hello world"), aws.lambda_runtime.TelemetryEvent.of("platform.report", "{\"requestId\":\"r2\",\"metrics\":{\"durationMs\":2}}")?],
+            refused: [aws.lambda_runtime.TelemetryRefused { reason: .QueueFull, times: 1, bytes: 2048, last: "a delivery of 2048 bytes came while the queue had no room for it" }],
+        },
     ]
     provide { aws.lambda_runtime.ExtensionsApi.Scripted(said, events), aws.lambda_runtime.TelemetryApi.Scripted(batches), std.sys.Env.Test, std.sys.Stdio.Capture } {
         watch_telemetry()?
         let asked = aws.lambda_runtime.TelemetryRecorded.subscriptions()
         assert asked.len() == 1 && asked[0].what == "subscribe" && std.text.contains(asked[0].body, "\"types\":[\"platform\",\"function\"]")
-        assert (std.sys.Stdio.CaptureControl.stdout_text() ?? "") == "[watcher] registered beside greeter ($$LATEST)\n[watcher] telemetry: Lambda sends it to http://sandbox.localdomain:0\n[watcher] report r1: 101.5 ms, 33 MB of 512\n[watcher] report r2: 2.0 ms, 34 MB of 512\n[watcher] shutdown (SPINDOWN) after 2 lines of the function\n"
+        assert (std.sys.Stdio.CaptureControl.stdout_text() ?? "") == "[watcher] registered beside greeter ($$LATEST)\n[watcher] telemetry: Lambda sends it to http://sandbox.localdomain:0\n[watcher] report r1: 101.5 ms, 33 MB of 512\n[watcher] report r2: 2.0 ms\n[watcher] telemetry that was not taken, 1 times and 2048 bytes: a delivery of 2048 bytes came while the queue had no room for it\n[watcher] shutdown (SPINDOWN) after 2 lines of the function\n"
         ()
     }
 }

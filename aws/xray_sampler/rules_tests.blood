@@ -8,11 +8,13 @@ namespace aws.xray_sampler
 // none is of this package alone. The time and the draw are arguments here, where the
 // reference mocks a clock and patches its ratio sampler.
 //
-// One thing is not as the reference has it, on purpose: a reservoir that is borrowed from,
-// and the one of the default, start here with their second saved up, where the reference
-// starts every reservoir empty. The tests that have the numbers of the reference say where
-// they empty one first, and "a rule that borrows records the first request" is the
-// difference itself.
+// From 2.0.0 the reservoirs are not as the reference has them, on purpose: they count as
+// those of the AWS X-Ray SDK for Java (`aws/aws-xray-sdk-java` at commit `4cfad39`,
+// `reservoir/CentralizedReservoir.java` and `reservoir/Reservoir.java` under
+// `aws-xray-recorder-sdk-core/src/main/java/com/amazonaws/xray/strategy/sampling/`). The
+// tests of a reservoir name the lines of those files; the tests of the reference they
+// replaced had its numbers (`test_rate_limiter.py`, `test_rate_limiting_sampler.py`,
+// `test_fallback_sampler.py`), which a reservoir that counts by the second does not give.
 
 /// The time of the reference's mocked clock: `datetime.fromtimestamp(1707551387.0)`.
 const T0: u64 = 1_707_551_387_000_000_000
@@ -315,68 +317,60 @@ test "the type and the ARN of a request are read from the resource as the refere
     assert instance.resource_arn == ""
 }
 
-// test_rate_limiter.py: test_try_spend. Thirty a second, nothing saved up at the start.
-test "a reservoir gives its quota a second, and saves up no more than one second" {
-    let r = Reservoir.empty(30, T0)
-    assert taken(mut r, 100, T0) == 0
-    assert taken(mut r, 100, T0 + SECOND / 2) == 15
-    assert taken(mut r, 100, T0 + SECOND / 2 + 1000 * SECOND) == 30
+// CentralizedReservoir.java:79-98. Before 2.0.0, as the reference's rate limiter: nothing at
+// the start, fifteen after half a second.
+test "a reservoir gives its quota in each second of the clock, from the start of the second" {
+    let r = Reservoir.of(30)
+    assert taken(mut r, 100, T0) == 30
+    // The same second: nothing is left of it.
+    assert taken(mut r, 100, T0 + SECOND / 2) == 0
+    assert taken(mut r, 100, T0 + SECOND - 1) == 0
+    assert taken(mut r, 100, T0 + SECOND) == 30
+    // Nothing is saved up, however long it rested.
+    assert taken(mut r, 100, T0 + 1000 * SECOND + SECOND / 2) == 30
 }
 
-// test_rate_limiting_sampler.py: test_should_sample.
-test "a reservoir of thirty gives thirty a second however long it rested" {
-    let r = Reservoir.empty(30, T0)
-    let now = T0
-    assert taken(mut r, 100, now) == 0
-    now += SECOND / 2
-    assert taken(mut r, 100, now) == 15
-    now += SECOND
-    assert taken(mut r, 100, now) == 30
-    now += 5 * SECOND / 2
-    assert taken(mut r, 100, now) == 30
-    now += 1000 * SECOND
-    assert taken(mut r, 100, now) == 30
-}
-
-// test_rate_limiting_sampler.py: test_should_sample_with_quota_of_one.
-test "a reservoir of one gives one a second" {
-    let r = Reservoir.empty(1, T0)
-    let now = T0
-    assert taken(mut r, 50, now) == 0
-    now += SECOND / 2
-    assert taken(mut r, 50, now) == 0
+test "a reservoir of one gives one in each second of the clock" {
+    let r = Reservoir.of(1)
+    let now = T0 + SECOND / 2
+    assert taken(mut r, 50, now) == 1
     now += SECOND / 2
     assert taken(mut r, 50, now) == 1
+    now += SECOND / 2
+    assert taken(mut r, 50, now) == 0
     now += 1000 * SECOND
     assert taken(mut r, 50, now) == 1
 }
 
-// Of this package: a clock that goes back gives nothing, and takes nothing away.
-test "a reservoir is not confused by a clock that goes back" {
-    let r = Reservoir.full(2, T0)
-    assert taken(mut r, 10, T0 - 5 * SECOND) == 2
-    assert taken(mut r, 10, T0 - SECOND) == 0
-    assert taken(mut r, 10, T0 + SECOND / 2) == 1
-    let none = Reservoir.empty(0, T0)
+// CentralizedReservoir.java:81: `now.getEpochSecond() != currentEpoch`, so a second before
+// the last one is another second as well, and has its quota.
+test "a reservoir takes a clock that goes back for another second, as the SDK for Java does" {
+    let r = Reservoir.of(2)
+    assert taken(mut r, 10, T0) == 2
+    assert taken(mut r, 10, T0 - SECOND) == 2
+    assert taken(mut r, 10, T0 - SECOND / 2) == 0
+    assert taken(mut r, 10, T0) == 2
+    let none = Reservoir.of(0)
     assert taken(mut none, 10, T0 + 100 * SECOND) == 0
 }
 
-// test_fallback_sampler.py: test_should_sample, whose fixed rate is switched off as the
-// draw `NEVER` switches it off here. The reference's reservoir starts empty; so does this
-// one, emptied by hand.
-test "the default gives one request a second, as the reference's fallback" {
+// Reservoir.java:40-67, with the fixed rate switched off by the draw `NEVER`: the second
+// of the default is the one from its first request, not one of the clock. Before 2.0.0 the
+// default saved its second up as the reference's rate limiter does.
+test "the default gives one request in each second that starts with a request" {
     let rules = Rules.new(CLIENT_ID, T0)
-    rules.fallback = Reservoir.empty(1, T0)
     let now = T0
-    assert recorded(mut rules, 31, now) == 0
+    assert recorded(mut rules, 31, now) == 1
     now += 400_000_000
     assert recorded(mut rules, 30, now) == 0
     now += 400_000_000
     assert recorded(mut rules, 30, now) == 0
+    // 1.2 seconds on: the second from T0 is over, and the next is from here.
     now += 400_000_000
     assert recorded(mut rules, 30, now) == 1
     now += 400_000_000
     assert recorded(mut rules, 30, now) == 0
+    // 2.0 seconds on, another second of the clock and the same second of the default.
     now += 400_000_000
     assert recorded(mut rules, 30, now) == 0
     now += 400_000_000
@@ -478,16 +472,81 @@ test "a rule that is no longer among those fetched is dropped" {
     assert rules.names() == ["second_rule"]
 }
 
-// _rule_cache.py: update_sampling_rules leaves out a rule without a name and one of a
-// version other than 1.
-test "a rule without a name or of another version is left out" {
+// CentralizedRule.java:115-139 (`isValid`) of the AWS X-Ray SDK for Java: which rules it
+// leaves out. Before 2.0.0 nothing said a rule was left out, and one without a pattern
+// was kept: it matched no request and was reported on.
+test "a rule the sampler cannot decide by is left out, and said with why" {
     let rules = Rules.new(CLIENT_ID, T0)
     let unnamed = rule("", 1)
     unnamed.rule_name = .None
     let newer = rule("v2", 2)
     newer.version = .Some(2)
-    rules.update([unnamed, newer, rule("kept", 3)], T0)
+    let no_rate = rule("no-rate", 4)
+    no_rate.fixed_rate = .None
+    let no_size = rule("no-size", 5)
+    no_size.reservoir_size = .None
+    let no_priority = rule("no-priority", 6)
+    no_priority.priority = .None
+    let no_host = rule("no-host", 7)
+    no_host.host = .None
+    let no_path = rule("no-path", 8)
+    no_path.url_path = .None
+    let no_arn = rule("no-arn", 9)
+    no_arn.resource_arn = .None
+    let left_out = rules.update([unnamed, newer, no_rate, rule("kept", 3), no_size, no_priority, no_host, no_path, no_arn], T0)
     assert rules.names() == ["kept"]
+    assert left_out == [
+        "?: it has no `RuleName`",
+        "v2: its `Version` is 2, and this sampler reads version 1",
+        "no-rate: it has no `FixedRate`",
+        "no-size: it has no `ReservoirSize`",
+        "no-priority: it has no `Priority`",
+        "no-host: it has no `Host`",
+        "no-path: it has no `URLPath`",
+        "no-arn: it has no `ResourceARN`",
+    ]
+    // Only what is left out is reported on: one document, for the rule that is kept.
+    assert rules.report(T0).len() == 1
+    // Where this leaves that SDK (line 123): a rule that names an ARN or attributes is
+    // matched here, as AWS documents a rule, and kept.
+    let on_arn = rule("on-arn", 1)
+    on_arn.resource_arn = .Some("arn:aws:lambda:*")
+    on_arn.attributes = .Some(map_of([("tenant", "a*")]))
+    assert rules.update([on_arn], T0).is_empty() && rules.names() == ["on-arn"]
+}
+
+// Of this package: the model of X-Ray has the three numbers of a report as `Integer`.
+// Before 2.0.0 a count stopped at 2,147,483,647 and what came after it was never told.
+test "what one report cannot hold of a count goes with the next, and nothing of it is lost" {
+    let rules = Rules.new(CLIENT_ID, T0)
+    rules.update([rule("test", 1)], T0)
+    rules.applied[0].requests = 2_147_483_647 + 10
+    rules.applied[0].sampled = 2_147_483_647
+    rules.applied[0].borrowed = 7
+    let _ = rules.decide(Request {}, NEVER, T0)
+    let first = rules.report(T0)
+    assert first[0].request_count == .Some(2_147_483_647) && first[0].sampled_count == .Some(2_147_483_647) && first[0].borrow_count == .Some(8)
+    let second = rules.report(T0 + 10 * SECOND)
+    assert second[0].request_count == .Some(11) && second[0].sampled_count == .Some(1) && second[0].borrow_count == .Some(0)
+    // A report that fails puts back what it took, and no more.
+    assert rules.unreport(second) == 0
+    assert rules.report(T0 + 20 * SECOND)[0].request_count == .Some(11)
+}
+
+// CentralizedReservoir.java:46-48 (`now.isAfter(expiresAt)`): a time of X-Ray before 1970
+// is past. Before 2.0.0 it was read as 1970 itself.
+test "a quota that holds until a time before 1970 does not hold" {
+    assert is_after(0, -1) && !is_after(0, 0) && is_after(1, 0) && !is_after(5, 5) && is_after(6, 5)
+    let rules = Rules.new(CLIENT_ID, 0)
+    rules.update([rule("test", 1)], 0)
+    let past = aws.xray.GetSamplingTargetsResult {
+        sampling_target_documents: .Some([aws.xray.SamplingTargetDocument { rule_name: .Some("test"), reservoir_quota: .Some(5), reservoir_quota_ttl: .Some(std.time.Timestamp { ns: -1 }) }]),
+        last_rule_modification: .Some(std.time.Timestamp { ns: -1 }),
+    }
+    let assigned = rules.assign(past, 0)
+    assert !assigned.refresh_rules
+    assert rules.applied[0].expires_ns == .Some(-1) && rules.applied_as("test") == .Some((0.11, 1, true))
+    assert rules.decide(Request {}, NEVER, 0).how == .Borrowed
 }
 
 // test_rule_cache.py: test_update_sampling_targets.
@@ -544,7 +603,7 @@ test "a target replaces the rate and the reservoir of its rule, until the time i
     let until: u64 = 1_707_764_006_000_000_000
     rules.assign(answer([target("test", 1.0, 30, until, 10)], 0), T0)
     assert rules.applied_as("test") == .Some((1.0, 30, false))
-    assert rules.applied[0].expires_ns == .Some(until)
+    assert rules.applied[0].expires_ns == .Some(until.to_i64())
 }
 
 // test_sampling_rule_applier.py: test_populate_and_get_then_reset_statistics, where both
@@ -554,7 +613,7 @@ test "what was decided by a rule is reported once, and counted from zero again" 
     let ten = rule("test", 20)
     ten.reservoir_size = .Some(10)
     rules.update([ten], T0)
-    rules.applied[0].lender = Reservoir.full(3, T0)
+    rules.applied[0].lender = Reservoir.of(3)
     for _i in 0..3 { assert rules.decide(Request {}, NEVER, T0).sampled }
     let report = rules.report(T0)
     assert report.len() == 1
@@ -590,14 +649,15 @@ test "every rule is reported, with the time of the report" {
     assert report[1].client_id == CLIENT_ID
     // Of this package: a report that did not arrive is counted again.
     rules.applied[0].requests = 1
-    rules.unreport(report)
+    assert rules.unreport(report) == 0
     let next = rules.report(at)
     assert next[0].request_count == .Some(5) && next[0].sampled_count == .Some(2) && next[0].borrow_count == .Some(2)
     assert next[1].request_count == .Some(5)
 }
 
-// test_sampling_rule_applier.py: test_should_sample_logic_from_reservoir. The rule's fixed
-// rate is 0, and its borrowed reservoir starts empty, as the reference's.
+// test_sampling_rule_applier.py: test_should_sample_logic_from_reservoir, with the numbers
+// the AWS X-Ray SDK for Java gives (`CentralizedReservoir.java:50-57`, `79-98`): the rule's
+// fixed rate is 0.
 test "a rule borrows one request a second, then gives its quota until that ends" {
     let size: u64 = 10
     let ten = rule("test", 20)
@@ -605,7 +665,6 @@ test "a rule borrows one request a second, then gives its quota until that ends"
     ten.fixed_rate = .Some(0.0)
     let rules = Rules.new(CLIENT_ID, T0)
     rules.update([ten], T0)
-    rules.applied[0].lender = Reservoir.empty(1, T0)
     let now = T0 + 2 * SECOND
     // Borrowing: one, though two seconds passed.
     assert recorded(mut rules, size + 10, now) == 1
@@ -613,9 +672,9 @@ test "a rule borrows one request a second, then gives its quota until that ends"
     // The whole quota, ten of ten, though two seconds passed.
     now += 2 * SECOND
     assert recorded(mut rules, size + 10, now) == size
-    // Half of it after half a second.
+    // Nothing half a second later: it is the same second of the clock. Before 2.0.0, five.
     now += SECOND / 2
-    assert recorded(mut rules, size + 10, now) == 5
+    assert recorded(mut rules, size + 10, now) == 0
     // At the very time the quota holds until, it holds: what ends it is a time after that
     // one (`CentralizedReservoir.isExpired` of the AWS X-Ray SDK for Java: `now.isAfter`).
     now += 15 * SECOND / 2
@@ -628,7 +687,7 @@ test "a rule borrows one request a second, then gives its quota until that ends"
     assert rules.applied_as("test") == .Some((0.0, 1, true))
     let report = rules.report(now)
     assert report[0].request_count == .Some(100)
-    assert report[0].sampled_count == .Some(27)
+    assert report[0].sampled_count == .Some(22)
     assert report[0].borrow_count == .Some(2)
 }
 
@@ -714,24 +773,25 @@ test "what a failed report had counted goes with the next report once, and no fu
     for _i in 0..3 { let _ = rules.decide(pay, NEVER, T0) }
     let first = rules.report(T0 + 10 * SECOND)
     assert first[0].request_count == .Some(3) && first[0].sampled_count == .Some(1) && first[0].borrow_count == .Some(1)
-    rules.unreport(first)
+    assert rules.unreport(first) == 0
 
     for _i in 0..2 { let _ = rules.decide(pay, NEVER, T0 + 10 * SECOND) }
     let second = rules.report(T0 + 20 * SECOND)
     assert second[0].request_count == .Some(5) && second[0].sampled_count == .Some(2) && second[0].borrow_count == .Some(2)
     // That one fails too: the three of the first interval were sent twice, and are let go.
-    rules.unreport(second)
+    // Before 2.0.0 nothing said that they were: `unreport` counts them.
+    assert rules.unreport(second) == 3
 
     let _ = rules.decide(pay, NEVER, T0 + 20 * SECOND)
     let third = rules.report(T0 + 30 * SECOND)
     assert third[0].request_count == .Some(3) && third[0].sampled_count == .Some(2) && third[0].borrow_count == .Some(2)
-    rules.unreport(third)
+    assert rules.unreport(third) == 2
     // However many reports fail, one holds what two intervals counted and no more.
     for _round in 0..50 {
         for _i in 0..4 { let _ = rules.decide(pay, NEVER, T0 + 30 * SECOND) }
         let report = rules.report(T0 + 40 * SECOND)
         assert report[0].request_count is .Some(counted) && counted <= 8
-        rules.unreport(report)
+        let _ = rules.unreport(report)
     }
     // A report that reaches X-Ray leaves nothing behind.
     let told = rules.report(T0 + 50 * SECOND)
