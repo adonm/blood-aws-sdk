@@ -15,7 +15,7 @@ test "the function greets by name, fails one invocation and goes on" {
         aws.lambda_runtime.Invocation.of("r2", request("/fail", "")),
         aws.lambda_runtime.Invocation.of("r3", request("/", "")),
     ]
-    provide { aws.lambda_runtime.RuntimeApi.Scripted(events), std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.Stdio.Capture, aws.lambda_runtime.RuntimeApi.Scripted(events), std.sys.Env.Test, std.sys.Clock.Test } {
         std.sys.Env.Test.set("GREETING", "hello")
         serve()?
         let told = aws.lambda_runtime.Recorded.told()
@@ -30,7 +30,7 @@ test "the function greets by name, fails one invocation and goes on" {
 // #endregion test
 
 test "without its variable the function does not start, and Lambda is told why" {
-    provide { aws.lambda_runtime.RuntimeApi.Scripted([aws.lambda_runtime.Invocation.of("r1", "{}")]), std.sys.Env.Test, std.sys.Clock.Test } {
+    provide { std.sys.Stdio.Capture, aws.lambda_runtime.RuntimeApi.Scripted([aws.lambda_runtime.Invocation.of("r1", "{}")]), std.sys.Env.Test, std.sys.Clock.Test } {
         let got = try serve()
         assert got is .Err(_)
         let told = aws.lambda_runtime.Recorded.told()
@@ -47,7 +47,7 @@ test "the function that streams sends the HTTP head and the greeting, and says w
         aws.lambda_runtime.Invocation.of("r2", request("/fail", "")),
         aws.lambda_runtime.Invocation.of("r3", request("/cut", "")),
     ]
-    provide { aws.lambda_runtime.RuntimeApi.Scripted(events), std.sys.Env.Test } {
+    provide { std.sys.Stdio.Capture, aws.lambda_runtime.RuntimeApi.Scripted(events), std.sys.Env.Test } {
         std.sys.Env.Test.set("GREETING", "hello")
         serve_streaming()?
         let told = aws.lambda_runtime.Recorded.told()

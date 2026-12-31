@@ -177,17 +177,17 @@ pub layer RuntimeApi.WithExtension(endpoint: str, name: str): RuntimeApi needs {
 ///
 /// An `after` that fails ends the loop with its failure, as a Runtime API that fails does:
 /// the invocation was answered already, so there is nothing left to report it as.
-pub fn run_then<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws.Error>, after: (Context) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error } {
+pub fn run_then<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws.Error>, after: (Context) -> Result<(), aws.Error>) needs { RuntimeApi, std.sys.Stdio } fails { aws.Error } {
     loop {
         let .Some(inv) = RuntimeApi.next()? else { break }
         let id = inv.context.request_id.clone()
         let read: Result<E, std.json.Bad> = try read_event<E>(inv.payload)
         match read {
-            .Err(b) => RuntimeApi.report(id, Failure.of(invalid_event(b)))?,
+            .Err(b) => report_failure(id, invalid_event(b))?,
             .Ok(event) => {
                 match handler(event, inv.context) {
                     .Ok(out) => answer(id, std.bytes.of_str(std.json.encode(out)))?,
-                    .Err(e) => RuntimeApi.report(id, Failure.of(e))?,
+                    .Err(e) => report_failure(id, e)?,
                 }
             },
         }
@@ -200,13 +200,17 @@ pub fn run_then<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws
 
 /// New in 1.7.0. `run_raw` with something to do after each invocation, as `run_then` is to
 /// `run`.
-pub fn run_raw_then(handler: (Vec<u8>, Context) -> Result<Vec<u8>, aws.Error>, after: (Context) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error } {
+pub fn run_raw_then(handler: (Vec<u8>, Context) -> Result<Vec<u8>, aws.Error>, after: (Context) -> Result<(), aws.Error>) needs { RuntimeApi, std.sys.Stdio } fails { aws.Error } {
     loop {
         let .Some(inv) = RuntimeApi.next()? else { break }
         let id = inv.context.request_id.clone()
-        match handler(inv.payload, inv.context) {
-            .Ok(out) => answer(id, out)?,
-            .Err(e) => RuntimeApi.report(id, Failure.of(e))?,
+        if event_missing(inv.payload) is .Some(e) {
+            report_failure(id, e)?
+        } else {
+            match handler(inv.payload, inv.context) {
+                .Ok(out) => answer(id, out)?,
+                .Err(e) => report_failure(id, e)?,
+            }
         }
         match after(inv.context) {
             .Ok(_) => {},

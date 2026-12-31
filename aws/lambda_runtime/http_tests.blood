@@ -282,22 +282,26 @@ test "the id of an invocation is a part of a path, and nothing that would be ano
     }
 }
 
-test "the type of a failure goes into a header as what a header takes" {
-    let plain = failure_headers(Failure { error_message: "m", error_type: "NoSuchKey", stack_trace: [] })?
-    assert (aws.find_header(plain, "Content-Type") ?? "") == "application/vnd.aws.lambda.error+json"
-    assert (aws.find_header(plain, "Lambda-Runtime-Function-Error-Type") ?? "") == "NoSuchKey"
+test "a failure is told under the types AWS's runtime for Rust sends, whatever type it has itself" {
+    // `lambda-runtime/src/requests.rs:246` and `:58`. Before 2.0.0 the header had the type of
+    // the failure, with the bytes no header carries taken out of it.
+    let plain = failure_headers(INVOCATION_ERROR_TYPE)
+    assert plain.len() == 2 && (aws.find_header(plain, "Content-Type") ?? "") == "application/vnd.aws.lambda.error+json"
+    assert (aws.find_header(plain, "Lambda-Runtime-Function-Error-Type") ?? "") == "unhandled"
+    assert (aws.find_header(failure_headers(INIT_ERROR_TYPE), "Lambda-Runtime-Function-Error-Type") ?? "") == "Runtime.InitError"
+}
+
+test "the type of a failure of an extension goes into a header as what a header takes" {
+    let header = EXTENSION_ERROR_HEADER
+    assert error_type_value(Failure { error_message: "m", error_type: "NoSuchKey", stack_trace: [] }, header)? == .Some("NoSuchKey")
     // A type with a space in it is a value of a header, and goes as it is.
-    let spaced = failure_headers(Failure { error_message: "m", error_type: "Cut Short", stack_trace: [] })?
-    assert (aws.find_header(spaced, "Lambda-Runtime-Function-Error-Type") ?? "") == "Cut Short"
+    assert error_type_value(Failure { error_message: "m", error_type: "Cut Short", stack_trace: [] }, header)? == .Some("Cut Short")
     // A type no header carries is not rewritten into one that nobody gave: it fails, by
     // the type and with the message of the failure. Before 2.0.0 this was sent as `NoSuchKey:`.
-    let odd = try failure_headers(Failure { error_message: "the object is gone", error_type: "No Such\r\nKey: é", stack_trace: [] })
+    let odd = try error_type_value(Failure { error_message: "the object is gone", error_type: "No Such\r\nKey: é", stack_trace: [] }, header)
     assert odd is .Err(_)
-    if odd is .Err(e) { assert e.failed_as(aws.error.INVALID_INPUT) && std.text.contains(e.message, "Lambda-Runtime-Function-Error-Type") && std.text.contains(e.message, "the object is gone") }
-    // A failure without a type goes without the header, which is optional: before 2.0.0
-    // it was sent as `Unhandled`, a word of this library.
-    let none = failure_headers(Failure { error_message: "m", error_type: "", stack_trace: [] })?
-    assert aws.find_header(none, "Lambda-Runtime-Function-Error-Type") is .None && none.len() == 1
+    if odd is .Err(e) { assert e.failed_as(aws.error.INVALID_INPUT) && std.text.contains(e.message, header) && std.text.contains(e.message, "the object is gone") }
+    assert error_type_value(Failure { error_message: "m", error_type: "", stack_trace: [] }, header)? is .None
 }
 
 test "an answer that is streamed is a request in chunks, which this reads back as it wrote it" {
@@ -315,18 +319,18 @@ test "an answer that is streamed is a request in chunks, which this reads back a
     for n in sizes {
         let wire = chunk_bytes(text[0..n])
         assert std.text.starts_with(std.text.from_utf8_lossy(wire), "${hex_of(n)}\r\n")
-        wire.push_bytes(stream_end_bytes(.None)?)
+        wire.push_bytes(stream_end_bytes(.None))
         let back = dechunked(wire, 4096)?
         assert back.len() == n && std.text.from_utf8_lossy(back) == text[0..n]
     }
 
-    assert std.text.from_utf8_lossy(stream_end_bytes(.None)?) == "0\r\n\r\n"
-    // A failure after the first byte: its type as a header takes it, and the JSON Lambda
-    // reads a failure from, in base64.
+    assert std.text.from_utf8_lossy(stream_end_bytes(.None)) == "0\r\n\r\n"
+    // A failure after the first byte: the one type of a stream that failed, and the JSON
+    // Lambda reads a failure from, with its own type, in base64.
     let failure = Failure { error_message: "cut\r\nshort", error_type: "Cut Short", stack_trace: [] }
-    let end = std.text.from_utf8_lossy(stream_end_bytes(.Some(failure))?)
+    let end = std.text.from_utf8_lossy(stream_end_bytes(.Some(failure)))
     let body = std.enc.base64_str(std.bytes.of_str("{\"errorMessage\":\"cut\\r\\nshort\",\"errorType\":\"Cut Short\"}"), .Standard)
-    assert end == "0\r\nLambda-Runtime-Function-Error-Type: Cut Short\r\nLambda-Runtime-Function-Error-Body: ${body}\r\n\r\n"
+    assert end == "0\r\nLambda-Runtime-Function-Error-Type: Runtime.StreamError\r\nLambda-Runtime-Function-Error-Body: ${body}\r\n\r\n"
     assert !std.text.contains(body, "\r") && !std.text.contains(body, "\n")
     // The trailers are lines after the last chunk: the body before them is whole.
     let wire = chunk_bytes("abc")

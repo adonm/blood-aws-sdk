@@ -10,7 +10,16 @@ priv fn h(name: str, value: str) -> aws.Header {
     aws.Header { name: name.clone(), value: value.clone() }
 }
 
-test "an invocation without its id, its deadline or its event is no invocation, and a header Lambda did not send is not there" {
+test "an invocation without its id or its deadline is no invocation, and a header Lambda did not send is not there" {
+    provide { std.sys.Stdio.Capture } {
+        reads_invocations()?
+        // Nothing of all that was passed over.
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        ()
+    }
+}
+
+priv fn reads_invocations() needs { std.sys.Stdio } fails { aws.Error } {
     // The two headers that are required and the event: nothing more.
     let bare = invocation_of(next_answer([h("Lambda-Runtime-Aws-Request-Id", "r-1"), h("Lambda-Runtime-Deadline-Ms", "1542409706888")], "{}"))?
     assert bare.context.request_id == "r-1" && bare.context.deadline.ns == 1_542_409_706_888_000_000
@@ -30,12 +39,15 @@ test "an invocation without its id, its deadline or its event is no invocation, 
     assert full.context.invocation_id == .Some("i-7") && full.context.tenant_id == .Some("blue") && full.context.client_context == .Some("{}")
     assert full.context.invoked_function_arn == .Some("arn:aws:lambda:us-east-2:123456789012:function:f")
 
-    // Before 2.0.0: a deadline of 1970 for the first two, and an event of no bytes for the third.
+    // An empty body is an invocation, which each loop then fails as one with no event.
+    let empty = invocation_of(next_answer([h("Lambda-Runtime-Aws-Request-Id", "r-1"), h("Lambda-Runtime-Deadline-Ms", "1542409706888")], ""))?
+    assert empty.context.request_id == "r-1" && empty.payload.is_empty() && event_missing(empty.payload) is .Some(_)
+
+    // Before 2.0.0: a deadline of 1970 for the first two.
     let wrong: Vec<(Answer, str)> = [
         (next_answer([h("Lambda-Runtime-Aws-Request-Id", "r-1")], "{}"), "has no `Lambda-Runtime-Deadline-Ms`"),
         (next_answer([h("Lambda-Runtime-Aws-Request-Id", "r-1"), h("Lambda-Runtime-Deadline-Ms", "soon")], "{}"), "is `soon`, which is no number of milliseconds"),
         (next_answer([h("Lambda-Runtime-Aws-Request-Id", "r-1"), h("Lambda-Runtime-Deadline-Ms", "-5")], "{}"), "is -5, which is no instant"),
-        (next_answer([h("Lambda-Runtime-Aws-Request-Id", "r-1"), h("Lambda-Runtime-Deadline-Ms", "1542409706888")], ""), "the next invocation (`r-1`) has no event"),
         (next_answer([h("Lambda-Runtime-Deadline-Ms", "1542409706888")], "{}"), "has no `Lambda-Runtime-Aws-Request-Id`"),
     ]
     for case in wrong {
@@ -77,7 +89,7 @@ priv fn serve_raw_then(listener: std.os.Fd, bytes: str, replies: Vec<Reply>) -> 
     asked
 }
 
-priv fn answers_one(endpoint: str) -> Invocation needs { std.sys.Net } fails { aws.Error } {
+priv fn answers_one(endpoint: str) -> Invocation needs { std.sys.Net, std.sys.Stdio } fails { aws.Error } {
     provide { RuntimeApi.Live(endpoint) } {
         let first = must_next()?
         RuntimeApi.respond(first.context.request_id, std.bytes.of_str("{\"ok\":true}"))?
@@ -86,7 +98,7 @@ priv fn answers_one(endpoint: str) -> Invocation needs { std.sys.Net } fails { a
 }
 
 test "an answer without a length is read to the end of the connection, an interim answer before it is none, and the id of the attempt goes back" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
@@ -127,7 +139,7 @@ priv fn serve_last(move listener: std.os.Fd, reply: Reply) needs { std.sys.Net }
     }
 }
 
-priv fn answers_into_nothing(endpoint: str) -> Result<(), aws.Error> needs { std.sys.Net } fails { aws.Error } {
+priv fn answers_into_nothing(endpoint: str) -> Result<(), aws.Error> needs { std.sys.Net, std.sys.Stdio } fails { aws.Error } {
     provide { RuntimeApi.Live(endpoint) } {
         let first = must_next()?
         try RuntimeApi.respond(first.context.request_id, std.bytes.of_str("{}"))
@@ -135,7 +147,7 @@ priv fn answers_into_nothing(endpoint: str) -> Result<(), aws.Error> needs { std
 }
 
 test "where no connection can be opened after Lambda closed one, the next request fails with what the opening failed with" {
-    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         let port: u16 = match try std.sys.Net.local_port(listener) {
             .Ok(p) => p,
@@ -173,14 +185,14 @@ priv layer NoWatcher: std.sys.Signals needs { std.sys.Signals } {
     ..
 }
 
-priv fn graceful_once(endpoint: str) needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error } {
+priv fn graceful_once(endpoint: str) needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } fails { aws.Error } {
     provide { RuntimeApi.Graceful(endpoint) } {
         let _ = RuntimeApi.next()?
     }
 }
 
 test "Graceful without a watcher of signals is no layer, and an invocation that is there is served before the signal" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
@@ -271,10 +283,53 @@ test "a failure Lambda is told of has the type it was given, or none, and no sta
     assert std.json.encode(Failure { error_message: "m", error_type: "T", stack_trace: ["at a", "at b"] }) == "{\"errorMessage\":\"m\",\"errorType\":\"T\",\"stackTrace\":[\"at a\",\"at b\"]}"
     // A failure without a type says none: every member of the body is optional.
     assert std.json.encode(Failure { error_message: "m", error_type: "", stack_trace: [] }) == "{\"errorMessage\":\"m\"}"
-    // The end of a stream is told by the type: without one it is not sent as another's.
-    let untyped = try stream_end_bytes(.Some(Failure { error_message: "cut", error_type: "", stack_trace: [] }))
-    assert untyped is .Err(_)
-    if untyped is .Err(e) { assert e.failed_as(aws.error.INVALID_INPUT) && std.text.contains(e.message, "has no type") }
+    // The end of a stream that failed is told by one type, that of AWS's runtime for Rust
+    // (`lambda-runtime/src/types.rs:220-227`), and the failure's own is in the body, or is none.
+    let body = std.enc.base64_str(std.bytes.of_str("{\"errorMessage\":\"cut\"}"), .Standard)
+    assert std.text.from_utf8_lossy(stream_end_bytes(.Some(Failure { error_message: "cut", error_type: "", stack_trace: [] }))) == "0\r\nLambda-Runtime-Function-Error-Type: Runtime.StreamError\r\nLambda-Runtime-Function-Error-Body: ${body}\r\n\r\n"
+}
+
+test "an invocation id that is no text is ignored with a line in the log, as AWS's runtime for Rust ignores it" {
+    // `lambda-runtime/src/layers/api_response.rs:135-150`. Before 2.0.0 the id was not read.
+    provide { std.sys.Stdio.Capture } {
+        let inv = invocation_of(next_answer([h("Lambda-Runtime-Aws-Request-Id", "r-1"), h("Lambda-Runtime-Deadline-Ms", "1542409706888"), aws.Header { name: "Lambda-Runtime-Invocation-Id", value: "", not_text: .Some([0xff]) }], "{}"))?
+        assert inv.context.request_id == "r-1" && inv.context.invocation_id is .None
+        let log = std.sys.Stdio.Capture.stderr_text()?
+        assert std.text.starts_with(log, "aws.lambda_runtime: the invocation r-1: its `Lambda-Runtime-Invocation-Id` is ignored, and what is said of it goes back without one: ") && std.text.contains(log, "is not UTF-8")
+        ()
+    }
+}
+
+priv fn asks_live(endpoint: str) -> Option<Invocation> needs { std.sys.Net, std.sys.Stdio } fails { aws.Error } {
+    provide { RuntimeApi.Live(endpoint) } { RuntimeApi.next()? }
+}
+
+priv fn asks_graceful(endpoint: str) -> Option<Invocation> needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } fails { aws.Error } {
+    provide { RuntimeApi.Graceful(endpoint) } { RuntimeApi.next()? }
+}
+
+test "a 204 to `next` is no invocation: it is asked for again, with a line in the log for each" {
+    // `lambda-runtime/src/runtime.rs:680-686`. Before 2.0.0 the loop ended for the missing id.
+    for graceful in [false, true] {
+        provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks } {
+            let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+            defer { std.sys.Net.close(move listener) ?? () }
+            let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+            let asked: Vec<str> = []
+            let outcome = scope {
+                let client: std.tasks.Task<Option<Invocation>, aws.Error> = fork { if graceful { asks_graceful(endpoint)? } else { asks_live(endpoint)? } }
+                asked = serve_script(listener, [Reply { status: 204 }, Reply { status: 204 }, next_reply("r-1", "{}")])
+                std.tasks.Task.join(move client)
+            }
+            let got = outcome?
+            assert got is .Some(inv) && inv.context.request_id == "r-1"
+            assert asked.len() == 3
+            for request in asked { assert std.text.starts_with(request, "GET /2018-06-01/runtime/invocation/next ") }
+            let line = "aws.lambda_runtime: the Runtime API answered `next` with no event (HTTP 204): asking again\n"
+            assert std.sys.Stdio.Capture.stderr_text()? == "${line}${line}"
+            ()
+        }
+    }
 }
 
 priv fn registered(body: str) -> Answer {

@@ -73,7 +73,7 @@ priv fn stream(settings: Settings, request: aws.lambda_runtime.events.ApiGateway
 }
 
 /// `serve` for the function that streams.
-priv fn serve_streaming() needs { aws.lambda_runtime.RuntimeApi, std.sys.Env } fails { aws.Error } {
+priv fn serve_streaming() needs { aws.lambda_runtime.RuntimeApi, std.sys.Env, std.sys.Stdio } fails { aws.Error } {
     aws.lambda_runtime.start({ =>
         try {
             let settings = settings()?
@@ -109,7 +109,7 @@ priv fn serve_then() needs { aws.lambda_runtime.RuntimeApi, std.sys.Env, std.sys
 /// The whole function: what it sets up, then one invocation after the other until Lambda
 /// asks it to end. A failure before the first invocation is told to Lambda as a failure to
 /// start.
-priv fn serve() needs { aws.lambda_runtime.RuntimeApi, std.sys.Env, std.sys.Clock } fails { aws.Error } {
+priv fn serve() needs { aws.lambda_runtime.RuntimeApi, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
     aws.lambda_runtime.start({ =>
         try {
             let settings = settings()?

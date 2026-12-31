@@ -102,8 +102,8 @@ priv fn attempt_is(attempt: std.sync.Mutex<Attempt>, inv: Invocation) {
 }
 
 /// The header that echoes the id of the attempt, for what is said of the invocation
-/// `request_id`: there is one when Lambda gave that invocation one. Java and Rust echo it
-/// the same way (`LambdaRuntimeApiClientImpl.java:158-160`, `requests.rs:143-145`).
+/// `request_id`: there is one when Lambda gave that invocation one. AWS's runtime for Rust
+/// echoes it the same way (`lambda-runtime/src/requests.rs:143-145` and `:249-251`).
 priv fn attempt_headers(attempt: std.sync.Mutex<Attempt>, request_id: str) -> Vec<aws.Header> {
     let id: Option<str> = attempt.with { mut a => if a.request_id == request_id { a.invocation_id.clone() } else { .None } }
     match id {
@@ -187,16 +187,38 @@ priv const MAX_DEADLINE_MS: i64 = 9_223_372_036_854
 /// tenant id, and the ARN, which the Rust runtime replaces with a text of its own where it
 /// is missing (`types.rs:145-149`) and this leaves out.
 ///
-/// The event is the body: "The response body contains the payload from the invocation,
-/// which is a JSON document". An answer with no body is no event, and fails; before 2.0.0
-/// it was handed to the handler as an event of no bytes.
-priv fn invocation_of(a: Answer) -> Invocation fails { aws.Error } {
+/// What the runtime for Rust makes of an answer it cannot use, and this:
+///
+///   - without the id or the deadline it panics, which ends the function; so does the loop
+///     here, with a failure that names the header. The same for a deadline that is no number,
+///     which fails its loop (`types.rs:142-144`);
+///   - an answer without a body goes on as an invocation, and fails as an event that does not
+///     deserialize: that invocation is reported, and the loop goes on
+///     (`layers/api_response.rs:152-161`; `event_missing` here);
+///   - an invocation id that is no text is ignored with a warning, and the answer goes back
+///     without one (`api_response.rs:135-150`; "omitting it does not trigger a rejection");
+///     here the warning is a line in the log of the function;
+///   - it looks at no status of 400 and up in a release build, and hands the body of an error
+///     to the handler or panics for its headers. Here such a status fails `next`: Lambda
+///     documents those bodies as an `ErrorResponse`, and no event.
+///
+/// The library's own choices: an id or a deadline that is there and empty fails as one that is
+/// missing, because nothing can be answered under it; a deadline a `std.time.Timestamp` does
+/// not hold fails; and a trace header or a tenant id that is not UTF-8 fails by its name,
+/// where the runtime for Rust puts replacement characters in it (`types.rs:152-154`, `:157-159`).
+priv fn invocation_of(a: Answer) -> Invocation needs { std.sys.Stdio } fails { aws.Error } {
     accepted(a, "to hand over the next invocation")?
     let request_id = needed(a, "Lambda-Runtime-Aws-Request-Id")?
     let deadline = needed(a, "Lambda-Runtime-Deadline-Ms")?
     let ms = (try std.num.parse_i64(deadline)).ok() ?? fail malformed("the `Lambda-Runtime-Deadline-Ms` of the next invocation is `${deadline}`, which is no number of milliseconds")
     if ms < 0 || ms > MAX_DEADLINE_MS { fail malformed("the `Lambda-Runtime-Deadline-Ms` of the next invocation is ${ms}, which is no instant a `std.time.Timestamp` holds") }
-    if a.body.is_empty() { fail malformed("the next invocation (`${request_id}`) has no event: the body of the answer is empty") }
+    let invocation_id: Option<str> = match try said(a, INVOCATION_ID_HEADER) {
+        .Ok(id) => id,
+        .Err(e) => {
+            log_line("the invocation ${request_id}: its `${INVOCATION_ID_HEADER}` is ignored, and what is said of it goes back without one: ${e.message}")
+            .None
+        },
+    }
     Invocation {
         context: Context {
             request_id,
@@ -206,7 +228,7 @@ priv fn invocation_of(a: Answer) -> Invocation fails { aws.Error } {
             client_context: said(a, "Lambda-Runtime-Client-Context")?,
             cognito_identity: said(a, "Lambda-Runtime-Cognito-Identity")?,
             tenant_id: said(a, "Lambda-Runtime-Aws-Tenant-Id")?,
-            invocation_id: said(a, INVOCATION_ID_HEADER)?,
+            invocation_id,
         },
         payload: a.body.clone(),
     }
@@ -256,24 +278,28 @@ priv fn error_type_fault(error_type: str) -> Option<str> {
     .None
 }
 
-/// The headers of the report of the failure `f`: the content type Lambda documents for it
+/// The type AWS's runtime for Rust sends in `Lambda-Runtime-Function-Error-Type` for every
+/// failure of an invocation: a handler that failed, one that panicked, and an event that did
+/// not deserialize (`lambda-runtime/src/requests.rs:246`).
+priv const INVOCATION_ERROR_TYPE: str = "unhandled"
+
+/// The type it sends for a failure to start (`lambda-runtime/src/requests.rs:58`), in the form
+/// Lambda recommends, `<Category.Reason>`.
+priv const INIT_ERROR_TYPE: str = "Runtime.InitError"
+
+/// The type it sends at the end of a stream that failed (`lambda-runtime/src/types.rs:220-227`).
+priv const STREAM_ERROR_TYPE: str = "Runtime.StreamError"
+
+/// The headers of the report of a failure: the content type Lambda documents for it
 /// (`application/vnd.aws.lambda.error+json`, in the OpenAPI document of the Runtime API),
-/// and its type in `Lambda-Runtime-Function-Error-Type`, as it is.
+/// and `kind` in `Lambda-Runtime-Function-Error-Type`.
 ///
-/// A failure without a type has no such header, which is optional: nothing stands in for
-/// the type (`Unhandled` did, before 2.0.0). A type that cannot be the value of a header
-/// fails the report as `InvalidInput`, and says which byte: before 2.0.0 the bytes that
-/// could not travel were taken out of it and nobody was told.
-///
-/// The library's own choice: the header carries the type of the failure itself. AWS's
-/// runtimes send a fixed word there, `Runtime.UserException` or `Runtime.BadFunctionCode`
-/// for Java (`aws-lambda-java-libs`, commit 9f9998d,
-/// `aws-lambda-java-runtime-interface-client/src/main/java/com/amazonaws/services/lambda/runtime/api/client/runtimeapi/RapidErrorType.java:13-15`)
-/// and `unhandled` for Rust (`lambda-runtime/src/requests.rs:246`).
-priv fn failure_headers(f: Failure) -> Vec<aws.Header> fails { aws.Error } {
-    let out: Vec<aws.Header> = [aws.Header { name: "Content-Type", value: "application/vnd.aws.lambda.error+json" }]
-    if error_type_value(f, ERROR_TYPE_HEADER)? is .Some(value) { out.push(aws.Header { name: ERROR_TYPE_HEADER, value }) }
-    out
+/// `kind` is one of the three fixed words above, as AWS's runtime for Rust sends them: "The
+/// error type that the runtime encountered". The type of the failure itself is `errorType`
+/// in the body, which is what the caller of the function reads. Before 2.0.0 the header had
+/// that type too.
+priv fn failure_headers(kind: str) -> Vec<aws.Header> {
+    [aws.Header { name: "Content-Type", value: "application/vnd.aws.lambda.error+json" }, aws.Header { name: ERROR_TYPE_HEADER, value: kind.clone() }]
 }
 
 /// The type of the failure `f` as the value of the header `header`: nothing for a failure
@@ -325,11 +351,29 @@ priv fn ask(link: std.sync.Mutex<Option<std.os.Fd>>, endpoint: str, method: str,
     got?
 }
 
-priv fn live_next(link: std.sync.Mutex<Option<std.os.Fd>>, attempt: std.sync.Mutex<Attempt>, endpoint: str) -> Option<Invocation> needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+/// True when the answer to `next` is that there is no event (204), which is then asked for
+/// again after a line in the log.
+///
+/// Lambda documents no such answer. AWS's runtime for Rust ignores one in a debug build ("This
+/// is a way to keep the runtime alive when there are no events pending to be processed",
+/// `lambda-runtime/src/runtime.rs:680-686`) and panics for its missing headers in a release
+/// build. Blood code is not told which of the two it is, so the library's own choice is the first of
+/// them always; and the line, which the runtime for Rust does not write, is its own too.
+priv fn no_event_yet(a: Answer) -> bool needs { std.sys.Stdio } {
+    if a.status != 204 { return false }
+    log_line("the Runtime API answered `next` with no event (HTTP 204): asking again")
+    true
+}
+
+priv fn live_next(link: std.sync.Mutex<Option<std.os.Fd>>, attempt: std.sync.Mutex<Attempt>, endpoint: str) -> Option<Invocation> needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { aws.Error } {
     // No bound: Lambda answers when there is an invocation, and freezes the function until then.
-    let inv = invocation_of(ask(link, endpoint, "GET", "/${API_VERSION}/runtime/invocation/next", [], [], 0)?)?
-    attempt_is(attempt, inv)
-    .Some(inv)
+    loop {
+        let got = ask(link, endpoint, "GET", "/${API_VERSION}/runtime/invocation/next", [], [], 0)?
+        if no_event_yet(got) { continue }
+        let inv = invocation_of(got)?
+        attempt_is(attempt, inv)
+        return .Some(inv)
+    }
 }
 
 priv fn live_respond(link: std.sync.Mutex<Option<std.os.Fd>>, attempt: std.sync.Mutex<Attempt>, endpoint: str, stall_ns: u64, request_id: str, payload: Vec<u8>) needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
@@ -337,13 +381,13 @@ priv fn live_respond(link: std.sync.Mutex<Option<std.os.Fd>>, attempt: std.sync.
 }
 
 priv fn live_report(link: std.sync.Mutex<Option<std.os.Fd>>, attempt: std.sync.Mutex<Attempt>, endpoint: str, stall_ns: u64, request_id: str, failure: Failure) needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
-    let headers = failure_headers(failure)?
+    let headers = failure_headers(INVOCATION_ERROR_TYPE)
     headers.append_cloned(attempt_headers(attempt, request_id))
     accepted(ask(link, endpoint, "POST", path_of(request_id, "error")?, headers, failure_body(failure), stall_ns)?, "the failure of the invocation ${request_id}")?
 }
 
 priv fn live_init_failed(link: std.sync.Mutex<Option<std.os.Fd>>, endpoint: str, stall_ns: u64, failure: Failure) needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
-    accepted(ask(link, endpoint, "POST", "/${API_VERSION}/runtime/init/error", failure_headers(failure)?, failure_body(failure), stall_ns)?, "the failure to start")?
+    accepted(ask(link, endpoint, "POST", "/${API_VERSION}/runtime/init/error", failure_headers(INIT_ERROR_TYPE), failure_body(failure), stall_ns)?, "the failure to start")?
 }
 
 /// The head of the request that answers the invocation as a stream: the body follows in
@@ -382,15 +426,17 @@ priv fn chunk_bytes(bytes: [u8]) -> Vec<u8> {
 
 /// The end of a body in chunks: the chunk of no bytes, the trailers that say the answer
 /// failed where it did, and the empty line.
-priv fn stream_end_bytes(failure: Option<Failure>) -> Vec<u8> fails { aws.Error } {
+///
+/// The type in the trailer is the one AWS's runtime for Rust sends (`STREAM_ERROR_TYPE`).
+/// The body is "Base64-encoded information about the error"
+/// (https://docs.aws.amazon.com/lambda/latest/dg/runtimes-custom.html), whose form is not
+/// documented further. The library's own choice: the failure as JSON, as `/error` takes it,
+/// where the runtime for Rust sends the message alone: the type of the failure itself would
+/// reach nobody that way.
+priv fn stream_end_bytes(failure: Option<Failure>) -> Vec<u8> {
     let end = "0\r\n"
     if failure is .Some(f) {
-        // The trailer says that the stream failed: a failure without a type has none to
-        // say it with, and is not sent as one of a type nobody gave.
-        let .Some(kind) = error_type_value(f, ERROR_TYPE_HEADER)? else {
-            fail aws.Error { kind: .Config, code: aws.error.INVALID_INPUT, message: "the failure that ends the stream has no type, and Lambda is told that a stream failed by the type, in the trailer `${ERROR_TYPE_HEADER}`. The failure: ${f.error_message}" }
-        }
-        end.push("${ERROR_TYPE_HEADER}: ${kind}\r\n")
+        end.push("${ERROR_TYPE_HEADER}: ${STREAM_ERROR_TYPE}\r\n")
         end.push("Lambda-Runtime-Function-Error-Body: ${std.enc.base64_str(failure_body(f), .Standard)}\r\n")
     }
     end.push("\r\n")
@@ -426,10 +472,10 @@ priv fn no_such_stream(request_id: str, open: str) -> aws.Error {
 /// sent where the answer is there already (`send_more_or_answer`), and after they could not
 /// be sent where Lambda closed the connection first (`send_or_answer`). The stream is over
 /// either way, and so is the request on the connection, which Lambda takes no more of: after
-/// any early answer the connection is opened anew for what is asked next. A status from 400
-/// to 499 is the refusal of this answer (`RuntimeApiRefused` with that status, as `respond`
-/// fails for the same answer). A status from 500 on is the Runtime API failing, and so is an
-/// answer with a status under 400 to a stream that is not whole, a connection that broke
+/// any early answer the connection is opened anew for what is asked next. A status that is no
+/// success fails as `RuntimeApiRefused` with that status, as `respond` does for the same
+/// answer (`refuses_this_one` says which of them end the loop). The Runtime API failing is a
+/// success said of a stream that is not whole, a connection that broke
 /// with no answer to read, and one that took none of the bytes for `stall_ns` (0: no bound;
 /// `RuntimeApiTimeout`), which is opened anew as well.
 priv fn stream_send(mut l: Option<std.os.Fd>, endpoint: str, stall_ns: u64, streaming: std.sync.Mutex<str>, bytes: [u8], doing: str, more: bool) needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
@@ -487,7 +533,7 @@ priv fn stream_close_on(mut l: Option<std.os.Fd>, endpoint: str, stall_ns: u64, 
     let open = stream_of(streaming)
     if open.is_empty() || open != request_id { fail no_such_stream(request_id, open) }
     let doing = "the streamed answer of the invocation ${request_id}"
-    stream_send(mut l, endpoint, stall_ns, streaming, stream_end_bytes(failure)?, doing, true)?
+    stream_send(mut l, endpoint, stall_ns, streaming, stream_end_bytes(failure), doing, true)?
     // Whatever comes of it, this stream is over: the request ends here or the connection does.
     set_stream(streaming, "")
     let got: Result<Answer, aws.Error> = if l is .Some(conn) { try read_answer(conn, doing, stall_ns) } else { .Err(no_link()) }
@@ -541,7 +587,9 @@ priv layer NoPoll: std.sys.Poll {
 }
 
 /// The Runtime API Lambda runs beside the function, at `endpoint`: what `endpoint()` reads
-/// from `AWS_LAMBDA_RUNTIME_API`. One connection, opened when the layer is provided, which
+/// from `AWS_LAMBDA_RUNTIME_API`. What it passes over it says on the standard error
+/// (`std.sys.Stdio`, in its `needs` from 2.0.0): a 204 to `next`, an invocation id that is no
+/// text. One connection, opened when the layer is provided, which
 /// fails where there is nothing to connect to. It is opened anew only after an answer the
 /// Runtime API closes it with: one it gave before it had a request whole (413 for an answer
 /// that is too large, streamed or not), or one that says `Connection: close`.
@@ -556,7 +604,7 @@ priv layer NoPoll: std.sys.Poll {
 ///
 /// `next` waits without a bound. A SIGTERM ends the program on the spot, as it ends any
 /// program that does not watch for it: `Graceful` is the layer that watches.
-pub layer RuntimeApi.Live(endpoint: str): RuntimeApi needs { std.sys.Net } fails { aws.Error } {
+pub layer RuntimeApi.Live(endpoint: str): RuntimeApi needs { std.sys.Net, std.sys.Stdio } fails { aws.Error } {
     let link: std.sync.Mutex<Option<std.os.Fd>> = open_link(endpoint)?
     defer close_link(move link)
     let asked: std.sync.Mutex<bool> = new_flag()
@@ -611,7 +659,7 @@ pub layer RuntimeApi.Live(endpoint: str): RuntimeApi needs { std.sys.Net } fails
 /// `next` waits without a bound, as it does in `Live`: Lambda answers it when there is an
 /// invocation. Nor is the handler bounded: Lambda ends an invocation that outlives its
 /// deadline.
-pub layer RuntimeApi.Live.Bounded(endpoint: str, options: LiveOptions): RuntimeApi needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+pub layer RuntimeApi.Live.Bounded(endpoint: str, options: LiveOptions): RuntimeApi needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { aws.Error } {
     let link: std.sync.Mutex<Option<std.os.Fd>> = open_link(endpoint)?
     defer close_link(move link)
     let asked: std.sync.Mutex<bool> = new_flag()
@@ -730,16 +778,19 @@ priv fn graceful_answer(conn: std.os.Fd, watch: Option<std.sys.SignalWatcher>, e
 /// opened anew when the Runtime API said that it closes it (`Connection: close`): the
 /// invocation that came with it is answered on the new one. Before 1.7.0 this did not look,
 /// and the answer of such an invocation went to the connection that was closed.
-priv fn graceful_next_on(mut l: Option<std.os.Fd>, watch: Option<std.sys.SignalWatcher>, endpoint: str) -> Option<Invocation> needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error } {
-    linked(mut l, endpoint)?
-    let got: Result<Option<Answer>, aws.Error> = if l is .Some(conn) { try graceful_answer(conn, watch, endpoint) } else { .Err(no_link()) }
-    let .Some(answer) = got? else { return .None }
-    // Before the answer is read: what is said next needs a connection whatever this one holds.
-    if says_close(answer) { renew(mut l, endpoint) }
-    .Some(invocation_of(answer)?)
+priv fn graceful_next_on(mut l: Option<std.os.Fd>, watch: Option<std.sys.SignalWatcher>, endpoint: str) -> Option<Invocation> needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } fails { aws.Error } {
+    loop {
+        linked(mut l, endpoint)?
+        let got: Result<Option<Answer>, aws.Error> = if l is .Some(conn) { try graceful_answer(conn, watch, endpoint) } else { .Err(no_link()) }
+        let .Some(answer) = got? else { return .None }
+        // Before the answer is read: what is said next needs a connection whatever this one holds.
+        if says_close(answer) { renew(mut l, endpoint) }
+        if no_event_yet(answer) { continue }
+        return .Some(invocation_of(answer)?)
+    }
 }
 
-priv fn graceful_next(link: std.sync.Mutex<Option<std.os.Fd>>, attempt: std.sync.Mutex<Attempt>, watch: Option<std.sys.SignalWatcher>, endpoint: str) -> Option<Invocation> needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error } {
+priv fn graceful_next(link: std.sync.Mutex<Option<std.os.Fd>>, attempt: std.sync.Mutex<Attempt>, watch: Option<std.sys.SignalWatcher>, endpoint: str) -> Option<Invocation> needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } fails { aws.Error } {
     let got: Result<Option<Invocation>, aws.Error> = link.with { mut l => try graceful_next_on(mut l, watch, endpoint) }
     let found = got?
     if found is .Some(inv) { attempt_is(attempt, inv) }
@@ -766,7 +817,7 @@ priv fn graceful_next(link: std.sync.Mutex<Option<std.os.Fd>>, attempt: std.sync
 /// Nothing bounds how long a request takes to be written or its answer to come in this
 /// layer, as in `Live` and as in 1.3.0. `RuntimeApi.Graceful.With` is this layer with the
 /// bound (new in 1.4.0). `next` waits without a bound but for the SIGTERM.
-pub layer RuntimeApi.Graceful(endpoint: str): RuntimeApi needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error } {
+pub layer RuntimeApi.Graceful(endpoint: str): RuntimeApi needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } fails { aws.Error } {
     let link: std.sync.Mutex<Option<std.os.Fd>> = open_link(endpoint)?
     defer close_link(move link)
     let watch: Option<std.sys.SignalWatcher> = open_watch()?
@@ -812,7 +863,7 @@ pub layer RuntimeApi.Graceful(endpoint: str): RuntimeApi needs { std.sys.Net, st
 /// seconds in `LiveOptions {}`) is how long the Runtime API may take no byte of it, or send
 /// no byte of its answer to it, before the call fails as `RuntimeApiTimeout`. 0 is no
 /// bound, which is `RuntimeApi.Graceful`. `next` waits without a bound but for the SIGTERM.
-pub layer RuntimeApi.Graceful.With(endpoint: str, options: LiveOptions): RuntimeApi needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error } {
+pub layer RuntimeApi.Graceful.With(endpoint: str, options: LiveOptions): RuntimeApi needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } fails { aws.Error } {
     let link: std.sync.Mutex<Option<std.os.Fd>> = open_link(endpoint)?
     defer close_link(move link)
     let watch: Option<std.sys.SignalWatcher> = open_watch()?

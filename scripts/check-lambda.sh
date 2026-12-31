@@ -335,9 +335,11 @@ invoke() {
 invoke_large() {
   awk -v n="$2" 'BEGIN { s = ""; for (i = 0; length(s) < n; i++) s = s i "-"; printf "%s", substr(s, 1, n) }' >"$work/name.sent"
   {
-    printf '{"version":"2.0","rawPath":"/large","queryStringParameters":{"name":"'
+    # The event with a mark where the name goes: what is before it, the name, what is after.
+    event=$(http_event /large '' '"queryStringParameters":{"name":"@"},')
+    printf '%s' "${event%%@*}"
     cat "$work/name.sent"
-    printf '"},"isBase64Encoded":false}'
+    printf '%s' "${event#*@}"
   } >"$work/event.json"
   curl --silent --show-error --noproxy '*' --max-time 120 --header 'Content-Type: application/json' \
     --data-binary "@$work/event.json" --output "$work/answer.json" \
@@ -406,10 +408,12 @@ runtime_pid() {
   pgrep -P "$emulator" 2>/dev/null | head -n 1
 }
 
-# An event as an HTTP API of API Gateway sends it (payload format 2.0), cut to what matters.
+# An event as an HTTP API of API Gateway sends it (payload format 2.0), with every
+# member AWS documents as always there: an event that lacks one is none to the function
+# (new in 2.0.0).
 http_event() {
   # shellcheck disable=SC2016
-  printf '{"version":"2.0","routeKey":"$default","rawPath":"%s","rawQueryString":"%s","headers":{"host":"example.invalid"},%s"requestContext":{"accountId":"123456789012","apiId":"api-id","domainName":"example.invalid","http":{"method":"GET","path":"%s","protocol":"HTTP/1.1","sourceIp":"192.0.2.1","userAgent":"curl"},"requestId":"id","routeKey":"$default","stage":"$default","time":"12/Mar/2020:19:03:58 +0000","timeEpoch":1583348638390},"isBase64Encoded":false}' \
+  printf '{"version":"2.0","routeKey":"$default","rawPath":"%s","rawQueryString":"%s","headers":{"host":"example.invalid"},%s"requestContext":{"accountId":"123456789012","apiId":"api-id","domainName":"example.invalid","domainPrefix":"example","http":{"method":"GET","path":"%s","protocol":"HTTP/1.1","sourceIp":"192.0.2.1","userAgent":"curl"},"requestId":"id","routeKey":"$default","stage":"$default","time":"12/Mar/2020:19:03:58 +0000","timeEpoch":1583348638390},"isBase64Encoded":false}' \
     "$1" "$2" "$3" "$1"
 }
 

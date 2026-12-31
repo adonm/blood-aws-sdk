@@ -1371,14 +1371,14 @@ fn aws.lambda_runtime.events.KafkaRecord.header(record: KafkaRecord, key: str) -
 fn aws.lambda_runtime.events.RabbitMqBasicProperties.header_text(properties: RabbitMqBasicProperties, name: str) -> Option<str> fails { aws.Error }
 fn aws.lambda_runtime.events.SqsMessage.sns_message(message: SqsMessage) -> SnsMessage fails { aws.Error }
 fn aws.lambda_runtime.extension_name() -> str needs { std.sys.Env } fails { aws.Error }
-fn aws.lambda_runtime.run<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws.Error>) needs { RuntimeApi } fails { aws.Error }
+fn aws.lambda_runtime.run<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws.Error>) needs { RuntimeApi, std.sys.Stdio } fails { aws.Error }
 fn aws.lambda_runtime.run_extension(handler: (ExtensionEvent) -> Result<(), aws.Error>) needs { ExtensionsApi } fails { aws.Error }
-fn aws.lambda_runtime.run_raw(handler: (Vec<u8>, Context) -> Result<Vec<u8>, aws.Error>) needs { RuntimeApi } fails { aws.Error }
-fn aws.lambda_runtime.run_raw_then(handler: (Vec<u8>, Context) -> Result<Vec<u8>, aws.Error>, after: (Context) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error }
-fn aws.lambda_runtime.run_streaming<E: std.Json>(handler: (E, Context, mut ResponseStream) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error }
-fn aws.lambda_runtime.run_streaming_raw(handler: (Vec<u8>, Context, mut ResponseStream) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error }
+fn aws.lambda_runtime.run_raw(handler: (Vec<u8>, Context) -> Result<Vec<u8>, aws.Error>) needs { RuntimeApi, std.sys.Stdio } fails { aws.Error }
+fn aws.lambda_runtime.run_raw_then(handler: (Vec<u8>, Context) -> Result<Vec<u8>, aws.Error>, after: (Context) -> Result<(), aws.Error>) needs { RuntimeApi, std.sys.Stdio } fails { aws.Error }
+fn aws.lambda_runtime.run_streaming<E: std.Json>(handler: (E, Context, mut ResponseStream) -> Result<(), aws.Error>) needs { RuntimeApi, std.sys.Stdio } fails { aws.Error }
+fn aws.lambda_runtime.run_streaming_raw(handler: (Vec<u8>, Context, mut ResponseStream) -> Result<(), aws.Error>) needs { RuntimeApi, std.sys.Stdio } fails { aws.Error }
 fn aws.lambda_runtime.run_telemetry_extension(last_wait_ms: u64, handler: (ExtensionEvent, TelemetryReceived) -> Result<(), aws.Error>) needs { ExtensionsApi, TelemetryApi } fails { aws.Error }
-fn aws.lambda_runtime.run_then<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws.Error>, after: (Context) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error }
+fn aws.lambda_runtime.run_then<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws.Error>, after: (Context) -> Result<(), aws.Error>) needs { RuntimeApi, std.sys.Stdio } fails { aws.Error }
 fn aws.lambda_runtime.start(body: () -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error }
 fn aws.lambda_runtime.start_extension(events: ExtensionEvents, body: (Registration) -> Result<(), aws.Error>) needs { ExtensionsApi } fails { aws.Error }
 fn aws.metrics.Instruments.close(move i: Instruments)
@@ -1584,10 +1584,10 @@ layer aws.crt.Live(options: Options): aws.Transport, aws.Signer, aws.Credentials
 layer aws.crt.Live.WithProvider(options: Options): aws.Transport, aws.Signer needs { Native, aws.CredentialsProvider, std.sys.Clock, std.sys.Poll } fails { aws.Error }
 layer aws.lambda_runtime.ExtensionsApi.Live(endpoint: str, name: str): ExtensionsApi needs { std.sys.Net } fails { aws.Error }
 layer aws.lambda_runtime.ExtensionsApi.Scripted(registration: Registration, events: Vec<ExtensionEvent>): ExtensionsApi, ExtensionRecorded
-layer aws.lambda_runtime.RuntimeApi.Graceful(endpoint: str): RuntimeApi needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error }
-layer aws.lambda_runtime.RuntimeApi.Graceful.With(endpoint: str, options: LiveOptions): RuntimeApi needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error }
-layer aws.lambda_runtime.RuntimeApi.Live(endpoint: str): RuntimeApi needs { std.sys.Net } fails { aws.Error }
-layer aws.lambda_runtime.RuntimeApi.Live.Bounded(endpoint: str, options: LiveOptions): RuntimeApi needs { std.sys.Net, std.sys.Poll } fails { aws.Error }
+layer aws.lambda_runtime.RuntimeApi.Graceful(endpoint: str): RuntimeApi needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } fails { aws.Error }
+layer aws.lambda_runtime.RuntimeApi.Graceful.With(endpoint: str, options: LiveOptions): RuntimeApi needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } fails { aws.Error }
+layer aws.lambda_runtime.RuntimeApi.Live(endpoint: str): RuntimeApi needs { std.sys.Net, std.sys.Stdio } fails { aws.Error }
+layer aws.lambda_runtime.RuntimeApi.Live.Bounded(endpoint: str, options: LiveOptions): RuntimeApi needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { aws.Error }
 layer aws.lambda_runtime.RuntimeApi.Scripted(events: Vec<Invocation>): RuntimeApi, Recorded
 layer aws.lambda_runtime.RuntimeApi.WithExtension(endpoint: str, name: str): RuntimeApi needs { RuntimeApi, std.sys.Net } fails { aws.Error }
 layer aws.lambda_runtime.TelemetryApi.Live(endpoint: str, name: str, options: TelemetryOptions): ExtensionsApi, TelemetryApi needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { aws.Error }

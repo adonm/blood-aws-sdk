@@ -13,7 +13,7 @@ priv fn logs(log: std.sync.Mutex<Vec<str>>, line: str) {
 test "run_then calls what comes after once Lambda was told of the invocation, whether it was answered or failed" {
     let log = new_log()
     let events: Vec<Invocation> = [Invocation.of("r1", "{\"name\":\"Ada\"}"), Invocation.of("r2", "{\"name\":\"nobody\"}"), Invocation.of("r3", "[1]")]
-    let ended: Result<u64, aws.Error> = provide { RuntimeApi.Scripted(events) } {
+    let ended: Result<u64, aws.Error> = provide { std.sys.Stdio.Capture, RuntimeApi.Scripted(events) } {
         let ran = try run_then<Ask, Said>({ ask, ctx => try greet(ask, ctx) }, { ctx =>
             // What Lambda was told so far: the invocation this follows is the last of it.
             let told = Recorded.told()
@@ -31,7 +31,7 @@ test "run_then calls what comes after once Lambda was told of the invocation, wh
 test "what comes after an invocation and fails ends the loop with its failure, and the next is not asked for" {
     let log = new_log()
     let events: Vec<Invocation> = [Invocation.of("r1", "one"), Invocation.of("r2", "two")]
-    let ended: Result<(), aws.Error> = provide { RuntimeApi.Scripted(events) } {
+    let ended: Result<(), aws.Error> = provide { std.sys.Stdio.Capture, RuntimeApi.Scripted(events) } {
         let ran = try run_raw_then({ payload, _ctx => .Ok(payload.clone()) }, { ctx =>
             logs(log, ctx.request_id)
             .Err(aws.Error { kind: .Transport, code: "FlushFailed", message: "nothing took it" })
@@ -99,7 +99,7 @@ priv fn plays_inside(listener: std.os.Fd) -> Vec<str> needs { std.sys.Net } {
     asked
 }
 
-priv fn serves_inside(endpoint: str, log: std.sync.Mutex<Vec<str>>) -> Result<(), aws.Error> needs { std.sys.Net } {
+priv fn serves_inside(endpoint: str, log: std.sync.Mutex<Vec<str>>) -> Result<(), aws.Error> needs { std.sys.Net, std.sys.Stdio } {
     try {
         provide { RuntimeApi.Live(endpoint), RuntimeApi.WithExtension(endpoint, "greeter-after") } {
             run_raw_then({ payload, ctx =>
@@ -114,7 +114,7 @@ priv fn serves_inside(endpoint: str, log: std.sync.Mutex<Vec<str>>) -> Result<()
 }
 
 test "a function that is an internal extension registers for INVOKE alone, and says it is done only after what follows the answer" {
-    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
@@ -149,9 +149,11 @@ test "a function that is an internal extension registers for INVOKE alone, and s
     }
 }
 
-priv fn registers_inside(endpoint: str, name: str) -> Result<(), aws.Error> needs { std.sys.Net } {
+priv fn registers_inside(endpoint: str, name: str) -> Result<(), aws.Error> needs { std.sys.Net, std.sys.Stdio } {
     try {
         provide { RuntimeApi.Live(endpoint), RuntimeApi.WithExtension(endpoint, name) } {
+            // Not reached: the layer fails.
+            let _ = RuntimeApi.next()?
             ()
         }
     }
@@ -175,7 +177,7 @@ priv fn refuses_inside(listener: std.os.Fd) -> Vec<str> needs { std.sys.Net } {
 }
 
 test "a registration of an internal extension that Lambda refuses, and a name that is none, fail the layer" {
-    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
@@ -229,7 +231,7 @@ priv fn plays_inside_closing(listener: std.os.Fd, registered: Reply) -> Vec<str>
 // the connection Lambda had closed, the function served one invocation, and its next
 // `next` failed with "the connection was closed before the answer was whole".
 test "a registration of an internal extension that Lambda answers as it closes the connection is followed on a new connection" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let closing = registered_reply(INSIDE_ID, "{\"functionName\":\"greeter\",\"functionVersion\":\"$$LATEST\",\"handler\":\"bootstrap\"}")
         closing.headers.push(aws.Header { name: "Connection", value: "close" })
         // An answer of HTTP/1.0 that does not say `keep-alive` says the same without a header.

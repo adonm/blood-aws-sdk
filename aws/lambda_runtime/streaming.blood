@@ -18,7 +18,8 @@
 ///
 /// Sources: `src/ResponseStream.js` and `src/HttpResponseStream.js` of
 /// https://github.com/aws/aws-lambda-nodejs-runtime-interface-client, and
-/// `lambda-runtime/src/requests.rs` of https://github.com/awslabs/aws-lambda-rust-runtime.
+/// `lambda-runtime/src/requests.rs` of https://github.com/awslabs/aws-lambda-rust-runtime,
+/// commit a9c7007.
 ///
 /// It has been run under the emulator of the Runtime API that AWS publishes
 /// (`scripts/check-lambda.sh`), which takes such an answer and hands its bytes to its caller
@@ -62,8 +63,8 @@ pub struct ResponseStream {
     priv written: u64 = 0
     /// The failure of the Runtime API that ended the stream: the loop ends with it.
     priv broken: Option<aws.Error> = .None
-    /// Lambda's refusal of this answer, which ended the stream (a status from 400 to 499,
-    /// 413 for one that grew too large): the failure of this invocation, and not of the loop.
+    /// Lambda's refusal of this answer, which ended the stream (413 for one that grew too
+    /// large; `refuses_this_one`): it ends this answer, and not the loop.
     priv refused: Option<aws.Error> = .None
 }
 
@@ -167,11 +168,10 @@ priv fn stream_begin(mut s: ResponseStream) needs { RuntimeApi } fails { aws.Err
 /// nothing and begins nothing.
 ///
 /// It fails when the Runtime API does, and every `write` after that fails the same way.
-/// Where Lambda refused the answer as it came (a status from 400 to 499: 413 for a stream
-/// that grew too large), that is the failure of this invocation, reported as `run` reports
-/// an answer Lambda refuses, and the loop goes on. Where the connection broke, or the
-/// Runtime API failed (a status from 500 on), the loop ends with that failure, whatever the
-/// handler makes of it.
+/// Where Lambda refused the answer as it came (413 for a stream that grew too large), that
+/// is written to the log of the function, as `run` does for an answer Lambda refuses, and
+/// the loop goes on. Where the connection broke, or the Runtime API failed (500), the loop
+/// ends with that failure, whatever the handler makes of it.
 pub fn ResponseStream.write(mut s: ResponseStream, bytes: [u8]) needs { RuntimeApi } fails { aws.Error } {
     if stream_over(s) is .Some(e) { fail e }
     // Nothing to send: the stream is not begun for it, and a handler that fails after it
@@ -190,29 +190,32 @@ pub fn ResponseStream.write_text(mut s: ResponseStream, text: str) needs { Runti
     s.write(std.bytes.of_str(text))?
 }
 
-/// Tells Lambda that the invocation failed because Lambda did not take its answer, as
-/// `refusal` says: the failure of that invocation, as for an answer of `run`
-/// (`answer_refused`). When Lambda refuses that report too, the loop ends with a failure
-/// that names the invocation and both statuses; before 2.0.0 it went on without a word.
-priv fn stream_refused(s: ResponseStream, refusal: aws.Error) needs { RuntimeApi } fails { aws.Error } {
-    answer_refused(s.request_id, "the function streamed ${s.written} bytes", refusal)?
+/// Goes on after `refusal`, with which Lambda did not take the stream, as `refused` does for
+/// an answer of `run`. `lost` is what the handler failed with, where it did and Lambda was
+/// not told; a handler that passed the refusal itself on has nothing more to say.
+priv fn stream_refused(s: ResponseStream, refusal: aws.Error, outcome: Result<(), aws.Error>) needs { std.sys.Stdio } fails { aws.Error } {
+    let lost: Option<aws.Error> = .None
+    if outcome is .Err(e) {
+        if !(e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.message == refusal.message) { lost = .Some(e.clone()) }
+    }
+    refused(s.request_id, "the streamed answer, after ${s.written} bytes", refusal, lost)?
 }
 
 /// Ends the stream of one invocation after its handler returned `outcome`.
-priv fn stream_settle(mut s: ResponseStream, outcome: Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error } {
+priv fn stream_settle(mut s: ResponseStream, outcome: Result<(), aws.Error>) needs { RuntimeApi, std.sys.Stdio } fails { aws.Error } {
     // A stream the Runtime API ended is the Runtime API failing: there is no telling what
     // of the request went out, and nothing more can be said on its connection.
     if s.broken is .Some(e) { fail e.clone() }
     // A stream Lambda refused as it came is over, whatever the handler returned after it.
     if s.refused is .Some(e) {
-        stream_refused(s, e)?
+        stream_refused(s, e, outcome)?
         return
     }
     let failure: Option<Failure> = .None
     if outcome is .Err(e) {
         // Nothing went out yet: the invocation failed, as one of `run` does.
         if !s.opened {
-            RuntimeApi.report(s.request_id, Failure.of(e))?
+            report_failure(s.request_id, e)?
             return
         }
         failure = .Some(Failure.of(e))
@@ -221,17 +224,12 @@ priv fn stream_settle(mut s: ResponseStream, outcome: Result<(), aws.Error>) nee
     // head where one was set.
     let begun = try stream_begin(mut s)
     if begun is .Err(e) {
-        if s.refused is .Some(refusal) {
-            stream_refused(s, refusal)?
-            return
-        }
-        fail e
+        stream_refused(s, e, outcome)?
+        return
     }
     let closed = try RuntimeApi.stream_close(s.request_id, failure)
-    let .Err(e) = closed else { return }
-    if !refuses_this_one(e) { fail e }
-    // Lambda took the request and refused the answer for what it is.
-    stream_refused(s, e)?
+    // Lambda took the request and refused the answer for what it is, or it failed.
+    if closed is .Err(e) { stream_refused(s, e, outcome)? }
 }
 
 /// New in 1.4.0. `run` for a handler that streams its answer: each event is read as `E`
@@ -241,8 +239,9 @@ priv fn stream_settle(mut s: ResponseStream, outcome: Result<(), aws.Error>) nee
 ///
 /// A handler that fails before it wrote a byte has failed its invocation, which is
 /// reported as `run` reports it. One that fails after its first byte ends a stream that
-/// is already the answer: the failure goes out at the end of it (`Failure.of`, in the
-/// trailers of the request). Lambda takes such an answer as one that succeeded and hands
+/// is already the answer: the failure goes out at the end of it, in the trailers of the
+/// request (the type `Runtime.StreamError`, and `Failure.of` as the body, with the type of
+/// the failure itself). Lambda takes such an answer as one that succeeded and hands
 /// the failure on with it: a caller of `InvokeWithResponseStream` finds it in the event
 /// `InvokeComplete` (`ErrorCode`, `ErrorDetails`). The caller of a function URL has no such
 /// place: on AWS (seen on 2026-12-29) the answer ended there as a whole one, with the
@@ -251,10 +250,8 @@ priv fn stream_settle(mut s: ResponseStream, outcome: Result<(), aws.Error>) nee
 /// behind a function URL that wants its caller to know writes the failure into the answer
 /// itself: a head with a status of its own before the first byte, a last line after it. An event
 /// that is no `E` is reported as `InvalidEvent`, without the handler being asked. An answer
-/// Lambda refuses with a status from 400 to 499, at its end or while it is written (413 for
-/// one that grew too large), is reported as the failure of its invocation, with the type
-/// `RuntimeApiRefused`, as `run` reports one. The loop goes on after each of these, unless
-/// Lambda refuses that report as well: then it ends, as `run` does.
+/// Lambda refuses, at its end or while it is written (413 for one that grew too large), is
+/// written to the log of the function, as `run` does. The loop goes on after each of these.
 ///
 /// It fails when the Runtime API does, as `run` does, and also when a `write` failed for
 /// another reason than such a refusal: a stream that broke half way leaves nothing to go
@@ -264,13 +261,13 @@ priv fn stream_settle(mut s: ResponseStream, outcome: Result<(), aws.Error>) nee
 /// with the invoke mode `RESPONSE_STREAM`, or `InvokeWithResponseStream`. For a function
 /// URL the handler calls `ResponseStream.set_http_head` first, and says the content type
 /// of the answer among the headers of that head, not with `set_content_type`.
-pub fn run_streaming<E: std.Json>(handler: (E, Context, mut ResponseStream) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error } {
+pub fn run_streaming<E: std.Json>(handler: (E, Context, mut ResponseStream) -> Result<(), aws.Error>) needs { RuntimeApi, std.sys.Stdio } fails { aws.Error } {
     loop {
         let .Some(inv) = RuntimeApi.next()? else { break }
         let id = inv.context.request_id.clone()
         let read: Result<E, std.json.Bad> = try read_event<E>(inv.payload)
         match read {
-            .Err(b) => RuntimeApi.report(id, Failure.of(invalid_event(b)))?,
+            .Err(b) => report_failure(id, invalid_event(b))?,
             .Ok(event) => {
                 let stream = ResponseStream { request_id: id }
                 let outcome = handler(event, inv.context, mut stream)
@@ -280,11 +277,17 @@ pub fn run_streaming<E: std.Json>(handler: (E, Context, mut ResponseStream) -> R
     }
 }
 
-/// New in 1.4.0. `run_streaming` for a handler that reads the event itself, as bytes.
-pub fn run_streaming_raw(handler: (Vec<u8>, Context, mut ResponseStream) -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error } {
+/// New in 1.4.0. `run_streaming` for a handler that reads the event itself, as bytes. An
+/// invocation with no event at all fails as `InvalidEvent`, as under `run_raw`.
+pub fn run_streaming_raw(handler: (Vec<u8>, Context, mut ResponseStream) -> Result<(), aws.Error>) needs { RuntimeApi, std.sys.Stdio } fails { aws.Error } {
     loop {
         let .Some(inv) = RuntimeApi.next()? else { break }
-        let stream = ResponseStream { request_id: inv.context.request_id.clone() }
+        let id = inv.context.request_id.clone()
+        if event_missing(inv.payload) is .Some(e) {
+            report_failure(id, e)?
+            continue
+        }
+        let stream = ResponseStream { request_id: id }
         let outcome = handler(inv.payload, inv.context, mut stream)
         stream_settle(mut stream, outcome)?
     }

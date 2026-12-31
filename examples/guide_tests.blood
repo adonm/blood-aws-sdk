@@ -484,7 +484,7 @@ test "an unset idempotency token is a UUID made from std.sys.Random" {
         assert sent.len() == 1
         assert sent[0].method == "POST"
         assert sent[0].url == "https://scheduler.eu-west-1.amazonaws.com/schedule-groups/nightly"
-        assert (sent[0].header("user-agent") ?? "") == "blood-aws/1.8.1 app/tests"
+        assert (sent[0].header("user-agent") ?? "") == "blood-aws/2.0.0 app/tests"
         assert std.text.from_utf8_lossy(sent[0].body) == "{\"ClientToken\":\"e220a839-7b1d-4daf-ae78-9e6aa1b965f4\"}"
     }
 }
@@ -1582,6 +1582,8 @@ test "a batch is sent on, and the message that could not be is the one SQS hands
         // Amazon SQS: it takes the first message and refuses the second.
         examples.guide.Scripted([examples.guide.ok("{\"MessageId\":\"sent-1\"}"), examples.guide.refused(400, "AWS.SimpleQueueService.NonExistentQueue")]),
         aws.sqs.Sqs.Live,
+        // The log of the function, where `run` writes what Lambda refuses.
+        std.sys.Stdio.Capture,
     } {
         aws.lambda_runtime.run<aws.lambda_runtime.events.SqsEvent, aws.lambda_runtime.events.SqsBatchResponse>({ event, _ctx =>
             .Ok(forward("https://sqs.eu-west-1.amazonaws.com/123456789012/next", event))
@@ -1596,7 +1598,7 @@ test "a batch is sent on, and the message that could not be is the one SQS hands
 // #endregion lambda-test
 
 test "a raw handler answers the bytes of an event with bytes" {
-    provide { aws.lambda_runtime.RuntimeApi.Scripted([aws.lambda_runtime.Invocation.of("r-1", "not json at all")]) } {
+    provide { std.sys.Stdio.Capture, aws.lambda_runtime.RuntimeApi.Scripted([aws.lambda_runtime.Invocation.of("r-1", "not json at all")]) } {
         shout()?
         assert aws.lambda_runtime.Recorded.told()[0].body == "NOT JSON AT ALL"
         ()
@@ -1611,7 +1613,7 @@ priv fn record(sequence: str, data: str) -> str {
 test "a function behind a Kinesis stream names the first record it could not read" {
     // "aGk=" is "hi"; "/w==" is the byte 0xff, which is no text.
     let events: Vec<aws.lambda_runtime.Invocation> = [aws.lambda_runtime.Invocation.of("r1", "{\"Records\":[${record("1", "aGk=")},${record("2", "/w==")},${record("3", "aGk=")}]}"), aws.lambda_runtime.Invocation.of("r2", "{\"Records\":[${record("4", "aGk=")}]}")]
-    provide { aws.lambda_runtime.RuntimeApi.Scripted(events) } {
+    provide { std.sys.Stdio.Capture, aws.lambda_runtime.RuntimeApi.Scripted(events) } {
         aws.lambda_runtime.run<aws.lambda_runtime.events.KinesisEvent, aws.lambda_runtime.events.KinesisBatchResponse>({ event, _ctx => .Ok(first_unreadable(event)) })?
         let told = aws.lambda_runtime.Recorded.told()
         assert told.len() == 2 && told[0].body == "{\"batchItemFailures\":[{\"itemIdentifier\":\"2\"}]}" && told[1].body == "{\"batchItemFailures\":[]}"

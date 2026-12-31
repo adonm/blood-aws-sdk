@@ -94,7 +94,8 @@ pub struct Failure {
     pub error_type: str
     /// Where it went wrong, one frame a line. This package has none to give, and a failure
     /// without frames is sent without the member, as AWS's runtime for Rust sends it
-    /// (`lambda-runtime/src/diagnostic.rs:43-56`); before 2.0.0 an empty list was sent.
+    /// (`aws-lambda-rust-runtime`, commit a9c7007, as every line of it named in this file:
+    /// `lambda-runtime/src/diagnostic.rs:43-56`); before 2.0.0 an empty list was sent.
     @std.Json(rename: "stackTrace", default: true, omit_empty: true)
     pub stack_trace: Vec<str>
 }
@@ -102,9 +103,10 @@ pub struct Failure {
 /// The failure `e` as Lambda is told it: its code as the type, `e.describe()` as the
 /// message. An error without a code is a failure without a type.
 ///
-/// The library's own choice of type: the code of an `aws.Error` is the nearest it has to the
-/// name of the class or type AWS's runtimes send (Java, `LambdaErrorConverter.java:23`:
-/// `throwable.getClass().getName()`; Rust, `diagnostic.rs:69-70`: `type_name_of_val`).
+/// AWS's runtime for Rust sends the name of the error's own type (`diagnostic.rs:58-74`:
+/// `type_name_of_val`), and lets a program name a better one. The code of an `aws.Error` is
+/// the failure's own type here, and what it says of itself is the message, as there
+/// (`value.to_string()`).
 pub fn Failure.of(e: aws.Error) -> Failure {
     Failure { error_message: e.describe(), error_type: e.code.clone(), stack_trace: [] }
 }
@@ -193,58 +195,72 @@ priv fn invalid_event(b: std.json.Bad) -> aws.Error {
     aws.Error { kind: .Serialization, code: aws.lambda_runtime.error.INVALID_EVENT, message }
 }
 
-/// True when `e` is the Runtime API refusing one request for what that request is (a status
-/// from 400 to 499). The OpenAPI document of the Runtime API names 400, 403 and 413 for
-/// the answer of an invocation, 400 and 403 for its failure, and 500 for a "Container
-/// error. Non-recoverable state. Runtime should exit promptly."; a 500, a connection that
-/// broke and an answer that is no HTTP are not this, and end the loop.
+/// True when `e` is the Runtime API not taking one thing the function said of an invocation,
+/// and no sign that the function is to end: any status that is no success but 500.
+///
+/// 500 is the one Lambda documents as an end: "Container error. Non-recoverable state.
+/// Runtime should exit promptly."
+/// (https://docs.aws.amazon.com/lambda/latest/dg/runtimes-api.html). AWS's runtime for Rust
+/// goes on after every status that is no success, 500 among them
+/// (`lambda-runtime/src/layers/api_client.rs:102-127`); the documentation goes first, and
+/// decides for 500 alone. A connection that broke and an answer that is no HTTP end the loop,
+/// as they do there (`api_client.rs:129-135`).
 priv fn refuses_this_one(e: aws.Error) -> bool {
-    e.kind == .Service && e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.status >= 400 && e.status <= 499
+    e.kind == .Service && e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.status != 500
 }
 
-/// Tells Lambda that the invocation `id` failed because Lambda did not take its answer
-/// (`refusal`, a status from 400 to 499), of which `said` says the size.
-///
-/// This is what AWS's runtime for Java does with an answer the Runtime API refuses: the
-/// failure to post it is caught with the failures of the handler and reported as the error
-/// of the invocation, and where that report fails too, the loop ends with it
-/// (`AWSLambda.java:328-349`, commit 9f9998d). AWS's runtime for Rust writes a line to
-/// its log and asks for the next invocation in both cases
-/// (`lambda-runtime/src/layers/api_client.rs:102-127`); where the two differ, Java's way is
-/// taken. Before 2.0.0 a report that was refused was dropped and the loop went on: nobody
-/// was told of that invocation.
-///
-/// The type Lambda is told is `RuntimeApiRefused`, the code of the refusal and this
-/// library's own name, as Java sends the name of its own exception. Before 2.0.0 it was
-/// `Function.ResponseSizeTooLarge` for a 413 and `ResponseRefused` otherwise: the second
-/// was invented here, and for the first no source was found (not the Runtime API's page,
-/// not its OpenAPI document, not either runtime).
-priv fn answer_refused(id: str, said: str, refusal: aws.Error) needs { RuntimeApi } fails { aws.Error } {
-    let failure = Failure {
-        error_message: "${said}, and Lambda did not take the answer (HTTP ${refusal.status}): ${refusal.message}",
-        error_type: refusal.code.clone(),
-        stack_trace: [],
-    }
-    let told = try RuntimeApi.report(id, failure)
-    let .Err(again) = told else { return }
-    if !refuses_this_one(again) { fail again }
-    fail aws.Error {
-        kind: .Service,
-        code: aws.lambda_runtime.error.RUNTIME_API_REFUSED,
-        status: again.status,
-        message: "the invocation ${id}: Lambda did not take its answer (HTTP ${refusal.status}: ${refusal.message}), and did not take the report of that either (HTTP ${again.status}: ${again.message}): Lambda was told nothing of this invocation",
-    }
+/// Writes `line` to the standard error, which Lambda keeps in the log of the function, as
+/// one line: a line end inside it (what Lambda answered may have one) is written as `\n` or
+/// `\r`, so that it is one event of the log.
+priv fn log_line(line: str) needs { std.sys.Stdio } {
+    let flat = std.text.replace(std.text.replace(line, "\r", "\\r"), "\n", "\\n")
+    std.sys.Stdio.eprintln("aws.lambda_runtime: ${flat}")
 }
 
-/// Sends `payload` as the answer of the invocation `id`. An answer Lambda refuses for what
-/// it is (413, too large, above all) is the failure of that invocation: Lambda is told so
-/// (`answer_refused`), and the loop goes on when it took that. Any other failure is passed on.
-priv fn answer(id: str, payload: Vec<u8>) needs { RuntimeApi } fails { aws.Error } {
+/// Goes on after `refusal`, with which Lambda did not take `said`, what the function said of
+/// the invocation `id`; any other failure than such a refusal (`refuses_this_one`) is passed
+/// on, and ends the loop. `lost` is the failure Lambda was to be told, where there is one.
+///
+/// This is what AWS's runtime for Rust does for an answer and for the report of a failure
+/// alike: it writes the status to the log, says more for 410, posts nothing to `/error`,
+/// and asks for the next invocation ("runtime continues despite API errors",
+/// `lambda-runtime/src/layers/api_client.rs:102-127`). The line here has more than the one
+/// there: the invocation, what Lambda answered, which the runtime for Rust leaves for later
+/// (its issue 1110), and the failure that reached nobody.
+priv fn refused(id: str, said: str, refusal: aws.Error, lost: Option<aws.Error>) needs { std.sys.Stdio } fails { aws.Error } {
+    if !refuses_this_one(refusal) { fail refusal.clone() }
+    let line = "the invocation ${id}: Lambda did not take ${said} (HTTP ${refusal.status}): ${refusal.message}"
+    if refusal.status == 410 { line.push("; the invocation timed out or the answer was stale") }
+    if lost is .Some(e) { line.push("; the failure Lambda was not told: ${e.describe()}") }
+    log_line(line)
+}
+
+/// Tells Lambda that the invocation `id` failed with `e`. A report Lambda refuses is written
+/// to the log with the failure itself, and the loop goes on (`refused`).
+priv fn report_failure(id: str, e: aws.Error) needs { RuntimeApi, std.sys.Stdio } fails { aws.Error } {
+    let told = try RuntimeApi.report(id, Failure.of(e))
+    if told is .Err(refusal) { refused(id, "the report of its failure", refusal, .Some(e.clone()))? }
+}
+
+/// Sends `payload` as the answer of the invocation `id`. An answer Lambda refuses (413, too
+/// large, above all) is written to the log, and the loop goes on (`refused`).
+priv fn answer(id: str, payload: Vec<u8>) needs { RuntimeApi, std.sys.Stdio } fails { aws.Error } {
     let size = payload.len()
     let sent = try RuntimeApi.respond(id, payload)
-    let .Err(e) = sent else { return }
-    if !refuses_this_one(e) { fail e }
-    answer_refused(id, "the function answered with ${size} bytes", e)?
+    if sent is .Err(refusal) { refused(id, "the answer of ${size} bytes", refusal, .None)? }
+}
+
+/// The failure of an invocation that came without an event, for the loops whose handler
+/// reads the bytes itself; nothing where there are bytes.
+///
+/// "The response body contains the payload from the invocation, which is a JSON document"
+/// (https://docs.aws.amazon.com/lambda/latest/dg/runtimes-api.html), and no bytes are none.
+/// AWS's runtime for Rust reads every event as JSON, so that such a one is reported to
+/// `/error` as an event that does not deserialize, the handler is not called, and the loop
+/// goes on (`lambda-runtime/src/layers/api_response.rs:152-161`).
+priv fn event_missing(payload: [u8]) -> Option<aws.Error> {
+    if payload.len() > 0 { return .None }
+    .Some(aws.Error { kind: .Serialization, code: aws.lambda_runtime.error.INVALID_EVENT, message: "the invocation has no event: the body of Lambda's answer is empty" })
 }
 
 /// Serves invocations until the function is to end: each event is read as `E` and given to
@@ -257,25 +273,25 @@ priv fn answer(id: str, payload: Vec<u8>) needs { RuntimeApi } fails { aws.Error
 /// What is provided around this call is made once, when the function starts, and lives for
 /// as long as Lambda keeps the function; what `handler` does is done for each invocation.
 ///
-/// An answer Lambda refuses with a status from 400 to 499 (413 for one that is too large)
-/// does not end the loop either: it is reported as the failure of that invocation, with the
-/// type `RuntimeApiRefused`. When Lambda refuses that report as well, the loop ends with a
-/// failure that names the invocation and both statuses.
+/// An answer or a report Lambda refuses (413 for an answer that is too large) does not end
+/// the loop either: a line on the standard error, which is the log of the function, says
+/// the invocation, the status and what Lambda answered, and the next one is asked for, as
+/// AWS's runtime for Rust does (`lambda-runtime/src/layers/api_client.rs:102-127`). Nothing
+/// more is sent for that invocation.
 ///
-/// It fails only when the Runtime API does: no answer, one that is no HTTP, a status from
-/// 500 on (Lambda's sign that the function is to end), or a refusal of anything but the
-/// answer of an invocation.
-pub fn run<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws.Error>) needs { RuntimeApi } fails { aws.Error } {
+/// It fails only when the Runtime API does: no answer, one that is no HTTP, the status 500
+/// ("Runtime should exit promptly"), or no invocation to `next`.
+pub fn run<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws.Error>) needs { RuntimeApi, std.sys.Stdio } fails { aws.Error } {
     loop {
         let .Some(inv) = RuntimeApi.next()? else { break }
         let id = inv.context.request_id.clone()
         let read: Result<E, std.json.Bad> = try read_event<E>(inv.payload)
         match read {
-            .Err(b) => RuntimeApi.report(id, Failure.of(invalid_event(b)))?,
+            .Err(b) => report_failure(id, invalid_event(b))?,
             .Ok(event) => {
                 match handler(event, inv.context) {
                     .Ok(out) => answer(id, std.bytes.of_str(std.json.encode(out)))?,
-                    .Err(e) => RuntimeApi.report(id, Failure.of(e))?,
+                    .Err(e) => report_failure(id, e)?,
                 }
             },
         }
@@ -284,14 +300,19 @@ pub fn run<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws.Erro
 
 /// `run` for a handler that reads the event and writes the answer itself, as bytes: for an
 /// event that is no JSON this package has a structure for, and for an answer that is not
-/// JSON.
-pub fn run_raw(handler: (Vec<u8>, Context) -> Result<Vec<u8>, aws.Error>) needs { RuntimeApi } fails { aws.Error } {
+/// JSON. An invocation with no event at all (no bytes) fails as `InvalidEvent`, without the
+/// handler being asked (`event_missing`).
+pub fn run_raw(handler: (Vec<u8>, Context) -> Result<Vec<u8>, aws.Error>) needs { RuntimeApi, std.sys.Stdio } fails { aws.Error } {
     loop {
         let .Some(inv) = RuntimeApi.next()? else { break }
         let id = inv.context.request_id.clone()
+        if event_missing(inv.payload) is .Some(e) {
+            report_failure(id, e)?
+            continue
+        }
         match handler(inv.payload, inv.context) {
             .Ok(out) => answer(id, out)?,
-            .Err(e) => RuntimeApi.report(id, Failure.of(e))?,
+            .Err(e) => report_failure(id, e)?,
         }
     }
 }

@@ -116,7 +116,7 @@ priv struct Seen {
     priv later: Vec<aws.Error> = []
 }
 
-priv fn live_round(endpoint: str) -> Seen needs { std.sys.Net } fails { aws.Error } {
+priv fn live_round(endpoint: str) -> Seen needs { std.sys.Net, std.sys.Stdio } fails { aws.Error } {
     provide { RuntimeApi.Live(endpoint) } {
         let .Some(first) = RuntimeApi.next()? else { fail aws.Error { kind: .Config, code: "Test", message: "Live said the function is to end" } }
         RuntimeApi.respond(first.context.request_id, std.bytes.of_str("{\"ok\":true}"))?
@@ -139,7 +139,7 @@ priv fn live_round(endpoint: str) -> Seen needs { std.sys.Net } fails { aws.Erro
 }
 
 test "the live Runtime API asks for an invocation, answers it, reports a failure, and says when the connection broke" {
-    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
@@ -172,19 +172,19 @@ test "the live Runtime API asks for an invocation, answers it, reports a failure
         assert std.text.starts_with(asked[2], "GET /2018-06-01/runtime/invocation/next HTTP/1.1\r\n")
         assert std.text.starts_with(asked[3], "POST /2018-06-01/runtime/invocation/second-1/error HTTP/1.1\r\n")
         assert std.text.contains(asked[3], "\r\nContent-Type: application/vnd.aws.lambda.error+json\r\n")
-        assert std.text.contains(asked[3], "\r\nLambda-Runtime-Function-Error-Type: Nope\r\n")
+        assert std.text.contains(asked[3], "\r\nLambda-Runtime-Function-Error-Type: unhandled\r\n")
         assert std.text.ends_with(asked[3], "\r\n\r\n{\"errorMessage\":\"no\",\"errorType\":\"Nope\"}")
     }
 }
 
-priv fn fails_to_start(endpoint: str) needs { std.sys.Net } fails { aws.Error } {
+priv fn fails_to_start(endpoint: str) needs { std.sys.Net, std.sys.Stdio } fails { aws.Error } {
     provide { RuntimeApi.Live(endpoint) } {
         start({ => .Err(aws.Error { kind: .Config, code: "NoTable", message: "TABLE is not set" }) })?
     }
 }
 
 test "a failure to start is posted to the Runtime API before any invocation is asked for" {
-    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
@@ -199,12 +199,12 @@ test "a failure to start is posted to the Runtime API before any invocation is a
         if outcome is .Err(e) { assert e.code == "NoTable" }
         assert asked.len() == 1
         assert std.text.starts_with(asked[0], "POST /2018-06-01/runtime/init/error HTTP/1.1\r\n")
-        assert std.text.contains(asked[0], "\r\nLambda-Runtime-Function-Error-Type: NoTable\r\n")
+        assert std.text.contains(asked[0], "\r\nLambda-Runtime-Function-Error-Type: Runtime.InitError\r\n")
         assert std.text.ends_with(asked[0], "\r\n\r\n{\"errorMessage\":\"config error NoTable: TABLE is not set\",\"errorType\":\"NoTable\"}")
     }
 }
 
-priv fn refused_round(endpoint: str) -> Vec<aws.Error> needs { std.sys.Net } fails { aws.Error } {
+priv fn refused_round(endpoint: str) -> Vec<aws.Error> needs { std.sys.Net, std.sys.Stdio } fails { aws.Error } {
     provide { RuntimeApi.Live(endpoint) } {
         let out: Vec<aws.Error> = []
         let a = try RuntimeApi.next()
@@ -223,7 +223,7 @@ priv fn refused_round(endpoint: str) -> Vec<aws.Error> needs { std.sys.Net } fai
 }
 
 test "an answer that refuses, one without an id and one that is no HTTP are failures that say so" {
-    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
@@ -257,7 +257,7 @@ priv fn chunked_reply(id: str, raw: str, raw_piece: u64) -> Reply {
     Reply { headers, raw: raw.clone(), raw_piece }
 }
 
-priv fn chunked_round(endpoint: str) -> Vec<Invocation> needs { std.sys.Net } fails { aws.Error } {
+priv fn chunked_round(endpoint: str) -> Vec<Invocation> needs { std.sys.Net, std.sys.Stdio } fails { aws.Error } {
     provide { RuntimeApi.Live(endpoint) } {
         let out: Vec<Invocation> = []
         for _i in 0..3 {
@@ -271,7 +271,7 @@ priv fn chunked_round(endpoint: str) -> Vec<Invocation> needs { std.sys.Net } fa
 }
 
 test "an event that comes in chunks, as Lambda's emulator sends a large one, is read whole" {
-    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
@@ -303,7 +303,7 @@ test "an event that comes in chunks, as Lambda's emulator sends a large one, is 
     }
 }
 
-priv fn next_failure(endpoint: str) -> Option<aws.Error> needs { std.sys.Net } fails { aws.Error } {
+priv fn next_failure(endpoint: str) -> Option<aws.Error> needs { std.sys.Net, std.sys.Stdio } fails { aws.Error } {
     provide { RuntimeApi.Live(endpoint) } {
         let got = try RuntimeApi.next()
         if got is .Err(e) { return .Some(e) }
@@ -312,7 +312,7 @@ priv fn next_failure(endpoint: str) -> Option<aws.Error> needs { std.sys.Net } f
 }
 
 test "a body in chunks that is cut short or is no chunked body is a failure, and nothing waits for the rest" {
-    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         // What the server sends before it closes, and how the failure is known.
         let cases: Vec<(str, str)> = [
             // Closed before the last chunk, in the middle of a chunk, and before the line that ends the body.
@@ -340,7 +340,7 @@ test "a body in chunks that is cut short or is no chunked body is a failure, and
     }
 }
 
-priv fn serves_all(endpoint: str) -> Result<(), aws.Error> needs { std.sys.Net } {
+priv fn serves_all(endpoint: str) -> Result<(), aws.Error> needs { std.sys.Net, std.sys.Stdio } {
     try {
         provide { RuntimeApi.Live(endpoint) } {
             run_raw({ payload, _ctx => .Ok(payload.clone()) })?
@@ -348,16 +348,16 @@ priv fn serves_all(endpoint: str) -> Result<(), aws.Error> needs { std.sys.Net }
     }
 }
 
-test "an answer Lambda refuses as too large is reported as the failure of its invocation, and the next one is served" {
-    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+test "an answer Lambda refuses as too large is written to the log, nothing more is sent for it, and the next one is served" {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
-        // 413 to the answer, and the failure reported for it is taken.
+        // What Lambda's emulator answers, word for word: 413 to the answer. It has closed the
+        // invocation with it, and would answer 403 to a failure reported for it.
         let replies: Vec<Reply> = [
             next_reply("r-1", "\"large\""),
             Reply { status: 413, body: "{\"errorMessage\":\"Exceeded maximum allowed payload size (6291556 bytes).\",\"errorType\":\"RequestEntityTooLarge\"}\n" },
-            accepted_reply(),
             next_reply("r-2", "\"small\""),
             accepted_reply(),
             next_reply("r-3", "\"last\""),
@@ -373,60 +373,62 @@ test "an answer Lambda refuses as too large is reported as the failure of its in
         let ended = outcome?
         assert ended is .Err(_)
         if ended is .Err(e) { assert e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.status == 500 }
-        assert asked.len() == 7
+        assert asked.len() == 6
         assert std.text.starts_with(asked[1], "POST /2018-06-01/runtime/invocation/r-1/response ")
-        assert std.text.starts_with(asked[2], "POST /2018-06-01/runtime/invocation/r-1/error HTTP/1.1\r\n")
-        assert std.text.contains(asked[2], "\r\nLambda-Runtime-Function-Error-Type: RuntimeApiRefused\r\n")
-        assert std.text.contains(asked[2], "\"errorMessage\":\"the function answered with 7 bytes, and Lambda did not take the answer (HTTP 413): ")
-        assert std.text.starts_with(asked[3], "GET /2018-06-01/runtime/invocation/next ")
-        assert std.text.starts_with(asked[4], "POST /2018-06-01/runtime/invocation/r-2/response ") && std.text.ends_with(asked[4], "\r\n\r\n\"small\"")
+        assert std.text.starts_with(asked[2], "GET /2018-06-01/runtime/invocation/next ")
+        assert std.text.starts_with(asked[3], "POST /2018-06-01/runtime/invocation/r-2/response ") && std.text.ends_with(asked[3], "\r\n\r\n\"small\"")
         // After the 500 nothing more was sent: no failure for r-3, no further `next`.
-        assert std.text.starts_with(asked[6], "POST /2018-06-01/runtime/invocation/r-3/response ")
+        assert std.text.starts_with(asked[5], "POST /2018-06-01/runtime/invocation/r-3/response ")
+        assert std.sys.Stdio.Capture.stderr_text()? == "aws.lambda_runtime: the invocation r-1: Lambda did not take the answer of 7 bytes (HTTP 413): the Lambda Runtime API refused the answer of the invocation r-1: {\"errorMessage\":\"Exceeded maximum allowed payload size (6291556 bytes).\",\"errorType\":\"RequestEntityTooLarge\"}\\n\n"
     }
 }
 
-test "an answer Lambda refuses, and then the report of that too, ends the loop with both, and no further invocation is asked for" {
-    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+priv fn fails_all(endpoint: str) -> Result<(), aws.Error> needs { std.sys.Net, std.sys.Stdio } {
+    try {
+        provide { RuntimeApi.Live(endpoint) } {
+            run_raw({ _payload, _ctx => .Err(aws.Error { kind: .Config, code: "Asked", message: "asked to fail" }) })?
+        }
+    }
+}
+
+test "the report of a failure Lambda refuses is written to the log with the failure, and the next invocation is asked for" {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
-        // What Lambda's emulator answers, word for word: 413 to the answer, then 403 to the
-        // failure. Before 2.0.0 the 403 was dropped and the loop went on: nobody was told of
-        // the invocation r-1. From 2.0.0 the loop ends, as that of AWS's runtime for Java does.
         let replies: Vec<Reply> = [
-            next_reply("r-1", "\"large\""),
-            Reply { status: 413, body: "{\"errorMessage\":\"Exceeded maximum allowed payload size (6291556 bytes).\",\"errorType\":\"RequestEntityTooLarge\"}\n" },
-            Reply { status: 403, body: "{\"errorMessage\":\"State transition from RuntimeResponseSentState to InvocationErrorResponse failed for runtime. Error: State transition is not allowed\",\"errorType\":\"InvalidStateTransition\"}\n" },
-            next_reply("r-2", "\"small\""),
+            next_reply("r-1", "1"),
+            Reply { status: 400, body: "{\"errorType\":\"InvalidInvocationId\"}" },
+            next_reply("r-2", "2"),
             accepted_reply(),
         ]
         let asked: Vec<str> = []
         let outcome = scope {
-            let client: std.tasks.Task<Result<(), aws.Error>, std.tasks.NoError> = fork { serves_all(endpoint) }
+            let client: std.tasks.Task<Result<(), aws.Error>, std.tasks.NoError> = fork { fails_all(endpoint) }
             asked = serve_script(listener, replies)
             std.tasks.Task.join(move client)
         }
         let ended = outcome?
+        // The server closed after the fourth: the loop ends with the connection.
         assert ended is .Err(_)
-        if ended is .Err(e) {
-            assert e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.status == 403
-            assert std.text.contains(e.message, "the invocation r-1: Lambda did not take its answer (HTTP 413: ")
-            assert std.text.contains(e.message, "RequestEntityTooLarge") && std.text.contains(e.message, "InvalidStateTransition")
-            assert std.text.contains(e.message, "Lambda was told nothing of this invocation")
-        }
-        assert asked.len() == 3
-        assert std.text.starts_with(asked[2], "POST /2018-06-01/runtime/invocation/r-1/error HTTP/1.1\r\n")
+        if ended is .Err(e) { assert e.kind == .Transport }
+        assert asked.len() == 4
+        assert std.text.starts_with(asked[1], "POST /2018-06-01/runtime/invocation/r-1/error HTTP/1.1\r\n")
+        assert std.text.starts_with(asked[3], "POST /2018-06-01/runtime/invocation/r-2/error HTTP/1.1\r\n")
+        let log = std.sys.Stdio.Capture.stderr_text()?
+        assert std.text.contains(log, "the invocation r-1: Lambda did not take the report of its failure (HTTP 400): ") && std.text.contains(log, "InvalidInvocationId")
+        assert std.text.ends_with(log, "; the failure Lambda was not told: config error Asked: asked to fail\n")
     }
 }
 
-priv fn asks_once(endpoint: str) -> Option<Invocation> needs { std.sys.Net } fails { aws.Error } {
+priv fn asks_once(endpoint: str) -> Option<Invocation> needs { std.sys.Net, std.sys.Stdio } fails { aws.Error } {
     provide { RuntimeApi.Live(endpoint) } {
         RuntimeApi.next()?
     }
 }
 
 test "where nothing listens, and where the address is none, the layer fails as it is provided" {
-    provide { std.sys.Net.Live } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
         let bound = try std.sys.Net.local_port(listener)
         std.sys.Net.close(move listener) ?? ()
@@ -457,7 +459,7 @@ priv fn count_then_end(c: Count) -> Count needs { std.sys.Signals.TestControl } 
 }
 
 test "after a SIGTERM the invocation at hand is answered and no other is asked for" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
@@ -492,7 +494,7 @@ priv fn must_next() -> Invocation needs { RuntimeApi } fails { aws.Error } {
 
 /// Streams three answers over the live Runtime API, the way `run_streaming` does, and then
 /// meets a server that refuses the fourth; what the calls after it failed with comes back.
-priv fn stream_round(endpoint: str) -> Vec<aws.Error> needs { std.sys.Net } fails { aws.Error } {
+priv fn stream_round(endpoint: str) -> Vec<aws.Error> needs { std.sys.Net, std.sys.Stdio } fails { aws.Error } {
     provide { RuntimeApi.Live(endpoint) } {
         let out: Vec<aws.Error> = []
         let first = must_next()?
@@ -525,7 +527,7 @@ priv fn stream_round(endpoint: str) -> Vec<aws.Error> needs { std.sys.Net } fail
 }
 
 test "the live Runtime API streams an answer in chunks, and says a failure in its trailers" {
-    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
@@ -553,7 +555,7 @@ test "the live Runtime API streams an answer in chunks, and says a failure in it
         assert std.text.starts_with(asked[3], "POST /2018-06-01/runtime/invocation/s-2/response HTTP/1.1\r\n")
         assert std.text.contains(asked[3], "\r\nContent-Type: application/vnd.awslambda.http-integration-response\r\n\r\n4\r\npart\r\n0\r\n")
         let body = std.enc.base64_str(std.bytes.of_str("{\"errorMessage\":\"cut\",\"errorType\":\"CutShort\"}"), .Standard)
-        assert std.text.ends_with(asked[3], "\r\n0\r\nLambda-Runtime-Function-Error-Type: CutShort\r\nLambda-Runtime-Function-Error-Body: ${body}\r\n\r\n")
+        assert std.text.ends_with(asked[3], "\r\n0\r\nLambda-Runtime-Function-Error-Type: Runtime.StreamError\r\nLambda-Runtime-Function-Error-Body: ${body}\r\n\r\n")
         // A stream of nothing is a request with the last chunk alone.
         assert std.text.ends_with(asked[5], "\r\nContent-Type: application/octet-stream\r\n\r\n0\r\n\r\n")
         assert std.text.starts_with(asked[6], "POST /2018-06-01/runtime/invocation/s-3/error HTTP/1.1\r\n")
@@ -564,7 +566,7 @@ test "the live Runtime API streams an answer in chunks, and says a failure in it
     }
 }
 
-priv fn streams_all(endpoint: str) needs { std.sys.Net } fails { aws.Error } {
+priv fn streams_all(endpoint: str) needs { std.sys.Net, std.sys.Stdio } fails { aws.Error } {
     provide { RuntimeApi.Live(endpoint) } {
         run_streaming_raw({ payload, _ctx, out =>
             try {
@@ -578,7 +580,7 @@ priv fn streams_all(endpoint: str) needs { std.sys.Net } fails { aws.Error } {
 }
 
 test "run_streaming over the live Runtime API sends the HTTP head, the delimiter and the body, and goes on" {
-    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
@@ -716,7 +718,7 @@ priv struct Streamed {
     priv wrote: Wrote
 }
 
-priv fn streams_much(endpoint: str) -> Streamed needs { std.sys.Net } {
+priv fn streams_much(endpoint: str) -> Streamed needs { std.sys.Net, std.sys.Stdio } {
     let wrote = new_wrote()
     let ended = try {
         provide { RuntimeApi.Live(endpoint) } {
@@ -726,8 +728,8 @@ priv fn streams_much(endpoint: str) -> Streamed needs { std.sys.Net } {
     Streamed { ended, wrote: std.sync.Mutex.into_inner(move wrote) }
 }
 
-test "a stream Lambda refuses while it is written is the failure of its invocation, told on a new connection, and the next one is served" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+test "a stream Lambda refuses while it is written is written to the log, and the next one is asked for on a new connection" {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         for cut in cuts() {
             let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
             defer { std.sys.Net.close(move listener) ?? () }
@@ -738,21 +740,19 @@ test "a stream Lambda refuses while it is written is the failure of its invocati
                 // Lambda reads a little of the stream, says 413 and reads no more of it: the
                 // writes that follow are not sent, or cannot be.
                 serve_cut(listener, "z-1", 1024, too_large_reply(), cut)
-                // The connection the function opens next: the failure of that invocation, the
-                // next invocation and its answer, and then the end.
-                asked = serve_next(listener, [accepted_reply(), next_reply("z-2", "\"small\""), accepted_reply()])
+                // The connection the function opens next: the next invocation and its answer,
+                // and then the end.
+                asked = serve_next(listener, [next_reply("z-2", "\"small\""), accepted_reply()])
                 std.tasks.Task.join(move client)
             }
             let streamed = outcome?
             // The loop went on until the server closed the second connection.
             assert streamed.ended is .Err(_)
             if streamed.ended is .Err(e) { assert e.kind == .Transport && e.failed_as(aws.error.CONNECTION_ERROR) }
-            assert asked.len() == 3
-            assert std.text.starts_with(asked[0], "POST /2018-06-01/runtime/invocation/z-1/error HTTP/1.1\r\n")
-            assert std.text.contains(asked[0], "\r\nLambda-Runtime-Function-Error-Type: RuntimeApiRefused\r\n")
-            assert std.text.contains(asked[0], " bytes, and Lambda did not take the answer (HTTP 413): the Lambda Runtime API refused streaming the answer of the invocation z-1: ")
-            assert std.text.starts_with(asked[1], "GET /2018-06-01/runtime/invocation/next ")
-            assert std.text.starts_with(asked[2], "POST /2018-06-01/runtime/invocation/z-2/response HTTP/1.1\r\n") && std.text.ends_with(asked[2], "\r\n7\r\n\"small\"\r\n0\r\n\r\n")
+            assert asked.len() == 2
+            assert std.text.contains(std.sys.Stdio.Capture.stderr_text()?, " bytes (HTTP 413): the Lambda Runtime API refused streaming the answer of the invocation z-1: ")
+            assert std.text.starts_with(asked[0], "GET /2018-06-01/runtime/invocation/next ")
+            assert std.text.starts_with(asked[1], "POST /2018-06-01/runtime/invocation/z-2/response HTTP/1.1\r\n") && std.text.ends_with(asked[1], "\r\n7\r\n\"small\"\r\n0\r\n\r\n")
             // Every write after the refusal failed as the first did, with what Lambda said,
             // and the stream stopped there: the system holds far less than all of it, so the
             // refusal was there to read before the last of it could be written.
@@ -764,8 +764,8 @@ test "a stream Lambda refuses while it is written is the failure of its invocati
     }
 }
 
-test "a stream Lambda refuses at its end with a connection it closes is told on a new connection" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+test "after a stream Lambda refuses at its end with a connection it closes, the next invocation is asked for on a new one" {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
@@ -774,18 +774,17 @@ test "a stream Lambda refuses at its end with a connection it closes is told on 
             let client: std.tasks.Task<(), aws.Error> = fork { streams_all(endpoint)? }
             // The stream is read whole and refused, and the answer says the connection ends.
             serve_cut(listener, "y-1", 0, too_large_reply(), .Reset)
-            asked = serve_script(listener, [accepted_reply(), next_reply("y-2", "two"), accepted_reply()])
+            asked = serve_script(listener, [next_reply("y-2", "two"), accepted_reply()])
             std.tasks.Task.join(move client)
         }
         assert outcome is .Err(_)
-        assert asked.len() == 3
-        assert std.text.starts_with(asked[0], "POST /2018-06-01/runtime/invocation/y-1/error HTTP/1.1\r\n")
-        assert std.text.contains(asked[0], "\r\nLambda-Runtime-Function-Error-Type: RuntimeApiRefused\r\n")
-        assert std.text.starts_with(asked[2], "POST /2018-06-01/runtime/invocation/y-2/response HTTP/1.1\r\n") && std.text.ends_with(asked[2], "\r\n3\r\ntwo\r\n0\r\n\r\n")
+        assert asked.len() == 2
+        assert std.text.contains(std.sys.Stdio.Capture.stderr_text()?, "the invocation y-1: Lambda did not take the streamed answer, after 5 bytes (HTTP 413): ")
+        assert std.text.starts_with(asked[1], "POST /2018-06-01/runtime/invocation/y-2/response HTTP/1.1\r\n") && std.text.ends_with(asked[1], "\r\n3\r\ntwo\r\n0\r\n\r\n")
     }
 }
 
-priv fn answers_much(endpoint: str) -> Result<(), aws.Error> needs { std.sys.Net } {
+priv fn answers_much(endpoint: str) -> Result<(), aws.Error> needs { std.sys.Net, std.sys.Stdio } {
     try {
         provide { RuntimeApi.Live(endpoint) } {
             run_raw({ payload, _ctx =>
@@ -797,8 +796,8 @@ priv fn answers_much(endpoint: str) -> Result<(), aws.Error> needs { std.sys.Net
     }
 }
 
-test "an answer sent whole that Lambda refuses before it has it is the failure of its invocation too, and one it fails at ends the loop" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+test "an answer sent whole that Lambda refuses before it has it is written to the log too, and one it fails at ends the loop" {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         for cut in cuts() {
             let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
             defer { std.sys.Net.close(move listener) ?? () }
@@ -807,23 +806,21 @@ test "an answer sent whole that Lambda refuses before it has it is the failure o
             let outcome = scope {
                 let client: std.tasks.Task<Result<(), aws.Error>, std.tasks.NoError> = fork { answers_much(endpoint) }
                 serve_cut(listener, "x-1", 1024, too_large_reply(), cut)
-                asked = serve_next(listener, [accepted_reply(), next_reply("x-2", "\"small\""), accepted_reply()])
+                asked = serve_next(listener, [next_reply("x-2", "\"small\""), accepted_reply()])
                 std.tasks.Task.join(move client)
             }
             let ended = outcome?
             assert ended is .Err(_)
             if ended is .Err(e) { assert e.kind == .Transport && e.failed_as(aws.error.CONNECTION_ERROR) }
-            assert asked.len() == 3
-            assert std.text.starts_with(asked[0], "POST /2018-06-01/runtime/invocation/x-1/error HTTP/1.1\r\n")
-            assert std.text.contains(asked[0], "\r\nLambda-Runtime-Function-Error-Type: RuntimeApiRefused\r\n")
-            assert std.text.contains(asked[0], "\"errorMessage\":\"the function answered with 26214400 bytes, and Lambda did not take the answer (HTTP 413): ")
-            assert std.text.starts_with(asked[2], "POST /2018-06-01/runtime/invocation/x-2/response ") && std.text.ends_with(asked[2], "\r\n\r\n\"small\"")
+            assert asked.len() == 2
+            assert std.text.contains(std.sys.Stdio.Capture.stderr_text()?, "the invocation x-1: Lambda did not take the answer of 26214400 bytes (HTTP 413): ")
+            assert std.text.starts_with(asked[1], "POST /2018-06-01/runtime/invocation/x-2/response ") && std.text.ends_with(asked[1], "\r\n\r\n\"small\"")
         }
     }
-    // A status from 500 on before the stream is whole, and an answer that refuses nothing
+    // The status 500 before the stream is whole, and an answer that refuses nothing
     // before the connection ends: the loop ends, with what the Runtime API said where it
     // failed.
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         for cut in cuts() {
             for status in [500u16, 0] {
                 let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
@@ -857,7 +854,7 @@ priv struct Went {
 
 /// Takes one invocation, streams 64 KB at a time until a write fails, and then reports the
 /// failure of the invocation: the next thing a function asks of the Runtime API.
-priv fn streams_then_reports(endpoint: str) -> Went needs { std.sys.Net } fails { aws.Error } {
+priv fn streams_then_reports(endpoint: str) -> Went needs { std.sys.Net, std.sys.Stdio } fails { aws.Error } {
     provide { RuntimeApi.Live(endpoint) } {
         let .Some(first) = RuntimeApi.next()? else { fail aws.Error { kind: .Config, code: "Test", message: "Live said the function is to end" } }
         let id = first.context.request_id.clone()
@@ -876,7 +873,7 @@ priv fn streams_then_reports(endpoint: str) -> Went needs { std.sys.Net } fails 
 }
 
 test "after a stream the Runtime API fails at with a 500, what is asked next goes on a new connection" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         for cut in cuts() {
             let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
             defer { std.sys.Net.close(move listener) ?? () }
@@ -920,7 +917,7 @@ priv fn serve_gone(listener: std.os.Fd, id: str, reads: u64) needs { std.sys.Net
 test "a connection that is reset in the middle of an answer, with nothing said, ends the loop, and nothing waits for an answer" {
     // What a function sees as well where the system dropped the answer with the reset, as
     // Windows does: the write fails, there is no answer to read, and none is waited for.
-    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         for stream in [true, false] {
             let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
             defer { std.sys.Net.close(move listener) ?? () }
@@ -986,7 +983,7 @@ priv struct Stalled {
 }
 
 /// Answers every invocation with `size` bytes, with the bound of these tests.
-priv fn answers_within(endpoint: str, size: u64) -> Stalled needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn answers_within(endpoint: str, size: u64) -> Stalled needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
     let started = std.sys.Clock.now()
     let ended: Result<(), aws.Error> = try {
         provide { RuntimeApi.Live.Bounded(endpoint, quick()) } {
@@ -1005,7 +1002,7 @@ priv fn is_stall(e: aws.Error, what: str) -> bool {
 }
 
 test "an answer the Runtime API does not answer, and one it stops reading, fail as RuntimeApiTimeout after the bound, and the connection is opened anew" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         // The answer is read whole and never answered; then one of 26 MB of which 1 KB is
         // read, which fills what the system holds for the connection.
         for reads in [0u64, 1024] {
@@ -1033,7 +1030,7 @@ test "an answer the Runtime API does not answer, and one it stops reading, fail 
     }
 }
 
-priv fn streams_within(endpoint: str) -> Streamed needs { std.sys.Net, std.sys.Poll } {
+priv fn streams_within(endpoint: str) -> Streamed needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     let wrote = new_wrote()
     let ended = try {
         provide { RuntimeApi.Live.Bounded(endpoint, quick()) } {
@@ -1044,7 +1041,7 @@ priv fn streams_within(endpoint: str) -> Streamed needs { std.sys.Net, std.sys.P
 }
 
 test "a write of a stream the Runtime API stops reading, and the end of one it does not answer, fail as RuntimeApiTimeout, and the loop ends" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         // `"cut"` is the event `stream_much` writes 26 MB for; any other is a few bytes, which
         // the server reads to their end before it stalls.
         for event in ["\"cut\"", "\"small\""] {
@@ -1077,7 +1074,7 @@ test "a write of a stream the Runtime API stops reading, and the end of one it d
 }
 
 /// Fails every invocation, under `RuntimeApi.Graceful.With` and the bound of these tests.
-priv fn reports_within(endpoint: str) -> Result<(), aws.Error> needs { std.sys.Net, std.sys.Poll, std.sys.Signals } {
+priv fn reports_within(endpoint: str) -> Result<(), aws.Error> needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } {
     try {
         provide { RuntimeApi.Graceful.With(endpoint, quick()) } {
             run_raw({ _payload, _ctx => .Err(aws.Error { kind: .Config, code: "Nope", message: "no" }) })?
@@ -1086,7 +1083,7 @@ priv fn reports_within(endpoint: str) -> Result<(), aws.Error> needs { std.sys.N
 }
 
 test "the report of a failure the Runtime API does not answer fails as RuntimeApiTimeout under Graceful.With too" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
@@ -1127,7 +1124,7 @@ priv fn serve_slowly(listener: std.os.Fd, id: str, pause_ms: i64) -> str needs {
     got ?? ""
 }
 
-priv fn answers_patiently(endpoint: str, options: LiveOptions, size: u64) -> Stalled needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn answers_patiently(endpoint: str, options: LiveOptions, size: u64) -> Stalled needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
     let started = std.sys.Clock.now()
     let ended: Result<(), aws.Error> = try {
         provide { RuntimeApi.Live.Bounded(endpoint, options) } {
@@ -1145,7 +1142,7 @@ test "the bound is the time without a byte and not the time of the whole: a slow
     assert stall_ns_of(LiveOptions {}) == 30_000_000_000
     assert stall_ns_of(LiveOptions { stall_timeout_ms: 0 }) == 0
     assert stall_ns_of(LiveOptions { stall_timeout_ms: std.u64.MAX }) == MAX_STALL_MS * 1_000_000
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         // An answer of 8 MB, which is written in pieces as the server reads, and whose answer
         // takes longer to come than the bound; then the same with no bound and no waits.
         // And with the longest bound there is, which no wait may read as a short one.
@@ -1175,7 +1172,7 @@ test "the bound is the time without a byte and not the time of the whole: a slow
 // ---- An answer that comes early, under the bound (new in 1.5.0)
 
 /// `answers_much` under `RuntimeApi.Live.Bounded` and the bound of these tests.
-priv fn answers_much_within(endpoint: str) -> Result<(), aws.Error> needs { std.sys.Net, std.sys.Poll } {
+priv fn answers_much_within(endpoint: str) -> Result<(), aws.Error> needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
     try {
         provide { RuntimeApi.Live.Bounded(endpoint, quick()) } {
             run_raw({ payload, _ctx =>
@@ -1188,12 +1185,17 @@ priv fn answers_much_within(endpoint: str) -> Result<(), aws.Error> needs { std.
 
 /// What the second connection of these tests has to have been asked: the failure of the
 /// invocation `id` as an answer that was too large, the next invocation, and its answer.
-priv fn told_too_large(asked: Vec<str>, id: str, next_id: str) -> bool {
-    asked.len() == 3 && std.text.starts_with(asked[0], "POST /2018-06-01/runtime/invocation/${id}/error HTTP/1.1\r\n") && std.text.contains(asked[0], "\r\nLambda-Runtime-Function-Error-Type: RuntimeApiRefused\r\n") && std.text.contains(asked[0], "Lambda did not take the answer (HTTP 413): ") && std.text.starts_with(asked[1], "GET /2018-06-01/runtime/invocation/next ") && std.text.starts_with(asked[2], "POST /2018-06-01/runtime/invocation/${next_id}/response HTTP/1.1\r\n")
+priv fn logged_too_large(log: str, id: str) -> bool {
+    std.text.contains(log, "the invocation ${id}: Lambda did not take the ") && std.text.contains(log, "(HTTP 413): ")
 }
 
-test "under the bound too, an answer Lambda refuses before it has it whole is the failure of its invocation, and the next one is served" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+/// Whether what was asked is the next invocation, and then its answer, and nothing else.
+priv fn serves_only(asked: Vec<str>, id: str) -> bool {
+    asked.len() == 2 && std.text.starts_with(asked[0], "GET /2018-06-01/runtime/invocation/next ") && std.text.starts_with(asked[1], "POST /2018-06-01/runtime/invocation/${id}/response HTTP/1.1\r\n")
+}
+
+test "under the bound too, an answer Lambda refuses before it has it whole is written to the log, and the next one is served" {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         for cut in cuts() {
             for stream in [true, false] {
                 let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
@@ -1203,14 +1205,14 @@ test "under the bound too, an answer Lambda refuses before it has it whole is th
                 let outcome = scope {
                     let client: std.tasks.Task<Result<(), aws.Error>, std.tasks.NoError> = fork { if stream { streams_within(endpoint).ended } else { answers_much_within(endpoint) } }
                     serve_cut(listener, "b-1", 1024, too_large_reply(), cut)
-                    asked = serve_next(listener, [accepted_reply(), next_reply("b-2", "\"small\""), accepted_reply()])
+                    asked = serve_next(listener, [next_reply("b-2", "\"small\""), accepted_reply()])
                     std.tasks.Task.join(move client)
                 }
                 let ended = outcome?
                 // The loop went on until the server closed the second connection: no wait ran out.
                 assert ended is .Err(_)
                 if ended is .Err(e) { assert e.kind == .Transport && e.failed_as(aws.error.CONNECTION_ERROR) && !e.failed_as(aws.lambda_runtime.error.RUNTIME_API_TIMEOUT) }
-                assert told_too_large(asked, "b-1", "b-2")
+                assert logged_too_large(std.sys.Stdio.Capture.stderr_text()?, "b-1") && serves_only(asked, "b-2")
             }
         }
     }
@@ -1233,7 +1235,7 @@ priv fn serve_held(listener: std.os.Fd, id: str, early: Reply, replies: Vec<Repl
 }
 
 test "an answer Lambda refuses early on a connection it then holds, neither read nor closed, is read when the bound has run out" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         // A stream finds the answer before its next write; an answer sent whole fills the
         // connection, waits as long as the bound says, and finds it then.
         for stream in [true, false] {
@@ -1243,19 +1245,19 @@ test "an answer Lambda refuses early on a connection it then holds, neither read
             let asked: Vec<str> = []
             let outcome = scope {
                 let client: std.tasks.Task<Result<(), aws.Error>, std.tasks.NoError> = fork { if stream { streams_within(endpoint).ended } else { answers_much_within(endpoint) } }
-                asked = serve_held(listener, "h-1", too_large_reply(), [accepted_reply(), next_reply("h-2", "\"small\""), accepted_reply()])
+                asked = serve_held(listener, "h-1", too_large_reply(), [next_reply("h-2", "\"small\""), accepted_reply()])
                 std.tasks.Task.join(move client)
             }
             let ended = outcome?
             assert ended is .Err(_)
             if ended is .Err(e) { assert e.kind == .Transport && e.failed_as(aws.error.CONNECTION_ERROR) && !e.failed_as(aws.lambda_runtime.error.RUNTIME_API_TIMEOUT) }
-            assert told_too_large(asked, "h-1", "h-2")
+            assert logged_too_large(std.sys.Stdio.Capture.stderr_text()?, "h-1") && serves_only(asked, "h-2")
         }
     }
 }
 
 test "a connection that is held with nothing said, and one held after an answer that refuses nothing, still fail as RuntimeApiTimeout" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
@@ -1328,7 +1330,7 @@ priv fn count_and_end_at_one(c: Count) -> Count needs { std.sys.Signals.TestCont
 
 /// Serves invocations under `RuntimeApi.Graceful`, or with `bounded` under
 /// `RuntimeApi.Graceful.With`, until the event that ends it.
-priv fn counts_until_one(endpoint: str, bounded: bool) -> Result<(), aws.Error> needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Signals.TestControl } {
+priv fn counts_until_one(endpoint: str, bounded: bool) -> Result<(), aws.Error> needs { std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Signals.TestControl, std.sys.Stdio } {
     if bounded {
         return try {
             provide { RuntimeApi.Graceful.With(endpoint, LiveOptions {}) } {
@@ -1354,7 +1356,7 @@ priv fn is_next(request: str) -> bool {
 
 // Issue #18.
 test "an invocation Graceful is handed with a connection that is then closed is answered once, on a new connection, and the next one is asked for" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks } {
         for bounded in [false, true] {
             let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
             defer { std.sys.Net.close(move listener) ?? () }
@@ -1384,7 +1386,7 @@ test "an invocation Graceful is handed with a connection that is then closed is 
 
 // Issue #18.
 test "an event that is not what the function reads, handed to Graceful with a connection that is then closed, is reported once, on a new connection" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks } {
         for bounded in [false, true] {
             let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
             defer { std.sys.Net.close(move listener) ?? () }
@@ -1403,7 +1405,7 @@ test "an event that is not what the function reads, handed to Graceful with a co
             assert is_next(asked.first[0])
             assert asked.second.len() == 3
             assert std.text.starts_with(asked.second[0], "POST /2018-06-01/runtime/invocation/c-3/error ")
-            assert std.text.contains(asked.second[0], "\r\nLambda-Runtime-Function-Error-Type: InvalidEvent\r\n")
+            assert std.text.contains(asked.second[0], "\r\nLambda-Runtime-Function-Error-Type: unhandled\r\n") && std.text.contains(asked.second[0], "\"errorType\":\"InvalidEvent\"")
             assert std.text.contains(asked.second[0], "the event is not what this function reads")
             assert is_next(asked.second[1])
             assert std.text.starts_with(asked.second[2], "POST /2018-06-01/runtime/invocation/c-4/response ") && std.text.ends_with(asked.second[2], "\r\n\r\n{\"n\":2}")
@@ -1413,7 +1415,7 @@ test "an event that is not what the function reads, handed to Graceful with a co
 }
 
 test "a connection the Runtime API keeps after it handed Graceful an invocation is the one the answer goes on" {
-    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks } {
+    provide { std.sys.Stdio.Capture, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks } {
         for bounded in [false, true] {
             let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
             defer { std.sys.Net.close(move listener) ?? () }
