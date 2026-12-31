@@ -460,7 +460,7 @@ namespace app
 
 priv fn streams() -> u64 needs { app.aws.kinesis.Kinesis } fails { aws.Error } {
     let page = app.aws.kinesis.Kinesis.list_streams(app.aws.kinesis.ListStreamsInput {})?
-    page.stream_names.len()
+    (page.stream_names ?? []).len()
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
@@ -520,7 +520,7 @@ namespace app
 
 test "the function that counts the streams, over the client's test layer" {
     let script = app.aws.kinesis.KinesisScript {}
-    script.list_streams.returns(app.aws.kinesis.ListStreamsOutput { stream_names: ["a", "b"], has_more_streams: false })
+    script.list_streams.returns(app.aws.kinesis.ListStreamsOutput { stream_names: .Some(["a", "b"]), has_more_streams: .Some(false) })
     provide { app.aws.kinesis.Kinesis.Test(script) } {
         assert streams()? == 2
         assert app.aws.kinesis.KinesisTest.script().list_streams.requests.len() == 1

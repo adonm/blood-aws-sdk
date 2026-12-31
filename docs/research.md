@@ -532,7 +532,7 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
 
 [What is tested](/project/testing) lists the commands. In summary:
 
-- 1,764 unit tests in 1.8.0, where 1.7.1 had 1,762, 1.7.0 had 1,740, 1.6.0 had 1,697, 1.5.0 had 1,614, 1.4.0 had 1,490, 1.3.0 had 1,427, 1.2.0 and 1.1.0 had 1,344, 1.0.0 had 1,220, 0.7.0 had 1,133, 0.6.0 had 1,062 and 0.5.0 had 856: the runtime against a scripted transport, the binding against an in-test
+- 1,820 unit tests in 2.0.0, where 1.8.1 and 1.8.0 had 1,764, 1.7.1 had 1,762, 1.7.0 had 1,740, 1.6.0 had 1,697, 1.5.0 had 1,614, 1.4.0 had 1,490, 1.3.0 had 1,427, 1.2.0 and 1.1.0 had 1,344, 1.0.0 had 1,220, 0.7.0 had 1,133, 0.6.0 had 1,062 and 0.5.0 had 856: the runtime against a scripted transport, the binding against an in-test
   server, the transfer manager against a fake of the S3 client, the generator, the snippets of the website, and the twelve generated clients against a
   fake `aws.Call` with the requests and responses of the API references, with answers of STS,
   SNS and EC2 recorded in botocore's test suite, and for EventBridgeV2 with answers written
@@ -622,7 +622,7 @@ scratch workspace, and `scripts/check-clients.sh` type-checks them. On the model
 above:
 
 - **All 458 services generate**: 20,866 operations, 75,760 structures and unions, 12,946
-  enums and 6,049 error codes, in 2.08 million lines of Blood. Going through all 458 models,
+  enums and 6,049 error codes, in 2.05 million lines of Blood. Going through all 458 models,
   186 MB of JSON, takes a few seconds.
 - **All 458 type-check**, together with the runtime, split over four jobs in CI. One package
   per service keeps that cost away from a program that uses three of them.

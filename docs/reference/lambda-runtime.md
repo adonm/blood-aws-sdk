@@ -17,22 +17,21 @@ Telemetry API ran in the proof of 1.7.0, and the rest of this page did not: see
 [the guide](/guide/lambda).
 
 ```blood
-Dep { name: "aws.lambda_runtime", caps: [.Clock, .Env, .Random, .Net, .Process] }
+Dep { name: "aws.lambda_runtime", caps: [.Clock, .Env, .Random, .Net, .Process, .Stdio] }
 ```
 
 `.Net` is for the socket to the Runtime API. `.Process` is what Blood counts the signals of a
 program under, and `RuntimeApi.Graceful` watches for SIGTERM; the package starts no program.
+`.Stdio`, *from 2.0.0*, is for [the lines it writes to the log](#refused).
 
 ## The loop {#loop}
-
-<!-- 2.0.0: refused answers, to be written -->
 
 <<< @/.vitepress/excerpts/lambda-functions.blood
 
 | Function | What it does |
 |---|---|
-| `run` | Serves invocations until the function is to end. Each event is read as `E`; the handler's answer is sent as JSON; a handler that fails, and an event that is no `E`, are reported as the failure of that invocation, and the loop goes on. So is an answer Lambda refuses with a status from 400 to 499, as `Function.ResponseSizeTooLarge` for a 413 and `ResponseRefused` otherwise. It fails only when the Runtime API does: a connection that breaks, a status from 500 on, a refusal of anything but an answer |
-| `run_raw` | `run` for a handler that takes the bytes of the event and gives the bytes of the answer |
+| `run` | Serves invocations until the function is to end. Each event is read as `E`; the handler's answer is sent as JSON; a handler that fails, and an event that is no `E`, are reported as the failure of that invocation, and the loop goes on. It goes on after an answer or a report [Lambda refuses](#refused) too. It fails only when the Runtime API does: a connection that breaks, an answer that is no HTTP, the status 500, or a `next` that gives no invocation |
+| `run_raw` | `run` for a handler that takes the bytes of the event and gives the bytes of the answer. An invocation without a byte of an event fails as `InvalidEvent`, and the handler is not asked |
 | `start` | Runs `body`, which is the whole function: what it sets up, then its `run`. A failure before the first invocation was asked for is told to Lambda as a failure to start. The failure is passed on either way, and says so after its own message when Lambda could not be told |
 | `endpoint` | Where the Runtime API is: `AWS_LAMBDA_RUNTIME_API`. Fails as `NoRuntimeApi` where it is not set. The layers read it as an address and a port (`127.0.0.1:9001`), which is what Lambda and its emulator set: a name (`localhost:9001`) is not resolved, and fails as `NoRuntimeApi` when the layer is provided |
 | `Context.remaining` | The time left before the deadline of the invocation; nothing once it has passed |
@@ -46,7 +45,7 @@ program under, and `RuntimeApi.Graceful` watches for SIGTERM; the package starts
 
 | Function | What it does |
 |---|---|
-| `run_then` | `run`, and after each invocation `after`, with the `Context` of that invocation: once Lambda was given its answer or its failure, whichever it was, and before the next invocation is asked for. An `after` that fails ends the loop with its failure |
+| `run_then` | `run`, and after each invocation `after`, with the `Context` of that invocation: once Lambda was given its answer or its failure, whether it took it or not, and before the next invocation is asked for. An `after` that fails ends the loop with its failure |
 | `run_raw_then` | The same for `run_raw` |
 
 On Lambda `after` has its time when the function is [an internal extension of
@@ -62,21 +61,43 @@ byte of the event the reading stopped at. `run_streaming` reads its events the s
 [The events](#events) has the rules for the structures of this package. A structure of yours is read
 by `std.json.decode`, where a member that may be `null` or missing is an `Option`.
 
+### What Lambda refuses {#refused}
+
+*From 2.0.0.* Lambda may refuse what the function says of an invocation: 413 for an answer that is too
+large, 410 for one that comes too late. The four `run` functions of an answer, `run_streaming` and
+`run_streaming_raw` then do what AWS's runtime for
+[Rust](https://github.com/awslabs/aws-lambda-rust-runtime/blob/main/lambda-runtime/src/layers/api_client.rs)
+does: they write to the log and ask for the next invocation.
+
+| What Lambda answers | What becomes of it |
+|---|---|
+| A status that is no success, but for 500, to an answer, to the end of a stream or in the middle of one, or to the report of a failure | One line on the standard error, and the loop goes on. Nothing more is sent for that invocation |
+| 500 | The loop ends as `RuntimeApiRefused`. [AWS documents](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-api.html) it as "Container error. Non-recoverable state. Runtime should exit promptly". The runtime for Rust goes on |
+| Any refusal of `next`, or of `init_failed` | The call fails as `RuntimeApiRefused` |
+
+The line is `aws.lambda_runtime: the invocation ID: Lambda did not take WHAT (HTTP STATUS): MESSAGE`,
+where `WHAT` is `the answer of N bytes`, `the streamed answer, after N bytes` or `the report of its
+failure`. For a 410 it goes on with `; the invocation timed out or the answer was stale`, and where a
+failure was not told with `; the failure Lambda was not told:` and that failure. A line end inside is
+written as `\n` or `\r`. The live layers write two lines more: for an answer of 204 to `next`, which has
+no event and is asked again, and for an invocation id that is no text, which is not sent back.
+
+Up to 1.8.1 a refusal from 400 to 499 was reported to Lambda as the failure of the invocation
+(`Function.ResponseSizeTooLarge`, `ResponseRefused`), and any other ended the loop.
+
 ## Response streaming {#streaming}
 
 *New in 1.4.0.* An answer the function sends as it makes it.
 
 <<< @/.vitepress/excerpts/lambda-streaming.blood
 
-<!-- 2.0.0: refused answers, to be written -->
-
 | Declaration | What it does |
 |---|---|
-| `run_streaming` | `run` for a handler that is given a `ResponseStream` and writes its answer to it. When the handler returns, the stream ends. An event that is no `E` is reported as `InvalidEvent`. A handler that fails before it wrote a byte has failed its invocation, as one of `run`. One that fails after its first byte ends a stream that is already the answer: the failure goes out in the trailers of the request. An answer Lambda refuses with a status from 400 to 499, at the end of the stream or while it is written, is reported as the failure of its invocation, as `Function.ResponseSizeTooLarge` for a 413 and `ResponseRefused` otherwise. The loop goes on after each. It fails when the Runtime API does, and when a `write` failed for another reason than such a refusal, whatever the handler made of that failure |
+| `run_streaming` | `run` for a handler that is given a `ResponseStream` and writes its answer to it. When the handler returns, the stream ends. An event that is no `E` is reported as `InvalidEvent`. A handler that fails before it wrote a byte has failed its invocation, as one of `run`. One that fails after its first byte ends a stream that is already the answer: the failure goes out in the trailers of the request. A stream [Lambda refuses](#refused), at its end or while it is written, is a line in the log. The loop goes on after each. It fails when the Runtime API does, and when a `write` failed for another reason than such a refusal, whatever the handler made of that failure |
 | `run_streaming_raw` | `run_streaming` for a handler that takes the bytes of the event |
-| `ResponseStream.write`, `write_text` | Sends the next bytes of the answer. The first call with at least one byte begins the answer; a call with no bytes sends nothing and begins nothing. It fails when the Runtime API does, and every call after that fails the same way: as `RuntimeApiRefused` with the status Lambda gave where Lambda took no more of the stream (413), which is the failure of the invocation and not of the loop |
+| `ResponseStream.write`, `write_text` | Sends the next bytes of the answer. The first call with at least one byte begins the answer; a call with no bytes sends nothing and begins nothing. It fails when the Runtime API does, and every call after that fails the same way: as `RuntimeApiRefused` with the status Lambda gave where Lambda took no more of the stream (413), which ends the stream and not the loop |
 | `ResponseStream.set_content_type` | The content type of the stream; `application/octet-stream` when none is set. Not for an HTTP answer, whose content type is the `content-type` among the headers of its head. `InvalidInput` once bytes were written, for a text with a control character, and after `set_http_head` |
-| `ResponseStream.set_http_head` | Makes the stream the answer to a function URL: the `StreamedHttpHead` goes out before the first byte, as JSON, with eight bytes of 0 after it, and the content type of the stream becomes `application/vnd.awslambda.http-integration-response`. The content type of the answer goes in `StreamedHttpHead.headers`. `InvalidInput` once bytes were written, and after `set_content_type` |
+| `ResponseStream.set_http_head` | Makes the stream the answer to a function URL: the `StreamedHttpHead` goes out before the first byte, as JSON, with eight bytes of 0 after it, and the content type of the stream becomes `application/vnd.awslambda.http-integration-response`. The content type of the answer goes in `StreamedHttpHead.headers`. *From 2.0.0* `status_code` has no default, and headers and cookies that are `.None` are left out of the head. `InvalidInput` once bytes were written, and after `set_content_type` |
 | `ResponseStream.written` | How many bytes the handler wrote so far, without the HTTP head |
 
 A `ResponseStream` is made by `run_streaming` and by nothing else: its fields are private.
@@ -87,19 +108,16 @@ and for [Rust](https://github.com/awslabs/aws-lambda-rust-runtime/blob/main/lamb
 send it: `POST /2018-06-01/runtime/invocation/{id}/response` with
 `Lambda-Runtime-Function-Response-Mode: streaming`, `Transfer-Encoding: chunked` and
 `Trailer: Lambda-Runtime-Function-Error-Type, Lambda-Runtime-Function-Error-Body`; each `write`
-is one chunk; a stream that failed ends with those two trailers, the second the base64 of
-[the failure](#failure) as JSON. An answer Lambda refuses at the end of the stream with a status
-from 400 to 499 is reported as the failure of its invocation, as `run` does for an answer.
-
-<!-- 2.0.0: refused answers, to be written -->
+is one chunk; a stream that failed ends with those two trailers: the word `Runtime.StreamError`, as
+the runtime for Rust sends it, and the base64 of [the failure](#failure) as JSON.
 
 Lambda may also answer before the stream is over and stop reading, as a server does for a
 request that grew too large (413). The bytes of the next `write` are then not sent, or cannot
 be. `Live` and `Graceful` read the answer that is waiting on the connection in their place,
-before a `write` where it is there already and after one that could not be sent: a status from
-400 to 499 is the refusal of that answer, reported as above, and since the connection is in the
-middle of a request Lambda takes no more of, the report and everything after it go over a
-connection opened anew. A status from 500 on, and a connection that broke with no answer to
+before a `write` where it is there already and after one that could not be sent: a status that is no
+success, but for 500, is [the refusal of that answer](#refused), and since the connection is in the
+middle of a request Lambda takes no more of, everything after it goes over a
+connection opened anew. The status 500, and a connection that broke with no answer to
 read, end the loop. The same is done for an answer of `run` that could not be sent whole, and a
 connection is also opened anew after an answer that says `Connection: close`, and, *from
 1.7.1*, after an answer of HTTP/1.0 that does not say `Connection: keep-alive`.
@@ -138,8 +156,8 @@ compiles and serves `run`; one that wraps `RuntimeApi` passes them on by ending 
 
 | Layer | What it is |
 |---|---|
-| `RuntimeApi.Live(endpoint)` | The Runtime API Lambda runs beside the function. One connection, opened when the layer is provided, which fails where nothing listens. `next` waits without a bound, and so does every other request. A SIGTERM ends the program on the spot |
-| `RuntimeApi.Live.Bounded(endpoint, options)` | *New in 1.4.0.* `Live` that gives up a Runtime API that [stalls](#stall), after 30 seconds with `LiveOptions {}`. It needs `std.sys.Poll` beside `std.sys.Net` |
+| `RuntimeApi.Live(endpoint)` | The Runtime API Lambda runs beside the function. *From 2.0.0* this layer and the three below need `std.sys.Stdio`, for [their lines in the log](#refused). One connection, opened when the layer is provided, which fails where nothing listens. `next` waits without a bound, and so does every other request. A SIGTERM ends the program on the spot |
+| `RuntimeApi.Live.Bounded(endpoint, options)` | *New in 1.4.0.* `Live` that gives up a Runtime API that [stalls](#stall), after 30 seconds with `LiveOptions {}`. It needs `std.sys.Poll` as well |
 | `RuntimeApi.Graceful(endpoint)` | `Live` that watches for SIGTERM: `next` then answers that there is no further invocation, in the middle of its wait too. An invocation that arrives together with the signal is handed over and answered first. Where the system gives no watcher for the signal the layer fails as `NoSignalWatcher`. Like `Live`, it waits without a bound for every request |
 | `RuntimeApi.Graceful.With(endpoint, options)` | *New in 1.4.0.* `Graceful` that gives up a Runtime API that [stalls](#stall), after 30 seconds with `LiveOptions {}` |
 | `RuntimeApi.Scripted(events)` | A Runtime API in memory, for tests. It hands out `events` in order, then says the function is to end, and keeps what it was told. It also provides `Recorded` |
@@ -168,7 +186,20 @@ version `2018-06-01` of the API (`aws.lambda_runtime.API_VERSION`). They read an
 `Content-Length` and one that comes in chunks (`Transfer-Encoding: chunked`, as Lambda's emulator
 sends an event of more than about 2 KB), and refuse one that has headers of more than 64 KiB or a
 body of more than 32 MiB. The id of an invocation goes into the path of its answer: one that is not made
-of letters, digits, `-` and `_` is refused as `InvalidInput`, and nothing is sent for it. A
+of letters, digits, `-` and `_` is refused as `InvalidInput`, and nothing is sent for it.
+
+What `next` makes of the answer, *from 2.0.0*:
+
+| Lambda's answer to `next` | What becomes of it |
+|---|---|
+| 204 | No event: a line in the log, and `next` asks again |
+| 200 with an empty body | The invocation fails as `InvalidEvent`, and the handler is not asked |
+| No `Lambda-Runtime-Aws-Request-Id` or `Lambda-Runtime-Deadline-Ms`, or an empty one, or a deadline that is no number | `next` fails as `MalformedResponse`, by the name of the header, and the loop ends |
+| A `Lambda-Runtime-Invocation-Id` that is not UTF-8 | A line in the log, and the answer goes back without it |
+| Another header of [`Context`](#context) that is not UTF-8 | `next` fails by the name of the header |
+| 400 or more | `next` fails as `RuntimeApiRefused` |
+
+A
 request that fails is not sent again. Where a connection that was closed cannot be opened anew, the
 next request fails with what the opening failed with.
 
@@ -207,8 +238,8 @@ again. A `write` of a stream that fails so fails every `write` after it the same
 
 *From 1.5.0*, when the wait of a write runs out, the layer first looks at what the Runtime API
 has sent already, without waiting. An answer that refuses the request (a status of 400 or
-more, as the 413 for an answer that is too large) is then the answer to the request: the
-invocation fails with it, the connection is replaced, and the loop serves the next one. In
+more, as the 413 for an answer that is too large) is then the answer to the request:
+[what Lambda refuses](#refused) says what follows, and the connection is replaced. In
 1.4.0 a Runtime API that refused an answer early and then neither read the rest nor closed the
 connection ended the function as `RuntimeApiTimeout`. Lambda and its emulator close the
 connection in that case, which was read in 1.4.0 already.
@@ -225,9 +256,9 @@ without a byte for longer than 30 seconds, for a caller of a function URL that r
 no run on AWS Lambda has shown.
 
 The wait is one on the system's poller, `std.sys.Poll.wait`, which is why the layers that
-bound are layers that need `std.sys.Poll`. `RuntimeApi.Live` needs `std.sys.Net` alone, and
+bound are layers that need `std.sys.Poll`. `RuntimeApi.Live` does not need it, and
 `std.sys.Net` has no wait with an end for a connection that is made; its `needs` are
-[covered](/project/compatibility), so `Live.Bounded` is a layer of its own. Blood's
+[covered](/project/compatibility), so `Live.Bounded` became a layer of its own in 1.4.0. Blood's
 `with_timeout` ends a blocked `std.sys.Net.send` or `recv` as well, but takes
 `std.tasks.Tasks`, which a program has to provide (`std.tasks.PoolTasks`, under the capability
 `.Scheduler`): the poller asks nothing more of a function that provides `Graceful` already.
@@ -237,11 +268,11 @@ What a failure is, by its code:
 | Failure | Kind | Code |
 |---|---|---|
 | Nothing listens at the endpoint, the connection breaks, Lambda closes it | `Transport` | `aws.error.CONNECTION_ERROR` |
-| An answer that is no HTTP this package reads, or an invocation without an id, without a deadline or without an event | `Serialization` | `aws.error.MALFORMED_RESPONSE` |
+| An answer that is no HTTP this package reads, or an invocation without an id or without a deadline | `Serialization` | `aws.error.MALFORMED_RESPONSE` |
 | A status that is no success | `Service` | `RuntimeApiRefused`, with the status in `aws.Error.status` |
 | The Runtime API takes no byte of what the function says of an invocation, or sends no byte of its answer to it, for as long as [the layer waits](#stall) | `Transport` | `RuntimeApiTimeout` (new in 1.4.0) |
 | The endpoint is no address and port, or `AWS_LAMBDA_RUNTIME_API` is not set | `Config` | `NoRuntimeApi` |
-| An id of an invocation that is no part of a path, or [a type of a failure](#failure) that is no value of a header | `Config` | `aws.error.INVALID_INPUT` |
+| An id of an invocation that is no part of a path | `Config` | `aws.error.INVALID_INPUT` |
 | `init_failed` after the first invocation was asked for: nothing is sent | `Config` | `InitOver` (new in 2.0.0) |
 | `RuntimeApi.Graceful` where the system gives no watcher for SIGTERM | `Config` | `NoSignalWatcher` (new in 2.0.0) |
 
@@ -266,12 +297,22 @@ asks:
 
 <<< @/.vitepress/excerpts/lambda-failure.blood
 
-It is posted with the content type `application/vnd.aws.lambda.error+json` and the header
-`Lambda-Runtime-Function-Error-Type`, which carries `error_type` as it is. A failure without a type
-is sent without the header and without the member `errorType`, and one without frames without
-`stackTrace`. A type that cannot be the value of a header (visible ASCII, with spaces and tabs inside
-it only) fails the report as `InvalidInput`, and nothing is sent. So does a failure without a type at
-the end of a stream, whose trailer has to name one.
+It is posted with the content type `application/vnd.aws.lambda.error+json`. A failure without a type
+is sent without the member `errorType`, and one without frames without `stackTrace`. The type and the
+message are in this body and nowhere else, so a type may be any text.
+
+The header `Lambda-Runtime-Function-Error-Type` says, *from 2.0.0*, what was failing, in the words
+AWS's runtime for Rust sends, and not the type of the failure:
+
+| Where | The value |
+|---|---|
+| The report of an invocation (`.../error`) | `unhandled` |
+| The report of a function that cannot start (`/runtime/init/error`) | `Runtime.InitError` |
+| The trailer of a stream that was cut | `Runtime.StreamError` |
+
+Up to 1.8.1 it carried the type of the failure, made to fit a header. The body of a trailer is the base64
+of the failure as JSON, where the runtime for Rust sends the message alone: that is this
+package's own choice, and keeps the type.
 
 ## For tests {#tests}
 
@@ -313,7 +354,11 @@ and then of [aws-lambda-rust-runtime](https://github.com/awslabs/aws-lambda-rust
 A member is required where both Powertools require it, or where they differ and Rust requires it. One
 that only Rust declares is an `Option`, but for the list or the object an event is made of, and so is
 one that any of their samples leaves out or has as `null`. The structures a function answers with are
-read as strictly, and keep plain fields for what Lambda requires of the answer.
+read as strictly, and keep plain fields for what the service requires of the answer. *From 2.0.0* such a
+field has no default, and those structures derive no `Default`: an answer that leaves out what is
+required does not compile. A member the service may do without is an `Option`, and is not written where it
+is `.None`: `is_base64_encoded` of an answer to API Gateway is one, and that of an answer to an Application
+Load Balancer is required.
 
 An HTTP API of Amazon API Gateway with payload format 2.0, and a Lambda function URL:
 
@@ -360,7 +405,8 @@ Amazon Kinesis Data Streams. `data` is the bytes that were put, read from base64
 <<< @/.vitepress/excerpts/lambda-events-kinesis.blood
 
 A job of Amazon S3 Batch Operations, in both of its schema versions: `1.0` names the bucket in
-`s3BucketArn`, `2.0` in `s3Bucket`, and gives the job its `userArguments`:
+`s3BucketArn`, `2.0` in `s3Bucket`, and gives the job its `userArguments`. *From 2.0.0* the code of a
+result is an enum, and `treat_missing_keys_as` is left out where it is `.None`:
 
 <<< @/.vitepress/excerpts/lambda-events-s3-batch.blood
 
@@ -400,17 +446,23 @@ event as `std.json.Value`:
 
 <<< @/.vitepress/excerpts/lambda-events-kafka.blood
 
-An e-mail Amazon SES received:
+An e-mail Amazon SES received. *From 2.0.0* the disposition of an answer is an enum:
 
 <<< @/.vitepress/excerpts/lambda-events-ses.blood
 
 A custom resource of AWS CloudFormation. The answer is not what the handler returns: the
-function sends it, as JSON, in an HTTP PUT to `response_url`, with an HTTP client of its own:
+function sends it, as JSON, in an HTTP PUT to `response_url`, with an HTTP client of its own.
+*From 2.0.0* the `Status` and the `Reason` are one value, the `outcome`: a failure has a reason, which
+CloudFormation requires, and a success may have one. `answer` fails as `InvalidInput` for an empty
+physical id:
 
 <<< @/.vitepress/excerpts/lambda-events-cloudformation.blood
 
 A transformation of Amazon Data Firehose. `data` is the bytes of a record, read from base64
-and written as base64. Data that is no base64 fails the event as `InvalidEvent`, as for Kafka:
+and written as base64. Data that is no base64 fails the event as `InvalidEvent`, as for Kafka.
+*From 2.0.0* a result is an enum. `FirehoseMskResponse`, new in 2.0.0, is the answer for a stream whose
+source is Amazon MSK, whose records carry `kafkaRecordValue`; the event of such a stream has no structure
+here, and is read as `std.json.Value`:
 
 <<< @/.vitepress/excerpts/lambda-events-firehose.blood
 
@@ -552,6 +604,8 @@ it.
 
 <<< @/.vitepress/excerpts/lambda-telemetry-service.blood
 
+<<< @/.vitepress/excerpts/lambda-telemetry-received.blood
+
 <<< @/.vitepress/excerpts/lambda-telemetry-subscription.blood
 
 <<< @/.vitepress/excerpts/lambda-telemetry-layers.blood
@@ -564,19 +618,20 @@ address of the machine.
 
 | Operation | What `TelemetryApi.Live` does | Lambda's answer |
 |---|---|---|
-| `subscribe` | `PUT /2022-07-01/telemetry`, with the id of the extension and `{"schemaVersion":...,"types":[...],"buffering":{...},"destination":{"protocol":"HTTP","URI":"http://sandbox.localdomain:PORT"}}` | 200 and `OK`: `delivers` is true. 202 from a local testing environment, as [AWS documents](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api-reference.html) it: `delivers` is false |
+| `subscribe` | `PUT /2022-07-01/telemetry`, with the id of the extension and `{"schemaVersion":...,"types":[...],"buffering":{...},"destination":{"protocol":"HTTP","URI":"http://sandbox.localdomain:PORT"}}` | 200 and `OK`. 202 from a local testing environment, as [AWS documents](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api-reference.html) it. Any status from 200 to 299 is a subscription that was taken; `status` and `body` have what Lambda said, and `said()` the body as text |
 | `subscribe_logs` | `PUT /2020-08-15/logs`, the same way, with the schema `2021-03-18` where none is named | The same |
-| `receive(wait_ms)` | Takes the deliveries that wait on the listener; with `wait_ms` above 0, waits that long at most for one that is taken, and after one, for as long as another follows within a tenth of a second. A connection that brings no delivery does not end the wait. Gives the events taken since the last call, and empties the queue | |
+| `receive(wait_ms)` | Takes the deliveries that wait on the listener; with `wait_ms` above 0, waits that long at most for one that is taken, and after one, for as long as another follows within a tenth of a second. A connection that brings no delivery does not end the wait. Gives what came since the last call, a `TelemetryReceived`, and empties the queue | |
 | `ExtensionsApi.next` | `GET /2020-01-01/extension/event/next`, and takes the deliveries that come while Lambda has no event | 200, with the event |
 
-A member of `TelemetryBuffering` that is 0 is left out, and Lambda uses its default; the ranges
+A member of `TelemetryBuffering` that is `.None` is left out, and Lambda uses its default; the ranges
 are Lambda's to check ([AWS documents](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api-reference.html)
 1,000 to 10,000 items, 262,144 to 1,048,576 bytes, 25 to 30,000 ms). A subscription that names no
 type fails as `aws.error.INVALID_INPUT` before anything is sent, as does one before `register`.
 Lambda's refusal (400 for a subscription it does not accept) is `RuntimeApiRefused`, with the
-status in `aws.Error.status` and what Lambda said in the message.
+status in `aws.Error.status` and what Lambda said in the message. Where the system does not say the
+port of the listener the subscription fails, and nothing is sent.
 
-`options.port` is 0 for a port the system chooses, or a port of yours; 9001 is refused, since
+`options.port` is 0 for a port the system chooses, or a port of yours; 9001 is refused, and no other, since
 [Lambda reserves it](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html). Beside the network and
 the poller the layer reads the monotonic clock (`std.sys.Clock`), for the times below.
 
@@ -586,11 +641,19 @@ connection: a second one written behind it is not read and not answered.
 
 | A delivery | The answer | What becomes of it |
 |---|---|---|
-| A JSON list of events | 200 | Its events are kept for `receive`, in order |
-| A body that is one object, or no JSON | 200 | Kept: one event, with no type and the text as its record where it is no JSON |
-| Any, when the queue has no room for it | 503 | Not kept |
-| One that is not whole 5 seconds after its connection was taken, head and body together | 408 | Not kept |
-| A method other than `POST` and `PUT`, a head that is no HTTP or whose lines end with a line feed alone, two `Content-Length` that differ, a body of more than 8 MiB, or one that alone is more than the queue holds | 400 | Not kept |
+| A JSON list of events | 200 | Its events are kept for `receive`, in order. An item that is no event is in `malformed`: one that is no object, lacks `time`, `type` or `record`, or has a `time` that is no instant |
+| A body that is no JSON list | 400 | Not kept: `NotAList` |
+| Any, when the queue has no room for it | 503 | Not kept: `QueueFull` |
+| One that is not whole 5 seconds after its connection was taken, head and body together | 408 | Not kept: `Late` |
+| A method other than `POST` and `PUT`, a head that is no HTTP or whose lines end with a line feed alone, two `Content-Length` that differ, or a body of more than 8 MiB | 400 | Not kept: `NotADelivery` |
+| One that alone is more than the queue holds | 400 | Not kept: `TooLargeForQueue` |
+| One on a connection that could not be prepared for reading | 500 | Not kept: `ListenerFailed` |
+
+*From 2.0.0* whatever was not answered 200 is counted in `refused`, by the reason the table names, with
+how often it happened, the bytes that were read and dropped, and what the last one was. An answer that
+could not be written is counted as `AnswerNotSent`, and a listener that hands over no connection as
+`ListenerFailed`. AWS documents no status for a listener to answer with: these are this library's own.
+Up to 1.8.1 nothing told the extension of any of it.
 
 **What Lambda does after an answer that is not 200 is Lambda's.** [AWS
 documents](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html) that "Lambda retries to send telemetry
@@ -621,23 +684,33 @@ is there, the connections that wait have a tenth of a second together, which is 
 Lambda sent whole, and what is not whole by then is answered 408; `receive(0)` gives them the
 same. Sixteen connections at most are served before the Extensions API is looked at again. A
 listener that fails to hand over a connection, as in a process that has no file descriptor
-left, is left alone for a tenth of a second and asked again.
+left, is counted (`ListenerFailed`), left alone for a tenth of a second and asked again.
 
 <<< @/.vitepress/excerpts/lambda-telemetry-event.blood
 
 <<< @/.vitepress/excerpts/lambda-telemetry-records.blood
 
-An event is read leniently. `event_type` is the type as Lambda wrote it and `record` what came
+`event_type` is the type as Lambda wrote it and `record` what came
 with it, so an event of a type AWS adds is handed over as it is. Each function that reads a
-record gives nothing for an event of another type, and reads a member that is left out or of
-another type as empty or 0. They cover the types of [AWS's schema
+record gives nothing for an event of another type. *From 2.0.0* it fails, by the name of the event and
+the member, for a record of its type that lacks a member that is required or has one of another type,
+where such a member read as empty or 0; `log_line` cannot fail. A member is required where the schema
+reference, the OpenAPI documents it links and the examples of AWS's pages all have it, and an `Option`
+otherwise. They cover the types of [AWS's schema
 reference](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-schema-reference.html) and those of the Logs API:
 
 | `event_type` | Read by | The record |
 |---|---|---|
-| `platform.initStart`, `platform.restoreStart` | `init_start`, `restore_start` | `TelemetryInitStart` |
-| `platform.initRuntimeDone`, `platform.initReport`, `platform.restoreRuntimeDone`, `platform.restoreReport` | `init_runtime_done`, `init_report`, `restore_runtime_done`, `restore_report` | `TelemetryPhase` |
-| `platform.start`, `platform.runtimeDone`, `platform.report`; `platform.end` of the Logs API | `start`, `runtime_done`, `report`, `end` | `TelemetryInvocation` |
+| `platform.initStart` | `init_start` | `TelemetryInitStart` |
+| `platform.initRuntimeDone` | `init_runtime_done` | `TelemetryInitRuntimeDone` |
+| `platform.initReport` | `init_report` | `TelemetryInitReport` |
+| `platform.restoreStart` | `restore_start` | `TelemetryRestoreStart` |
+| `platform.restoreRuntimeDone` | `restore_runtime_done` | `TelemetryRestoreRuntimeDone` |
+| `platform.restoreReport` | `restore_report` | `TelemetryRestoreReport` |
+| `platform.start` | `start` | `TelemetryStart` |
+| `platform.runtimeDone` | `runtime_done` | `TelemetryRuntimeDone` |
+| `platform.report` | `report` | `TelemetryReport` |
+| `platform.end` of the Logs API | `end` | `TelemetryEnd` |
 | `platform.extension` | `extension_state` | `TelemetryExtensionState` |
 | `platform.telemetrySubscription`; `platform.logsSubscription` of the Logs API | `subscription_state` | `TelemetrySubscriptionState` |
 | `platform.logsDropped` | `logs_dropped` | `TelemetryDropped` |
@@ -655,9 +728,9 @@ it, each as one line of JSON.
 |---|---|---|
 | The destination in the subscription | `{"protocol":"HTTP","URI":"http://HOST:PORT"}` | `{"protocol":"TCP","port":PORT}`; `options.host` is not sent |
 | `TelemetrySubscribed.destination` | `http://HOST:PORT` | `tcp://localhost:PORT`, which is this package's way to write it and nothing Lambda says |
-| `options.port` | 0, or any port but 9001 | 0, or a port from 1025 on but 9001: a lower one fails as `InvalidInput` when the layer is provided |
+| `options.port` | 0, or any port but 9001 | The same (*from 2.0.0*: a port under 1025 was refused before, and is now Lambda's to refuse) |
 | What Lambda sends | A `POST` with a JSON list for each batch, each on a connection of its own | Lines of JSON, one event a line, on a connection that stays open |
-| What the extension answers | 200, 503, 408 or 400 | Nothing: there is no answer on a stream |
+| What the extension answers | 200, 503, 408, 400 or 500 | Nothing: there is no answer on a stream |
 
 Where this comes from: [AWS's page on the Telemetry
 API](https://docs.aws.amazon.com/lambda/latest/dg/telemetry-api.html) names the protocol and
@@ -677,21 +750,22 @@ What bounds a stream:
 
 | | The bound |
 |---|---|
-| A line | 1,048,576 bytes, the most Lambda buffers (`maxBytes`), exactly: a line of that many bytes is an event, and one of a byte more is not, however the reads cut it. A longer one is dropped up to its line feed, and the line after it is read as an event again. Of a line that never ends, no more than that and one read of 65,536 bytes is kept at a time |
+| A line | 1,048,576 bytes, the most Lambda buffers (`maxBytes`), exactly: a line of that many bytes is an event, and one of a byte more is not, however the reads cut it. A longer one is dropped up to its line feed and counted (`LineTooLong`), and the line after it is read as an event again. Of a line that never ends, no more than that and one read of 65,536 bytes is kept at a time |
 | A line that is empty, or ends in a carriage return and a line feed | Passed over; read without the carriage return |
-| A line that is no JSON, or one object | Kept as one event, as a delivery over HTTP is |
-| The queue | The same 16 MiB, counted the same way. A line it has no room for stays in its stream, and the stream is not read until `receive` made room, so Lambda finds the connection full: that is the one thing a stream can say. A line that alone is more than the queue ever holds is dropped |
-| Streams | Four are read at a time. A fifth connection is taken, and one of the four is closed for it: one that never brought an event before one that did, one without lines that wait for room in the queue before one with, and among those the one that said nothing for the longest (whose last bytes, or without any whose coming, is the furthest back). Connections that are held open and say nothing therefore cannot keep Lambda's out; a stream of Lambda that has brought no event yet is not told from them |
+| A line that is no event | In `malformed`, with its bytes, as an item of a delivery over HTTP is |
+| The queue | The same 16 MiB, counted the same way. A line it has no room for stays in its stream, and the stream is not read until `receive` made room, so Lambda finds the connection full: that is the one thing a stream can say. A line that alone is more than the queue ever holds is dropped and counted (`TooLargeForQueue`) |
+| Streams | Four are read at a time. *From 2.0.0* a fifth connection is closed and counted (`TooManyStreams`). Before, one of the four was closed for it, which could be Lambda's own |
+| A stream that fails | Closed and counted (`StreamFailed`) |
 | A stream that says nothing | Kept open, for as long as its other side keeps it: Lambda writes when it has events. It holds nothing back and costs one file descriptor |
 | Bytes that are no whole line | Never end a wait, of `next` or of `receive(wait_ms)`. `receive` waits for a whole line as it waits for a delivery, and after one, for as long as another follows within a tenth of a second |
 | When the event of the Extensions API is there | The streams are read for a tenth of a second at most before it is handed over, as the connections of deliveries are |
-| What stands behind the last line feed when a stream ends | Dropped: it is no event. Whole lines of that stream that wait for room in the queue are kept, and taken once there is room |
+| What stands behind the last line feed when a stream ends | Dropped and counted with its bytes (`PartialLine`): it is no event. Whole lines of that stream that wait for room in the queue are kept, and taken once there is room |
 
-**Nothing is acknowledged.** A line this layer drops is gone, and Lambda is not told; an
+**Nothing is acknowledged.** A line this layer drops is gone, and Lambda is not told, only the extension, in `refused`; an
 extension that ends with lines in its queue has lost them. That is the protocol, and why AWS
 recommends HTTP.
 
-`TelemetryApi.Scripted(batches)` hands out one batch for each `receive`, whatever the wait asked
+`TelemetryApi.Scripted(batches)` hands out one `TelemetryReceived` for each `receive`, whatever the wait asked
 for, answers a subscription as Lambda answers one it takes, and records it:
 `TelemetryRecorded.subscriptions()` gives each as a `Told` whose `what` is `subscribe` or
 `subscribe-logs` and whose `body` is the subscription as JSON.

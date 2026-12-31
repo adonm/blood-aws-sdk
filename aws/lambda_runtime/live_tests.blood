@@ -572,7 +572,7 @@ priv fn streams_all(endpoint: str) needs { std.sys.Net, std.sys.Stdio } fails { 
             try {
                 let headers: Map<str, str> = Map.new()
                 headers.insert("content-type", "text/plain")
-                out.set_http_head(StreamedHttpHead { headers: .Some(headers) })?
+                out.set_http_head(StreamedHttpHead { status_code: 200, headers: .Some(headers) })?
                 out.write(payload)?
             }
         })?
@@ -595,7 +595,7 @@ test "run_streaming over the live Runtime API sends the HTTP head, the delimiter
         assert outcome is .Err(_)
         assert asked.len() == 4
         // 0x38 bytes: the head as JSON, 48 of them, and the eight of 0.
-        let prelude = "{\"statusCode\":200,\"headers\":{\"content-type\":\"text/plain\"},\"cookies\":[]}\x00\x00\x00\x00\x00\x00\x00\x00"
+        let prelude = "{\"statusCode\":200,\"headers\":{\"content-type\":\"text/plain\"}}\x00\x00\x00\x00\x00\x00\x00\x00"
         assert std.text.ends_with(asked[1], "\r\nContent-Type: application/vnd.awslambda.http-integration-response\r\n\r\n${hex_of(prelude.len())}\r\n${prelude}\r\n3\r\none\r\n0\r\n\r\n")
         assert std.text.starts_with(asked[3], "POST /2018-06-01/runtime/invocation/u-2/response HTTP/1.1\r\n") && std.text.ends_with(asked[3], "\r\n3\r\ntwo\r\n0\r\n\r\n")
     }

@@ -36,16 +36,23 @@ priv const HEAD_DELIMITER_LEN: u64 = 8
 /// `ResponseStream.set_http_head` takes. Lambda reads it off the start of the stream and
 /// answers the caller of the URL with this status, these headers and these cookies, and
 /// with what the handler writes as the body.
-@derive(std.Json, Default)
+///
+/// Since 2.0.0 the status has no default and the structure no `std.Default`, as with
+/// `events.ApiGatewayV2HttpResponse`: a head whose status is forgotten does not compile.
+/// AWS's runtime for Rust writes the status of every head too (`MetadataPrelude`,
+/// `lambda-runtime/src/types.rs`).
+@derive(std.Json)
 pub struct StreamedHttpHead {
     /// The HTTP status.
     @std.Json(rename: "statusCode")
-    pub status_code: u16 = 200
+    pub status_code: u16
     /// The headers of the answer, `content-type` above all.
     @std.Json(omit_empty: true)
     pub headers: Option<Map<str, str>> = .None
-    /// Each as a `Set-Cookie` header would hold it.
-    pub cookies: Vec<str> = []
+    /// Each as a `Set-Cookie` header would hold it. Nothing is left out of the head; before
+    /// 2.0.0 an empty list was written for it.
+    @std.Json(omit_empty: true)
+    pub cookies: Option<Vec<str>> = .None
 }
 
 /// Where a handler of `run_streaming` writes its answer. Nothing is sent before the first

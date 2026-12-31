@@ -40,10 +40,17 @@ priv const SMALL_RECORDS: u64 = 3
 priv const NOT_ACCESSIBLE: u8 = 3
 priv const TAIL_STREAM: str = "live-tail"
 
+/// The member `name` of an answer, which AWS's documentation says is always there: an answer
+/// without it is a failure of the part.
+priv fn sent<T>(move member: Option<T>, name: str) -> T fails { aws.Error } {
+    let .Some(value) = member else { fail proof.unexpected("the answer has no `${name}`") }
+    value
+}
+
 priv fn question() -> Vec<aws.bedrockruntime.Message> {
     [aws.bedrockruntime.Message {
-        role: aws.bedrockruntime.ConversationRole.USER,
-        content: [aws.bedrockruntime.ContentBlock.Text(QUESTION)],
+        role: .Some(aws.bedrockruntime.ConversationRole.USER),
+        content: .Some([aws.bedrockruntime.ContentBlock.Text(QUESTION)]),
     }]
 }
 
@@ -51,17 +58,21 @@ priv fn few_tokens() -> Option<aws.bedrockruntime.InferenceConfiguration> {
     .Some(aws.bedrockruntime.InferenceConfiguration { max_tokens: .Some(MOST_TOKENS) })
 }
 
-/// Fails unless the usage of an answer adds up.
-priv fn usage_adds_up(usage: aws.bedrockruntime.TokenUsage) fails { aws.Error } {
-    if usage.input_tokens <= 0 || usage.output_tokens <= 0 {
-        fail proof.unexpected("the usage says ${usage.input_tokens} tokens in and ${usage.output_tokens} out")
+/// Fails unless the usage of an answer adds up. Gives the tokens that went in and came out.
+priv fn usage_adds_up(usage: aws.bedrockruntime.TokenUsage) -> (i32, i32) fails { aws.Error } {
+    let input = sent(usage.input_tokens, "usage.inputTokens")?
+    let output = sent(usage.output_tokens, "usage.outputTokens")?
+    let total = sent(usage.total_tokens, "usage.totalTokens")?
+    if input <= 0 || output <= 0 {
+        fail proof.unexpected("the usage says ${input} tokens in and ${output} out")
     }
-    if usage.output_tokens > MOST_TOKENS {
-        fail proof.unexpected("${usage.output_tokens} tokens came out, and ${MOST_TOKENS} were allowed")
+    if output > MOST_TOKENS {
+        fail proof.unexpected("${output} tokens came out, and ${MOST_TOKENS} were allowed")
     }
-    if usage.total_tokens != usage.input_tokens + usage.output_tokens {
-        fail proof.unexpected("the usage says ${usage.total_tokens} tokens in all, for ${usage.input_tokens} in and ${usage.output_tokens} out")
+    if total != input + output {
+        fail proof.unexpected("the usage says ${total} tokens in all, for ${input} in and ${output} out")
     }
+    (input, output)
 }
 
 /// Whether `e` says that the account, and not the request, is what Bedrock refuses: no
@@ -100,15 +111,17 @@ priv fn converse(model: str) needs { aws.bedrockruntime.BedrockRuntime, std.sys.
         inference_config: few_tokens(),
     })?
     let text = ""
-    if answer.output is .Message(message) {
-        for block in message.content {
+    if answer.output is .Some(.Message(message)) {
+        for block in message.content ?? [] {
             if block is .Text(piece) { text.push(piece) }
         }
     }
-    proof.say("Converse: `${text}`, stopped for ${answer.stop_reason.value}, ${answer.usage.input_tokens} tokens in and ${answer.usage.output_tokens} out, ${answer.metrics.latency_ms} ms")
+    let stopped = sent(answer.stop_reason, "stopReason")?
+    let (input, output) = usage_adds_up(sent(answer.usage, "usage")?)?
+    let latency_ms = sent(sent(answer.metrics, "metrics")?.latency_ms, "metrics.latencyMs")?
+    proof.say("Converse: `${text}`, stopped for ${stopped.value}, ${input} tokens in and ${output} out, ${latency_ms} ms")
     if text.is_empty() { fail proof.unexpected("Converse answered with no text") }
-    if answer.stop_reason.value.is_empty() { fail proof.unexpected("Converse did not say why the answer stopped") }
-    usage_adds_up(answer.usage)?
+    if stopped.value.is_empty() { fail proof.unexpected("Converse did not say why the answer stopped") }
 }
 
 /// `ConverseStream`, and the order of its events: the message starts, its text comes in
@@ -132,24 +145,26 @@ priv fn converse_stream(model: str) needs { aws.bedrockruntime.BedrockRuntime, a
         match event {
             .MessageStart(start) => {
                 order.push("S")
-                if start.role != aws.bedrockruntime.ConversationRole.ASSISTANT { fail proof.unexpected("the message that starts is of the role `${start.role.value}`") }
+                let role = sent(start.role, "messageStart.role")?
+                if role != aws.bedrockruntime.ConversationRole.ASSISTANT { fail proof.unexpected("the message that starts is of the role `${role.value}`") }
             },
             .ContentBlockStart(_) => order.push("b"),
             .ContentBlockDelta(block) => {
                 order.push("d")
-                if block.delta is .Text(piece) { text.push(piece) }
+                if block.delta is .Some(.Text(piece)) { text.push(piece) }
             },
             .ContentBlockStop(_) => order.push("e"),
             .MessageStop(stop) => {
                 order.push("E")
-                stopped = stop.stop_reason.value.clone()
+                stopped = sent(stop.stop_reason, "messageStop.stopReason")?.value.clone()
             },
             .Metadata(told) => {
                 order.push("M")
                 metadata += 1
-                usage_adds_up(told.usage)?
-                if told.metrics.latency_ms <= 0 { fail proof.unexpected("the metadata says the answer took ${told.metrics.latency_ms} ms") }
-                proof.say("the metadata: ${told.usage.input_tokens} tokens in, ${told.usage.output_tokens} out, ${told.metrics.latency_ms} ms")
+                let (input, output) = usage_adds_up(sent(told.usage, "metadata.usage")?)?
+                let latency_ms = sent(sent(told.metrics, "metadata.metrics")?.latency_ms, "metadata.metrics.latencyMs")?
+                if latency_ms <= 0 { fail proof.unexpected("the metadata says the answer took ${latency_ms} ms") }
+                proof.say("the metadata: ${input} tokens in, ${output} out, ${latency_ms} ms")
             },
             _ => order.push("?"),
         }
@@ -191,7 +206,7 @@ priv fn invoke_stream(model: str) needs { aws.bedrockruntime.BedrockRuntime, aws
         accept: .Some("application/json"),
     })?
     defer answer.close()
-    let kind = answer.output.content_type.clone()
+    let kind = sent(answer.output.content_type.clone(), "contentType")?
     let chunks: u64 = 0
     let bytes: u64 = 0
     let last = ""
@@ -458,16 +473,16 @@ priv fn put(stream: str, n: u64, size: u64) -> str needs { aws.kinesis.Kinesis }
         data: aws.Blob.from_text(record_text(n, size)),
         partition_key: .Some("proof"),
     })?
-    put.shard_id.clone()
+    sent(put.shard_id, "ShardId")?
 }
 
 /// Registers the consumer and waits until it can be subscribed with. Gives its ARN.
 priv fn consumer(stream_arn: str, name: str) -> str needs { aws.kinesis.Kinesis, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
     let made = aws.kinesis.Kinesis.register_stream_consumer(aws.kinesis.RegisterStreamConsumerInput { stream_arn: stream_arn.clone(), consumer_name: name.clone() })?.consumer
-    let arn = made.consumer_arn.clone()
+    let arn = sent(sent(move made, "Consumer")?.consumer_arn.clone(), "Consumer.ConsumerARN")?
     for _ in 0..60 {
         let now = aws.kinesis.Kinesis.describe_stream_consumer(aws.kinesis.DescribeStreamConsumerInput { consumer_arn: .Some(arn.clone()) })?.consumer_description
-        if now.consumer_status == aws.kinesis.ConsumerStatus.ACTIVE {
+        if sent(now, "ConsumerDescription")?.consumer_status == .Some(aws.kinesis.ConsumerStatus.ACTIVE) {
             proof.say("the consumer ${name} is ACTIVE")
             return arn
         }
@@ -504,22 +519,24 @@ priv fn read_until(mut events: aws.Events<aws.kinesis.SubscribeToShardOutput, aw
         let .Some(event) = events.next()? else { fail proof.unexpected("the subscription ended after ${read.records} records, before record ${until - 1}") }
         read.events += 1
         let .SubscribeToShardEvent(batch) = event else { continue }
-        if batch.continuation_sequence_number.is_empty() { fail proof.unexpected("an event came without the sequence number to go on from") }
-        if batch.millis_behind_latest < 0 { fail proof.unexpected("an event says it is ${batch.millis_behind_latest} ms behind") }
-        for record in batch.records {
+        if sent(batch.continuation_sequence_number, "ContinuationSequenceNumber")?.is_empty() { fail proof.unexpected("an event came without the sequence number to go on from") }
+        let behind = sent(batch.millis_behind_latest, "MillisBehindLatest")?
+        if behind < 0 { fail proof.unexpected("an event says it is ${behind} ms behind") }
+        for record in sent(batch.records, "Records")? {
             let n = read.records
             let expected = record_text(n, size_of(n))
-            let got = std.text.from_utf8_lossy(record.data.bytes)
+            let data = sent(record.data.clone(), "Records.Data")?
+            let got = std.text.from_utf8_lossy(data.bytes)
             if got != expected { fail proof.unexpected("record ${n} came as ${got.len()} bytes that are not the ${expected.len()} that were put") }
             // The sequence numbers of a shard are decimal numbers that only grow: a later
             // one is longer, or as long and later in the alphabet.
-            let sequence = record.sequence_number.clone()
+            let sequence = sent(record.sequence_number.clone(), "Records.SequenceNumber")?
             if !read.last_sequence.is_empty() && !(sequence.len() > read.last_sequence.len() || (sequence.len() == read.last_sequence.len() && sequence > read.last_sequence)) {
                 fail proof.unexpected("record ${n} has the sequence number ${sequence}, after ${read.last_sequence}")
             }
             read.last_sequence = sequence
             read.records += 1
-            read.bytes += record.data.bytes.len()
+            read.bytes += data.bytes.len()
         }
     }
 }
@@ -534,12 +551,14 @@ priv fn size_of(n: u64) -> u64 {
 /// were put before, read at once; eight large ones, read slowly, so that more waits than
 /// the transport holds; and three that are put while the subscription is open.
 priv fn kinesis(stream: str, name: str) needs { aws.kinesis.Kinesis, aws.Call, proof.Sent, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
-    let summary = aws.kinesis.Kinesis.describe_stream_summary(aws.kinesis.DescribeStreamSummaryInput { stream_name: .Some(stream.clone()) })?.stream_description_summary
+    let described = aws.kinesis.Kinesis.describe_stream_summary(aws.kinesis.DescribeStreamSummaryInput { stream_name: .Some(stream.clone()) })?.stream_description_summary
+    let summary = sent(move described, "StreamDescriptionSummary")?
+    let stream_arn = sent(summary.stream_arn.clone(), "StreamDescriptionSummary.StreamARN")?
     let shard_id = ""
     for n in 0..SMALL_RECORDS {
         shard_id = put(stream, n, size_of(n))?
     }
-    let consumer_arn = consumer(summary.stream_arn, name)?
+    let consumer_arn = consumer(stream_arn, name)?
 
     let events = subscribe(consumer_arn, shard_id)?
     defer events.close()
@@ -584,9 +603,11 @@ priv fn kinesis(stream: str, name: str) needs { aws.kinesis.Kinesis, aws.Call, p
 
 /// A question: what an open subscription says when its consumer is deregistered.
 priv fn kinesis_gone(stream: str, name: str) needs { aws.kinesis.Kinesis, aws.Call, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
-    let summary = aws.kinesis.Kinesis.describe_stream_summary(aws.kinesis.DescribeStreamSummaryInput { stream_name: .Some(stream.clone()) })?.stream_description_summary
+    let described = aws.kinesis.Kinesis.describe_stream_summary(aws.kinesis.DescribeStreamSummaryInput { stream_name: .Some(stream.clone()) })?.stream_description_summary
+    let summary = sent(move described, "StreamDescriptionSummary")?
+    let stream_arn = sent(summary.stream_arn.clone(), "StreamDescriptionSummary.StreamARN")?
     let shard_id = put(stream, 0, 1)?
-    let consumer_arn = consumer(summary.stream_arn, name)?
+    let consumer_arn = consumer(stream_arn, name)?
     let events = subscribe(consumer_arn, shard_id)?
     defer events.close()
     let _ = events.next()?

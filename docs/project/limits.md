@@ -21,7 +21,9 @@ pass again on the code of the release:
 what had failed before. Those runs were of the code of 1.7.0. 1.7.1 is a patch release whose
 fixes are tested offline: the proof was not run again, and nothing of 1.7.1 was run against
 AWS. Nor was anything of 1.8.0, which is 1.7.1 on Blood 0.0.27, or of 1.8.1, which is 1.8.0
-on Blood 0.0.28: no program built by Blood 0.0.27 or 0.0.28 has met AWS.
+on Blood 0.0.28: no program built by Blood 0.0.27 or 0.0.28 has met AWS. And nor was anything of
+2.0.0, which changes how errors, retries, events and answers are read: what the runs showed of
+those they showed of 1.7.0.
 
 So this page says of each thing one of two: that a part of the proof passed with it on AWS,
 which is named; or that it has met an emulator or a scripted peer alone, and nothing of AWS.
@@ -89,6 +91,10 @@ long Lambda leaves a stream without a byte for a caller that reads slowly. It ha
 of the tests that stops reading or does not answer, on Linux, and the emulator, which does
 neither; Lambda's own Runtime API has never stalled in front of it.
 
+[What the runtime does with an answer Lambda refuses](/reference/lambda-runtime#refused), and with an
+invocation that comes without an event, is new in 2.0.0. It follows AWS's runtime for Rust and AWS's
+documentation, and has met a server of the tests: no run has shown a refusal of AWS Lambda.
+
 [An external extension](/guide/lambda#extensions), new in 1.5.0, has met the same emulator:
 started from `/opt/extensions` beside a function, it registered, was told of two
 invocations and of the shutdown, and told the emulator of a failure to start, on x86-64. It has
@@ -148,7 +154,7 @@ of 29 December 2026 AWS Lambda took the subscription over TCP, and the extension
 reports off the stream: one function, one region, one day. The reading of a stream is tested against a server of the
 tests that writes what that source writes, and against senders that are not Lambda: a line
 that never ends, one that is too long, bytes that come one by one while an event waits, a
-fifth connection, which takes the place of the one that said nothing for the longest. Not shown: that Lambda takes the subscription, that it reaches a listener
+fifth connection, which is closed and counted. Not shown: that Lambda takes the subscription, that it reaches a listener
 bound to every address on the port named, what it does when the extension stops reading
 because its queue is full (AWS documents that telemetry may be dropped, and not when), whether
 it opens a connection anew after one broke, and whether an event of Lambda ever has a line
@@ -345,8 +351,9 @@ OpenTelemetry Collector to X-Ray and was read back from it:
   deprecated, in favour of `rpc.system.name` and of an `rpc.method` that names the service too,
   while the page for AWS SDK spans still requires `rpc.system` with the value `aws-api`, in
   1.46.0 and on the main branch alike, and no value of `rpc.system.name` is defined for AWS.
-  `aws.otel` writes what that page asks for. The event `aws.attempt` and its
-  `aws.attempt.paused_ms` are this library's own.
+  `aws.otel` writes what that page asks for. The event `blood_aws.attempt`, its
+  `blood_aws.attempt.number` and `blood_aws.attempt.paused_ms`, and `blood_aws.tracestate.discarded` are
+  this library's own, under its own name.
 - **`cloud.region` is the region of the settings.** A call to a bucket of Amazon S3 in another
   region, which `aws.Call.S3Redirect` sends there, is told with the region it was made in: the
   call is told before it is sent, and the redirect happens beneath
@@ -1323,7 +1330,7 @@ SQS](/project/testing#not-verified). Three things are different there:
   package root`. CI tried it with the CRT installed under the drive's root, and the link was turned
   down; it was not tried again on 0.0.26. So no place the CRT is put makes a program outside a clone link there. A package inside a
   clone of this repository links: the clone has `aws/crt/vendor`.
-  `scripts/install-crt.sh --prebuilt --version v1.8.1 --vendor` fills
+  `scripts/install-crt.sh --prebuilt --version v2.0.0 --vendor` fills
   that directory from the release's archive, in Git Bash, without CMake or a C build. That is the
   one use of the archive on Windows.
 - **The CRT rests on Windows's own TLS and cryptography**, Schannel and BCrypt, in place of s2n-tls
@@ -1451,7 +1458,7 @@ GitHub attestation of where each was built. `scripts/install-crt.sh --prebuilt`
 - **What it prints is outside the promise.** Its commands, its options and its exit statuses are
   [covered from 1.3.0](/project/compatibility#baws); its text is for people and can change in a
   minor release, and so can the bootstraps and the Homebrew formula. Of the two scripts it stands in
-  for, `install-crt.sh` stays through 1.x, and `add-client.sh` was
+  for, `install-crt.sh` stays through 2.x, and `add-client.sh` was
   [removed in 1.7.0](/project/compatibility#deprecation).
 - **The program for Windows is built with a toolchain Blood calls experimental.** From 1.3.0 a
   release is not published without `baws.exe`; what it does there is tested in CI and

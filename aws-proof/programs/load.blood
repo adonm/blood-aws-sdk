@@ -1084,7 +1084,7 @@ priv fn judged(how: str, all: Vec<Outcome>, max_attempts: u64, has_quota: bool) 
 }
 
 /// `aws.Call.Retry.Simple`, three tries: the pause before a retry is in the upper half of a
-/// bound that doubles from 500 ms.
+/// bound that doubles from 50 ms (`aws.RetryPolicy.base_delay_ms`), a throttled try's too.
 priv fn simple(table: str) needs { aws.dynamodb.DynamoDb, Tries, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {
     proof.say("== aws.Call.Retry.Simple, three tries, on a table that throttles")
     let all = measured_until_retried(table)
@@ -1094,8 +1094,8 @@ priv fn simple(table: str) needs { aws.dynamodb.DynamoDb, Tries, std.sys.Clock, 
         for i in 1..o.tries.len() {
             let gap = (o.tries[i].at - o.tries[i - 1].at) / 1_000_000
             // The pause, and before it the time the try that was refused took.
-            let least: u64 = if i == 1 { 250 } else { 500 }
-            let most: u64 = (if i == 1 { 500 } else { 1000 }) + 5000
+            let least: u64 = if i == 1 { 25 } else { 50 }
+            let most: u64 = least * 2 + 5000
             must(gap >= least && gap <= most, "Simple: the try ${i + 1} of a call went out ${gap} ms after the one before, and the pause before it is ${least} to ${least * 2} ms")?
             must(o.tries[i].header.is_empty(), "Simple: a try carries the header amz-sdk-request, `${o.tries[i].header}`, which this layer does not send")?
         }

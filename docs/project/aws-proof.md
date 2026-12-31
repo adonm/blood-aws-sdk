@@ -53,6 +53,10 @@ comments aside, and it is tested offline.
 **Nor was anything of 1.8.1**, which is 1.8.0 on Blood 0.0.28: no line of code changed for
 it, comments aside, and the proof was not run again with that compiler either.
 
+**Nor has anything of 2.0.0 run there yet.** 2.0.0 changes how the library reads errors, answers and
+events, its retries and its Lambda runtime, so what the table shows of those it shows of 1.7.0. The
+programs of the proof were changed with the library, and type-check.
+
 What those passes showed, with figures of the run of 29 December 2026 in which each part
 passed:
 

@@ -48,7 +48,7 @@
 set -eu
 
 # Directories of AWS's models. Together their clients use every name --coverage collects
-# (202 names over the 458 models and their test layers on 2026-12-29). The first ten are the clients people use
+# (205 names over the 458 models and their test layers on 2026-12-31). The first ten are the clients people use
 # most, one for each protocol and kind of code: awsJson1.0, restXml with streamed bodies and
 # presigning, awsQuery, ec2Query, restJson1 with an event stream, awsJson1.1 with endpoint
 # discovery, rpcv2Cbor, a signed request event stream, a generated-only client, HTTP/2. The
@@ -57,7 +57,7 @@ set -eu
 SERVICES="sqs s3 iam ec2 lambda dynamodb eventbridgev2 bedrock-runtime kinesis
 sagemaker-runtime-http2 connect redshift sso account-access-runtime sns timestream-query
 wisdom dataexchange sagemaker sagemaker-gateway-runtime iot-data-plane medical-imaging
-glacier connecthealth docdb assurance"
+glacier connecthealth docdb assurance eks-auth"
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 PATH="$HOME/.blood/bin:$PATH"

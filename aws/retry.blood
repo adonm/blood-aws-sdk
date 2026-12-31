@@ -44,8 +44,9 @@ priv const BACKOFF_SHIFT_MOST: u64 = 28
 @derive(Copy)
 pub struct RetryPolicy {
     /// Total tries, the first included (`MAX_ATTEMPTS`, `DefaultRetryStrategy.java:113`). It
-    /// has to be positive (`BaseRetryStrategy.java:76`): a layer given 0 fails every call with
-    /// `aws.error.INVALID_RETRY_POLICY`.
+    /// has to be positive (`BaseRetryStrategy.java:76`): `Call.Retry` and `Call.Retry.Adaptive`
+    /// given 0 fail every call with `aws.error.INVALID_RETRY_POLICY`. `Call.Retry.Simple` does
+    /// not check its policy: given 0 it sends a call once, as it does given 1.
     pub max_attempts: u32 = 3
     /// The bound the pause before the first retry is drawn under; it doubles with every
     /// retry (`BASE_DELAY_V21`, `DefaultRetryStrategy.java:116`). `Call.Retry` and

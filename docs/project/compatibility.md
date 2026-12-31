@@ -30,7 +30,7 @@ program written for 0.7.0 has to change.
 | The runtime, package `aws` | Every public declaration of the namespace `aws`, but for [support items](#not-covered) |
 | The binding, package `aws.crt` | `aws.crt.Live`, `aws.crt.Live.WithProvider`, `aws.crt.Options` and `aws.crt.Native` |
 | The transfer manager, package `aws.s3transfer` | All of it |
-| The Lambda runtime, package `aws.lambda_runtime`, new in 1.3.0 | All of it: the service `RuntimeApi` and its layers, `run`, `run_raw` and `start`, the structures a handler is given, the events of `aws.lambda_runtime.events`, and the values of its three error codes. [What that does not say](#lambda) |
+| The Lambda runtime, package `aws.lambda_runtime`, new in 1.3.0 | All of it: the service `RuntimeApi` and its layers, `run`, `run_raw` and `start`, the structures a handler is given, the events of `aws.lambda_runtime.events`, and the values of its six error codes. [What that does not say](#lambda) |
 | Telemetry, packages `aws.otel` and `aws.metrics`, new in 1.4.0 | Their declarations: the layers `aws.otel.Tracing` and `aws.metrics.Recorded`, their settings and the names of the three metrics. Not covered: the types of Blood's `otel` and `metrics` packages they take, which are Blood's to keep, and the names of the attributes and of the event of a span, which follow OpenTelemetry's conventions where those are still in development, and with them the values of `aws.otel.SEMCONV_VERSION` and `aws.otel.SCHEMA_URL`, which say which version that is: [Limits](/project/limits#telemetry) |
 | Metrics over OTLP, package `aws.otlp`, new in 1.6.0 | Its declarations: the exporter, its settings from the environment, and the two encoders. Not covered: the types of Blood's `otel` and `metrics` it takes and gives, and the bytes of a request beyond what [the guide](/guide/telemetry#otlp-metrics) says a metric becomes |
 | The {{ $word($facts.clients.length) }} checked-in clients | Every public declaration, under [the rules for generated code](#generated) |
@@ -62,7 +62,9 @@ changes none of the 924 of 1.4.0. 1.6.0 adds 460, of which `aws.lambda_runtime` 
 them the [events of four more sources](/guide/lambda#events-1-6-0), 107 the
 [Telemetry API and the Logs API](/guide/lambda#telemetry)), [`aws.otlp`](/guide/telemetry#otlp-metrics)
 25, [`aws.UploadScript`](/guide/testing#scripted-uploads) and what it keeps 22, and
-`aws.otel.start_decided` one, and changes none of the 1,369 of 1.5.0. That file is the list. A declaration that is
+`aws.otel.start_decided` one, and changes none of the 1,369 of 1.5.0. 1.7.0 has 1,870, and the
+releases after it in 1.x the same. 2.0.0 is a major, and changes them: 340 lines of the 1,870 are gone or
+written otherwise, and the file has 1,965. That file is the list. A declaration that is
 not in it is not covered, whatever its `pub` says.
 
 ## The three kinds of release {#releases}
@@ -227,9 +229,9 @@ another signature before the next major. That is narrower than "support may chan
 which holds for the rest. The rule is at the top of
 <SourceLink path="api/generator-compat.txt" />. `check-generator-compat.sh` holds it on every
 push, for the listed releases and for the commit under test: it builds that generator from its own
-sources, generates 26 clients that between them reach every name generated code uses of the
-runtime, 202 today, and type-checks them against the runtime of the checkout. A generator that
-writes test layers writes those of the 26 as well, and their names count.
+sources, generates 27 clients that between them reach every name generated code uses of the
+runtime, 205 today, and type-checks them against the runtime of the checkout. A generator that
+writes test layers writes those of the 27 as well, and their names count.
 
 ## Errors {#errors}
 
@@ -292,7 +294,7 @@ These may change in any release:
 ## When Blood moves {#blood}
 
 Each release names one version of Blood, in <SourceLink path="workspace.blood" />, and is built
-and tested with that one. 1.8.1 is written for Blood {{ $facts.blood_version }}. A release is
+and tested with that one. 2.0.0 is written for Blood {{ $facts.blood_version }}. A release is
 promised for the Blood it names and for no other.
 
 <table>
@@ -325,6 +327,7 @@ feature. What it asks is of the project, and for one with telemetry of its manif
 Blood 0.0.28 is the fourth, in 1.8.1, and the first that asked nothing: no line of code
 changed for it, comments aside, and a program changes its pin and its tag.
 [From 1.8.0 to 1.8.1](/guide/upgrading#to-1-8-1). So 1.8.1 is a patch.
+2.0.0 is written for the same Blood: its breaks are the library's own.
 
 Blood is pre-alpha. A new version of it can refuse code the last one took.
 
@@ -525,7 +528,8 @@ when a new Blood breaks source or when AWS's models bring something worth having
 bug or for a new Blood that breaks nothing, and a new feature only when a user asks for one.
 [After 1.7.0](/project/roadmap#after-1-7-0) says it in full. 1.7.1 was such a patch, and
 1.8.0 is such a minor: it follows Blood to 0.0.27 and adds no feature. 1.8.1 is such a patch:
-it follows Blood to 0.0.28, which breaks nothing.
+it follows Blood to 0.0.28, which breaks nothing. 2.0.0 is a major and no feature release: it takes back
+what the library made up, and [breaks programs for it](/guide/upgrading#to-2-0-0). 1.x gets nothing more.
 
 - A fix goes into a new release on top of the latest one. No earlier release gets one, a security
   fix included, and there is no window during which an older line is kept.
@@ -582,7 +586,7 @@ That is what one maintainer can keep.
   `GeneratorNote`. Nor are the ways `baws` is installed: the bootstraps `scripts/install-baws.sh`
   and `scripts/install-baws.ps1`, and `scripts/brew-formula.sh` with the Homebrew formula it
   writes. They may change in a minor release. `install-crt.sh`, which `baws crt install` stands beside, is not affected: it is
-  [covered](#covered) as before, and stays through 1.x. `add-client.sh` was
+  [covered](#covered) as before, and stays through 2.x. `add-client.sh` was
   [removed in 1.7.0](#deprecation).
 - **The sampler of AWS X-Ray, package `aws.xray_sampler`.** <a id="xray-sampler"></a>*New in
   1.6.0, and experimental.* Nothing is promised for it: its

@@ -48,11 +48,12 @@ CRT as any program of this library does.
 ## The package {#package}
 
 <div class="language-sh"><pre><code>blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path aws                --caps Clock,Env,Random
-blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path aws/lambda_runtime --name aws.lambda_runtime --caps Clock,Env,Random,Net,Process</code></pre></div>
+blood pkg add {{ $facts.package_source }}@v{{ $facts.library_version }} --path aws/lambda_runtime --name aws.lambda_runtime --caps Clock,Env,Random,Net,Process,Stdio</code></pre></div>
 
 `.Net` is for the socket to the Runtime API. `.Process` is what Blood counts the signals of a
 program under: the package watches for the SIGTERM a function is ended with, and starts no
-program. The manifest of the function this page builds:
+program. `.Stdio`, *from 2.0.0*, is for the lines the package writes to
+[the log](#logs). The manifest of the function this page builds:
 
 <<< @/.vitepress/excerpts/lambda-function-package.blood
 
@@ -77,16 +78,25 @@ The function around it:
   `describe()` as the message, and the function goes on to the next invocation;
 - a handler that answers has its answer sent as JSON.
 
-<!-- 2.0.0: refused answers, to be written -->
+An answer Lambda refuses, or a report of a failure it refuses, does not end the function either.
+Lambda gives 413 for an answer that is too large. `run` writes one line to the standard error,
+which is the log of the function, and asks for the next invocation. The line has the invocation,
+the status and what Lambda said:
 
-An answer Lambda does not take, with a status from 400 to 499 (413 for one that is too large),
-is the failure of that invocation too: it is reported with the type
-`Function.ResponseSizeTooLarge` for a 413 and `ResponseRefused` otherwise, and the function goes
-on.
+```text
+aws.lambda_runtime: the invocation 8476a536-e9f4-11e8-9739-2dfe598c3fcd: Lambda did not take the answer of 7340032 bytes (HTTP 413): MESSAGE
+```
 
-`run` itself fails only when the Runtime API does: the connection breaks, Lambda answers with a
-status from 500 on, or it refuses a request that is not the answer of an invocation. The program
-then ends with a status that is not 0, and Lambda starts another.
+Nothing more is sent for that invocation: no failure is reported in place of the answer. The line for
+a report has the failure Lambda was not told, and the line for a 410 says that the invocation timed
+out or the answer was stale. AWS's runtime for Rust does the same. Up to 1.8.1 a refused answer was reported as a
+failure, `Function.ResponseSizeTooLarge` or `ResponseRefused`, and a refused report ended the function.
+
+`run` itself fails only when the Runtime API does: the connection breaks, the answer is no HTTP,
+`next` gives no invocation, or Lambda answers with the status 500, for which
+[AWS documents](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-api.html) "Non-recoverable
+state. Runtime should exit promptly". The program then ends with a status that is not 0, and
+Lambda starts another. The runtime for Rust goes on after a 500; the documentation decides here.
 
 What is provided around `run` is made once, when the function starts, and lives for as long as
 Lambda keeps the function: a client stack, a connection pool, what was read from the environment.
@@ -99,7 +109,9 @@ What the handler does is done for each invocation.
 <!--@include: @/.vitepress/excerpts/lambda-context.md-->
 
 What Lambda did not send is `.None`. The id and the deadline are the two it always sends: an
-invocation without one of them, or without an event, fails `next` by the name of what is missing.
+invocation without one of them, or with a deadline that is no number, fails `next` by the name of the
+header, and with it the loop. An invocation with an empty body has no event: it fails as `InvalidEvent`,
+the handler is not asked, and the function goes on.
 
 `ctx.remaining()` is the time left before `deadline`, read from the clock.
 `aws.lambda_runtime.Function.from_env()` reads what Lambda says of the function itself, which is
@@ -126,8 +138,10 @@ Lambda takes such a report only before the function asked for its first invocati
 
 ### Ending {#ending}
 
-`RuntimeApi.Graceful` is `RuntimeApi.Live` that also watches for SIGTERM. AWS documents that
-Lambda sends it to a function that has an extension, before it takes the function down. `next`
+`RuntimeApi.Graceful` is `RuntimeApi.Live` that also watches for SIGTERM. That Lambda sends it to a
+function that has an extension, before it takes the function down, is what
+[a sample of AWS's](https://github.com/aws-samples/graceful-shutdown-with-aws-lambda) describes; AWS's
+documentation of the execution environment does not say it. `next`
 then answers that there is no further invocation, in the middle of its wait too, `run` returns,
 and what was provided around it is closed in order. A SIGTERM during an invocation is seen when
 the next one is asked for: the invocation at hand is answered first, and so is one that Lambda hands
@@ -211,8 +225,17 @@ for an internal extension is what AWS documents, and no run has shown it.
 ### Logs {#logs}
 
 A function writes its log to standard output and standard error: AWS documents that Lambda sends
-both to Amazon CloudWatch Logs. Under the emulator they are in the emulator's own output. The
-package writes nothing there itself.
+both to Amazon CloudWatch Logs. Under the emulator they are in the emulator's own output.
+
+*From 2.0.0* the package writes there too, to the standard error, one line each that begins with
+`aws.lambda_runtime:`. It says what it went on after, and nothing in the ordinary course of a function:
+
+- an answer, a stream or the report of a failure that [Lambda refused](#handler);
+- an answer of 204 to `next`, which brings no event: it asks again;
+- an invocation id (`Lambda-Runtime-Invocation-Id`) that is no text: the answer goes back without it.
+
+A line end inside such a line is written as `\n` or `\r`, so that each is one event of the log. A
+test that serves a function therefore provides `std.sys.Stdio`, as `std.sys.Stdio.Capture` does.
 
 ## Events {#events}
 
@@ -236,7 +259,7 @@ in `aws.lambda_runtime.events`, after the events AWS documents:
 | Apache Kafka: Amazon MSK and a self-managed cluster. *New in 1.5.0* | `KafkaEvent` | Anything |
 | An e-mail Amazon SES received. *New in 1.5.0* | `SesEvent` | `SesDisposition` for a rule that invokes with `RequestResponse`; otherwise not read |
 | A custom resource of AWS CloudFormation. *New in 1.5.0* | `CloudFormationCustomResourceRequest` | Not read: the function sends a `CloudFormationCustomResourceResponse` [itself](#more-events) |
-| A transformation of Amazon Data Firehose. *New in 1.5.0* | `FirehoseEvent` | `FirehoseResponse` |
+| A transformation of Amazon Data Firehose. *New in 1.5.0* | `FirehoseEvent` | `FirehoseResponse`; for a stream whose source is Amazon MSK `FirehoseMskResponse`, *new in 2.0.0*, whose event has no structure here (`std.json.Value`) |
 | A rotation of AWS Secrets Manager. *New in 1.5.0* | `SecretsManagerRotationEvent` | Not read |
 | The other triggers of an Amazon Cognito user pool. *New in 1.6.0* | `CognitoDefineAuthChallengeEvent`, `CognitoCreateAuthChallengeEvent`, `CognitoVerifyAuthChallengeEvent`, `CognitoMigrateUserEvent`, `CognitoCustomSenderEvent`, `CognitoInboundFederationEvent` | The event itself, with its `response` set; not read for a custom sender |
 | Amazon MQ. *New in 1.6.0* | `ActiveMqEvent`, `RabbitMqEvent` | Not read |
@@ -252,6 +275,19 @@ EventBridge event is a `std.time.Timestamp`. The `detail` of an EventBridge even
 
 The attributes of an item in a DynamoDB record are `std.json.Value` too, in the JSON of DynamoDB
 (`{"S":"text"}`): the package does not depend on the client of DynamoDB.
+
+**An answer names what its service requires.** *From 2.0.0* no answer has a default for a member the
+service requires, and a word the service reads is an enum: `FirehoseResult`, `S3BatchResultCode`,
+`SesDispositionValue`, `FirehoseOtfOperation` and `CloudFormationCustomResourceOutcome`. So an answer
+without a `status_code`, or with a result Firehose does not know, does not compile:
+
+```blood
+let kept = aws.lambda_runtime.events.FirehoseResponseRecord {
+    record_id: record.record_id.clone(),
+    result: .Ok,
+    data: record.data.clone(),
+}
+```
 
 For any other source, and for an event of your own, the event type is a structure of yours with
 `@derive(std.Json)`, or `std.json.Value`.
@@ -278,8 +314,10 @@ For any other source, and for an event of your own, the event type is a structur
   a self-managed cluster, which sends no `eventSourceArn`.
 - **A custom resource of CloudFormation is not answered through Lambda.** CloudFormation waits
   for a `CloudFormationCustomResourceResponse`, as JSON, in an HTTP PUT to the presigned URL of
-  Amazon S3 in `response_url`. `request.answer("SUCCESS", physical_id)` makes that answer, with
-  the three ids of the request in it. Sending it is for an HTTP client of the function: this
+  Amazon S3 in `response_url`. `request.answer(.Success {}, physical_id)?` makes that answer, and
+  `request.answer(.Failed("why"), physical_id)?` the one of a failure, which CloudFormation requires a
+  reason for. Both carry the three ids of the request, and fail as `InvalidInput` for an empty
+  physical id. Sending it is for an HTTP client of the function: this
   package talks to the Runtime API and to nothing else. A resource that is never answered holds
   its stack for an hour.
 - **A notification of SNS that came through a queue of SQS** is the body of the SQS message:
@@ -387,8 +425,9 @@ The function of this page, streaming (`GREETING_MODE=stream`):
 
 <<< @/../examples/lambda_function/function.blood#streaming{blood}
 
-- **For a function URL the handler sets the HTTP head first**, `set_http_head`: the status, the
-  headers and the cookies of the answer. It goes out before the first byte, as Lambda reads it.
+- **For a function URL the handler sets the HTTP head first**, `set_http_head`: the status, which
+  *from 2.0.0* has to be named, and the headers and the cookies of the answer, each an `Option` that
+  is left out of the head where it is `.None`. It goes out before the first byte, as Lambda reads it.
   Without one, the stream is bytes with a content type (`set_content_type`), which is what a
   caller of `InvokeWithResponseStream` gets.
 - **A stream has the one or the other.** The content type of an HTTP answer is the
@@ -412,15 +451,14 @@ The function of this page, streaming (`GREETING_MODE=stream`):
   answers 502. So a handler behind a function URL says what went wrong in the answer itself:
   `set_http_head` with a status of its own while nothing is written, and a last line of the body
   after that.
-<!-- 2.0.0: refused answers, to be written -->
-- **A stream Lambda takes no more of is the failure of its invocation.** Lambda may answer a
+- **A stream Lambda takes no more of ends with its invocation.** Lambda may answer a
   stream before it is over, and stop reading: 413 for one that grew too large. The `write` that
   meets it fails with that answer (`RuntimeApiRefused`, the status 413), and so does every
-  `write` after it. The invocation is reported as `run` reports an answer Lambda refuses,
-  `Function.ResponseSizeTooLarge` for a 413, on a connection opened anew, and the function goes
-  on to the next invocation.
+  `write` after it. As for [an answer of `run`](#handler), a line in the log says so, with how many
+  bytes were written, nothing is reported to Lambda, the connection is opened anew, and the function
+  goes on to the next invocation.
 - **A `write` that fails for another reason ends the loop**: a connection that broke with no
-  answer to read, or a status from 500 on. `run_streaming` then ends with that failure, whatever
+  answer to read, or the status 500. `run_streaming` then ends with that failure, whatever
   the handler made of it: nothing more can be said on that connection.
 - **Nothing bounds a `write` in time unless the function asks for it**, as nothing bounds the
   sending of an answer of `run`: under `RuntimeApi.Graceful` and `RuntimeApi.Live` a Runtime API
@@ -661,9 +699,9 @@ it in the subscription (`http://sandbox.localdomain:PORT`). The example extensio
 
 `subscribe` takes a `TelemetrySubscription`: the types to send (`TelemetryTypes {}` is the
 events of the platform and the lines of the function), how Lambda may buffer them, and the
-schema of the events, which is the latest AWS documents (`2025-01-29`) where none is named. Its
-answer says whether Lambda sends: `delivers` is false where the subscription was taken with 202,
-which AWS documents as the answer of a local testing environment.
+schema of the events, which is the latest AWS documents (`2025-01-29`) where none is named. It
+fails where Lambda refuses. Its answer has the `status` and the body of a subscription that was
+taken: AWS documents 200, and 202 for "Subscription request response in local testing environment".
 
 `run_telemetry_extension` is `run_extension` with telemetry: the handler is given each event of
 the Extensions API with the telemetry Lambda sent up to it. An extension has one task, so the
@@ -682,10 +720,20 @@ deliveries are taken while it waits for its next event. Two things follow:
   [The reference](/reference/lambda-runtime#telemetry) has how the queue is counted and what
   each answer of the listener means.
 
+What the handler is given is a `TelemetryReceived` (*from 2.0.0*; a list of events before): the
+`events`, and beside them what came and is no event (`malformed`, each with the reason and the bytes),
+and what the listener did not take (`refused`: for each reason how many times, how many bytes, and what
+the last one was). A delivery that found the queue full, one that came too late, a line that was too
+long and a connection that broke are each counted there. `telemetry.is_whole()` is true where neither
+has anything in it. An extension whose telemetry has to be complete looks at both, as the one above does.
+
 A `TelemetryEvent` has the time, the type as Lambda wrote it, and the record as
-`std.json.Value`. A function for each type AWS documents reads the record: `e.report()` gives a
-`TelemetryInvocation` with its `metrics` for a `platform.report` and nothing for any other
-event, `e.log_line()` the text of a line of the function. An event of a type this package does
+`std.json.Value`. A function for each type AWS documents reads the record: `e.report()?` gives a
+`TelemetryReport` with its `metrics` for a `platform.report` and nothing for any other
+event, `e.log_line()` the text of a line of the function. A record of its type that lacks a member
+AWS's schema requires, or has one of another type, fails. A member the schema may leave out is an
+`Option`: `metrics.max_memory_used_mb` for one, which Lambda Managed Instances do not send.
+An event of a type this package does
 not know is handed over all the same. [The reference](/reference/lambda-runtime#telemetry) has
 them all, and what the listener answers.
 
@@ -735,8 +783,8 @@ API has been read from Lambda.
   extension, a program of its own.
 - **More than one invocation at a time.** One task asks for an invocation and answers it, which
   is how Lambda runs a function of `provided.al2023`.
-- **A second try.** A request to the Runtime API that fails is not sent again. Unless it is an
-  answer Lambda refuses, which is the failure of its invocation, the failure ends `run`, the
+- **A second try.** A request to the Runtime API that fails is not sent again. An answer or a report
+  Lambda refuses is written to the log and the function goes on; any other failure ends `run`, the
   program ends, and Lambda starts another.
 - **AWS X-Ray.** The tracing header of an invocation is in `Context.trace_id`, and since 1.4.0
   `Context.trace_parent()` reads it into a trace context that the calls of the handler can

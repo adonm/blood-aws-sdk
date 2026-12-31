@@ -1,11 +1,11 @@
 ---
 title: Roadmap
-description: What 1.0.0 is and what it is not, what 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0 and 1.6.0 add, what 1.7.0 brings, the last planned feature release, with the proof on AWS itself, what the patch release 1.7.1 fixes, 1.8.0 for Blood 0.0.27 and 1.8.1 for Blood 0.0.28, what follows them, what each release before held, and what remains - what no run on AWS has covered, and what waits on Blood and on aws-c-http.
+description: What 1.0.0 is and what it is not, what 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0 and 1.6.0 add, what 1.7.0 brings, the last planned feature release, with the proof on AWS itself, what the patch release 1.7.1 fixes, 1.8.0 for Blood 0.0.27 and 1.8.1 for Blood 0.0.28, what 2.0.0 breaks and why, what follows them, what each release before held, and what remains - what no run on AWS has covered, and what waits on Blood and on aws-c-http.
 ---
 
 # Roadmap
 
-1.8.1 is the version these pages describe. 1.0.0 was the first that
+2.0.0 is the version these pages describe. 1.0.0 was the first that
 [promises to keep programs compiling](/project/compatibility), 1.1.0 was the first minor
 release under that promise, 1.2.0 is the one that follows Blood to 0.0.25, 1.3.0 adds a
 runtime for AWS Lambda and a test layer for each client, 1.4.0 adds telemetry, more of
@@ -19,6 +19,8 @@ first release of that upkeep: a patch release, which fixes what a review of the 
 after 1.7.0 and adds nothing. [1.8.0](#released-1-8-0) is the second: a minor release that
 follows Blood to 0.0.27, and adds nothing either. [1.8.1](#released-1-8-1) is the third: a
 patch release that follows Blood to 0.0.28, which asks nothing of a program.
+[2.0.0](#released-2-0-0) is a major release: it takes back every value the library made up, and breaks
+programs for it.
 [What remains](#what-remains) says what separates blood-aws from an SDK you would run in production
 without a second thought. Nothing to come has a date.
 
@@ -39,7 +41,8 @@ without a second thought. Nothing to come has a date.
 | 1.7.0 | Blood 0.0.26; proof on AWS itself, and what its runs found put right; `scripts/add-client.sh` removed; the models of AWS of 28 December 2026. The last feature release that is planned | Released, but for the sampler of X-Ray, which stays experimental. Each part of the proof has passed on AWS, over three runs, and five of them again in a fourth. A program moves to Blood 0.0.26 with it: [below](#planned-1-7-0) |
 | 1.7.1 | A patch release: what a review of the code found after 1.7.0, fixed. An upload after a write that failed, an internal extension of Lambda after `Connection: close`, which `Date` corrects the clock; the role that updated the stack of the proof on AWS removed from its template | Released. No public declaration added, changed or removed, and no program on 1.7.0 has anything to change. Nothing of it was run against AWS: [below](#released-1-7-1) |
 | 1.8.0 | Blood 0.0.27, and nothing else: no feature. A minor release, since a new Blood asks something of a program's source or manifest | Released. No public declaration added, changed or removed. Most programs change the pin of Blood and the tag; one with telemetry changes its manifest and one line. Nothing of it was run against AWS: [below](#released-1-8-0) |
-| 1.8.1 | Blood 0.0.28, and nothing else. A patch release, since this Blood asks nothing of a program's source or manifest | This release. No line of code changed, comments aside, and no public declaration added, changed or removed. A program changes the pin of Blood and the tag. Nothing of it was run against AWS: [below](#released-1-8-1) |
+| 1.8.1 | Blood 0.0.28, and nothing else. A patch release, since this Blood asks nothing of a program's source or manifest | Released. No line of code changed, comments aside, and no public declaration added, changed or removed. A program changes the pin of Blood and the tag. Nothing of it was run against AWS: [below](#released-1-8-1) |
+| 2.0.0 | Nothing made up: a value that is missing or wrong is told to the program or fails by name. A major release | This release. Programs change, and generate their own clients again: [From 1.x to 2.0.0](/guide/upgrading#to-2-0-0), and [below](#released-2-0-0) |
 
 The plan has fewer releases than it had. The issues were written when this work was planned as more
 versions, and what was left moved up twice: 0.5.0 was released as one version where four were
@@ -125,6 +128,23 @@ Not in the plan either, because it is done: **ECDSA keys for Amazon CloudFront**
 looked at "if CloudFront's documentation has them". It has them, and
 [1.5.0 signs with a key of ECDSA on P-256](#released-1-5-0), beside RSA:
 [The key](/guide/cloudfront#key).
+
+## 2.0.0 {#released-2-0-0}
+
+A major release, and no feature release. Up to 1.8.1 the library put something in the place of what was
+not there: `""` for a member a service left out, a name for an error that had none, a status or a unit
+nobody named. A program could not tell that from what AWS had said. 2.0.0 takes all of it back.
+
+- **What it does follows a source.** The AWS SDK for Java v2 for the calls to AWS; Powertools for AWS
+  Lambda, then the Lambda runtime for Rust, for a function. Where it differs on purpose, the page of the
+  feature says so.
+- **Every program on 1.x changes something.** A member of an answer is an `Option`, a required member of a
+  request has no initial value, and a client in a project of your own is generated again.
+- **Part of it the compiler does not show**: error codes, the pauses of the retries, the names of the
+  attributes of a span. [What behaves differently](/guide/upgrading#behaviour-2-0-0) lists it.
+- **Blood, the CRT and AWS's models are those of 1.8.1.**
+
+[From 1.x to 2.0.0](/guide/upgrading#to-2-0-0) has each change with what to write instead.
 
 ## 1.8.1 {#released-1-8-1}
 
@@ -991,7 +1011,7 @@ the transfer manager does not do.
 
 ## The main risk
 
-Blood itself: pre-alpha, with an FFI and a capability model that may change. 1.8.1 is written for
+Blood itself: pre-alpha, with an FFI and a capability model that may change. 2.0.0 is written for
 Blood {{ $facts.blood_version }}, and [a minor version follows Blood](/project/compatibility#blood)
 when it refuses code it took, with what a program has to change. The split used here
 limits the exposure. The FFI surface is {{ $facts.native_functions }} C functions, the generated

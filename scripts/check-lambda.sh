@@ -368,7 +368,7 @@ invoke_stream() {
     fail "$1: the emulator did not answer the event $2"
   }
   {
-    printf '{"statusCode":200,"headers":{"content-type":"text/plain"},"cookies":[]}'
+    printf '{"statusCode":200,"headers":{"content-type":"text/plain"}}'
     printf '\0\0\0\0\0\0\0\0'
     printf '%s' "$3"
   } >"$work/stream.want"

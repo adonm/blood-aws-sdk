@@ -28,20 +28,28 @@ priv fn soon() -> aws.WaitOptions {
     aws.WaitOptions { max_wait_s: 120, min_delay_s: .Some(1), max_delay_s: .Some(2) }
 }
 
+/// The member `name` of an answer that this example goes on with: an answer without it is a
+/// failure, and nothing is put in its place.
+priv fn answered<T>(move member: Option<T>, name: str) -> T fails { aws.Error } {
+    let .Some(value) = member else { fail examples.unexpected("Kinesis answered without `${name}`") }
+    value
+}
+
 /// The records of the one shard of the first stream, from its beginning.
 priv fn read_all(shard_id: str) -> Vec<str> needs { aws.kinesis.Kinesis, std.sys.Clock } fails { aws.Error } {
-    let at = aws.kinesis.Kinesis.get_shard_iterator(aws.kinesis.GetShardIteratorInput {
+    let first = aws.kinesis.Kinesis.get_shard_iterator(aws.kinesis.GetShardIteratorInput {
         stream_name: .Some(stream(1)),
         shard_id: shard_id.clone(),
         shard_iterator_type: aws.kinesis.ShardIteratorType.TRIM_HORIZON,
-    })?.shard_iterator ?? ""
+    })?.shard_iterator
+    let at = answered(move first, "ShardIterator")?
     let read: Vec<str> = []
     // A read may come back empty while records are on their way: the iterator goes on.
     for _ in 0..20 {
         let got = aws.kinesis.Kinesis.get_records(aws.kinesis.GetRecordsInput { shard_iterator: at.clone(), limit: .Some(10) })?
-        for record in got.records {
+        for record in answered(got.records.clone(), "Records")? {
             // A blob is Base64 in the JSON of the protocol, and bytes here.
-            read.push(std.text.from_utf8_lossy(record.data.bytes))
+            read.push(std.text.from_utf8_lossy(answered(record.data.clone(), "Records.Data")?.bytes))
         }
         if read.len() >= RECORDS { break }
         let .Some(next) = got.next_shard_iterator else { break }
@@ -56,10 +64,11 @@ priv fn read_all(shard_id: str) -> Vec<str> needs { aws.kinesis.Kinesis, std.sys
 priv fn subscribe(stream_arn: str, shard_id: str) needs { aws.kinesis.Kinesis, aws.Call, std.sys.Clock, std.sys.Stdio } {
     let outcome: Result<u64, aws.Error> = try {
         let consumer = aws.kinesis.Kinesis.register_stream_consumer(aws.kinesis.RegisterStreamConsumerInput { stream_arn: stream_arn.clone(), consumer_name: CONSUMER })?.consumer
+        let consumer_arn = answered(answered(move consumer, "Consumer")?.consumer_arn.clone(), "Consumer.ConsumerARN")?
         // A consumer is CREATING for a moment.
         std.sys.Clock.sleep(std.time.seconds(2))
         let events = aws.kinesis.Kinesis.subscribe_to_shard(aws.kinesis.SubscribeToShardInput {
-            consumer_arn: consumer.consumer_arn.clone(),
+            consumer_arn: consumer_arn.clone(),
             shard_id: shard_id.clone(),
             starting_position: aws.kinesis.StartingPosition { r#type: aws.kinesis.ShardIteratorType.TRIM_HORIZON },
         })?
@@ -67,7 +76,7 @@ priv fn subscribe(stream_arn: str, shard_id: str) needs { aws.kinesis.Kinesis, a
         let records: u64 = 0
         for _ in 0..5 {
             let .Some(event) = events.next()? else { break }
-            if event is .SubscribeToShardEvent(batch) { records += batch.records.len() }
+            if event is .SubscribeToShardEvent(batch) { records += (batch.records ?? []).len() }
             if records >= RECORDS { break }
         }
         records
@@ -112,9 +121,13 @@ priv fn run() needs { aws.kinesis.Kinesis, aws.Call, examples.Tries, std.sys.Clo
 
     // The request is `POST /` with `X-Amz-Target: Kinesis_20131202.DescribeStreamSummary` and
     // `Content-Type: application/x-amz-json-1.1`.
-    let summary = aws.kinesis.Kinesis.describe_stream_summary(aws.kinesis.DescribeStreamSummaryInput { stream_name: .Some(stream(1)) })?.stream_description_summary
-    examples.say("${summary.stream_arn} is ${summary.stream_status.value}, with ${summary.open_shard_count} open shards")
-    if summary.stream_status != aws.kinesis.StreamStatus.ACTIVE { fail examples.unexpected("the stream is ${summary.stream_status.value} after the waiter saw it ACTIVE") }
+    let described = aws.kinesis.Kinesis.describe_stream_summary(aws.kinesis.DescribeStreamSummaryInput { stream_name: .Some(stream(1)) })?.stream_description_summary
+    let summary = answered(move described, "StreamDescriptionSummary")?
+    let stream_arn = answered(summary.stream_arn.clone(), "StreamARN")?
+    let state = answered(summary.stream_status.clone(), "StreamStatus")?
+    let open = answered(summary.open_shard_count, "OpenShardCount")?
+    examples.say("${stream_arn} is ${state.value}, with ${open} open shards")
+    if state != aws.kinesis.StreamStatus.ACTIVE { fail examples.unexpected("the stream is ${state.value} after the waiter saw it ACTIVE") }
 
     let shard_id = ""
     for n in 0..RECORDS {
@@ -123,7 +136,7 @@ priv fn run() needs { aws.kinesis.Kinesis, aws.Call, examples.Tries, std.sys.Clo
             data: aws.Blob.from_text("record ${n} from Blood"),
             partition_key: .Some("example"),
         })?
-        shard_id = put.shard_id.clone()
+        shard_id = answered(put.shard_id.clone(), "ShardId")?
     }
     examples.say("put ${RECORDS} records into ${shard_id}")
 
@@ -141,7 +154,7 @@ priv fn run() needs { aws.kinesis.Kinesis, aws.Call, examples.Tries, std.sys.Clo
     let pages = aws.Pages.new(aws.kinesis.ListStreamsInput { limit: .Some(1) })
     while aws.kinesis.pages.list_streams(mut pages)? is .Some(page) {
         count += 1
-        for name in page.stream_names {
+        for name in answered(page.stream_names.clone(), "StreamNames")? {
             if name.starts_with(NAME) { found += 1 }
         }
     }
@@ -168,7 +181,7 @@ priv fn run() needs { aws.kinesis.Kinesis, aws.Call, examples.Tries, std.sys.Clo
         },
     }
 
-    subscribe(summary.stream_arn, shard_id)
+    subscribe(stream_arn, shard_id)
 }
 
 priv fn with_streams() needs { aws.kinesis.Kinesis, aws.Call, examples.Tries, std.sys.Clock, std.sys.Stdio } fails { aws.Error } {

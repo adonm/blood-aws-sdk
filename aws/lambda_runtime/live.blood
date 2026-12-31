@@ -553,7 +553,7 @@ priv fn no_poller() -> std.sys.IoError {
     std.sys.IoError { kind: .Invalid, path: "aws.lambda_runtime.RuntimeApi.Live has no poller" }
 }
 
-/// The poller of `RuntimeApi.Live`: none. That layer has `std.sys.Net` alone in its `needs`,
+/// The poller of `RuntimeApi.Live`: none. That layer has no `std.sys.Poll` in its `needs`,
 /// and what it calls is written for the layers that have a poller as well and wait on it.
 /// It asks for no wait (its bound is 0), so nothing here is called; each would fail.
 priv layer NoPoll: std.sys.Poll {
@@ -596,8 +596,8 @@ priv layer NoPoll: std.sys.Poll {
 ///
 /// Nothing bounds how long a request takes to be written or its answer to come in this
 /// layer, for a stream as for an answer that is sent whole. A bound is a wait with an end,
-/// and `std.sys.Net`, all this layer has in its `needs`, has none for a connection that is
-/// made: the wait is one of `std.sys.Poll`. `RuntimeApi.Live.Bounded` is this layer with
+/// and `std.sys.Net` has none for a connection that is made: the wait is one of
+/// `std.sys.Poll`, which this layer does not need. `RuntimeApi.Live.Bounded` is this layer with
 /// that service and the bound (new in 1.4.0). Here
 /// Lambda is the bound: the Runtime API is a process on the same machine, and Lambda ends
 /// an invocation that outlives its deadline.

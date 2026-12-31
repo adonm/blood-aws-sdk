@@ -347,11 +347,14 @@ written as that page has them.
 
 - **One span for a call, an event for each try.** The conventions describe one span for a call of
   an operation, and the instrumentations of the AWS SDKs make one. So a try is an event of the
-  span, `aws.attempt`, with `http.response.status_code`, `aws.request_id` and `error.type` of
-  that try, `http.request.resend_count` (0 for the first request of the call, 1 for the second,
-  [as `aws.Call.Observed.Attempts` counts them](#hook)) and `aws.attempt.paused_ms` after a
-  pause. The name of the event and `aws.attempt.paused_ms` are this library's: the conventions
-  name none. `Options { attempt_events: false }` leaves the events out. A consequence: every try
+  span, `blood_aws.attempt`, with `http.response.status_code`, `aws.request_id` and `error.type` of
+  that try, `blood_aws.attempt.number` (1 for the first request of the call, 2 for the second,
+  [as `aws.Call.Observed.Attempts` counts them](#hook)) and `blood_aws.attempt.paused_ms` after a
+  pause. The conventions name neither the event nor those two attributes, so they are this library's and
+  carry its name: *from 2.0.0*, in the place of `aws.attempt` and `aws.attempt.paused_ms`, which stood in the
+  namespace of the conventions, and of `http.request.resend_count`, which they define for the resending
+  of one HTTP request. `aws.otel` has the names as constants, `ATTEMPT_EVENT`, `ATTEMPT_NUMBER` and
+  `ATTEMPT_PAUSED_MS`. `Options { attempt_events: false }` leaves the events out. A consequence: every try
   carries the same `traceparent`, that of the call, and a service cannot tell two tries apart by
   it.
 - **A call that succeeds after a retry is not an error.** The failures of its earlier tries are in
@@ -362,6 +365,10 @@ written as that page has them.
   conventions have them, and [the hook does not see the input](#hook-limits).
 - **The sampler of the tracer decides** whether a span is recorded. The context is sent either
   way, with what the sampler decided.
+- **A `tracestate` that is not one is not sent, and the span says so.** Where the parent has a
+  `tracestate` the W3C's rules refuse, the call is made without it, and *from 2.0.0* its span has the
+  attribute `blood_aws.tracestate.discarded`, `true` (`TRACESTATE_DISCARDED`). `aws.Call.Traced` alone,
+  which records no span, leaves it out as before and [tells nobody](#propagation).
 - **The request carries the span of the call and nothing of its parent.** `traceparent`, the
   `tracestate` of the span, and `X-Amzn-Trace-Id` when `Options.xray` says so or the parent came
   with one. A `tracestate` or an X-Ray header of the parent does not stay on the request; what
@@ -409,7 +416,7 @@ around the export of [the metrics](#otlp-metrics):
 
 Nothing exports by itself: a span that ended waits in the `SharedBatchProcessor` until the
 program flushes it, and one past what the processor holds is dropped and counted
-(`BatchStats`). A program that runs for long flushes from a task of its own.
+(`spans.stats().dropped`): a program that must know whether it lost spans reads that. A program that runs for long flushes from a task of its own.
 
 ### TLS for the exporter {#otel-tls}
 
@@ -503,11 +510,16 @@ the package opens no socket itself, and does not depend on the runtime.
 | A gauge | A `Gauge` |
 | A histogram | A `Histogram`, cumulative or a delta, with the bounds of its buckets, the count of each bucket by itself, and one more bucket for what is above the last bound |
 | The labels of a series | The attributes of its data point |
-| The name and the help text | The name, as it is, and the description. The unit is `s` for a name that ends in `_seconds`, `By` for `_bytes`, and none otherwise |
+| The name and the help text | The name, as it is, and the description. The unit is the one the program names for it, [below](#otlp-units), and none otherwise |
 
 - **The names stay.** `aws_call_duration_seconds` is `aws_call_duration_seconds` over OTLP, so
   that what a scrape reads and what a collector is sent are one series under one name. They
   are not names of the OpenTelemetry semantic conventions, which have none for an AWS SDK.
+- <a id="otlp-units"></a>**A unit is named, not guessed.** *From 2.0.0* `Exporter.units` says the unit
+  of a metric, by its name, in the codes of UCUM, and `aws.metrics.units()` has those of
+  `aws.metrics`: `s` for the duration of a call. A metric it does not name is sent without a unit: a
+  registry of Blood's `metrics` holds none. Up to 1.8.1 `_seconds` and `_bytes` at the end of a name
+  were read as one. A test or a program that builds a request itself has the same in `Points.units`.
 - **Cumulative, unless the program asks for deltas.** `Exporter.export` carries the totals
   since the exporter's `start_ns`, which is what a registry keeps. So an export that fails
   loses nothing: the next one carries what it would have. [Deltas](#otlp-deltas) are new in
@@ -543,9 +555,13 @@ last variable.
 An export that the collector answers with 429, 502, 503 or 504, or that does not reach it, is
 tried again, as often as `otel.http.Config.max_retries` says, after the pause the answer
 names in `Retry-After` or the one of the settings, which doubles from one try to the next and
-has jitter: each pause is between half of it and all of it. A collector that took the request and
-rejected some of its points says so in its answer, which is `Exported.rejected` and
-`Exported.message`.
+has jitter: each pause is between half of it and all of it. *From 2.0.0* a `Retry-After` is waited
+whole or not at all: one that is longer than `max_backoff`, which was cut to it before, and one that
+is no number of seconds, which was passed over, fail the export with what the collector said. Both are
+this library's own choice. A collector that took the request and
+rejected some of its points says so in its answer, which is `Exported.rejected`, the number as the
+collector sent it (an `i64`), and `Exported.message`. A program that ends with points rejected has not
+sent its metrics whole, and an answer that cannot be read as one fails.
 
 ### Deltas {#otlp-deltas}
 
@@ -641,7 +657,9 @@ A project that has generated a client of X-Ray of its own (`baws add xray`) keep
 `aws.xray_sampler` asks through whichever `aws.xray` the project depends on.
 
 The sampler is a service with two operations. `Sampler.decide(request)` says whether the trace
-a request starts is recorded; it never waits for a network. `Sampler.refresh()` does what is
+a request starts is recorded; it never waits for a network. *From 2.0.0* it can fail, as
+`InvalidInput`: where the system gives no random bytes for the draw, and where the clock is before
+1970. `Sampler.refresh()` does what is
 due against X-Ray and says how long nothing is. The layer `Sampler.Live` is the one that asks
 X-Ray; the credentials of the program have to be allowed `xray:GetSamplingRules` and
 `xray:GetSamplingTargets`.
@@ -670,25 +688,29 @@ and
 | Which rule decides | The rules are tried in ascending order of priority, two of one priority by name, and the first that matches decides | "Evaluate rules against incoming requests in ascending order of priority" ([API page](https://docs.aws.amazon.com/xray/latest/devguide/xray-api-sampling.html)). The order by name is the OpenTelemetry sampler's |
 | What a rule matches on | The name and the type of the service, the host, the HTTP method, the path of the URL, the ARN of the resource, and attributes, each against a pattern | [Sampling rule options](https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html#xray-console-sampling-options), and the fields of [`SamplingRule`](https://docs.aws.amazon.com/xray/latest/api/API_SamplingRule.html) |
 | Patterns | `*` is any run of characters, an empty one too; `?` is one character; anything else is itself. Upper and lower case do not differ: `get` matches `GET` | "String values can use wildcards to match a single character (?) or zero or more characters (*)" ([same page](https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html#xray-console-sampling-options)). AWS's page does not say whether case counts; the AWS X-Ray SDKs match without regard to it, [below](#xray-sampling-differs) |
-| The reservoir, before a quota | A rule with a reservoir records the first request of each second, and its fixed rate decides for the others | "borrow one trace per second from the reservoir until X-Ray assigns a quota. Before receiving a quota, record the first request each second, and apply the fixed rate to decide whether to record additional requests" ([API page](https://docs.aws.amazon.com/xray/latest/devguide/xray-api-sampling.html)) |
-| The quota | So many requests a second, until the time the quota holds to. Then the rule borrows one request a second again, until the next quota. A target that has a time and no quota, or a quota and no time, changes the one it has | "ReservoirQuota", "ReservoirQuotaTTL" of [`SamplingTargetDocument`](https://docs.aws.amazon.com/xray/latest/api/API_SamplingTargetDocument.html). The borrowing after a quota is the AWS X-Ray SDK for Java's (`CentralizedRule`) |
+| The reservoir, before a quota | A rule with a reservoir records the first request of each second of the clock, and its fixed rate decides for the others | "borrow one trace per second from the reservoir until X-Ray assigns a quota. Before receiving a quota, record the first request each second, and apply the fixed rate to decide whether to record additional requests" ([API page](https://docs.aws.amazon.com/xray/latest/devguide/xray-api-sampling.html)) |
+| The quota | So many requests in each second of the clock, from the start of it, until the time the quota holds to. Then the rule borrows one request a second again, until the next quota. A target that has a time and no quota, or a quota and no time, changes the one it has | "ReservoirQuota", "ReservoirQuotaTTL" of [`SamplingTargetDocument`](https://docs.aws.amazon.com/xray/latest/api/API_SamplingTargetDocument.html). The borrowing after a quota, and the counting by seconds of the clock, are the AWS X-Ray SDK for Java's (`CentralizedRule`, `CentralizedReservoir`) |
 | The report | Every 10 seconds, or the interval X-Ray names: for each rule, how many requests matched, how many were recorded, and how many of those were borrowed | [`GetSamplingTargets`](https://docs.aws.amazon.com/xray/latest/api/API_GetSamplingTargets.html), [`SamplingStatisticsDocument`](https://docs.aws.amazon.com/xray/latest/api/API_SamplingStatisticsDocument.html): "Results are for the last 10 seconds unless the service has been assigned a longer reporting interval" |
 | When the rules are fetched again | Every 5 minutes, and at once when an answer to a report says a rule changed since (`LastRuleModification`) | "If the sampling rule configuration changed since the service last retrieved it, the service should call GetSamplingRules" ([`GetSamplingTargets`](https://docs.aws.amazon.com/xray/latest/api/API_GetSamplingTargets.html)). The 5 minutes are the OpenTelemetry sampler's |
-| The default | The first request of each second, and 5% of the others: before the rules were fetched, when they cannot be, an hour after they last were, and for a request no rule matches | "By default, the SDK records the first request each second, and five percent of any additional requests" ([Configuring sampling rules](https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html)). The hour is the OpenTelemetry sampler's |
+| The default | One request a second, of a second that starts with the first request after the last one ended, and 5% of the others: before the rules were fetched, when they cannot be, an hour after they last were, and for a request no rule matches | "By default, the SDK records the first request each second, and five percent of any additional requests" ([Configuring sampling rules](https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html)). The hour is the OpenTelemetry sampler's |
 
 Where AWS's pages leave a case open, the sampler does what the remote sampler of the
 OpenTelemetry SDK for Python does
 ([`opentelemetry-sdk-extension-aws`](https://github.com/open-telemetry/opentelemetry-python-contrib/tree/90085e176fc807c390a349a196b214325259dd58/sdk-extension/opentelemetry-sdk-extension-aws/src/opentelemetry/sdk/extension/aws/trace/sampler),
 at the commit of that link). Its tests of matching, of the reservoir, of the order and of the
 targets are in <SourceLink path="aws/xray_sampler/rules_tests.blood" />, each under the name
-of the file and the test it was taken from, with the numbers of the original.
+of the file and the test it was taken from, with the numbers of the original. What a reservoir gives, and
+which rules are left out, follow the AWS X-Ray SDK for Java
+([`aws-xray-sdk-java`](https://github.com/aws/aws-xray-sdk-java/tree/4cfad39/aws-xray-recorder-sdk-core/src/main/java/com/amazonaws/xray/strategy/sampling),
+at commit `4cfad39`) *from 2.0.0*.
 
 <a id="xray-sampling-differs"></a>It differs from that sampler in seven things:
 
-- **The first request is recorded.** A reservoir that is borrowed from, and the one of the
-  default, start with their second saved up, so a program records the first request it
-  sees, as AWS's sentence above says. The OpenTelemetry sampler starts every reservoir empty,
-  and records nothing in its first second. A quota X-Ray assigned starts empty here too.
+- **A reservoir counts, and saves nothing up.** So many requests are taken in each second of the
+  clock, from its start, and the count begins anew with the next one. So a program records the first
+  request it sees, as AWS's sentence above says, and a quota gives all of its requests at once where
+  they come at once. The OpenTelemetry sampler, and this one up to 1.8.1, spread a quota over the second;
+  that sampler starts every reservoir empty, and records nothing in its first second.
 - **The fixed rate is a draw, not a function of the trace id.** `decide` is asked before the
   span, and so before its trace id, exists. Two services that each decide for the same trace
   by a fixed rate would not agree; X-Ray has only the first service of a trace decide, and
@@ -704,18 +726,22 @@ of the file and the test it was taken from, with the numbers of the original.
 - **A report that did not reach X-Ray goes with the next one, once.** That sampler drops the
   statistics of a report that failed. Here they are added to the next report; if that fails
   too, they are dropped, so a report never holds more than the decisions of two intervals,
-  however long X-Ray cannot be reached. A rule that changed starts over and one that did not
+  however long X-Ray cannot be reached. *From 2.0.0* `Refreshed.dropped_requests` counts the requests
+  they were of. A rule that changed starts over and one that did not
   keeps its reservoir, as in that sampler.
 - **A quota that has ended turns back into borrowing.** After `ReservoirQuotaTTL`, and until X-Ray
   assigns the next quota, the reservoir gives one request a second, as in the AWS X-Ray SDK for
   Java. In the OpenTelemetry samplers, and here up to 1.8.1, it gives nothing then.
-- **A rule X-Ray sent in part is left out.** A rule without its priority, its fixed rate, the size
-  of its reservoir or one of its six patterns decides nothing: no value is made up for it.
+- **A rule X-Ray sent in part is left out, and named.** A rule without its name, its priority, its
+  fixed rate, the size of its reservoir or one of its six patterns decides nothing, and neither does
+  one whose version is not 1: no value is made up for it. *From 2.0.0* `Refreshed.left_out` has each
+  such rule with the reason, `name: why`. The SDK for Java leaves out the same rules, but for a rule that
+  names an ARN or attributes, which it cannot match and this sampler can.
 - **No sampling boost.** A rule's `SamplingRateBoost`, which has X-Ray raise the rate of a
   rule while it sees anomalies, is read and not acted on: the sampler reports no boost
   statistics and takes no boost from the targets.
 
-Two things fail that went unsaid up to 1.8.1. The sampler reports to X-Ray under a random name: where
+Two things more fail that went unsaid up to 1.8.1. The sampler reports to X-Ray under a random name: where
 the system gives no random bytes for one, it fails as `InvalidInput`, and `client_id` of its options
 takes a name of yours. And an account whose rules take more than 100 pages fails the fetch, where
 the rules of the first hundred stood for all of them.

@@ -423,7 +423,7 @@ priv fn stream_page(payload: Vec<u8>, mut out: ResponseStream) needs { RuntimeAp
         out.write_text("data: 1\n\n")?
         // Once bytes went out, the head of the stream is what it is.
         let late = try out.set_content_type("text/plain")
-        let later = try out.set_http_head(StreamedHttpHead {})
+        let later = try out.set_http_head(StreamedHttpHead { status_code: 200 })
         if late is .Err(a) && later is .Err(b) {
             if a.failed_as(aws.error.INVALID_INPUT) && b.failed_as(aws.error.INVALID_INPUT) { out.write_text("data: late\n\n")? }
         }
@@ -436,7 +436,7 @@ priv fn stream_page(payload: Vec<u8>, mut out: ResponseStream) needs { RuntimeAp
     }
     let headers: Map<str, str> = Map.new()
     headers.insert("content-type", "text/html")
-    out.set_http_head(StreamedHttpHead { status_code: if path == "missing" { 404 } else { 200 }, headers: .Some(headers), cookies: if path == "cookie" { ["a=b"] } else { [] } })?
+    out.set_http_head(StreamedHttpHead { status_code: if path == "missing" { 404 } else { 200 }, headers: .Some(headers), cookies: if path == "cookie" { .Some(["a=b"]) } else { .None } })?
     if path == "empty" { return }
     out.write_text("<p>${path}</p>")?
 }
@@ -451,13 +451,15 @@ test "a stream for a function URL starts with its HTTP head, eight bytes of 0, a
         assert nul.len() == 8
         assert told[0].what == "stream" && told[0].content_type == "application/vnd.awslambda.http-integration-response"
         assert told[0].body == "{\"statusCode\":200,\"headers\":{\"content-type\":\"text/html\"},\"cookies\":[\"a=b\"]}${nul}<p>cookie</p>"
-        assert told[1].body == "{\"statusCode\":404,\"headers\":{\"content-type\":\"text/html\"},\"cookies\":[]}${nul}<p>missing</p>"
+        assert told[1].body == "{\"statusCode\":404,\"headers\":{\"content-type\":\"text/html\"}}${nul}<p>missing</p>"
         // The head goes out for a body of nothing too.
         assert told[2].content_type == "application/vnd.awslambda.http-integration-response"
-        assert told[2].body == "{\"statusCode\":200,\"headers\":{\"content-type\":\"text/html\"},\"cookies\":[]}${nul}"
+        assert told[2].body == "{\"statusCode\":200,\"headers\":{\"content-type\":\"text/html\"}}${nul}"
         assert told[3].content_type == "text/event-stream" && told[3].body == "data: 1\n\ndata: late\n\n"
         assert told[4].content_type == "application/octet-stream" && told[4].body == "refused"
-        assert std.json.encode(StreamedHttpHead {}) == "{\"statusCode\":200,\"cookies\":[]}"
+        assert std.json.encode(StreamedHttpHead { status_code: 204 }) == "{\"statusCode\":204}"
+        // An empty list is what the function said, and is written.
+        assert std.json.encode(StreamedHttpHead { status_code: 200, cookies: .Some([]) }) == "{\"statusCode\":200,\"cookies\":[]}"
         ()
     }
 }
@@ -644,7 +646,7 @@ priv fn stream_both(payload: Vec<u8>, mut out: ResponseStream) needs { RuntimeAp
     } else {
         out.set_content_type("text/html")?
         out.set_content_type("text/html; charset=utf-8")?
-        let second = try out.set_http_head(StreamedHttpHead { headers: .Some(headers) })
+        let second = try out.set_http_head(StreamedHttpHead { status_code: 200, headers: .Some(headers) })
         let .Err(e) = second else { fail aws.Error { kind: .Config, code: "Test", message: "a head was taken after the content type" } }
         if !e.failed_as(aws.error.INVALID_INPUT) || e.kind != .Config { fail e }
     }
@@ -658,7 +660,7 @@ test "a stream has a content type or the head of an HTTP answer, and the second 
         assert told.len() == 2
         // The head stays whole, under the content type Lambda reads a head by.
         assert told[0].what == "stream" && told[0].content_type == "application/vnd.awslambda.http-integration-response" && told[0].failure == ""
-        assert told[0].body == "{\"statusCode\":201,\"headers\":{\"content-type\":\"text/html\"},\"cookies\":[]}\x00\x00\x00\x00\x00\x00\x00\x00<p>hi</p>"
+        assert told[0].body == "{\"statusCode\":201,\"headers\":{\"content-type\":\"text/html\"}}\x00\x00\x00\x00\x00\x00\x00\x00<p>hi</p>"
         // The content type stays the handler's, and no head stands before the body.
         assert told[1].what == "stream" && told[1].content_type == "text/html; charset=utf-8" && told[1].body == "<p>hi</p>"
         ()

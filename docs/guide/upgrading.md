@@ -1481,10 +1481,84 @@ Only a program with an `impl` of its own meets that.
 | `extension_name()` | `extension_name()?` |
 | `ExtensionEvent.request_id`, `invoked_function_arn`, `trace_id` and `shutdown_reason` are texts | `Option<str>`; `event_type` has no default |
 | `Registration {}` in a test | It needs `extension_id`, `function_name`, `function_version` and `handler` |
-| `user_attributes` of the custom message and custom sender requests of Cognito is a `Map<str, str>` | A `Map<str, std.json.Value>` |
+| `user_attributes` of the custom message, custom sender and post confirmation requests of Cognito is a `Map<str, str>` | A `Map<str, std.json.Value>` |
 | `DocumentDbChange.changed_at` and `RabbitMqBasicProperties.header_text` | They fail: add `?` |
 
-<!-- telemetry and refused answers: to be added -->
+**The manifest of a function.** `aws.lambda_runtime` asks for `.Stdio` too, for
+[the lines it writes to the log](/guide/lambda#logs). Add it to the package's `caps` in
+`package.blood`, where 1.x has `[.Clock, .Env, .Random, .Net, .Process]`:
+
+```blood
+caps: [.Clock, .Env, .Random, .Net, .Process, .Stdio]
+```
+
+`run`, `run_raw`, `run_then`, `run_raw_then`, `run_streaming` and `run_streaming_raw`, and the layers
+`RuntimeApi.Live`, `Live.Bounded`, `Graceful` and `Graceful.With`, need `std.sys.Stdio`. A function of
+yours that states its `needs` and calls one of them adds it, and a test that runs one provides
+`std.sys.Stdio.Capture`.
+
+**What a function answers.** No answer has a default for a member its service requires, and a word the
+service reads is an enum. None of them derives `Default`.
+
+| 1.x | 2.0.0 |
+|---|---|
+| `StreamedHttpHead {}` was a 200 | `StreamedHttpHead { status_code: 200 }` |
+| `StreamedHttpHead { headers, cookies: ["a=1"], .. }` | `headers: .Some(headers), cookies: .Some(["a=1"])` |
+| `ApiGatewayProxyResponse { is_base64_encoded: true, .. }`, and that of `ApiGatewayV2HttpResponse` | `is_base64_encoded: .Some(true)`. On the requests it is an `Option` to read |
+| `AlbTargetGroupResponse` without `is_base64_encoded` | `is_base64_encoded: false`, which the load balancer requires |
+| `request.answer("SUCCESS", id)` for CloudFormation | `request.answer(.Success {}, id)?` |
+| `request.answer("FAILED", id)`, then `reason: .Some("why")` | `request.answer(.Failed("why"), id)?` |
+| `CloudFormationCustomResourceResponse.status` and `reason`; `no_echo: true` | `outcome`; `no_echo: .Some(true)` |
+| `FirehoseResponseRecord { result: "Ok", .. }` | `result: .Ok`, or `.Dropped`, `.ProcessingFailed` |
+| `FirehoseOtfMetadata { operation: "insert", .. }` | `operation: .Some(.Insert)`; the names of the database and the table are required |
+| `S3BatchJobResult { result_code: "Succeeded", result_string: "", .. }` | `result_code: .Succeeded`, and `result_string` left out or `.Some(text)` |
+| `S3BatchJobResponse { treat_missing_keys_as: "PermanentFailure", .. }` | `treat_missing_keys_as: .Some(.PermanentFailure)` |
+| `SesDisposition { disposition: "STOP_RULE" }` | `disposition: .StopRule`, or `.Continue`, `.StopRuleSet` |
+| `IotCustomAuthorizerResponse {}`, `IotPreProvisioningHookResponse {}` | `is_authenticated`, `principal_id` and `policy_documents`, and `allow_provisioning`, are named |
+| `SqsBatchResponse.default()` and those of Kinesis and DynamoDB Streams | `SqsBatchResponse { batch_item_failures: [] }` |
+
+**The Telemetry API of Lambda.** [Telemetry](/guide/lambda#telemetry) has it in full.
+
+| 1.x | 2.0.0 |
+|---|---|
+| The handler of `run_telemetry_extension` takes a `Vec<TelemetryEvent>`, and `TelemetryApi.receive` gives one | A `TelemetryReceived`: read `telemetry.events`, and look at `telemetry.malformed` and `telemetry.refused`, or at `telemetry.is_whole()` |
+| `TelemetryApi.Scripted([[event]])` | `TelemetryApi.Scripted([TelemetryReceived { events: [event] }])` |
+| `subscribed.delivers`, false for a 202 | `subscribed.status == 200` |
+| `subscribed.said`, a text | `subscribed.said()`, an `Option<str>`; the bytes are `subscribed.body` |
+| `e.report()` and the other readers of a record give an `Option` | They fail as well: `e.report()?`. `e.log_line()` is as it was |
+| `TelemetryInvocation`, `TelemetryPhase`, `TelemetryMetrics` | One structure for each type of event, with the members AWS's schema gives it: `TelemetryStart`, `TelemetryRuntimeDone`, `TelemetryReport`, `TelemetryEnd`, `TelemetryInitRuntimeDone`, `TelemetryInitReport`, `TelemetryRestoreStart`, `TelemetryRestoreRuntimeDone`, `TelemetryRestoreReport`, and `TelemetryRuntimeDoneMetrics` and `TelemetryReportMetrics` |
+| `trace_id` and `span_id` of a record | `tracing`, an `Option<TelemetryTracing>`, whose `trace_parent()` reads it |
+| `metrics.max_memory_used_mb`, 0 when not sent | An `Option`, as is every member the schema may leave out |
+| The numbers of `TelemetryDropped` are `i64` | `u64` |
+| `TelemetryBuffering { max_items: 1000 }`, 0 for Lambda's default | `max_items: .Some(1000)`, `.None` for Lambda's default |
+| `TelemetrySubscription { schema_version: "2022-12-13" }` | `schema_version: .Some("2022-12-13")` |
+| `TelemetryEvent.of(...)`, `TelemetryEvent.batch(...)` | They fail: add `?` |
+
+Reading a report:
+
+```blood
+fn told(event: ExtensionEvent, telemetry: TelemetryReceived) needs { std.sys.Stdio } fails { aws.Error } {
+    for e in telemetry.events {
+        if e.report()? is .Some(report) {
+            std.sys.Stdio.eprintln("${report.request_id}: ${report.metrics.duration_ms} ms")
+        }
+    }
+    for lost in telemetry.refused {
+        std.sys.Stdio.eprintln("not taken, ${lost.times} times: ${lost.last}")
+    }
+}
+```
+
+**Metrics over OTLP.**
+
+| 1.x | 2.0.0 |
+|---|---|
+| `aws.otlp.unit_of(name)`, and a unit read from `_seconds` and `_bytes` | Gone. Name the units: `units: aws.metrics.units()` in the `Exporter`, or a `Map` of your own by the name of the metric |
+| `Exporter.new(...)`, `encode_json(...)`, `encode_json_points(...)` | They fail with `otel.Error`: add `?` |
+| `Exported.rejected` is a `u64` | An `i64`, the number the collector sent |
+
+**The sampler of X-Ray**, which is [outside the promise](/project/compatibility#xray-sampler).
+`Sampler.decide(request)` fails with `aws.Error`: `Sampler.decide(request)?`.
 
 ### What behaves differently {#behaviour-2-0-0}
 
@@ -1563,11 +1637,43 @@ what it is fails as `MalformedEvent`.
 - `init_failed` after the first invocation was asked for fails as `InitOver`.
 - `Graceful` fails as `NoSignalWatcher` where it cannot watch for the signal, in place of serving
   without.
-- A failure that has no type sends none, and `stackTrace` is left out when there is none. A type that
-  cannot travel in a header is refused as `InvalidInput`.
-- An invocation that comes without its id, its deadline or its body is refused, and so is an event of
-  an extension of a kind this runtime does not know.
-- The sampler of AWS X-Ray borrows one request a second again when a quota has ended, and
+- An answer, a stream or a report of a failure that Lambda refuses is
+  [a line in the log](/reference/lambda-runtime#refused), and the function goes on. Nothing more is sent
+  for that invocation: the errors `Function.ResponseSizeTooLarge` and `ResponseRefused`, which a 413 and
+  the other refusals were reported as, are gone, so an alarm on one of them looks for the line now. Only
+  the status 500 ends the function, where any status outside 400 to 499 did.
+- The header `Lambda-Runtime-Function-Error-Type` says `unhandled`, `Runtime.InitError` or, in a trailer,
+  `Runtime.StreamError`. The type of your failure is in the body, `errorType`, as before.
+- A failure that has no type sends none, and `stackTrace` is left out when there is none. An extension
+  that reports a failure without a type, or with one that is no value of a header, fails as
+  `InvalidInput`.
+- An invocation that comes without its id or its deadline fails `next`, and with it the function. One
+  with an empty body fails as `InvalidEvent`, for `run_raw` too, and the function goes on. An answer of
+  204 to `next` is asked again.
+- An event of an extension of a kind this runtime does not know is refused.
+
+**The Telemetry API of Lambda**
+
+- What the listener does not take is counted and handed over in `TelemetryReceived.refused`: a delivery
+  the queue had no room for, one that came too late, a line that was too long, a connection that broke.
+- A body that is no JSON list is answered 400, where it was kept as one event of no type. An item of a list
+  that is no event is in `malformed`.
+- Over TCP a fifth connection is closed and counted, where one of the four was closed for it. A port under
+  1025 is no longer refused here, but left to Lambda.
+- A record that lacks a member the schema requires fails when it is read, where the member was empty or 0.
+
+**Telemetry**
+
+- The event of a try is `blood_aws.attempt`, with `blood_aws.attempt.number`, from 1, and
+  `blood_aws.attempt.paused_ms`. They were `aws.attempt`, `http.request.resend_count`, from 0, and
+  `aws.attempt.paused_ms`: change the queries and the dashboards that name them.
+- The span of a call whose `tracestate` was dropped has `blood_aws.tracestate.discarded`.
+- A metric whose unit is not named in `Exporter.units` is sent without one, `aws_call_duration_seconds`
+  included.
+- A `Retry-After` of a collector that is longer than `max_backoff`, or is no number of seconds, fails the
+  export, where it was cut or passed over.
+- The sampler of AWS X-Ray gives a quota by the second of the clock, borrows one request a second again
+  when a quota has ended, leaves out a rule X-Ray sent in part and names it in `Refreshed.left_out`, and
   [fails where it made up a name](/guide/telemetry#xray-sampling-differs).
 
 ## From a release before 0.7.0 {#before-0-7}

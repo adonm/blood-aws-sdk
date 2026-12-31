@@ -198,13 +198,13 @@ The mode reads no other file of the repository. The script alone is enough, as a
 standard input of `sh`:
 
 ```sh
-sh install-crt.sh --prebuilt --version v1.8.1
-sh -s -- --prebuilt --version v1.8.1 < install-crt.sh
+sh install-crt.sh --prebuilt --version v2.0.0
+sh -s -- --prebuilt --version v2.0.0 < install-crt.sh
 ```
 
 | Option | What it does |
 |---|---|
-| `--version TAG` | The tag of the release, `v1.8.1` or `v1.8.1-rc.1`. Required, and not guessed |
+| `--version TAG` | The tag of the release, `v2.0.0` or `v2.0.0-rc.1`. Required, and not guessed |
 | `--attestation auto` | The default. The build provenance is checked when `gh` is installed and `gh auth status` succeeds. Otherwise the install goes ahead on the SHA-256 alone |
 | `--attestation require` | Stops when the provenance cannot be checked |
 | `--attestation skip` | Never asks GitHub |
@@ -292,7 +292,7 @@ install-crt.sh: nothing was installed. Build the CRT from source instead, in a c
 ### Into a clone, with `--vendor` {#install-crt-vendor}
 
 ```sh
-scripts/install-crt.sh --prebuilt --version v1.8.1 --vendor
+scripts/install-crt.sh --prebuilt --version v2.0.0 --vendor
 ```
 
 The archive, checked as above, is unpacked into `aws/crt/vendor` of the checkout the script is in,
@@ -332,8 +332,8 @@ tried again on 0.0.26.
 ## `package-crt.sh` {#package-crt}
 
 ```sh
-scripts/package-crt.sh v1.8.1 OUT            # pack aws/crt/vendor (or $CRT_PREFIX) as it is
-scripts/package-crt.sh --build v1.8.1 OUT    # build the way a release does, then pack
+scripts/package-crt.sh v2.0.0 OUT            # pack aws/crt/vendor (or $CRT_PREFIX) as it is
+scripts/package-crt.sh --build v2.0.0 OUT    # build the way a release does, then pack
 ```
 
 Packs a built CRT into the archive that `install-crt.sh --prebuilt` installs. It writes
@@ -374,11 +374,11 @@ too. `--build` needs what `build-crt.sh` needs.
 ## `check-prebuilt.sh` {#check-prebuilt}
 
 ```sh
-scripts/package-crt.sh v1.8.1 OUT
-scripts/check-prebuilt.sh OUT v1.8.1                # the installer, into scratch directories
-scripts/check-prebuilt.sh --install OUT v1.8.1      # and the archive under /usr/local, for real
-scripts/check-prebuilt.sh --install OUT v1.8.1 github:OWNER/NAME COMMIT
-scripts/check-prebuilt.sh --baws PROGRAM [--install] OUT v1.8.1   # the same, for a built baws
+scripts/package-crt.sh v2.0.0 OUT
+scripts/check-prebuilt.sh OUT v2.0.0                # the installer, into scratch directories
+scripts/check-prebuilt.sh --install OUT v2.0.0      # and the archive under /usr/local, for real
+scripts/check-prebuilt.sh --install OUT v2.0.0 github:OWNER/NAME COMMIT
+scripts/check-prebuilt.sh --baws PROGRAM [--install] OUT v2.0.0   # the same, for a built baws
 ```
 
 Checks the archive that `package-crt.sh` made for this machine, and the installer that takes it.
@@ -562,7 +562,7 @@ among the signed headers, with one `traceparent`, the same on both, and no other
 export of two spans of one trace, the span of the program and under it the CLIENT span
 `SQS.ListQueues`, whose trace and span ids are the ones the requests carried, with `rpc.system`,
 `rpc.service`, `rpc.method`, `cloud.region`, the status and the request id of the answer, no
-error, and one `aws.attempt` event a try; and the lines the program prints, with the metrics of
+error, and one `blood_aws.attempt` event a try, numbered 1 and 2; and the lines the program prints, with the metrics of
 one call that took two tries. Each stand-in answers every connection on a thread of its own
 (`ThreadingHTTPServer`), and gives up a connection that says nothing for 30 seconds. Neither
 stand-in is the real thing: what Amazon SQS, AWS X-Ray or a
@@ -577,7 +577,7 @@ its own telemetry. The program is run twice, sending protobuf (`http/protobuf`) 
 read from what the Collector wrote out and not from what the program sent: two spans of one
 trace from the resource `blood-aws-example`, the CLIENT span `SQS.ListQueues` under the span of
 the program, its trace and span ids those of the `traceparent` the stand-in for SQS saw, the
-attributes, and the `aws.attempt` events. Then the Collector scrapes the metrics the program
+attributes, and the `blood_aws.attempt` events. Then the Collector scrapes the metrics the program
 printed, which this script serves on one more port, with its `prometheus` receiver, and the
 counter of the two tries and the histogram of the one call have to be in what it read. A
 Collector that does not listen, write or scrape within 30 seconds fails the run, with the end of
@@ -1755,7 +1755,7 @@ For each `REF` it:
 
 1. takes the sources of the `REF`, with `git archive`. A tag that is not here is fetched;
 2. builds the generator of the `REF`, from those sources, with the Blood the `REF` pins;
-3. fetches the models of 26 services at the commit the `REF` pins, and generates their clients,
+3. fetches the models of 27 services at the commit the `REF` pins, and generates their clients,
    with their test layers when the `REF`'s generator writes those.
    `MODELS_DIR` names a `models` directory to generate from in place of the fetch;
 4. type-checks those clients together with the runtime of the checkout;
@@ -1764,20 +1764,20 @@ For each `REF` it:
    minor version of the `REF`, read from `aws.VERSION`. When the minor differs it is printed, for
    the release notes.
 
-The 26 services are chosen so that their clients together use every name generated code uses of
+The 27 services are chosen so that their clients together use every name generated code uses of
 the runtime: the functions and types of `aws.internal`, the traits, the support namespaces, and
 every key of an `@aws....(...)` attribute, with its value where the value picks a path of the
 runtime. The first ten are the clients people use most, one for each protocol and kind of code,
 and each of the others brings a name the first ten do not use. `--coverage OUT` checks the choice:
 it reads a workspace written by `generate.sh --all --test`, collects those names over every service
-and its test layer, 202 of them over the 458 models of today, 77 in `aws.internal`, and fails when the 26 clients reach
+and its test layer, 205 of them over the 458 models of today, 78 in `aws.internal`, and fails when the 27 clients reach
 one of them by none, naming it and a service that uses it. CI runs it in the job that generates
 every client. From 1.5.0 it is written in Blood, [`coverage` of `aws.tools`](#tools); the rest of
 the script is shell, as it was.
 
 <SourceLink path="api/generator-compat.txt" /> lists the tags, one a line, under the rule itself:
-what generated code uses of the runtime only grows within a major version. It holds `v1.0.0`,
-the first release of the major, and every minor since: the tag of a minor is added in the change
+what generated code uses of the runtime only grows within a major version. It holds the first release
+of the major and every minor since, and none yet in 2.0.0, which starts it again: the tag of a minor is added in the change
 that follows its release, by [`prepare-release.sh`](#prepare-release) from 1.7.0, when it sets
 the next version. A list without a tag would pass, and the script would say that nothing was
 checked. CI runs it twice on every push: for the list, and for the commit under test, which makes
@@ -1822,18 +1822,18 @@ it wrote is checked in.
 *New in 1.1.0.*
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.8.1/scripts/install-baws.sh | sh -s -- --version v1.8.1
-scripts/install-baws.sh --version v1.8.1     # the same, from a clone
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v2.0.0/scripts/install-baws.sh | sh -s -- --version v2.0.0
+scripts/install-baws.sh --version v2.0.0     # the same, from a clone
 ```
 
 ```powershell
-$f = Join-Path $env:TEMP 'install-baws-v1.8.1.ps1'; try { irm https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v1.8.1/scripts/install-baws.ps1 -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f -Version v1.8.1 } catch { throw }
+$f = Join-Path $env:TEMP 'install-baws-v2.0.0.ps1'; try { irm https://raw.githubusercontent.com/guizmaii-opensource/blood-aws/v2.0.0/scripts/install-baws.ps1 -OutFile $f; powershell -NoProfile -ExecutionPolicy Bypass -File $f -Version v2.0.0 } catch { throw }
 ```
 
 The line for PowerShell saves the script under a name of its own in the temporary directory and
 runs that file in a PowerShell of its own with `-ExecutionPolicy Bypass`: a Windows as it is
 installed runs no script file. When the download fails, nothing is run. In a clone:
-`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-baws.ps1 -Version v1.8.1`.
+`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-baws.ps1 -Version v2.0.0`.
 
 Install [`baws`](/reference/baws#install) from the program a release carries for this system. No
 Blood, no clone and no build are needed. `--version vX.Y.Z` (`-Version` in PowerShell) is required
@@ -1904,9 +1904,9 @@ workflow](/project/contributing#release-crt).
 To check by hand who built a program that was downloaded, with the commit of the tag as well:
 
 ```sh
-gh attestation verify baws-v1.8.1-linux-x86_64 --repo guizmaii-opensource/blood-aws \
+gh attestation verify baws-v2.0.0-linux-x86_64 --repo guizmaii-opensource/blood-aws \
   --signer-workflow guizmaii-opensource/blood-aws/.github/workflows/release-crt.yml \
-  --source-ref refs/tags/v1.8.1 --deny-self-hosted-runners
+  --source-ref refs/tags/v2.0.0 --deny-self-hosted-runners
 ```
 
 ## `check-install-baws.sh` {#check-install-baws}
@@ -1998,7 +1998,7 @@ Copies `PROGRAM`, which `blood build baws.main --release` wrote on this machine,
 `OUT/baws-VERSION-PLATFORM`, where the platform is the one of this machine as the installers name
 it, with `.exe` after it on Windows. It prints the line of `SHA256SUMS` for that file. The file is
 the program byte for byte: nothing is packed, stripped or signed. `VERSION` has the form the
-installers take, `v1.8.1` or `v1.8.1-rc.1`; anything else is status 2. The job that builds `baws`
+installers take, `v2.0.0` or `v2.0.0-rc.1`; anything else is status 2. The job that builds `baws`
 for a release calls it, and CI does on every push.
 
 ## `check-baws-runs.sh` {#check-baws-runs}
@@ -2007,15 +2007,15 @@ for a release calls it, and CI does on every push.
 
 ```sh
 scripts/check-baws-runs.sh PROGRAM                # `version` is held against the checkout
-scripts/check-baws-runs.sh PROGRAM --tag v1.8.1   # and against the tag of a release
+scripts/check-baws-runs.sh PROGRAM --tag v2.0.0   # and against the tag of a release
 ```
 
 Runs a built `baws` in an empty directory, with an empty home and a bare environment:
 
 - `PROGRAM version` says `baws X.Y.Z`, the `aws.VERSION` of the checkout, and the Blood that
   `workspace.blood` pins.
-- With `--tag`, that version is also the one the tag names: `v1.8.1` and its rehearsal
-  `v1.8.1-rc.1` both name 1.8.1. A tag of another version ends with status 1.
+- With `--tag`, that version is also the one the tag names: `v2.0.0` and its rehearsal
+  `v2.0.0-rc.1` both name 2.0.0. A tag of another version ends with status 1.
 - `PROGRAM list sqs` prints the line of Amazon SQS.
 - Nothing was written into the directory or the home.
 
@@ -2028,7 +2028,7 @@ that did not build it, before anything is signed.
 
 ```sh
 scripts/brew-formula.sh VERSION [SHA256SUMS-file]
-scripts/brew-formula.sh v1.8.1 > Formula/baws.rb     # in a clone of the tap
+scripts/brew-formula.sh v2.0.0 > Formula/baws.rb     # in a clone of the tap
 ```
 
 Prints the Homebrew formula of `baws` for a release: the class `Baws`, with one address and one
@@ -2043,8 +2043,8 @@ over HTTPS alone. With `BAWS_REPOSITORY` another repository is asked.
   `bin` as `baws` and makes it executable.
 - There is no `baws` for a Mac with an Intel processor: Blood has no toolchain for that system.
   The formula loads there, and its `install` ends with a line that says so.
-- For a pre-release the formula's test asks for the version the program names: 1.8.1 for
-  `v1.8.1-rc.1`. A formula of a pre-release is for a rehearsal, not for the tap.
+- For a pre-release the formula's test asks for the version the program names: 2.0.0 for
+  `v2.0.0-rc.1`. A formula of a pre-release is for a rehearsal, not for the tap.
 - From 1.4.0 [the release workflow](/project/contributing#release-crt) runs it once the files of
   a release are attached, holds what it wrote against `brew style` and pushes it to the tap. A
   dry run of that workflow runs it on the sums of the run, and pushes nothing. By hand it is
@@ -2250,8 +2250,8 @@ New in 1.7.0. The release workflow checks what it is about to attach. This scrip
 afterwards, of what GitHub then serves, and reads only.
 
 ```sh
-GH_REPO=guizmaii-opensource/blood-aws scripts/verify-release.sh v1.8.1 files tap install
-scripts/verify-release.sh --print v1.8.1 DIR files=success   # the issue DIR's results would make
+GH_REPO=guizmaii-opensource/blood-aws scripts/verify-release.sh v2.0.0 files tap install
+scripts/verify-release.sh --print v2.0.0 DIR files=success   # the issue DIR's results would make
 scripts/verify-release.sh --self-test
 ```
 
@@ -2270,7 +2270,7 @@ command that failed said is in a code block of the issue.
 
 <SourceLink path=".github/workflows/verify-release.yml" />, "Verify a release", runs it when a
 run of the release workflow for a tag has ended, however it ended, and by hand:
-`gh workflow run verify-release.yml -f tag=v1.8.1`. The script is the one of the default branch,
+`gh workflow run verify-release.yml -f tag=v2.0.0`. The script is the one of the default branch,
 also for an old tag.
 
 | Job | What it does | What it may do |

@@ -276,16 +276,16 @@ def check(received, printed, documents=None):
             expect('the span of the call has %s=%s, not %r' % (key, value, said.get(key)), str(said.get(key)) == value)
         expect('the span of a call that succeeded at its second try has no error.type', 'error.type' not in said)
         expect('the span of a call that succeeded has no status of error', call.get('status', {}).get('code', 0) != 2)
-        events = [e for e in call.get('events', []) if e.get('name') == 'aws.attempt']
+        events = [e for e in call.get('events', []) if e.get('name') == 'blood_aws.attempt']
         expect('one event a try, and there were %d' % len(events), len(events) == 2)
         if len(events) == 2:
             first, second = attributes(events[0]), attributes(events[1])
             expect('the first try is told as a 500 InternalFailure of request stand-in-1',
                    str(first.get('http.response.status_code')) == '500' and first.get('error.type') == 'InternalFailure'
-                   and first.get('aws.request_id') == 'stand-in-1' and str(first.get('http.request.resend_count')) == '0')
-            expect('the second try is told as a 200 of request stand-in-2, the first resend',
+                   and first.get('aws.request_id') == 'stand-in-1' and str(first.get('blood_aws.attempt.number')) == '1')
+            expect('the second try is told as a 200 of request stand-in-2, the second request of its call',
                    str(second.get('http.response.status_code')) == '200' and 'error.type' not in second
-                   and second.get('aws.request_id') == 'stand-in-2' and str(second.get('http.request.resend_count')) == '1')
+                   and second.get('aws.request_id') == 'stand-in-2' and str(second.get('blood_aws.attempt.number')) == '2')
 
     # What the program printed.
     for line in ('sampling by 2 rules of AWS X-Ray', 'the trace is recorded, by the rule example-queues',

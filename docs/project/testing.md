@@ -50,7 +50,9 @@ that corrects the clock, an error whose body is not XML, an internal extension a
 program). 1.8.0, which is 1.7.1 on Blood 0.0.27, has 1,764: one test of `baws add otel` on a
 project that still has the grants of Blood 0.0.26, and one that the end of the block of
 `aws.crt.Live` closes the runtime, which Blood 0.0.27 no longer lets a task see. 1.8.1, which
-is 1.8.0 on Blood 0.0.28, has the same 1,764.
+is 1.8.0 on Blood 0.0.28, has the same 1,764. 2.0.0 has 1,820: the tests of what 1.x made up and 2.0.0
+tells or refuses, and of the runtime, the retries and the events as it has them, many of them in the place
+of a test that held the old behaviour.
 
 With the other checks:
 
