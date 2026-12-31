@@ -37,7 +37,8 @@
 > itself, by [a workflow that makes real things in a real account][site-aws-proof]: each of its
 > seventeen parts has passed there, over three runs of 29 December 2026, in one account and one
 > region, with the code of 1.7.0, and all but one, `refresh`, over three runs of 31 December 2026
-> with the code of 2.0.0. What no part covers has met AWS Emulator, AWS's own local emulator, or scripted peers alone,
+> with the code of 2.0.0. The same sixteen passed in one run of that day with the code of 2.1.0.
+> What no part covers has met AWS Emulator, AWS's own local emulator, or scripted peers alone,
 > and the emulator still stands in for AWS on every push.
 > Linux and macOS, and Windows inside a clone only. [Limits](#limits) has the rest, and
 > [Compatibility][site-compatibility] says what 1.0.0 promises and what it cannot.
@@ -49,9 +50,9 @@ worth having, a patch release for a bug, and a new feature only when a user asks
 a review of the code found after 1.7.0. 1.8.0 is such a minor release: it follows Blood to
 0.0.27 and adds no feature. 1.8.1 is a patch release that follows Blood to 0.0.28, which asks
 nothing of a program. 2.0.0 is a major release: it takes back every value the library made up, and
-[a program on 1.x changes for it][site-upgrading-2-0-0]. What has run against AWS is the code of 1.7.0
-and that of 2.0.0, and nothing of the three between them, nor of 2.1.0, a minor release that adds what four issues asked
-for and [updates the models of AWS][site-upgrading-2-1-0].
+[a program on 1.x changes for it][site-upgrading-2-0-0]. 2.1.0 is a minor release that adds what four issues asked
+for and [updates the models of AWS][site-upgrading-2-1-0]. What has run against AWS is the code of
+1.7.0, 2.0.0 and 2.1.0, and nothing of the three releases between 1.7.0 and 2.0.0.
 
 ## What it looks like
 
@@ -348,14 +349,15 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   name of an EventBridge replay, the data Amazon S3 adds for some operations, and tumbling windows of
   Kinesis and DynamoDB Streams. A program can also take its retry settings from `AWS_RETRY_MODE` and
   `AWS_MAX_ATTEMPTS`. The models of AWS are those of 29 December 2026. A program on 2.0.0 compiles
-  unchanged, and six things behave differently. Nothing of 2.1.0 was run against AWS:
+  unchanged, and six things behave differently. Sixteen of the seventeen parts of
+  [the proof on AWS][site-aws-proof] passed with it, but none of them tests what it adds:
   [From 2.0.0 to 2.1.0][site-upgrading-2-1-0].
 - **Tested.** 1,838 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,889 endpoint
   tests of AWS's models, 28 fuzz targets for everything that reads what a service sends, the C
   code under sanitizers, and seventeen example programs against AWS Emulator on every push, one of
   them a run under load. And, since 1.7.0, against AWS itself: each of the seventeen parts of
   [the proof][site-aws-proof] has passed, over three runs with the code of 1.7.0, and all but
-  `refresh` over three with the code of 2.0.0.
+  `refresh` over three with the code of 2.0.0, and in one with the code of 2.1.0.
 
 ## Quick start
 
@@ -794,7 +796,8 @@ itself][site-aws-proof], new in 1.7.0: a workflow started by hand, and once a we
 its parts where a repository names a role. It makes real things in an account, asks them
 through the library and deletes them. Each of its seventeen parts has passed, in one account
 and one region, over three runs of 29 December 2026 and not in one, with the code of 1.7.0; all
-but `refresh` have passed with the code of 2.0.0, over three runs of 31 December 2026. That page has each
+but `refresh` have passed with the code of 2.0.0, over three runs of 31 December 2026,
+and with the code of 2.1.0, in one run of the same day. That page has each
 part, what it shows, and what the runs found. What no part calls, bearer tokens and endpoint
 discovery among them, has met the emulator or scripted peers alone.
 

@@ -44,7 +44,7 @@ without a second thought. Nothing to come has a date.
 | 1.8.0 | Blood 0.0.27, and nothing else: no feature. A minor release, since a new Blood asks something of a program's source or manifest | Released. No public declaration added, changed or removed. Most programs change the pin of Blood and the tag; one with telemetry changes its manifest and one line. Nothing of it was run against AWS: [below](#released-1-8-0) |
 | 1.8.1 | Blood 0.0.28, and nothing else. A patch release, since this Blood asks nothing of a program's source or manifest | Released. No line of code changed, comments aside, and no public declaration added, changed or removed. A program changes the pin of Blood and the tag. Nothing of it was run against AWS: [below](#released-1-8-1) |
 | 2.0.0 | Nothing made up: a value that is missing or wrong is told to the program or fails by name. A major release | Released. Programs change, and generate their own clients again: [From 1.x to 2.0.0](/guide/upgrading#to-2-0-0), and [below](#released-2-0-0) |
-| 2.1.0 | More of what AWS sends a Lambda function, tumbling windows, retry settings from the environment, and the models of AWS of 29 December 2026. A minor release | This release. A program changes the tag, and an update of the models [changed two declarations of the generated client of Amazon Connect](/guide/upgrading#models-2-1-0). Nothing of it was run against AWS: [From 2.0.0 to 2.1.0](/guide/upgrading#to-2-1-0), and [below](#released-2-1-0) |
+| 2.1.0 | More of what AWS sends a Lambda function, tumbling windows, retry settings from the environment, and the models of AWS of 29 December 2026. A minor release | This release. A program changes the tag, and an update of the models [changed two declarations of the generated client of Amazon Connect](/guide/upgrading#models-2-1-0). [Sixteen of the seventeen parts of the proof](/project/aws-proof#ran-2-1-0) passed on AWS with it: [From 2.0.0 to 2.1.0](/guide/upgrading#to-2-1-0), and [below](#released-2-1-0) |
 
 The plan has fewer releases than it had. The issues were written when this work was planned as more
 versions, and what was left moved up twice: 0.5.0 was released as one version where four were
@@ -146,7 +146,9 @@ A minor release. It adds what four issues asked for and a few settings of the re
 - **The models of AWS of 29 December 2026.** Seven models changed. Two declarations of Amazon Connect
   changed, and none of a checked-in client.
 - **Six things behave differently**: [the list](/guide/upgrading#behaviour-2-1-0).
-- **Nothing of 2.1.0 was run against AWS.** It is tested offline.
+- **It was run against AWS.** Sixteen of the seventeen parts of [the proof](/project/aws-proof#ran-2-1-0),
+  all but `refresh`, passed with its code, in one run of 31 December 2026. No part tests what 2.1.0 adds:
+  that is tested offline only.
 
 ## 2.0.0 {#released-2-0-0}
 
@@ -941,7 +943,8 @@ when what its first line names comes, or [when a user asks](#after-1-7-0).
 AWS. The [proof on AWS itself](/project/aws-proof#ran) changed that for what its parts call:
 each of the seventeen has passed, over three runs of 29 December 2026, in one account and one
 region, and five of them again in a fourth run, on the code of 1.7.0. All but `refresh` have passed
-with the code of 2.0.0 too, over three runs of 31 December 2026. In the runs of 1.7.0 AWS answered in each of the seven protocols, and one call went to each of 377
+with the code of 2.0.0 too, over three runs of 31 December 2026, and with the code of 2.1.0, in one run of
+the same day. In the runs of 1.7.0 AWS answered in each of the seven protocols, and one call went to each of 377
 services, most of which took its signature and refused the call, because the caller may not make it.
 See [Limits](/project/limits#not-verified).
 

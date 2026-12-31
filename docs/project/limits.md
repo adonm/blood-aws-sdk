@@ -24,7 +24,8 @@ AWS. Nor was anything of 1.8.0, which is 1.7.1 on Blood 0.0.27, or of 1.8.1, whi
 on Blood 0.0.28. The code of 2.0.0, which changes how errors, retries, events and answers are read,
 has [passed sixteen of the parts](/project/aws-proof#ran-2-0-0), over three runs of 31 December 2026
 and not in one: every part but `refresh`, so the renewal of credentials was seen with the code of
-1.7.0 alone. Nothing of 2.1.0 was run against AWS.
+1.7.0 alone. The same sixteen parts [passed with the code of 2.1.0](/project/aws-proof#ran-2-1-0), in one
+run of 31 December 2026. No part uses what 2.1.0 adds, so that is tested offline only.
 
 So this page says of each thing one of two: that a part of the proof passed with it on AWS,
 which is named; or that it has met an emulator or a scripted peer alone, and nothing of AWS.

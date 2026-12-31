@@ -15,7 +15,7 @@ says, thing by thing, what that leaves.
 
 The workflow has run in an account of the maintainer, in `us-east-1`, from GitHub Actions,
 with a role assumed through OpenID Connect and no stored key. It ran for 1.7.0, on
-29 December 2026, and for [2.0.0](#ran-2-0-0), on 31 December 2026.
+29 December 2026, and for [2.0.0](#ran-2-0-0) and [2.1.0](#ran-2-1-0), on 31 December 2026.
 
 ### The code of 1.7.0 {#ran-1-7-0}
 
@@ -126,8 +126,23 @@ What these runs do not show of 2.0.0: the renewal of credentials, which is the p
 [an answer that AWS Lambda refuses](/reference/lambda-runtime#refused), one that is too large or
 too late, which no part provokes.
 
-**Nothing of 2.1.0 was run against AWS.** The runs above are of the code of 2.0.0. What 2.1.0 adds and
-changes is tested offline: [From 2.0.0 to 2.1.0](/guide/upgrading#to-2-1-0).
+### The code of 2.1.0 {#ran-2-1-0}
+
+Sixteen of the seventeen parts passed with the code of 2.1.0, in one run of 31 December 2026. `refresh`
+was not run. Unlike for 2.0.0, every part passed at a single commit:
+
+| Part | Passed on AWS |
+|---|---|
+| `examples`, `streams`, `events`, `telemetry`, `app`, `services`, `load`, `elasticache`, `rds`, `lambda`, `credentials`, `mrap`, `transfer`, `memorydb`, `signing`, `cloudfront` | In <a :href="$facts.repository + '/actions/runs/52944698553'" target="_blank" rel="noreferrer">run 52944698553</a>, of every part but `refresh`, at commit `4c3f860` |
+
+The last job of the run found nothing left in the account.
+
+This run does not test:
+
+- the renewal of credentials, which is the part `refresh`;
+- [a response that AWS Lambda refuses](/reference/lambda-runtime#refused), which no part tests;
+- [what 2.1.0 adds](/guide/upgrading#new-2-1-0). No program of the proof uses the new event fields, a
+  tumbling window, or the new functions for retries and dates. They are tested offline only.
 
 ### What "passed" says {#passed}
 
