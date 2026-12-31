@@ -190,16 +190,23 @@ test "a way of authenticating the client does not know is refused" {
     }
 }
 
-test "the bearer token of a service comes from the variable the AWS SDKs read" {
+test "the bearer token of Amazon Bedrock comes from the variable the AWS SDKs read, and no other service has one" {
     provide { std.sys.Env.Test } {
-        assert failure<str>(try bearer_token_from_env("codecatalyst")) == "credentials NoToken: AWS_BEARER_TOKEN_CODECATALYST is not set"
-        std.sys.Env.Test.set("AWS_BEARER_TOKEN_CODECATALYST", "t-1")
-        assert bearer_token_from_env("codecatalyst")? == "t-1"
-        // `-` and spaces become `_`.
-        std.sys.Env.Test.set("AWS_BEARER_TOKEN_BEDROCK_RUNTIME", "t-2")
-        assert bearer_token_from_env("bedrock-runtime")? == "t-2"
-        assert bearer_token_from_env("Bedrock Runtime")? == "t-2"
         assert failure<str>(try bearer_token_from_env("bedrock")) == "credentials NoToken: AWS_BEARER_TOKEN_BEDROCK is not set"
+        std.sys.Env.Test.set("AWS_BEARER_TOKEN_BEDROCK", "  t-1 ")
+        // Trimmed, as Java trims a setting.
+        assert bearer_token_from_env("bedrock")? == "t-1"
+        // Set and empty is no token: Java would send an empty one.
+        std.sys.Env.Test.set("AWS_BEARER_TOKEN_BEDROCK", " ")
+        assert failure<str>(try bearer_token_from_env("bedrock")) == "credentials NoToken: AWS_BEARER_TOKEN_BEDROCK is set and empty"
+        // Java reads such a variable for Amazon Bedrock alone. Before 2.0.0 one was read
+        // for any signing name, with `_` for every `-` and space.
+        std.sys.Env.Test.set("AWS_BEARER_TOKEN_CODECATALYST", "t-2")
+        std.sys.Env.Test.set("AWS_BEARER_TOKEN_BEDROCK_RUNTIME", "t-3")
+        for name in ["codecatalyst", "bedrock-runtime", "Bedrock Runtime", "BEDROCK", ""] {
+            let out = try bearer_token_from_env(name)
+            assert out is .Err(e) && e.kind == .Credentials && e.code == "NoToken" && std.text.starts_with(e.message, "no bearer token is read from the environment for `${name}`")
+        }
     }
 }
 

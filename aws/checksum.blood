@@ -205,19 +205,63 @@ pub struct Stated {
     pub value: str
 }
 
+/// Whether `value` is a checksum of the checksums of the parts of an object, and no checksum
+/// of its bytes: it ends in `-` and the number of the parts. The pattern is the one of the
+/// AWS SDK for Java v2 (commit 7640e35, `MULTIPART_CHECKSUM_PATTERN`, `.*-\d+$`,
+/// `services/s3/src/main/java/software/amazon/awssdk/services/s3/internal/handlers/GetObjectInterceptor.java:42`).
+pub fn of_parts(value: str) -> bool {
+    let n = value.len()
+    let digits: u64 = 0
+    while digits < n && value.byte(n - 1 - digits) >= '0' && value.byte(n - 1 - digits) <= '9' {
+        digits += 1
+    }
+    digits > 0 && digits < n && value.byte(n - 1 - digits) == '-'
+}
+
+/// The failure of a call whose answer states a checksum of its body under `algorithm`, which
+/// this client does not compute, and none under an algorithm it computes.
+///
+/// Not Java's: the AWS SDK for Java v2 passes over an algorithm it cannot compute (CRC64NVME
+/// and the XXHASH ones without the CRT, and MD5 always), with a line in its debug log, and
+/// hands the body over unchecked where it finds no other
+/// (`core/sdk-core/src/main/java/software/amazon/awssdk/core/internal/util/HttpChecksumUtils.java:347-374`).
+/// Here a body the service stated a checksum of is not handed over as though it had been
+/// held against it.
+pub fn not_verified(algorithm: str, request_id: str) -> aws.Error {
+    aws.Error {
+        kind: .Transport,
+        code: aws.error.CHECKSUM_NOT_VERIFIED,
+        message: "the answer states a ${algorithm} checksum of its body (`${header_name(algorithm)}`), which this client does not compute, and states none it computes (CRC32, CRC32C, CRC64NVME, SHA1, SHA256, SHA512): the body is not handed over unchecked; a call that does not ask for the checksum of its answer (`aws.Config.response_checksums: .WhenRequired`, and no `x-amz-checksum-mode` in the input) reads it without the check",
+        request_id: request_id.clone(),
+    }
+}
+
 /// What the answer with `headers` states of its body: the checksum of the first algorithm of
 /// `answers`, the names an operation's model lists with a space between them, that the answer
-/// has a header for and this client computes. A checksum of the checksums of the parts of an
-/// object, which ends in `-` and the number of the parts, is no checksum of the body, and is
-/// left out.
-pub fn stated(answers: str, headers: Vec<aws.Header>) -> Option<Stated> {
+/// has a header for and this client computes. So the AWS SDK for Java v2 chooses it
+/// (`HttpChecksumUtils.java:347-358`).
+///
+/// A checksum of the checksums of the parts of an object (`of_parts`) is no checksum of the
+/// body: nothing is checked then, as in Java, which turns the check off for such an answer
+/// (`GetObjectInterceptor.java:57-63`; Java does so for `GetObject` alone, and here it is so
+/// for any operation whose model lists algorithms, which in the models of AWS is `GetObject`
+/// of Amazon S3 and nothing else).
+///
+/// An answer that states a checksum under an algorithm of the list this client does not
+/// compute, and none under one it computes, fails as `not_verified` says.
+pub fn stated(answers: str, headers: Vec<aws.Header>) -> Option<Stated> fails { aws.Error } {
     if answers.is_empty() { return .None }
+    let unread = ""
     for algorithm in answers.split(" ") {
-        if !known(algorithm) { continue }
         let .Some(value) = aws.find_header(headers, header_name(algorithm)) else { continue }
-        if std.text.contains(value, "-") { continue }
+        if !known(algorithm) {
+            if unread.is_empty() { unread = algorithm.clone() }
+            continue
+        }
+        if of_parts(value) { return .None }
         return .Some(Stated { algorithm: algorithm.clone(), value })
     }
+    if !unread.is_empty() { fail not_verified(unread, aws.find_header(headers, "x-amz-request-id") ?? (aws.find_header(headers, "x-amzn-requestid") ?? "")) }
     .None
 }
 
@@ -238,12 +282,17 @@ priv fn names_part(path: str) -> bool {
 /// answer to a request for one part (`path` names a `partNumber`) states the checksum of that
 /// part, unless it says that the checksum is of the whole object
 /// (`x-amz-checksum-type: FULL_OBJECT`).
-pub fn to_check(answers: str, path: str, status: u16, headers: Vec<aws.Header>) -> Option<Stated> {
+///
+/// No source in the AWS SDK for Java v2 was found for this rule of ranges: its interceptors
+/// hold the body against the checksum the answer states whenever it states one
+/// (`core/sdk-core/src/main/java/software/amazon/awssdk/core/internal/interceptor/HttpChecksumValidationInterceptor.java:56-78`),
+/// and say nothing of a range. The rule is kept as it was, and is not Java's.
+pub fn to_check(answers: str, path: str, status: u16, headers: Vec<aws.Header>) -> Option<Stated> fails { aws.Error } {
     if ranged(status, headers) {
         let whole = std.text.eq_ignore_ascii_case(aws.find_header(headers, "x-amz-checksum-type") ?? "", "FULL_OBJECT")
         if whole || !names_part(path) { return .None }
     }
-    stated(answers, headers)
+    stated(answers, headers)?
 }
 
 /// The failure of a call whose answer does not have the checksum it states. Sending the call
@@ -264,7 +313,7 @@ pub fn mismatch(stated: Stated, found: str, request_id: str) -> aws.Error {
 /// checksum of its body (`to_check`) that the body does not have.
 pub fn check(answers: str, path: str, resp: aws.HttpResponse) fails { aws.Error } {
     if resp.stream != 0 { return }
-    let .Some(said) = to_check(answers, path, resp.status, resp.headers) else { return }
+    let .Some(said) = to_check(answers, path, resp.status, resp.headers)? else { return }
     let found = of(said.algorithm, resp.body) ?? ""
     if found != said.value {
         let failure = mismatch(said, found, aws.internal.request_id(resp))

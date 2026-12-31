@@ -158,8 +158,9 @@ priv fn json_error(move resp: aws.HttpResponse) -> aws.Error {
     if raw.is_empty() { raw = body_str(c, "code") }
     if raw.is_empty() { raw = body_str(c, "Code") }
     let code = bare_code(raw)
-    // An answer that names no error, as a load balancer's page does, is named after its status.
-    if code.is_empty() { code = status_code_name(resp.status) }
+    // An answer that names no error, as a load balancer's page does, has no code: Java's
+    // `parseErrorCode` gives `null`
+    // (`core/protocols/aws-json-protocol/.../internal/unmarshall/JsonErrorCodeParser.java:62-71`).
     let message = body_str(c, "message")
     if message.is_empty() { message = body_str(c, "Message") }
     if message.is_empty() { message = body_str(c, "errorMessage") }
@@ -196,6 +197,27 @@ priv fn retried_unmarked(api: aws.Api, code: str) -> bool {
     api.sdk_id == "STS" && code == "IDPCommunicationError"
 }
 
+/// The two error responses of Amazon S3 that the AWS SDK for Java v2 gives a code and a message
+/// the service did not send, since the answer to a `HEAD` request has no body: 404 to
+/// `HeadObject` is `NoSuchKey`, 404 to `HeadBucket` is `NoSuchBucket` (commit 7640e35,
+/// `services/s3/src/main/java/software/amazon/awssdk/services/s3/internal/handlers/ExceptionTranslationInterceptor.java:39-41`
+/// and `56-77`; the texts are Java's). Every other error response without a code keeps none.
+///
+/// Java has two more rules there that this client cannot follow, because both read the reason
+/// phrase of the HTTP status line and the transport (`aws-c-http`) does not hand it over: 503
+/// with the phrase "Slow Down" is `SlowDown` (lines 78-88), and an error without a message
+/// takes the phrase as its message (lines 89-100). Neither is guessed at here.
+priv fn s3_head_named(api: aws.Api, operation: str, mut e: aws.Error) {
+    if api.sdk_id != "S3" || e.status != 404 { return }
+    if operation == "HeadObject" {
+        e.code = "NoSuchKey"
+        e.message = "The specified key does not exist."
+    } else if operation == "HeadBucket" {
+        e.code = "NoSuchBucket"
+        e.message = "The specified bucket does not exist."
+    }
+}
+
 /// The failure of a call of `api` that was answered with an error. An error the model marks
 /// as one another try can get past is retryable even when no status and no code known here
 /// says so (Java's generated `isRetryableException`,
@@ -203,8 +225,12 @@ priv fn retried_unmarked(api: aws.Api, code: str) -> bool {
 /// `SdkDefaultRetryStrategy.java:368-373`), and so is the one Java sends again without a mark
 /// (`retried_unmarked`). `ExpiredToken` and `ExpiredTokenException` are not sent again for
 /// their code where the service declares them (`Api.token_errors`).
-pub fn error_for(api: aws.Api, move resp: aws.HttpResponse) -> aws.Error {
+///
+/// The answer of Amazon S3 to `HeadObject` and `HeadBucket` gets the code Java gives it
+/// (`s3_head_named`).
+pub fn error_for(api: aws.Api, operation: str, move resp: aws.HttpResponse) -> aws.Error {
     let e = error_of(api.protocol, move resp)
+    s3_head_named(api, operation, mut e)
     if auth_code(e.code) && marked(api.token_errors, e.code) {
         e.retryable = throttled(e.status, "") || transient(e.status, "")
     }

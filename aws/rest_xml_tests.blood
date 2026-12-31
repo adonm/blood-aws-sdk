@@ -384,59 +384,58 @@ test "the other restXml services wrap the error in ErrorResponse" {
     assert e.status == 400
 }
 
-test "every name of a status is a constant of aws.error, in every protocol" {
-    let named: Vec<(u16, str)> = [
-        (301, aws.error.MOVED_PERMANENTLY), (304, aws.error.NOT_MODIFIED), (400, aws.error.BAD_REQUEST),
-        (401, aws.error.UNAUTHORIZED), (403, aws.error.FORBIDDEN), (404, aws.error.NOT_FOUND),
-        (405, aws.error.METHOD_NOT_ALLOWED), (409, aws.error.CONFLICT), (412, aws.error.PRECONDITION_FAILED),
-        (416, aws.error.REQUESTED_RANGE_NOT_SATISFIABLE), (429, aws.error.TOO_MANY_REQUESTS),
-        (500, aws.error.INTERNAL_SERVER_ERROR), (501, aws.error.NOT_IMPLEMENTED), (502, aws.error.BAD_GATEWAY),
-        (503, aws.error.SERVICE_UNAVAILABLE), (504, aws.error.GATEWAY_TIMEOUT), (418, aws.error.UNKNOWN_ERROR),
-        (599, aws.error.UNKNOWN_ERROR),
-    ]
-    assert named.len() == 18
+test "no protocol names an error after its status" {
+    let statuses: Vec<u16> = [301, 304, 400, 401, 403, 404, 405, 409, 412, 416, 418, 429, 500, 501, 502, 503, 504, 599]
     for protocol in ["restXml", "awsQuery", "ec2Query", "restJson1", "awsJson1_0", "awsJson1_1", "rpcv2Cbor"] {
-        for pair in named {
-            let e = aws.internal.error_of(protocol, HttpResponse { status: pair.0 })
-            // A service error, matched with `is` and never with `failed_as`.
-            assert e.kind == .Service && e.code == pair.1 && e.status == pair.0
-            assert e.is(pair.1) && !e.failed_as(pair.1)
+        for status in statuses {
+            let e = aws.internal.error_of(protocol, HttpResponse { status })
+            // A service error without a code: the status is all that is known.
+            assert e.kind == .Service && e.code == "" && !e.has_code() && e.status == status
+            assert !e.is("") && !e.failed_as("")
         }
     }
-    // The values are what they were before they had constants.
-    assert aws.error.NOT_FOUND == "NotFound" && aws.error.FORBIDDEN == "Forbidden" && aws.error.PRECONDITION_FAILED == "PreconditionFailed"
-    assert aws.error.NOT_MODIFIED == "NotModified" && aws.error.MOVED_PERMANENTLY == "MovedPermanently" && aws.error.BAD_REQUEST == "BadRequest"
-    assert aws.error.UNAUTHORIZED == "Unauthorized" && aws.error.METHOD_NOT_ALLOWED == "MethodNotAllowed" && aws.error.CONFLICT == "Conflict"
-    assert aws.error.REQUESTED_RANGE_NOT_SATISFIABLE == "RequestedRangeNotSatisfiable" && aws.error.TOO_MANY_REQUESTS == "TooManyRequests"
-    assert aws.error.INTERNAL_SERVER_ERROR == "InternalServerError" && aws.error.NOT_IMPLEMENTED == "NotImplemented" && aws.error.BAD_GATEWAY == "BadGateway"
-    assert aws.error.SERVICE_UNAVAILABLE == "ServiceUnavailable" && aws.error.GATEWAY_TIMEOUT == "GatewayTimeout" && aws.error.UNKNOWN_ERROR == "UnknownError"
-    // An error that ends a stream of events without a code is the last of them.
-    assert aws.internal.event_error("", "m", "r").is(aws.error.UNKNOWN_ERROR)
-    assert aws.internal.event_exception("restJson1", "", 0, [], "r").is(aws.error.UNKNOWN_ERROR)
+    // An error that ends a stream of events without a code has none either.
+    assert aws.internal.event_error("", "m", "r").code == ""
+    assert aws.internal.event_exception("restJson1", "", 0, [], "r").code == ""
     // A code the service sent is that code, whatever the status.
     let coded = aws.internal.error_of("restXml", HttpResponse { status: 404, body: std.bytes.of_str("<Error><Code>NoSuchKey</Code></Error>") })
-    assert coded.is("NoSuchKey") && !coded.is(aws.error.NOT_FOUND)
+    assert coded.is("NoSuchKey") && !coded.is("NotFound")
 }
 
-test "an error without a document is named by its status" {
-    // What a HEAD request gets: Amazon S3's model calls a missing object `NotFound`.
+test "Amazon S3's HeadObject and HeadBucket are given the codes Java gives them" {
+    let s3 = aws.Api { sdk_id: "S3", endpoint_prefix: "s3", signing_name: "s3", protocol: "restXml" }
+    let object = aws.internal.error_for(s3, "HeadObject", HttpResponse { status: 404 })
+    assert object.is("NoSuchKey") && object.message == "The specified key does not exist." && object.status == 404
+    let bucket = aws.internal.error_for(s3, "HeadBucket", HttpResponse { status: 404 })
+    assert bucket.is("NoSuchBucket") && bucket.message == "The specified bucket does not exist." && bucket.status == 404
+    // Only those two operations, only 404, only Amazon S3.
+    assert aws.internal.error_for(s3, "GetObjectAttributes", HttpResponse { status: 404 }).code == ""
+    assert aws.internal.error_for(s3, "HeadObject", HttpResponse { status: 403 }).code == ""
+    assert aws.internal.error_for(s3, "HeadObject", HttpResponse { status: 503 }).code == ""
+    let other = aws.Api { sdk_id: "S3 Control", endpoint_prefix: "s3-control", signing_name: "s3", protocol: "restXml" }
+    assert aws.internal.error_for(other, "HeadObject", HttpResponse { status: 404 }).code == ""
+}
+
+test "an error without a document has no code" {
+    // What a HEAD request gets.
     let missing = aws.internal.error_of("restXml", HttpResponse { status: 404, headers: [Header { name: "x-amz-request-id", value: "R3" }] })
     assert missing.kind == .Service
-    assert missing.is("NotFound")
+    assert missing.code == "" && missing.status == 404
     assert missing.message == ""
     assert missing.request_id == "R3"
     assert !missing.retryable
-    assert aws.internal.error_of("restXml", HttpResponse { status: 403 }).is("Forbidden")
-    assert aws.internal.error_of("restXml", HttpResponse { status: 412 }).is("PreconditionFailed")
-    assert aws.internal.error_of("restXml", HttpResponse { status: 418 }).is("UnknownError")
+    assert aws.internal.error_of("restXml", HttpResponse { status: 403 }).code == ""
+    assert aws.internal.error_of("restXml", HttpResponse { status: 412 }).code == ""
+    assert aws.internal.error_of("restXml", HttpResponse { status: 418 }).code == ""
 
     let gateway = aws.internal.error_of("restXml", HttpResponse { status: 503, body: std.bytes.of_str("upstream connect error") })
-    assert gateway.is("ServiceUnavailable")
+    assert gateway.code == "" && gateway.status == 503 && gateway.retryable
     assert gateway.message == "upstream connect error"
     assert gateway.retryable
 
-    // A document that names no code is named by its status too.
-    assert aws.internal.error_of("restXml", HttpResponse { status: 409, body: std.bytes.of_str("<Error><Message>busy</Message></Error>") }).is("Conflict")
+    // A document that names no code has none either, and its message is read.
+    let busy = aws.internal.error_of("restXml", HttpResponse { status: 409, body: std.bytes.of_str("<Error><Message>busy</Message></Error>") })
+    assert busy.code == "" && busy.status == 409 && busy.message == "busy"
 }
 
 test "the message of an error whose body is not XML holds the first 4096 bytes of it, and says so" {
@@ -449,7 +448,7 @@ test "the message of an error whose body is not XML holds the first 4096 bytes o
     let long = std.text.repeat("a", 4097)
     for protocol in ["restXml", "awsQuery", "ec2Query"] {
         let e = aws.internal.error_of(protocol, HttpResponse { status: 502, body: std.bytes.of_str(long) })
-        assert e.is("BadGateway") && e.retryable
+        assert e.code == "" && e.status == 502 && e.retryable
         assert e.message == "${whole}... (cut: the first 4096 of 4097 bytes)"
         // The body is kept as it came.
         assert e.body.len() == 4097
@@ -510,6 +509,37 @@ test "an output that is read from an XML document says so, and its call is marke
     }
 }
 
+@derive(aws.Client)
+@aws.api(sdk_id: "Route 53", endpoint_prefix: "route53", signing_name: "route53", protocol: "restXml", version: "2013-04-01", xml_namespace: "https://route53.amazonaws.com/doc/2013-04-01/")
+priv service Zones {
+    @aws.op(name: "GetTags", method: "GET", uri: "/2013-04-01/tags/{Bucket}")
+    fn get_tags(input: ListObjectsInput) -> GetTaggingOutput fails { Error }
+}
+
+test "an error document after 200 is the failure of a call of Amazon S3 alone, as for Java" {
+    // `AwsS3ProtocolFactory` is the one handler that looks, and only S3 has it.
+    let s3 = aws.Api { sdk_id: "S3", endpoint_prefix: "s3", signing_name: "s3", protocol: "restXml" }
+    let control = aws.Api { sdk_id: "S3 Control", endpoint_prefix: "s3-control", signing_name: "s3", protocol: "restXml" }
+    let query = aws.Api { sdk_id: "IAM", endpoint_prefix: "iam", signing_name: "iam", protocol: "awsQuery" }
+    assert aws.internal.late_errors_of(s3, true) && !aws.internal.late_errors_of(s3, false)
+    assert !aws.internal.late_errors_of(control, true) && !aws.internal.late_errors_of(query, true)
+
+    // Another restXml service: the call is not marked, no retry layer sends it again, and the
+    // answer is read as the output it was asked for, not failed with the document's code.
+    provide { std.sys.Clock.Test, RtScripted([rt_late("InternalError")]), Call.Retry.Simple(RetryPolicy {}), Zones.Live } {
+        let got = try Zones.get_tags(ListObjectsInput { bucket: "zone" })
+        assert !(got is .Err(e) && e.kind == .Service)
+        let sent = RtCtl.sent()
+        assert sent.len() == 1 && !sent[0].late_errors
+    }
+    // The same answer to the same output of Amazon S3 is the failure of the call.
+    provide { std.sys.Clock.Test, RtScripted([rt_late("AccessDenied")]), Buckets.Live } {
+        let got = try Buckets.get_tagging(ListObjectsInput { bucket: "photos" })
+        assert got is .Err(e) && e.is("AccessDenied") && e.status == 200
+        assert RtCtl.sent()[0].late_errors
+    }
+}
+
 test "an error S3 sends after answering 200 is sent again like a 5xx, and the call then succeeds" {
     provide { std.sys.Clock.Test, RtScripted([rt_late("InternalError"), rt_late("SlowDown"), rt_copied()]), Call.Retry.Simple(RetryPolicy { base_delay_ms: 100 }), Buckets.Live } {
         let out = Buckets.copy(ListObjectsInput { bucket: "photos" })?
@@ -567,7 +597,9 @@ test "an error document after 200 is sent again only where it is the failure of 
     // A document that only starts like one, or holds the word further in, is an answer.
     assert aws.internal.late_error(xml_answer("<Errors><Code>InternalError</Code></Errors>")) is .None
     assert aws.internal.late_error(xml_answer("<Result><Error><Code>InternalError</Code></Error></Result>")) is .None
-    assert aws.internal.late_error(xml_answer("<Error><Key>a</Key></Error>")) is .None
+    // A root called `Error` is an error document whatever is in it, as for Java
+    // (`DecorateErrorFromResponseBodyUnmarshaller.java:79-82`): this one has no code.
+    assert aws.internal.late_error(xml_answer("<Error><Key>a</Key></Error>")) is .Some(e) && e.code == "" && e.kind == .Service
     assert aws.internal.late_error(xml_answer("")) is .None
     assert aws.internal.late_error(xml_answer("  <Error><Code>SlowDown</Code></Error>")) is .Some(e) && e.code == "SlowDown" && e.retryable
 }

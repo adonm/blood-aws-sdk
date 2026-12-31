@@ -93,11 +93,14 @@ priv fn queue_url_or_empty(name: str) -> str needs { aws.sqs.Sqs } fails { aws.E
 
 // #region config-explicit
 /// A configuration written out: the region, an endpoint that replaces AWS's, and a name for
-/// the `user-agent` header.
+/// the `user-agent` header. An emulator seldom answers under `bucket.localhost`, so the bucket
+/// of an Amazon S3 call is asked into the path: without that it is in the host name, with an
+/// endpoint of one's own as with AWS's.
 priv fn local_config() -> aws.Config {
     aws.Config {
         region_name: "us-east-1",
         endpoint_url: "https://localhost:9297",
+        s3_addressing_style: .Path,
         app_id: "my-app",
     }
 }

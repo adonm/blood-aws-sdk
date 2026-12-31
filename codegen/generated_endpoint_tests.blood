@@ -292,13 +292,18 @@ test "S3 puts a bucket in the host name when the name allows it, else in the pat
     }
 }
 
-test "S3 behind a custom endpoint keeps the bucket in the path" {
+test "S3 behind a custom endpoint has the bucket in the host name unless path style is asked for, as for Java" {
     provide { std.sys.Clock.Test, std.sys.Random.Fixed } {
+        // Nothing said: `bucket.its-host`, with the path of the address kept.
+        let named = aws.Config { region_name: "eu-west-1", endpoint_url: "https://proxy.example.com/s3/" }
+        assert s3_get(named, "my-bucket", "k") == "GET https://my-bucket.proxy.example.com/s3/k?x-id=GetObject for eu-west-1/s3"
+        assert s3_get(aws.Config { region_name: "us-east-1", endpoint_url: "http://localhost:4566" }, "my-bucket", "k") == "GET http://my-bucket.localhost:4566/k?x-id=GetObject for us-east-1/s3"
+        // An address that is a number takes no name in front of it: the rules of S3.
         let local = aws.Config { region_name: "us-east-1", endpoint_url: "http://127.0.0.1:4566" }
         assert s3_get(local, "my-bucket", "a/b.txt") == "GET http://127.0.0.1:4566/my-bucket/a/b.txt?x-id=GetObject for us-east-1/s3"
         assert s3_head_bucket(local, "my-bucket") == "HEAD http://127.0.0.1:4566/my-bucket for us-east-1/s3"
         assert s3_list_buckets(local) == "GET http://127.0.0.1:4566/?x-id=ListBuckets for us-east-1/s3"
-        let proxied = aws.Config { region_name: "eu-west-1", endpoint_url: "https://proxy.example.com/s3/" }
+        let proxied = aws.Config { region_name: "eu-west-1", endpoint_url: "https://proxy.example.com/s3/", s3_addressing_style: .Path }
         assert s3_get(proxied, "my-bucket", "k") == "GET https://proxy.example.com/s3/my-bucket/k?x-id=GetObject for eu-west-1/s3"
         assert s3_list_buckets(proxied) == "GET https://proxy.example.com/s3/?x-id=ListBuckets for eu-west-1/s3"
     }
@@ -765,9 +770,9 @@ test "S3 Transfer Acceleration is the endpoint of the bucket, and is refused whe
         assert s3_get(aws.Config { region_name: "us-west-2", s3_accelerate: true, use_dual_stack: true }, "bucket-name", "k") == "GET https://bucket-name.s3-accelerate.dualstack.amazonaws.com/k?x-id=GetObject for us-west-2/s3"
         // A call without a bucket has nothing to accelerate; botocore goes there too.
         assert s3_list_buckets(fast) == "GET https://s3.us-west-2.amazonaws.com/?x-id=ListBuckets for us-west-2/s3"
-        // Acceleration is a host name of the bucket's, so the bucket is not put in the path
-        // for it, whatever the addressing style says; botocore, `addressing_style: path`.
-        assert s3_get(aws.Config { region_name: "us-west-2", s3_accelerate: true, s3_addressing_style: .Path }, "bucket-name", "k") == "GET https://bucket-name.s3-accelerate.amazonaws.com/k?x-id=GetObject for us-west-2/s3"
+        // Acceleration with path style is refused, by the rules of S3 here and by
+        // `S3Configuration.java:120-122` in Java: neither setting is quietly dropped.
+        assert s3_get(aws.Config { region_name: "us-west-2", s3_accelerate: true, s3_addressing_style: .Path }, "bucket-name", "k") == "NoEndpoint: Path-style addressing cannot be used with S3 Accelerate"
         // "accelerate + fips = error@us-west-2".
         assert s3_get(aws.Config { region_name: "us-west-2", s3_accelerate: true, use_fips: true }, "bucket-name", "k") == "NoEndpoint: Accelerate cannot be used with FIPS"
         // "path style can't be used with accelerate": a name that is no host name; botocore.
@@ -792,10 +797,10 @@ test "the addressing style says whether an S3 bucket is in the host name or in t
         // `.Virtual` and `.Auto` are one thing at the endpoints of Amazon S3; botocore.
         assert s3_get(aws.Config { region_name: "us-west-2", s3_addressing_style: .Virtual }, "bucket-name", "k") == "GET https://bucket-name.s3.us-west-2.amazonaws.com/k?x-id=GetObject for us-west-2/s3"
 
-        // With an address of the settings' own the bucket is in the path, as it always was
-        // here, unless the style says `.Virtual`: the three are botocore's for `auto`, `path`
-        // and `virtual`.
-        assert s3_get(aws.Config { region_name: "us-west-2", endpoint_url: "https://example.com" }, "bucket-name", "k") == "GET https://example.com/bucket-name/k?x-id=GetObject for us-west-2/s3"
+        // With an address of the settings' own the bucket is in the host name too, unless
+        // the style says `.Path`: Java's `pathStyleAccessEnabled` is false by default
+        // (`S3Configuration.java:50`), with `endpointOverride` as without.
+        assert s3_get(aws.Config { region_name: "us-west-2", endpoint_url: "https://example.com" }, "bucket-name", "k") == "GET https://bucket-name.example.com/k?x-id=GetObject for us-west-2/s3"
         assert s3_get(aws.Config { region_name: "us-west-2", endpoint_url: "https://example.com", s3_addressing_style: .Path }, "bucket-name", "k") == "GET https://example.com/bucket-name/k?x-id=GetObject for us-west-2/s3"
         let named = aws.Config { region_name: "us-west-2", endpoint_url: "https://example.com", s3_addressing_style: .Virtual }
         assert s3_get(named, "bucket-name", "k") == "GET https://bucket-name.example.com/k?x-id=GetObject for us-west-2/s3"
@@ -803,11 +808,10 @@ test "the addressing style says whether an S3 bucket is in the host name or in t
         // An address that is a number takes no name in front of it; botocore.
         assert s3_get(aws.Config { region_name: "us-west-2", endpoint_url: "http://127.0.0.1:4566", s3_addressing_style: .Virtual }, "bucket-name", "k") == "GET http://127.0.0.1:4566/bucket-name/k?x-id=GetObject for us-west-2/s3"
 
-        // A bucket that is named by an ARN is never in the path ("path style + ARN bucket" is
-        // an error of the rules, and the AWS SDKs do not ask for it): botocore goes to the
-        // same places for `addressing_style: path` and for an address of its own.
+        // A bucket that is named by an ARN cannot be in the path: "path style + ARN bucket" is
+        // an error of the rules, which are given what the settings say, as Java gives it.
         let point = "arn:aws:s3:us-west-2:123456789012:accesspoint:myendpoint"
-        assert s3_get(path, point, "k") == "GET https://myendpoint-123456789012.s3-accesspoint.us-west-2.amazonaws.com/k?x-id=GetObject for us-west-2/s3"
+        assert s3_get(path, point, "k") == "NoEndpoint: Path-style addressing cannot be used with ARN buckets"
         assert s3_get(aws.Config { region_name: "us-west-2", endpoint_url: "https://example.com" }, point, "k") == "GET https://myendpoint-123456789012.example.com/k?x-id=GetObject for us-west-2/s3"
     }
 }

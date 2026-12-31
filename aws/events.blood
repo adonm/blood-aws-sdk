@@ -9,8 +9,12 @@ namespace aws
 /// minor version, and nothing here is meant to be written or called by hand.
 pub trait EventUnion {
     /// Support. The event called `name`, read from the payload of its message, as one is whose message
-    /// had no header for a member. `.None` for a name this client does not know: an event a
-    /// newer service sends, which is passed over.
+    /// had no header for a member. An event this client does not know, which a newer service
+    /// sends, is the `Unknown` member of a generated union, with its name: the AWS SDK for
+    /// Java v2 hands such an event over too, as the one its `visitDefault` gets (commit
+    /// 7640e35, `core/aws-core/src/main/java/software/amazon/awssdk/awscore/eventstream/EventStreamTaggedUnionPojoSupplier.java:38-41`).
+    /// `.None` is for a union that has no such member: `aws.Events.next` then fails as
+    /// `MalformedEvent` and names the event.
     fn from_event(name: str, payload: [u8]) -> Option<Self> fails { Error }
 
     /// Support. The event called `name`, read from its message: what `aws.Events.next` asks for. A
@@ -46,8 +50,9 @@ pub trait EventHeader {
     /// The value as the header carries it.
     fn to_header(value: Self) -> aws.eventstream.Value
 
-    /// The value a header carries; `.None` when the header is of another type.
-    fn from_header(value: aws.eventstream.Value) -> Option<Self>
+    /// The value a header carries; `.None` when the header is of another type. It fails for
+    /// a header of the right type whose value the member cannot hold, and says which.
+    fn from_header(value: aws.eventstream.Value) -> Option<Self> fails { Error }
 
     /// What the header is, for the failure that says another came: `a text`.
     fn header_type() -> str
@@ -55,7 +60,7 @@ pub trait EventHeader {
 
 impl EventHeader for bool {
     fn to_header(value: bool) -> aws.eventstream.Value { aws.eventstream.Value.Bool { value } }
-    fn from_header(value: aws.eventstream.Value) -> Option<bool> {
+    fn from_header(value: aws.eventstream.Value) -> Option<bool> fails { Error } {
         match value {
             aws.eventstream.Value.Bool { value: held } => .Some(held),
             _ => .None,
@@ -66,7 +71,7 @@ impl EventHeader for bool {
 
 impl EventHeader for i8 {
     fn to_header(value: i8) -> aws.eventstream.Value { aws.eventstream.Value.Byte { value } }
-    fn from_header(value: aws.eventstream.Value) -> Option<i8> {
+    fn from_header(value: aws.eventstream.Value) -> Option<i8> fails { Error } {
         match value {
             aws.eventstream.Value.Byte { value: held } => .Some(held),
             _ => .None,
@@ -77,7 +82,7 @@ impl EventHeader for i8 {
 
 impl EventHeader for i16 {
     fn to_header(value: i16) -> aws.eventstream.Value { aws.eventstream.Value.Short { value } }
-    fn from_header(value: aws.eventstream.Value) -> Option<i16> {
+    fn from_header(value: aws.eventstream.Value) -> Option<i16> fails { Error } {
         match value {
             aws.eventstream.Value.Short { value: held } => .Some(held),
             _ => .None,
@@ -88,7 +93,7 @@ impl EventHeader for i16 {
 
 impl EventHeader for i32 {
     fn to_header(value: i32) -> aws.eventstream.Value { aws.eventstream.Value.Int { value } }
-    fn from_header(value: aws.eventstream.Value) -> Option<i32> {
+    fn from_header(value: aws.eventstream.Value) -> Option<i32> fails { Error } {
         match value {
             aws.eventstream.Value.Int { value: held } => .Some(held),
             _ => .None,
@@ -99,7 +104,7 @@ impl EventHeader for i32 {
 
 impl EventHeader for i64 {
     fn to_header(value: i64) -> aws.eventstream.Value { aws.eventstream.Value.Long { value } }
-    fn from_header(value: aws.eventstream.Value) -> Option<i64> {
+    fn from_header(value: aws.eventstream.Value) -> Option<i64> fails { Error } {
         match value {
             aws.eventstream.Value.Long { value: held } => .Some(held),
             _ => .None,
@@ -110,7 +115,7 @@ impl EventHeader for i64 {
 
 impl EventHeader for str {
     fn to_header(value: str) -> aws.eventstream.Value { aws.eventstream.Value.Text { value: value.clone() } }
-    fn from_header(value: aws.eventstream.Value) -> Option<str> {
+    fn from_header(value: aws.eventstream.Value) -> Option<str> fails { Error } {
         match value {
             aws.eventstream.Value.Text { value: held } => .Some(held.clone()),
             _ => .None,
@@ -121,7 +126,7 @@ impl EventHeader for str {
 
 impl EventHeader for Blob {
     fn to_header(value: Blob) -> aws.eventstream.Value { aws.eventstream.Value.Bytes { value: value.bytes.clone() } }
-    fn from_header(value: aws.eventstream.Value) -> Option<Blob> {
+    fn from_header(value: aws.eventstream.Value) -> Option<Blob> fails { Error } {
         match value {
             aws.eventstream.Value.Bytes { value: held } => .Some(Blob { bytes: held.clone() }),
             _ => .None,
@@ -131,12 +136,12 @@ impl EventHeader for Blob {
 }
 
 /// A header carries an instant in milliseconds: what is finer is dropped when one is written,
-/// towards the past, and one too far off for the nanoseconds of a timestamp is read as the
-/// nearest end of their range, as a far-off date is anywhere else.
+/// towards the past, and one too far off for the nanoseconds of a timestamp is refused, with
+/// its milliseconds in the failure (`aws.internal.ns_of_header`).
 impl EventHeader for aws.internal.WireTime {
     fn to_header(value: aws.internal.WireTime) -> aws.eventstream.Value { aws.internal.header_of_ns(value.ns) }
-    fn from_header(value: aws.eventstream.Value) -> Option<aws.internal.WireTime> {
-        match aws.internal.ns_of_header(value) {
+    fn from_header(value: aws.eventstream.Value) -> Option<aws.internal.WireTime> fails { Error } {
+        match aws.internal.ns_of_header(value)? {
             .Some(ns) => .Some(aws.internal.WireTime { ns }),
             .None => .None,
         }
@@ -146,8 +151,8 @@ impl EventHeader for aws.internal.WireTime {
 
 impl EventHeader for aws.internal.WireDateTime {
     fn to_header(value: aws.internal.WireDateTime) -> aws.eventstream.Value { aws.internal.header_of_ns(value.ns) }
-    fn from_header(value: aws.eventstream.Value) -> Option<aws.internal.WireDateTime> {
-        match aws.internal.ns_of_header(value) {
+    fn from_header(value: aws.eventstream.Value) -> Option<aws.internal.WireDateTime> fails { Error } {
+        match aws.internal.ns_of_header(value)? {
             .Some(ns) => .Some(aws.internal.WireDateTime { ns }),
             .None => .None,
         }
@@ -157,8 +162,8 @@ impl EventHeader for aws.internal.WireDateTime {
 
 impl EventHeader for aws.internal.WireHttpDate {
     fn to_header(value: aws.internal.WireHttpDate) -> aws.eventstream.Value { aws.internal.header_of_ns(value.ns) }
-    fn from_header(value: aws.eventstream.Value) -> Option<aws.internal.WireHttpDate> {
-        match aws.internal.ns_of_header(value) {
+    fn from_header(value: aws.eventstream.Value) -> Option<aws.internal.WireHttpDate> fails { Error } {
+        match aws.internal.ns_of_header(value)? {
             .Some(ns) => .Some(aws.internal.WireHttpDate { ns }),
             .None => .None,
         }
@@ -168,8 +173,8 @@ impl EventHeader for aws.internal.WireHttpDate {
 
 impl EventHeader for aws.internal.WireEpoch {
     fn to_header(value: aws.internal.WireEpoch) -> aws.eventstream.Value { aws.internal.header_of_ns(value.ns) }
-    fn from_header(value: aws.eventstream.Value) -> Option<aws.internal.WireEpoch> {
-        match aws.internal.ns_of_header(value) {
+    fn from_header(value: aws.eventstream.Value) -> Option<aws.internal.WireEpoch> fails { Error } {
+        match aws.internal.ns_of_header(value)? {
             .Some(ns) => .Some(aws.internal.WireEpoch { ns }),
             .None => .None,
         }
@@ -280,25 +285,50 @@ pub fn Events.next<O, E: EventUnion>(mut ev: Events<O, E>) -> Option<E> needs { 
                 }
             },
         }
-        let kind = message.text(":message-type") ?? "event"
+        // What a message is, is said in its headers, and nothing is assumed of one that does
+        // not say it. See `aws.internal.said_in`.
+        let kind = match try aws.internal.said_in(message, ":message-type") {
+            .Ok(said) => said,
+            .Err(e) => fail aws.internal.in_request(e, ev.request_id),
+        }
         if kind == "exception" {
-            let name = message.text(":exception-type") ?? ""
+            // An exception without `:exception-type` has no code, as for Java
+            // (`JsonErrorCodeParser.java:77-91`: `null`).
+            let name = match try aws.internal.said_in_opt(message, ":exception-type") {
+                .Ok(said) => said ?? "",
+                .Err(e) => fail aws.internal.in_request(e, ev.request_id),
+            }
             let e = aws.internal.event_exception(ev.protocol, E.error_code(name), E.error_status(name), message.payload, ev.request_id)
             if E.error_retryable(name) { e.retryable = true }
             ev.ended = .Some(same(e))
             fail e
         }
         if kind == "error" {
-            let e = aws.internal.event_error(message.text(":error-code") ?? "", message.text(":error-message") ?? "", ev.request_id)
+            let said = try {
+                let code = aws.internal.said_in_opt(message, ":error-code")? ?? ""
+                let text = aws.internal.said_in_opt(message, ":error-message")? ?? ""
+                (code, text)
+            }
+            let (code, text) = match said {
+                .Ok(pair) => pair,
+                .Err(e) => fail aws.internal.in_request(e, ev.request_id),
+            }
+            let e = aws.internal.event_error(code, text, ev.request_id)
             ev.ended = .Some(same(e))
             fail e
         }
-        let name = message.text(":event-type") ?? ""
+        if kind != "event" { fail aws.internal.in_request(aws.internal.unknown_message(kind), ev.request_id) }
+        let name = match try aws.internal.said_in(message, ":event-type") {
+            .Ok(said) => said,
+            .Err(e) => fail aws.internal.in_request(e, ev.request_id),
+        }
         let event = try E.from_message(name, message)
         match event {
             .Ok(.Some(known)) => return .Some(known),
-            // An event this client does not know: the next one is asked for.
-            .Ok(.None) => {},
+            // A generated union hands an event it does not know over as its `Unknown` member,
+            // as Java hands one to `visitDefault`. A union that has no member for it is not
+            // passed over in silence.
+            .Ok(.None) => fail aws.internal.in_request(aws.internal.memberless_event(name), ev.request_id),
             .Err(e) => fail aws.internal.event_unread(name, e, ev.request_id),
         }
     }

@@ -235,6 +235,9 @@ priv struct Shape {
     /// no authentication.
     priv auth_given: bool = false
     priv auth: Vec<str> = []
+    /// `smithy.api#optionalAuth` on an operation: it can be called with authentication and
+    /// without.
+    priv optional_auth: bool = false
     /// `smithy.api#xmlName` on a structure, and on the `member` of a list or the `value` of a map.
     priv xml_name: str = ""
     priv element_xml_name: str = ""
@@ -689,6 +692,7 @@ priv fn read_shape(id: str, node: std.json.DocNode) -> Shape {
             shape.auth_given = given.get("smithy.api#auth") is .Some(_)
             texts_at(given, "smithy.api#auth", mut shape.auth)
         }
+        shape.optional_auth = has_trait(traits, "smithy.api#optionalAuth")
     } else if kind == .Service || kind == .Resource {
         targets_at(node, "operations", mut shape.operations)
         targets_at(node, "collectionOperations", mut shape.operations)

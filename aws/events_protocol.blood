@@ -50,6 +50,17 @@ pub fn event_xml<T: aws.Xml>(payload: [u8]) -> T fails { aws.Error } {
     }
 }
 
+/// The payload of an event that is a text (`smithy.api#eventPayload` on a string member). It
+/// is UTF-8: one that is not fails as `MalformedEvent`, and is not handed over with U+FFFD
+/// where its bytes were, a text nobody sent (it was, before 2.0.0). Where the AWS SDK for
+/// Java v2 decodes such a payload was not checked; Java makes a `String` of bytes with
+/// replacement characters, in silence.
+pub fn event_text(payload: [u8]) -> str fails { aws.Error } {
+    try { std.text.from_utf8(payload.to_vec())? } catch {
+        _ => fail bad_event("its payload is a text and is not UTF-8 (${payload.len()} bytes)"),
+    }
+}
+
 /// The payload of an event a program sends that is a structure, in JSON.
 pub fn sent_json<T: std.Json>(value: T) -> Vec<u8> fails { aws.Error } {
     std.bytes.of_str(json_text<T>(value)?)
@@ -86,19 +97,73 @@ pub fn sent_text_opt(value: Option<str>) -> Vec<u8> {
 
 /// The header of an event that carries the instant `ns`, in nanoseconds since 1970: its
 /// milliseconds, the one before for an instant between two.
+///
+/// The AWS SDK for Java v2 writes the milliseconds of an instant too, rounded down
+/// (`Instant.toEpochMilli`). See `epoch_seconds` for the first millisecond of the range.
 pub fn header_of_ns(ns: i64) -> aws.eventstream.Value {
-    let millis = ns / 1_000_000
-    if ns % 1_000_000 < 0 { millis -= 1 }
-    aws.eventstream.Value.Timestamp { millis }
+    aws.eventstream.Value.Timestamp { millis: floored_ns(ns, 1_000_000) / 1_000_000 }
 }
 
 /// The instant a header carries, in nanoseconds since 1970; `.None` for a header that is no
-/// timestamp. One the nanoseconds have no room for is the nearest end of their range.
-pub fn ns_of_header(value: aws.eventstream.Value) -> Option<i64> {
+/// timestamp.
+///
+/// The AWS SDK for Java v2 holds any instant a header can carry (`java.time.Instant`). A
+/// `std.time.Timestamp` counts nanoseconds in an `i64`, from 1677-09-21 to 2262-04-11: an
+/// instant outside that is not read as the nearest end of the range, which would be a date
+/// nobody sent. It fails as `MalformedEvent` with the milliseconds that came.
+pub fn ns_of_header(value: aws.eventstream.Value) -> Option<i64> fails { aws.Error } {
     let aws.eventstream.Value.Timestamp { millis } = value else { return .None }
-    if millis > std.i64.MAX / 1_000_000 { return .Some(std.i64.MAX) }
-    if millis < std.i64.MIN / 1_000_000 { return .Some(std.i64.MIN) }
+    if millis > std.i64.MAX / 1_000_000 || millis < std.i64.MIN / 1_000_000 {
+        fail bad_event("is the instant ${millis} ms from 1970, outside what a `std.time.Timestamp` holds (1677-09-21 to 2262-04-11)")
+    }
     .Some(millis * 1_000_000)
+}
+
+/// What the message `m` says in its header `name`, which is one of those that say what a
+/// message is (`:message-type`, `:event-type`, `:exception-type`, `:error-code`,
+/// `:error-message`): `.None` when it has no such header. A header of that name that is no
+/// text fails as `MalformedEvent`: the AWS SDK for Java v2 fails on one too (commit 7640e35,
+/// `HeaderValue.getString()` in
+/// `core/aws-core/src/main/java/software/amazon/awssdk/awscore/eventstream/EventStreamAsyncResponseTransformer.java:283, 309`,
+/// whose failure line 231-232 makes an `SdkClientException`).
+pub fn said_in_opt(m: aws.eventstream.Message, name: str) -> Option<str> fails { aws.Error } {
+    for h in m.headers {
+        if h.name != name { continue }
+        match h.value {
+            aws.eventstream.Value.Text { value } => return .Some(value.clone()),
+            _ => fail bad_event("the header `${name}` of a message is ${header_kind(h.value)}, not a text"),
+        }
+    }
+    .None
+}
+
+/// The same for a header a message has to have: `:message-type` of any message, and
+/// `:event-type` of an event. A message without it fails as `MalformedEvent`, naming the
+/// header, and is not taken for an event, or for an event without a name. Java fails on such
+/// a message as well (`EventStreamAsyncResponseTransformer.java:309` and `238` call a method
+/// of the missing header, and `231-232` make an `SdkClientException` of that).
+pub fn said_in(m: aws.eventstream.Message, name: str) -> str fails { aws.Error } {
+    match said_in_opt(m, name)? {
+        .Some(said) => said,
+        .None => fail bad_event("a message has no `${name}` header, so what it is cannot be told"),
+    }
+}
+
+/// The failure for a message whose `:message-type` is none of `event`, `exception` and
+/// `error`.
+///
+/// Not Java's: the AWS SDK for Java v2 drops such a message and says so in its debug log only
+/// (`EventStreamAsyncResponseTransformer.java:225-227`). Here nothing a service sent is
+/// dropped in silence: the read fails as `MalformedEvent` with the type that came, and the
+/// messages after it can still be asked for.
+pub fn unknown_message(kind: str) -> aws.Error {
+    bad_event("a message says it is of the type `${kind}`, and this client knows `event`, `exception` and `error`")
+}
+
+/// The failure for an event the union of a stream has no member for, not even the `Unknown`
+/// one a generated union has.
+pub fn memberless_event(name: str) -> aws.Error {
+    bad_event("the event `${name}` is none the union of this stream has a member for")
 }
 
 /// Adds the member `name` of an event to the headers of its message `m`
@@ -118,7 +183,10 @@ pub fn sent_header_opt<T: aws.EventHeader>(mut m: aws.eventstream.Message, name:
 pub fn event_header<T: aws.EventHeader>(m: aws.eventstream.Message, name: str) -> Option<T> fails { aws.Error } {
     for h in m.headers {
         if h.name != name { continue }
-        let .Some(value) = aws.EventHeader.from_header<T>(h.value) else {
+        let read = try { aws.EventHeader.from_header<T>(h.value)? } catch {
+            aws.Error { message, .. } => fail bad_event("its header `${name}` ${message}"),
+        }
+        let .Some(value) = read else {
             fail bad_event("its header `${name}` is ${header_kind(h.value)}, not ${aws.EventHeader.header_type<T>()}")
         }
         return .Some(value)
@@ -166,6 +234,8 @@ pub fn sent_json_without<T: std.Json>(value: T, headers: Vec<str>) -> Vec<u8> fa
             if out.len() > 1 { out.push(",") }
             out.push(std.json.encode(key))
             out.push(":")
+            // `whole` is the UTF-8 of a text, cut where a value of its JSON ends: nothing is
+            // lost in decoding it.
             out.push(std.text.from_utf8_lossy(whole[from..at]))
         }
     }
@@ -222,7 +292,9 @@ priv fn exception_message(protocol: str, payload: [u8]) -> str {
 /// is the status the model gives the error, 0 where it gives none: the failure is one another
 /// try can get past when that status says so, as it would had the error been the response.
 pub fn event_exception(protocol: str, code: str, modeled: u16, payload: [u8], request_id: str) -> aws.Error {
-    let name = if code.is_empty() { aws.error.UNKNOWN_ERROR } else { code.clone() }
+    // No code is no code: Java reads it from the headers `:error-code` and `:exception-type`
+    // and has `null` when neither is there (`JsonErrorCodeParser.java:53` and `77-91`).
+    let name = code.clone()
     aws.Error {
         kind: .Service,
         code: name.clone(),
@@ -237,7 +309,9 @@ pub fn event_exception(protocol: str, code: str, modeled: u16, payload: [u8], re
 /// The failure a stream ends with when the service sends an error the model does not have
 /// (`:message-type: error`), which says its code and its message in headers.
 pub fn event_error(code: str, message: str, request_id: str) -> aws.Error {
-    let name = if code.is_empty() { aws.error.UNKNOWN_ERROR } else { code.clone() }
+    // No code is no code: Java reads it from the headers `:error-code` and `:exception-type`
+    // and has `null` when neither is there (`JsonErrorCodeParser.java:53` and `77-91`).
+    let name = code.clone()
     aws.Error {
         kind: .Service,
         code: name.clone(),
@@ -259,7 +333,9 @@ priv struct Opening {
 
 priv fn opening(mut messages: aws.eventstream.Reader) -> Opening needs { aws.Call } fails { aws.Error } {
     let .Some(first) = messages.next()? else { return Opening { output: [], first: .None } }
-    let initial = (first.text(":message-type") ?? "event") == "event" && (first.text(":event-type") ?? "") == "initial-response"
+    // A first message that does not say what it is is not taken for an event: `Events.next`
+    // is handed it and fails on it by name (`said_in`).
+    let initial = (try said_in(first, ":message-type")).ok() == .Some("event") && (try said_in(first, ":event-type")).ok() == .Some("initial-response")
     if !initial { return Opening { output: [], first: .Some(first) } }
     Opening { output: first.payload.clone(), first: .None }
 }

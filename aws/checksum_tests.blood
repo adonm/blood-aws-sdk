@@ -56,17 +56,32 @@ test "the checksum an answer states is the first of the model's list it has, whe
         aws.Header { name: "x-amz-checksum-crc32", value: "c" },
         aws.Header { name: "x-amz-checksum-md5", value: "m" },
     ]
-    let .Some(first) = stated("CRC64NVME CRC32 SHA256", headers) else { fail std.NotFound {} }
+    let .Some(first) = stated("CRC64NVME CRC32 SHA256", headers)? else { fail std.NotFound {} }
     assert first.algorithm == "CRC32" && first.value == "c"
-    let .Some(other) = stated("MD5 SHA256 CRC32", headers) else { fail std.NotFound {} }
+    let .Some(other) = stated("MD5 SHA256 CRC32", headers)? else { fail std.NotFound {} }
     assert other.algorithm == "SHA256" && other.value == "s"
-    assert stated("", headers) is .None
-    assert stated("MD5 SHA1", headers) is .None
-    // Of the parts of an object, and not of its bytes: left out, and the next one is taken.
+    assert stated("", headers)? is .None
+    assert stated("SHA1 CRC32C", headers)? is .None
+    // A checksum under an algorithm this client does not compute, and none under one it
+    // computes: the call fails by the algorithm, and the body is not handed over unchecked.
+    // (Before 2.0.0 it was, in silence, as Java hands it over.)
+    for (answers, algorithm) in [("MD5 SHA1", "MD5"), ("XXHASH64 MD5", "MD5"), ("MD5", "MD5")] {
+        let out = try stated(answers, headers)
+        assert out is .Err(e) && e.kind == .Transport && e.code == "ChecksumNotVerified" && !e.retryable && std.text.contains(e.message, "states a ${algorithm} checksum of its body (`x-amz-checksum-md5`)")
+    }
+    let hashed: Vec<aws.Header> = [aws.Header { name: "x-amz-checksum-xxhash64", value: "x" }, aws.Header { name: "x-amz-request-id", value: "r-1" }]
+    let out = try stated("CRC32 XXHASH64", hashed)
+    assert out is .Err(e) && e.code == "ChecksumNotVerified" && e.request_id == "r-1" && std.text.contains(e.message, "XXHASH64")
+    // Of the parts of an object, and not of its bytes: nothing is checked, as in Java, which
+    // turns the check off for such an answer. Java's pattern: a `-` and digits at the end.
     let parts: Vec<aws.Header> = [aws.Header { name: "x-amz-checksum-crc32", value: "c-12" }, aws.Header { name: "x-amz-checksum-sha1", value: "s" }]
-    assert stated("CRC32", parts) is .None
-    let .Some(next) = stated("CRC32 SHA1", parts) else { fail std.NotFound {} }
-    assert next.algorithm == "SHA1"
+    assert stated("CRC32", parts)? is .None
+    assert stated("CRC32 SHA1", parts)? is .None
+    assert of_parts("c-12") && of_parts("AAAA==-3") && !of_parts("c") && !of_parts("c-") && !of_parts("-1x") && !of_parts("12") && !of_parts("")
+    // A `-` elsewhere makes no checksum of parts: the body is held against it. (Before 2.0.0
+    // any `-` in the value left the body unchecked.)
+    let odd: Vec<aws.Header> = [aws.Header { name: "x-amz-checksum-crc32", value: "a-b" }]
+    assert stated("CRC32", odd)? is .Some(found) && found.value == "a-b"
     // An answer that is still on the wire is not checked here.
     check("CRC32", "/a", aws.HttpResponse { status: 200, headers: [aws.Header { name: "x-amz-checksum-crc32", value: "c" }], stream: 7 })?
 }
@@ -87,16 +102,16 @@ test "the checksum next to a range of an object is held against its bytes only w
     let composite: Vec<aws.Header> = [aws.Header { name: "x-amz-checksum-crc32", value: "c" }, aws.Header { name: "x-amz-checksum-type", value: "COMPOSITE" }]
     let full: Vec<aws.Header> = [aws.Header { name: "x-amz-checksum-crc32", value: "c" }, aws.Header { name: "x-amz-checksum-type", value: "FULL_OBJECT" }]
     assert ranged(206, []) && ranged(200, range) && !ranged(200, crc)
-    assert to_check("CRC32", "/k", 200, crc) is .Some(_)
+    assert to_check("CRC32", "/k", 200, crc)? is .Some(_)
     // A whole object says FULL_OBJECT of its checksum too.
-    assert to_check("CRC32", "/k", 200, full) is .Some(_)
-    assert to_check("CRC32", "/k", 206, crc) is .None
-    assert to_check("CRC32", "/k", 200, range) is .None
+    assert to_check("CRC32", "/k", 200, full)? is .Some(_)
+    assert to_check("CRC32", "/k", 206, crc)? is .None
+    assert to_check("CRC32", "/k", 200, range)? is .None
     // One part of an object: its own checksum, unless the answer says it is the object's.
-    assert to_check("CRC32", "/k?partNumber=2", 206, crc) is .Some(_)
-    assert to_check("CRC32", "/k?versionId=v&partNumber=2", 206, composite) is .Some(_)
-    assert to_check("CRC32", "/k?partNumber=2", 206, full) is .None
-    assert to_check("CRC32", "/k?partNumber=1", 200, full) is .Some(_)
+    assert to_check("CRC32", "/k?partNumber=2", 206, crc)? is .Some(_)
+    assert to_check("CRC32", "/k?versionId=v&partNumber=2", 206, composite)? is .Some(_)
+    assert to_check("CRC32", "/k?partNumber=2", 206, full)? is .None
+    assert to_check("CRC32", "/k?partNumber=1", 200, full)? is .Some(_)
     // A range that is wrong is not a failure, and a whole answer that is wrong is.
     let body = std.bytes.of_str("he")
     check("CRC32", "/k", aws.HttpResponse { status: 206, headers: crc.clone(), body: body.clone() })?

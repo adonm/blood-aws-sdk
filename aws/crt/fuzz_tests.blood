@@ -31,10 +31,25 @@ test "fuzz crt.headers: headers that are packed are unpacked as they were, and a
             for b in noise {
                 if b == 10 { lines += 1 }
             }
-            let pairs = unpack_headers(noise)
-            if pairs.len() != lines / 2 {
-                dbg("fuzz crt.headers FAILED: seed ${seed}, case ${case}, input ${std.enc.hex_str(noise)}: ${pairs.len()} pairs of ${lines} lines")
-                assert false
+            // Bytes that are UTF-8 unpack to their pairs; the others fail by a header, and no
+            // pair is made of them with U+FFFD in it.
+            let sound = (try std.text.from_utf8(noise)).is_ok()
+            match try unpack_headers(noise) {
+                .Ok(pairs) => {
+                    if pairs.len() != lines / 2 {
+                        dbg("fuzz crt.headers FAILED: seed ${seed}, case ${case}, input ${std.enc.hex_str(noise)}: ${pairs.len()} pairs of ${lines} lines")
+                        assert false
+                    }
+                    for pair in pairs {
+                        if std.text.contains(pair.name, "\u{fffd}") && !sound { assert false }
+                    }
+                },
+                .Err(e) => {
+                    if sound || e.code != "MalformedResponse" || !std.text.contains(e.message, "header") {
+                        dbg("fuzz crt.headers FAILED: seed ${seed}, case ${case}, input ${std.enc.hex_str(noise)}: ${e.message}")
+                        assert false
+                    }
+                },
             }
             // What is packed is what is unpacked.
             let headers: Vec<aws.Header> = []
@@ -49,7 +64,7 @@ test "fuzz crt.headers: headers that are packed are unpacked as they were, and a
                 }
                 headers.push(aws.Header { name, value })
             }
-            let back = unpack_headers(pack_headers(headers)?)
+            let back = unpack_headers(pack_headers(headers)?)?
             if back != headers {
                 dbg("fuzz crt.headers FAILED: seed ${seed}, case ${case}: ${headers.len()} headers were packed and ${back.len()} unpacked, or others")
                 assert false

@@ -601,6 +601,30 @@ test "an operation says how it authenticates when that is not the service's way"
         return
     }
     assert the_op(other, "Ping").skipped == "it authenticates with aws.auth#sigv4a, which is not supported"
+
+    // `smithy.api#noAuth` in a list is Java's `AuthType.NONE`.
+    let .Ok(none) = plan_text(sample_with(documented, "\"traits\": {\"smithy.api#auth\": [\"smithy.api#noAuth\"]}")) else {
+        assert false
+        return
+    }
+    assert the_op(none, "Ping").auth == "none" && the_op(none, "Ping").skipped == ""
+
+    // `smithy.api#optionalAuth` is read: beside `auth: []`, as in every model of AWS, the
+    // operation takes no authentication, as for Java; beside anything else there is nothing
+    // of Java's to follow, and the operation is left out and says why rather than be signed
+    // in silence.
+    let .Ok(optional) = plan_text(sample_with(documented, "\"traits\": {\"smithy.api#optionalAuth\": {}, \"smithy.api#auth\": []}")) else {
+        assert false
+        return
+    }
+    assert the_op(optional, "Ping").auth == "none" && the_op(optional, "Ping").skipped == ""
+    for traits in ["\"traits\": {\"smithy.api#optionalAuth\": {}}", "\"traits\": {\"smithy.api#optionalAuth\": {}, \"smithy.api#auth\": [\"aws.auth#sigv4\"]}"] {
+        let .Ok(unclear) = plan_text(sample_with(documented, traits)) else {
+            assert false
+            return
+        }
+        assert std.text.starts_with(the_op(unclear, "Ping").skipped, "it has `smithy.api#optionalAuth` without `smithy.api#auth: []`")
+    }
 }
 
 test "a reference to a shape the model does not define is refused" {

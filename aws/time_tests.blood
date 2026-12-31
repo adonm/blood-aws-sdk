@@ -165,7 +165,7 @@ test "a timestamp in an XML element travels in the form its member names" {
     let last = written<TtXml>("R", TtXml { plain: tt(std.i64.MAX), epoch: tt(std.i64.MAX), http: .Some(tt(std.i64.MAX)) })
     assert last == "<R><Plain>2262-04-11T23:47:16.854Z</Plain><Http>Fri, 11 Apr 2262 23:47:16 GMT</Http><Epoch>9223372036.854</Epoch><List></List></R>"
     let first = written<TtXml>("R", TtXml { plain: tt(std.i64.MIN), epoch: tt(std.i64.MIN), http: .Some(tt(std.i64.MIN)) })
-    assert first == "<R><Plain>1677-09-21T00:12:43.146Z</Plain><Http>Tue, 21 Sep 1677 00:12:44 GMT</Http><Epoch>-9223372036.855</Epoch><List></List></R>"
+    assert first == "<R><Plain>1677-09-21T00:12:43.146Z</Plain><Http>Tue, 21 Sep 1677 00:12:44 GMT</Http><Epoch>-9223372036.854</Epoch><List></List></R>"
 }
 
 test "a timestamp is read from an XML element in whatever form it comes" {
@@ -187,12 +187,20 @@ test "a timestamp is read from an XML element in whatever form it comes" {
     assert read.plain.ns == 946_845_296_123_000_000 && read.epoch.ns == 946_845_296_123_000_000
     assert read.http == .Some(tt(946_845_296_000_000_000)) && read.at == .Some(tt(946_845_296_123_000_000))
 
-    // Any form is read wherever it stands, and a date beyond what the nanoseconds hold is
-    // the nearest end of their range: the year 9999 and the year 1, in each form.
-    let far = read_back<TtXml>("<R at=\"253402300799\"><Plain>9999-12-31T23:59:59Z</Plain><Opt>Fri, 31 Dec 9999 23:59:59 GMT</Opt><Date>253402300799</Date><Http>9999-12-31T23:59:59Z</Http><Epoch>0001-01-01T00:00:00Z</Epoch><List><item>-62135596800</item><item>Mon, 01 Jan 0001 00:00:00 GMT</item></List></R>")?
-    assert is_far_future(far.plain) && is_far_future(far.opt ?? tt(0)) && is_far_future(far.date ?? tt(0))
-    assert is_far_future(far.http ?? tt(0)) && is_far_future(far.at ?? tt(0))
-    assert is_far_past(far.epoch) && far.list.len() == 2 && is_far_past(far.list[0]) && is_far_past(far.list[1])
+    // A date beyond what the nanoseconds hold is refused by the element or the attribute
+    // that holds it, in each form, and is no end of their range: the year 9999 and the year 1.
+    for (document, member) in [
+        ("<R at=\"253402300799\"><Plain>2023-11-14T22:13:20Z</Plain><Epoch>1</Epoch></R>", "at"),
+        ("<R><Plain>9999-12-31T23:59:59Z</Plain><Epoch>1</Epoch></R>", "Plain"),
+        ("<R><Plain>2023-11-14T22:13:20Z</Plain><Epoch>1</Epoch><Opt>Fri, 31 Dec 9999 23:59:59 GMT</Opt></R>", "Opt"),
+        ("<R><Plain>2023-11-14T22:13:20Z</Plain><Epoch>1</Epoch><Date>253402300799</Date></R>", "Date"),
+        ("<R><Plain>2023-11-14T22:13:20Z</Plain><Epoch>0001-01-01T00:00:00Z</Epoch></R>", "Epoch"),
+        ("<R><Plain>2023-11-14T22:13:20Z</Plain><Epoch>1</Epoch><List><item>-62135596800</item></List></R>", "item"),
+        ("<R><Plain>2023-11-14T22:13:20Z</Plain><Epoch>1</Epoch><List><item>Mon, 01 Jan 0001 00:00:00 GMT</item></List></R>", "item"),
+    ] {
+        let far = try read_back<TtXml>(document)
+        assert far is .Err(e) && std.text.contains(e.message, "`${member}`") && std.text.contains(e.message, "outside what a `std.time.Timestamp` holds")
+    }
     // A timestamp that is missing is unset where the member is an `Option`. Where it is
     // not, the document is refused by the name of the element: it is not read as 1970.
     assert (try read_back<TtXml>("<R></R>")) is .Err(e) && e.message == "element `Plain` is missing"
@@ -282,7 +290,7 @@ test "a timestamp in a form travels in the form its member names" {
             assert tt_form<TtForm>(tt_form_of(ns), ec2) == tt_form<TtFormWire>(tt_form_wire(ns), ec2)
         }
     }
-    assert tt_form<TtForm>(TtForm { plain: tt(-1), epoch: .Some(tt(std.i64.MIN)), date: .Some(tt(std.i64.MAX)) }, true) == "Plain=1969-12-31T23%3A59%3A59.999Z&Date=2262-04-11T23%3A47%3A16.854Z&Epoch=-9223372036.855"
+    assert tt_form<TtForm>(TtForm { plain: tt(-1), epoch: .Some(tt(std.i64.MIN)), date: .Some(tt(std.i64.MAX)) }, true) == "Plain=1969-12-31T23%3A59%3A59.999Z&Date=2262-04-11T23%3A47%3A16.854Z&Epoch=-9223372036.854"
 }
 
 // --- rpcv2Cbor ---------------------------------------------------------------------------
@@ -339,9 +347,10 @@ test "a timestamp in a CBOR map is the seconds under tag 1, alone and in lists a
         assert read.sparse.len() == 2 && read.sparse[0] == .Some(read.plain) && read.sparse[1] is .None
         assert ((read.map ?? []).get("m") ?? tt(7)) == read.plain
     }
-    // Seconds beyond what the nanoseconds hold are the nearest end of their range.
-    let far = read_cbor<TtCbor>("a3 65 706c61696e c1 1b 00000002540be400 63 6f7074 c1 3b 00000002540be3ff 66 737061727365 80")?
-    assert is_far_future(far.plain) && is_far_past(far.opt ?? tt(0))
+    // Seconds beyond what the nanoseconds hold are refused, by the member that holds them,
+    // and are no end of their range.
+    let far = try read_cbor<TtCbor>("a3 65 706c61696e c1 1b 00000002540be400 63 6f7074 c1 3b 00000002540be3ff 66 737061727365 80")
+    assert far is .Err(e) && std.text.contains(e.message, "plain") && std.text.contains(e.message, "outside what a `std.time.Timestamp` holds")
     // A member that is missing is refused by its name where it is no `Option`: it is not
     // read as 1970, nor as an empty list.
     assert misread_cbor<TtCbor>("a0") == "member `plain` is missing"
@@ -469,10 +478,10 @@ test "a timestamp in a JSON body travels in the form its member names" {
     }
     assert std.json.encode(TtJson { epoch: tt(-1), date: .Some(tt(-1)), http: .Some(tt(-1)) }) == "{\"Epoch\":-0.001,\"Date\":\"1969-12-31T23:59:59.999Z\",\"Http\":\"Wed, 31 Dec 1969 23:59:59 GMT\",\"Sparse\":[]}"
     assert std.json.encode(TtJson { epoch: tt(std.i64.MAX), date: .Some(tt(std.i64.MAX)) }) == "{\"Epoch\":9223372036.854,\"Date\":\"2262-04-11T23:47:16.854Z\",\"Sparse\":[]}"
-    assert std.json.encode(TtJson { epoch: tt(std.i64.MIN), date: .Some(tt(std.i64.MIN)) }) == "{\"Epoch\":-9223372036.855,\"Date\":\"1677-09-21T00:12:43.146Z\",\"Sparse\":[]}"
+    assert std.json.encode(TtJson { epoch: tt(std.i64.MIN), date: .Some(tt(std.i64.MIN)) }) == "{\"Epoch\":-9223372036.854,\"Date\":\"1677-09-21T00:12:43.146Z\",\"Sparse\":[]}"
 }
 
-test "a timestamp is read from a JSON body as a number or a string, and the far ends are kept" {
+test "a timestamp is read from a JSON body as a number or a string, and one no timestamp holds is refused by its member" {
     for ns in tt_instants() {
         let text = std.json.encode(tt_json(ns))
         let read = std.json.decode<TtJson>(text)?
@@ -486,12 +495,20 @@ test "a timestamp is read from a JSON body as a number or a string, and the far 
         assert read.note == .Some("n")
     }
     // The year 9999 and the year 1, as a number and as a string.
-    let far = std.json.decode<TtJson>("{\"Epoch\":253402300799,\"Opt\":\"9999-12-31T23:59:59Z\",\"Date\":\"0001-01-01T00:00:00Z\",\"Http\":\"Fri, 31 Dec 9999 23:59:59 GMT\",\"List\":[-62135596800,\"9999-12-31T23:59:59Z\"],\"Sparse\":[null,1e300],\"Unknown\":{\"a\":[1]}}")?
-    assert is_far_future(far.epoch) && is_far_future(far.opt ?? tt(0)) && is_far_past(far.date ?? tt(0)) && is_far_future(far.http ?? tt(0))
-    assert (far.list ?? []).len() == 2 && is_far_past((far.list ?? [])[0]) && is_far_future((far.list ?? [])[1])
-    assert far.sparse.len() == 2 && far.sparse[0] is .None && far.sparse[1] == .Some(tt(std.i64.MAX))
-    // Written again, the far ends are the last instants that fit.
-    assert std.json.encode(far) == "{\"Epoch\":9223372036.854,\"Opt\":9223372036.854,\"Date\":\"1677-09-21T00:12:43.146Z\",\"Http\":\"Fri, 11 Apr 2262 23:47:16 GMT\",\"List\":[\"1677-09-21T00:12:43.146Z\",\"2262-04-11T23:47:16.854Z\"],\"Sparse\":[null,9223372036.854]}"
+    for (document, member) in [
+        ("{\"Epoch\":253402300799}", "Epoch"),
+        ("{\"Epoch\":1,\"Opt\":\"9999-12-31T23:59:59Z\"}", "Opt"),
+        ("{\"Epoch\":1,\"Date\":\"0001-01-01T00:00:00Z\"}", "Date"),
+        ("{\"Epoch\":1,\"Http\":\"Fri, 31 Dec 9999 23:59:59 GMT\"}", "Http"),
+        ("{\"Epoch\":1,\"List\":[-62135596800]}", "List"),
+        ("{\"Epoch\":1,\"Sparse\":[null,1e300]}", "Sparse"),
+    ] {
+        let far = try std.json.decode<TtJson>(document)
+        assert far is .Err(bad) && (bad.field ?? "") == member && bad.expected == "a timestamp a `std.time.Timestamp` holds (1677-09-21 to 2262-04-11)"
+    }
+    // The first and the last second that fit are read as they are.
+    let ends = std.json.decode<TtJson>("{\"Epoch\":9223372036,\"Opt\":-9223372036}")?
+    assert ends.epoch == tt(9_223_372_036_000_000_000) && ends.opt == .Some(tt(-9_223_372_036_000_000_000))
     // A fraction, an exponent, a date with an offset; a member that is missing or `null`.
     let odd = std.json.decode<TtJson>("{\"Epoch\":1.70000000025E9,\"Opt\":null,\"Date\":\"2023-11-15T00:13:20+02:00\"}")?
     assert odd.epoch == tt(TT_QUARTER) && odd.opt is .None && odd.date == .Some(tt(1_700_000_000_000_000_000)) && odd.sparse.is_empty()
@@ -696,27 +713,28 @@ test "a timestamp of a REST output is read from its header or its body in whatev
         status: 200,
         headers: [
             Header { name: "x-plain", value: "Tue, 14 Nov 2023 22:13:20 GMT" },
-            Header { name: "x-date", value: "9999-12-31T23:59:59Z" },
-            Header { name: "x-epoch", value: "-62135596800" },
+            Header { name: "x-date", value: "2262-04-11T23:47:16Z" },
+            Header { name: "x-epoch", value: "-9223372036" },
             Header { name: "x-list", value: "Mon, 16 Dec 2019 23:48:18 GMT, 2019-12-16T23:48:18.5Z, 1576540098" },
             Header { name: "x-at-start", value: "1700000000.25" },
-            Header { name: "x-at-end", value: "Fri, 31 Dec 9999 23:59:59 GMT" },
+            Header { name: "x-at-end", value: "Fri, 11 Apr 2262 23:47:16 GMT" },
         ],
-        body: std.bytes.of_str("{\"Made\":253402300799,\"Due\":\"0001-01-01T00:00:00Z\",\"Days\":[\"Tue, 14 Nov 2023 22:13:20 GMT\",1700000000.25]}"),
+        body: std.bytes.of_str("{\"Made\":9223372036,\"Due\":\"1677-09-21T00:12:44Z\",\"Days\":[\"Tue, 14 Nov 2023 22:13:20 GMT\",1700000000.25]}"),
     }
     provide { Answering(answer), TtStamps.Live } {
         let out = TtStamps.stamp(TtRest { when: .Some(tt(0)) })?
         assert out.plain == .Some(tt(1_700_000_000_000_000_000))
-        assert is_far_future(out.date ?? tt(0)) && is_far_past(out.epoch ?? tt(0))
+        // The last and the first second a timestamp holds, in each form.
+        assert out.date == .Some(tt(9_223_372_036_000_000_000)) && out.epoch == .Some(tt(-9_223_372_036_000_000_000))
         assert (out.list ?? []) == [tt(1_576_540_098_000_000_000), tt(1_576_540_098_500_000_000), tt(1_576_540_098_000_000_000)]
         let marks = out.marks ?? []
-        assert marks.len() == 2 && (marks.get("start") ?? tt(0)) == tt(TT_QUARTER) && is_far_future(marks.get("end") ?? tt(0))
-        assert out.made is .Some(made) && is_far_future(made) && is_far_past(out.due ?? tt(0))
+        assert marks.len() == 2 && (marks.get("start") ?? tt(0)) == tt(TT_QUARTER) && (marks.get("end") ?? tt(0)) == tt(9_223_372_036_000_000_000)
+        assert out.made == .Some(tt(9_223_372_036_000_000_000)) && out.due == .Some(tt(-9_223_372_036_000_000_000))
         assert (out.days ?? []) == [tt(1_700_000_000_000_000_000), tt(TT_QUARTER)]
         // What a response has no place for stays unset.
         assert out.when is .None && out.at is .None && out.seen is .None
         let was = TtStamps.stamp_wire(TtRestWire { when: .Some(aws.internal.WireTime { ns: 0 }) })?
-        assert (was.date ?? aws.internal.WireDateTime { ns: 0 }).ns == std.i64.MAX && was.made is .Some(made) && made.ns == std.i64.MAX
+        assert (was.date ?? aws.internal.WireDateTime { ns: 0 }).ns == 9_223_372_036_000_000_000 && was.made is .Some(made) && made.ns == 9_223_372_036_000_000_000
     }
     provide { Answering(HttpResponse { status: 200 }), TtStamps.Live } {
         // A timestamp the service did not send is unset: it is not 1970.
@@ -726,12 +744,29 @@ test "a timestamp of a REST output is read from its header or its body in whatev
     let xml = HttpResponse {
         status: 200,
         headers: [Header { name: "x-plain", value: "1700000000.25" }],
-        body: std.bytes.of_str("<Stamp><Made>9999-12-31T23:59:59Z</Made><Due>Mon, 01 Jan 0001 00:00:00 GMT</Due><Days><Day>1700000000.25</Day><Day>2023-11-14T22:13:20Z</Day></Days></Stamp>"),
+        body: std.bytes.of_str("<Stamp><Made>2262-04-11T23:47:16Z</Made><Due>Tue, 21 Sep 1677 00:12:44 GMT</Due><Days><Day>1700000000.25</Day><Day>2023-11-14T22:13:20Z</Day></Days></Stamp>"),
     }
     provide { Answering(xml), TtXmlStamps.Live } {
         let out = TtXmlStamps.stamp(TtRestXml { when: .Some(tt(0)) })?
-        assert out.plain == .Some(tt(TT_QUARTER)) && out.made is .Some(made) && is_far_future(made) && is_far_past(out.due ?? tt(0))
+        assert out.plain == .Some(tt(TT_QUARTER)) && out.made == .Some(tt(9_223_372_036_000_000_000)) && out.due == .Some(tt(-9_223_372_036_000_000_000))
         assert (out.days ?? []) == [tt(TT_QUARTER), tt(1_700_000_000_000_000_000)]
+    }
+    // A date no timestamp holds fails the call, by the header or the member that holds it,
+    // and is no end of the range.
+    let far_header = HttpResponse { status: 200, headers: [Header { name: "x-date", value: "9999-12-31T23:59:59Z" }] }
+    provide { Answering(far_header), TtStamps.Live } {
+        let out = try TtStamps.stamp(TtRest { when: .Some(tt(0)) })
+        assert out is .Err(e) && e.kind == .Serialization && std.text.contains(e.message, "x-date") && std.text.contains(e.message, "outside what a `std.time.Timestamp` holds")
+    }
+    let far_body = HttpResponse { status: 200, body: std.bytes.of_str("{\"Made\":253402300799}") }
+    provide { Answering(far_body), TtStamps.Live } {
+        let out = try TtStamps.stamp(TtRest { when: .Some(tt(0)) })
+        assert out is .Err(e) && e.kind == .Serialization && std.text.contains(e.message, "Made") && std.text.contains(e.message, "a timestamp a `std.time.Timestamp` holds")
+    }
+    let far_xml = HttpResponse { status: 200, body: std.bytes.of_str("<Stamp><Due>Mon, 01 Jan 0001 00:00:00 GMT</Due></Stamp>") }
+    provide { Answering(far_xml), TtXmlStamps.Live } {
+        let out = try TtXmlStamps.stamp(TtRestXml { when: .Some(tt(0)) })
+        assert out is .Err(e) && e.kind == .Serialization && std.text.contains(e.message, "Due") && std.text.contains(e.message, "outside what a `std.time.Timestamp` holds")
     }
 }
 
@@ -745,26 +780,28 @@ test "a timestamp in the header of an event is its milliseconds, whatever form i
         let unset: Option<std.time.Timestamp> = .None
         aws.internal.sent_header_opt<aws.internal.WireEpoch>(mut m, "Never", aws.internal.Wire.of(unset))
         assert m.headers.len() == 2
-        let millis = std.i64.div_floor(ns, 1_000_000)
+        // The first instant of all has no whole millisecond before it, and is written as the
+        // first whole one there is.
+        let millis = aws.internal.floored_ns(ns, 1_000_000) / 1_000_000
         assert m.headers[0].value is aws.eventstream.Value.Timestamp { millis: sent } && sent == millis
         assert m.headers[1].value is aws.eventstream.Value.Timestamp { millis: sent } && sent == millis
         let at: std.time.Timestamp = aws.internal.Wire.plain(aws.internal.event_header_req<aws.internal.WireTime>(m, "At")?)
         let when: Option<std.time.Timestamp> = aws.internal.Wire.plain(aws.internal.event_header<aws.internal.WireDateTime>(m, "When")?)
         let never: Option<std.time.Timestamp> = aws.internal.Wire.plain(aws.internal.event_header<aws.internal.WireEpoch>(m, "Never")?)
-        // What is finer than a millisecond is dropped, towards the past; the first instant
-        // of all has no whole millisecond before it, and is read as itself.
-        let whole = if ns == std.i64.MIN { ns } else { millis * 1_000_000 }
-        assert at.ns == whole && when == .Some(at) && never is .None
+        // What is finer than a millisecond is dropped, towards the past.
+        assert at.ns == millis * 1_000_000 && when == .Some(at) && never is .None
     }
-    // A header too far off for the nanoseconds is the nearest end of their range, and one
-    // that the event has to have and that is missing is refused: it is not read as 1970.
+    // A header too far off for the nanoseconds is refused by its name, and is no end of
+    // their range; and one that the event has to have and that is missing is refused: it is
+    // not read as 1970.
     let far = aws.eventstream.Message { headers: [
         aws.eventstream.Header { name: "At", value: aws.eventstream.Value.Timestamp { millis: 253_402_300_799_000 } },
         aws.eventstream.Header { name: "When", value: aws.eventstream.Value.Timestamp { millis: -62_135_596_800_000 } },
     ] }
-    let at: std.time.Timestamp = aws.internal.Wire.plain(aws.internal.event_header_req<aws.internal.WireTime>(far, "At")?)
-    let when: Option<std.time.Timestamp> = aws.internal.Wire.plain(aws.internal.event_header<aws.internal.WireHttpDate>(far, "When")?)
-    assert is_far_future(at) && is_far_past(when ?? tt(0))
+    let at = try aws.internal.event_header_req<aws.internal.WireTime>(far, "At")
+    assert at is .Err(e) && e.code == "MalformedEvent" && e.message == "its header `At` is the instant 253402300799000 ms from 1970, outside what a `std.time.Timestamp` holds (1677-09-21 to 2262-04-11)"
+    let when = try aws.internal.event_header<aws.internal.WireHttpDate>(far, "When")
+    assert when is .Err(e) && e.code == "MalformedEvent" && std.text.starts_with(e.message, "its header `When` is the instant -62135596800000 ms from 1970")
     let missing = try aws.internal.event_header_req<aws.internal.WireTime>(far, "Other")
     assert missing is .Err(e) && e.code == "MalformedEvent" && e.message == "its header `Other` is missing"
 }

@@ -219,12 +219,12 @@ priv struct RuleParam {
 priv struct AcceptorDef {
     /// The `aws.WaitState`: `Success`, `Failure` or `Retry`.
     priv state: str
-    /// The constructor of `aws.Acceptor`: `answered`, `failed` or `output`.
+    /// The constructor of `aws.Acceptor`: `answered`, `failed`, `status` or `output`.
     priv matcher: str
     /// Of `answered`: whether the call is to succeed.
     priv flag: bool = false
-    /// Of `failed`: the code of the error, as `aws.Error.code` holds it. Of `output`: what is
-    /// expected.
+    /// Of `failed`: the code of the error, as `aws.Error.code` holds it. Of `status`: the HTTP
+    /// status, in digits. Of `output`: what is expected.
     priv text: str = ""
     /// Of `output`: the JMESPath expression, and the `aws.Comparator`: `StringEquals`.
     priv path: str = ""
@@ -641,12 +641,38 @@ priv const MAX_JSON_MEMBERS: u64 = 200
 
 /// The first of the authentication schemes `offered` the runtime knows, as `aws.Api.auth`
 /// names it; empty when it knows none of them.
+///
+/// The AWS SDK for Java v2 takes the ways of a list in their order too, and passes over one
+/// it cannot use (commit 7640e35,
+/// `core/sdk-core/src/main/java/software/amazon/awssdk/core/http/auth/AuthSchemeResolver.java:101-114, 256-275`).
+/// `smithy.api#noAuth` is its `AuthType.NONE`
+/// (`codegen/src/main/java/software/amazon/awssdk/codegen/model/service/AuthType.java:49-50`).
 priv fn auth_of(offered: Vec<str>) -> str {
     for scheme in offered {
         if scheme == "aws.auth#sigv4" { return "sigv4" }
         if scheme == "smithy.api#httpBearerAuth" { return "bearer" }
+        if scheme == "smithy.api#noAuth" { return "none" }
     }
     ""
+}
+
+/// Why the operation `op` is left out for what it says of `smithy.api#optionalAuth`; empty
+/// when it is not.
+///
+/// In the models of AWS every operation with `smithy.api#optionalAuth` also says
+/// `smithy.api#auth: []`, and the AWS SDK for Java v2 sends each of them without a signature:
+/// its own models say `"auth": ["smithy.api#noAuth"]` of the same operations (49 of them at
+/// commit 7640e35, in the `service-2.json` of cognitoidentity, cognitoidentityprovider,
+/// signin, sso, ssooidc and sts), which is `AuthType.NONE` (`AuthType.java:49-50`). Those are
+/// planned as operations that take no authentication, as before.
+///
+/// Java's models have no word for `smithy.api#optionalAuth` beside a way of authenticating,
+/// so there is nothing of Java's to follow for such an operation: whether it is signed is not
+/// decided here, and it is left out with the reason.
+priv fn optional_auth_reason(op: Shape) -> str {
+    if !op.optional_auth { return "" }
+    if op.auth_given && op.auth.is_empty() { return "" }
+    "it has `smithy.api#optionalAuth` without `smithy.api#auth: []`: no model of AWS says that, the AWS SDK for Java v2 has no such operation to follow, and whether it is to be signed is not guessed"
 }
 
 /// The headers the service called `sdk_id` wants on every request and its model does not
@@ -2093,8 +2119,38 @@ priv fn acceptor_def(model: Model, op: Shape, service_errors: Vec<str>, aws_quer
     AcceptorDef { state, matcher: "output", text: a.text.clone(), path: a.path.clone(), how }
 }
 
+priv fn status_acceptor(status: str, state: str) -> AcceptorDef {
+    AcceptorDef { state: state.clone(), matcher: "status", text: status.clone() }
+}
+
+/// The acceptors of the four waiters of Amazon S3, as the AWS SDK for Java v2 has them
+/// (commit 7640e35, `services/s3/src/main/resources/codegen-resources/waiters-2.json`, the
+/// whole file): they match the HTTP status of the answer, 404 for what is not there, where the
+/// Smithy model names an error `NotFound`. No answer of S3 carries that code: `HeadBucket` and
+/// `HeadObject` are answered without a body, so the service sends no code at all, and this
+/// client, as Java, makes none up from the status (Java gives the two 404s `NoSuchBucket` and
+/// `NoSuchKey`: `aws.internal.error_for`). An acceptor on the code `NotFound` would therefore
+/// never match, and Java's are written in its place. Java's `"expected": 200` is written as
+/// "the call succeeded" (`aws.Acceptor.answered`): a waiter here is not shown the status of an
+/// answer of success.
+priv fn s3_status_acceptors(sdk_id: str, waiter: str) -> Option<Vec<AcceptorDef>> {
+    if sdk_id != "S3" { return .None }
+    let ok = AcceptorDef { state: "Success", matcher: "answered", flag: true }
+    match waiter {
+        // waiters-2.json:4-30
+        "BucketExists" => .Some([ok, status_acceptor("301", "Success"), status_acceptor("403", "Success"), status_acceptor("404", "Retry")]),
+        // waiters-2.json:31-42
+        "BucketNotExists" => .Some([status_acceptor("404", "Success")]),
+        // waiters-2.json:43-59
+        "ObjectExists" => .Some([ok, status_acceptor("404", "Retry")]),
+        // waiters-2.json:60-71
+        "ObjectNotExists" => .Some([status_acceptor("404", "Success")]),
+        _ => .None,
+    }
+}
+
 /// Decides the waiters of the operation `shape`: the functions and what each looks at.
-priv fn plan_waiters(model: Model, structs: Vec<StructDef>, names: Vec<str>, shape: Shape, service_errors: Vec<str>, aws_query: bool, mut taken: Set<str>, mut op: OpDef) {
+priv fn plan_waiters(model: Model, sdk_id: str, structs: Vec<StructDef>, names: Vec<str>, shape: Shape, service_errors: Vec<str>, aws_query: bool, mut taken: Set<str>, mut op: OpDef) {
     let all: Set<str> = []
     for w in shape.waiters {
         let acceptors: Vec<AcceptorDef> = []
@@ -2113,6 +2169,9 @@ priv fn plan_waiters(model: Model, structs: Vec<StructDef>, names: Vec<str>, sha
                 .Ok(def) => acceptors.push(def),
                 .Err(e) => { skipped = e.message.clone() },
             }
+        }
+        if skipped.is_empty() {
+            if s3_status_acceptors(sdk_id, w.name) is .Some(javas) { acceptors = javas }
         }
         // What the paths name has to be something that can be written down.
         if skipped.is_empty() && !paths.is_empty() {
@@ -2334,6 +2393,7 @@ priv fn plan_as(model: Model, source: str, name_space: str) -> Plan fails { Erro
         if reason.is_empty() && op.auth_given && !op.auth.is_empty() && auth_of(op.auth).is_empty() {
             reason = "it authenticates with ${join_names(op.auth)}, which is not supported"
         }
+        if reason.is_empty() { reason = optional_auth_reason(op) }
         streams.push(if reason.is_empty() { stream } else { .None })
         sends.push(if reason.is_empty() { sent } else { .None })
         if reason.is_empty() {
@@ -2624,7 +2684,7 @@ priv fn plan_as(model: Model, source: str, name_space: str) -> Plan fails { Erro
     // waiter be called as it is, so a model that gains an operation renames no waiter.
     let waiter_names: Set<str> = []
     for k in 0..ops.len() {
-        plan_waiters(model, structs, names, model.shapes[op_ats[k]], service_shape.errors, protocol == "awsQuery", mut waiter_names, mut ops[k])
+        plan_waiters(model, traits.sdk_id, structs, names, model.shapes[op_ats[k]], service_shape.errors, protocol == "awsQuery", mut waiter_names, mut ops[k])
     }
     for op in mut ops {
         let name = unique_snake(view_fn(op.name), waiter_names)

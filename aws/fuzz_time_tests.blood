@@ -192,21 +192,32 @@ priv fn ft_kind(value: aws.eventstream.Value) -> u64 {
 }
 
 /// What comes of reading the header `name` of `m` as a `T`: 0 when it is read, 1 when there
-/// is none, 2 when it is refused as `MalformedEvent` with words for both types, 3 otherwise.
+/// is none, 2 when it is refused as `MalformedEvent` with words for both types, 4 when it is a
+/// timestamp no `std.time.Timestamp` holds and is refused as `MalformedEvent` for that, 3
+/// otherwise.
 priv fn ft_reads<T: aws.EventHeader>(m: aws.eventstream.Message, name: str) -> u64 {
     let read = try aws.internal.event_header<T>(m, name)
     match read {
         .Ok(.Some(_)) => 0,
         .Ok(.None) => 1,
-        .Err(e) => if e.kind == .Serialization && e.code == aws.error.MALFORMED_EVENT && std.text.contains(e.message, aws.EventHeader.header_type<T>()) { 2 } else { 3 },
+        .Err(e) => if e.kind != .Serialization || e.code != aws.error.MALFORMED_EVENT { 3 } else if std.text.contains(e.message, "outside what a `std.time.Timestamp` holds") { 4 } else if std.text.contains(e.message, aws.EventHeader.header_type<T>()) { 2 } else { 3 },
     }
+}
+
+/// Whether the first header `name` of `m` is a timestamp no `std.time.Timestamp` holds.
+priv fn ft_beyond(m: aws.eventstream.Message, name: str) -> bool {
+    for h in m.headers {
+        if h.name != name { continue }
+        return h.value is aws.eventstream.Value.Timestamp { millis } && (millis > std.i64.MAX / 1_000_000 || millis < std.i64.MIN / 1_000_000)
+    }
+    false
 }
 
 /// Holds reading the header `name` of `m` as a `T` against what it must come to, where
 /// `kind` is the type of the first header of that name and `own` the type a `T` travels as.
 priv fn ft_held<T: aws.EventHeader>(mut run: aws.fuzz.Run, m: aws.eventstream.Message, name: str, kind: u64, own: u64) {
     let came = ft_reads<T>(m, name)
-    let due: u64 = if kind == own { 0 } else { 2 }
+    let due: u64 = if kind != own { 2 } else if own == 8 && ft_beyond(m, name) { 4 } else { 0 }
     run.check(came == due, "a header of type ${kind} read as ${aws.EventHeader.header_type<T>()} came to ${came}, not ${due}")
 }
 
@@ -264,26 +275,26 @@ test "fuzz events.headers: a header is read as the member of its own type and as
             let blob: Option<aws.Blob> = (try aws.internal.event_header<aws.Blob>(over, "x")).ok() ?? .None
             run.check((blob ?? aws.Blob { bytes: [1] }).bytes == bytes, "bytes are not read back from their header")
             // An instant: its milliseconds, the one before for an instant between two. One
-            // within a millisecond of the first a timestamp holds is read as the first.
+            // within a millisecond of the first a timestamp holds is the first whole one.
             let stamp: Option<aws.internal.WireTime> = (try aws.internal.event_header<aws.internal.WireTime>(over, "t")).ok() ?? .None
             let came = (stamp ?? aws.internal.WireTime { ns: 1 }).ns
-            run.check(came == (if ns < std.i64.MIN + 1_000_000 { std.i64.MIN } else { aws.internal.floored_ns(ns, 1_000_000) }), "${ns} ns are read back from a header as ${came} ns")
+            run.check(came == aws.internal.floored_ns(ns, 1_000_000), "${ns} ns are read back from a header as ${came} ns")
             let other: Option<aws.internal.WireEpoch> = (try aws.internal.event_header<aws.internal.WireEpoch>(over, "e")).ok() ?? .None
             run.check((other ?? aws.internal.WireEpoch { ns: 1 }).ns == came, "an instant is read from a header as two, by the form of its member")
             run.check((try aws.internal.event_header<i64>(over, "none")).ok() == .Some(.None), "a header that was not sent is read")
             run.check((try aws.internal.event_header_req<i64>(over, "none")) is .Err(_) && (try aws.internal.event_header_req<str>(over, "none")) is .Err(_), "a member whose header was not sent was read as a value")
-            // Any milliseconds a header may carry are an instant, the nearest end for those
-            // the nanoseconds have no room for, and what fits is written as it came.
-            let held = aws.internal.ns_of_header(aws.eventstream.Value.Timestamp { millis: n })
-            match held {
-                .Some(at) => {
-                    let fits = n >= std.i64.MIN / 1_000_000 && n <= std.i64.MAX / 1_000_000
-                    run.check(if fits { at == n * 1_000_000 } else if n > 0 { at == std.i64.MAX } else { at == std.i64.MIN }, "a header of ${n} ms is read as ${at} ns")
-                    if fits { run.check(ft_kind(aws.internal.header_of_ns(at)) == 8 && aws.internal.ns_of_header(aws.internal.header_of_ns(at)) == .Some(at), "a header of ${n} ms is not written as it came") }
+            // The milliseconds a header carries are an instant where the nanoseconds have room
+            // for them, written as it came; the others are refused, never the nearest end.
+            let fits = n >= std.i64.MIN / 1_000_000 && n <= std.i64.MAX / 1_000_000
+            match try aws.internal.ns_of_header(aws.eventstream.Value.Timestamp { millis: n }) {
+                .Ok(.Some(at)) => {
+                    run.check(fits && at == n * 1_000_000, "a header of ${n} ms is read as ${at} ns")
+                    if fits { run.check(ft_kind(aws.internal.header_of_ns(at)) == 8 && (try aws.internal.ns_of_header(aws.internal.header_of_ns(at))).ok() == .Some(.Some(at)), "a header of ${n} ms is not written as it came") }
                 },
-                .None => run.check(false, "a timestamp header is not read as one"),
+                .Ok(.None) => run.check(false, "a timestamp header is not read as one"),
+                .Err(e) => run.check(!fits && e.code == "MalformedEvent" && std.text.contains(e.message, "${n} ms"), "a header of ${n} ms is refused though a timestamp holds it"),
             }
-            run.check(aws.internal.ns_of_header(aws.eventstream.Value.Long { value: n }) is .None, "a long is read as a timestamp")
+            run.check((try aws.internal.ns_of_header(aws.eventstream.Value.Long { value: n })).ok() == .Some(.None), "a long is read as a timestamp")
 
             // Any message: each header is the member of its own type and of no other.
             let .Some(m) = ft_message(mut run, seeds, tokens) else {
@@ -334,7 +345,9 @@ test "fuzz events.headers: a header is read as the member of its own type and as
                                 }
                             },
                             // A header may be read that is longer than one may be written.
-                            .Err(e) => run.check(std.text.contains(e.message, "more than"), "`${name}`: an event that was read cannot be written: ${e.message}"),
+                            // And an event the union does not know is handed over as its
+                            // unknown member, which cannot be sent.
+                            .Err(e) => run.check(std.text.contains(e.message, "more than") || (event is .Unknown(_) && (std.text.contains(e.message, "one this client does not know") || std.text.contains(e.message, "has no member set"))), "`${name}`: an event that was read cannot be written: ${e.message}"),
                         }
                     },
                     .Ok(.None) => run.check(name != "part" && name != "meta" && name != "mark" && name != "note", "`${name}`: an event the union has is passed over"),

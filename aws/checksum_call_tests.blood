@@ -481,26 +481,24 @@ test "which body ends with a checksum: the settings, the algorithm a caller name
     }
 }
 
-test "a body ends with a checksum only where its signature does not cover it, and only over TLS" {
+test "a body ends with a checksum only where its signature does not cover it, and such a body goes over TLS only" {
     let ten = BodyOptions { length: .Some(10) }
     provide { std.sys.Random.Fixed, std.sys.Clock.Test, CredentialsProvider.Static(sum_creds()), Signer.SigV4 } {
-        // Over plain HTTP no checksum comes behind the body. The one nobody asked for is left
-        // out, and the body goes out as it is written, with no word of a checksum.
+        // Over plain HTTP a body that is written piece by piece and that the signature does
+        // not cover is refused before anything is sent: Java signs such a body chunk by chunk
+        // (`ChecksumUtil.java:159-178`), which this client does not do, and nothing is sent
+        // unsigned in its place. (Before 2.0.0 it went out unsigned, and without the checksum
+        // nobody had asked for.)
         let in_the_clear = Config { region_name: "eu-west-1", endpoint_url: "http://localhost:9000" }
-        assert sum_trailed(in_the_clear, SumPut { key: "a" }, ten, ["hello", "world"], 0)? == "content-length: 10 | x-amz-content-sha256: UNSIGNED-PAYLOAD | helloworld"
-        assert sum_trailed(in_the_clear, SumPut { key: "a" }, ten, ["hello", "world"], 4)? == "content-length: 10 | x-amz-content-sha256: UNSIGNED-PAYLOAD | helloworld"
-        // A checksum the caller states needs no trailer.
-        assert sum_trailed(in_the_clear, SumPut { key: "a", algorithm: .Some("CRC32"), crc32: .Some("mine") }, ten, ["hello", "world"], 2)? == "content-length: 10 | x-amz-content-sha256: UNSIGNED-PAYLOAD | x-amz-sdk-checksum-algorithm: CRC32 | x-amz-checksum-crc32: mine | helloworld"
-        // The one a caller names, and the one the service requires, are not left out in
-        // silence: such a call is refused before anything is sent. (It went out without its
-        // checksum before, the name of the algorithm in its header and nothing to go with it.)
-        for (input, which) in [(SumPut { key: "a", algorithm: .Some("SHA256") }, 0u64), (SumPut { key: "a" }, 2u64), (SumPut { key: "a" }, 3u64), (SumPut { key: "a", algorithm: .Some("crc32c") }, 2u64)] {
+        for (input, which) in [(SumPut { key: "a" }, 0u64), (SumPut { key: "a" }, 4u64), (SumPut { key: "a", algorithm: .Some("SHA256") }, 0u64), (SumPut { key: "a" }, 2u64), (SumPut { key: "a" }, 3u64), (SumPut { key: "a", algorithm: .Some("CRC32"), crc32: .Some("mine") }, 2u64)] {
             let e = sum_refused(in_the_clear, input, ten, which)
             assert e.kind == .Config && e.code == "InvalidRequest"
-            assert std.text.contains(e.message, "a checksum behind a body goes over HTTPS only") && std.text.contains(e.message, "state the checksum in the input") && std.text.contains(e.message, "send the body whole")
+            assert std.text.contains(e.message, "goes over plain HTTP, where a signature has to cover the body") && std.text.contains(e.message, "`aws.BodyOptions.sha256`") && std.text.contains(e.message, "send the body whole") && std.text.contains(e.message, "over HTTPS")
         }
-        assert std.text.contains(sum_refused(in_the_clear, SumPut { key: "a", algorithm: .Some("SHA256") }, ten, 0).message, "names the checksum algorithm SHA256")
-        assert std.text.contains(sum_refused(in_the_clear, SumPut { key: "a" }, ten, 3).message, "requires a checksum of its body")
+        // With the SHA-256 of the whole body the signature covers it, and it goes out as it is
+        // written, over plain HTTP too.
+        let known = BodyOptions { length: .Some(10), sha256: std.enc.hex_str(std.crypto.sha256("helloworld")) }
+        assert sum_trailed(in_the_clear, SumPut { key: "a" }, known, ["hello", "world"], 0)? == "content-length: 10 | helloworld"
         // An address of the caller's own over TLS is no different from the service's.
         let own = Config { region_name: "eu-west-1", endpoint_url: "HTTPS://localhost:9297" }
         assert std.text.ends_with(sum_trailed(own, SumPut { key: "a" }, ten, ["hello", "world"], 0)?, HELLO_WORLD_CHUNKS)
@@ -832,9 +830,11 @@ test "a whole answer is read only if its body has the checksum the answer states
         assert sum_got([crc32_of("hello"), Header { name: "x-amz-checksum-crc64nvme", value: "AAAAAAAAAAA=" }]) == "ChecksumMismatch"
         // The checksum of the checksums of three parts is not one of the body.
         assert sum_got([Header { name: "x-amz-checksum-crc32", value: "NhCmhQ==-3" }]) == "hello"
-        // An algorithm this client does not compute is passed over, and so is one the model
-        // does not list for the operation.
-        assert sum_got([Header { name: "x-amz-checksum-xxhash64", value: "AAAAAAAAAAA=" }]) == "hello"
+        // An algorithm of the model's list that this client does not compute, with none
+        // beside it that it computes: the body is not handed over unchecked (it was, before
+        // 2.0.0, as Java hands it over). One the model does not list for the operation is no
+        // word of the body at all.
+        assert sum_got([Header { name: "x-amz-checksum-xxhash64", value: "AAAAAAAAAAA=" }]) == "ChecksumNotVerified"
         assert sum_got([Header { name: "x-amz-checksum-sha1", value: "AAAA" }]) == "hello"
         assert sum_got([Header { name: "x-amz-checksum-xxhash64", value: "AAAAAAAAAAA=" }, Header { name: "x-amz-checksum-sha256", value: "AAAA" }]) == "ChecksumMismatch"
     }

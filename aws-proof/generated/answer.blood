@@ -96,14 +96,6 @@ priv const SIGNED_FOR_ANOTHER: [str; 4] = [
 /// What the body of an error answer holds when its code is in it.
 priv const CODE_MARKS: [str; 6] = ["\"__type\"", "\"code\"", "\"Code\"", "<Code>", "<code>", "\"errorCode\""]
 
-/// The names the library gives an error answer that carries no code, from its status.
-priv const STATUS_NAMES: [str; 17] = [
-    "MovedPermanently", "NotModified", "BadRequest", "Unauthorized", "Forbidden", "NotFound",
-    "MethodNotAllowed", "Conflict", "PreconditionFailed", "RequestedRangeNotSatisfiable",
-    "TooManyRequests", "InternalServerError", "NotImplemented", "BadGateway",
-    "ServiceUnavailable", "GatewayTimeout", "UnknownError",
-]
-
 priv fn any_in(text: str, parts: [str]) -> bool {
     for part in parts {
         if std.text.contains(text, part) { return true }
@@ -118,42 +110,17 @@ priv fn one_of(text: str, all: [str]) -> bool {
     false
 }
 
-/// `com.amazonaws.sqs#QueueDoesNotExist:http://internal/...` names `QueueDoesNotExist`: the
-/// name a code has once what a service writes around it is taken away.
-priv fn named(raw: str) -> str {
-    let code = raw.trim()
-    if (try code.find("#")).ok() is .Some(hash) { code = code[hash + 1..].clone() }
-    if (try code.find(":")).ok() is .Some(colon) { code = code[0..colon].clone() }
-    code
-}
-
-/// Where the code of an error answer is, held against the one the library gave the error.
-priv enum Code {
-    /// The answer names it, in a header or in its body, as the library does.
-    Read
-    /// The answer holds a code, and it is not the one the library gave.
-    Missed
-    /// The answer holds none.
-    Absent
-}
-
-/// Where the code of the error answer `e` is. A code that is the name of a status is what
-/// the library gives an answer in which it found none, and it is also what some services
-/// write themselves (`BadRequest`, `Forbidden`): the two are told apart by the answer.
-priv fn code_in(e: aws.Error) -> Code {
+/// Whether the error answer `e`, to which the library gave no code, holds none: no header
+/// that names an error and nothing in its body that marks a code. The library names no error
+/// after its status, so an answer without a code has an empty `aws.Error.code`; where the
+/// answer holds a code all the same, the library did not read it.
+priv fn holds_no_code(e: aws.Error) -> bool {
     for header in e.headers {
-        if std.text.lower(header.name) == "x-amzn-errortype" && !header.value.is_empty() {
-            return if named(header.value) == e.code { .Read } else { .Missed }
-        }
+        if std.text.lower(header.name) == "x-amzn-errortype" && !header.value.is_empty() { return false }
     }
-    let c = std.json.Cursor.new(e.body)
-    for key in ["__type", "code", "Code"] {
-        let said = (c.opt_str(key) ?? .None) ?? ""
-        if !said.is_empty() { return if named(said) == e.code { .Read } else { .Missed } }
-    }
-    let text = std.text.from_utf8_lossy(e.body)
-    if std.text.contains(text, "<Code>${e.code}</Code>") { return .Read }
-    if any_in(text, CODE_MARKS) { .Missed } else { .Absent }
+    // Only looked through for the marks of a code, never handed on: what is not UTF-8 in it
+    // may be replaced.
+    !any_in(std.text.from_utf8_lossy(e.body), CODE_MARKS)
 }
 
 /// What an error answer held, for the line of a call that ended in a class that fails:
@@ -179,19 +146,10 @@ pub fn class_of(e: aws.Error) -> str {
         _ => return CLIENT,
     }
     if one_of(e.code, NOT_SIGNED) || any_in(e.message, SIGNED_FOR_ANOTHER) { return SIGNATURE }
-    if e.code.is_empty() { return UNREADABLE }
-    if one_of(e.code, STATUS_NAMES) {
-        match code_in(e) {
-            // A code the answer holds and the library did not give the error.
-            .Missed => return UNREADABLE,
-            // No code, and none to be found. `Forbidden` and `Unauthorized` are among the
-            // names: an answer of that status without a code says too little to count as a
-            // refusal of the caller.
-            .Absent => return BARE,
-            // The service itself named its error as a status is named: it is its code.
-            .Read => (),
-        }
-    }
+    // No code. Where there was one to be read, the library did not read it; where there is
+    // none, the answer says too little to count as a refusal of the caller, whatever its
+    // status (403 and 401 included).
+    if e.code.is_empty() { return if holds_no_code(e) { BARE } else { UNREADABLE } }
     if one_of(e.code, NOT_KNOWN) { return NO_OPERATION }
     if e.status >= 500 { return FAULT }
     if any_in(e.code, NOT_ALLOWED) { return DENIED }

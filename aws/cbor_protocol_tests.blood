@@ -310,7 +310,7 @@ test "an rpcv2Cbor error names its shape, and may carry a message" {
 
     // Neither a `code` member nor the header of the JSON protocols names the error.
     let coded = aws.internal.error_of("rpcv2Cbor", cbor_failure(400, ["code", "Wrong", "Code", "Wrong", "message", "m"]))
-    assert coded.is("BadRequest") && coded.message == "m"
+    assert coded.code == "" && coded.status == 400 && coded.message == "m"
     let headed = HttpResponse {
         status: 400,
         headers: [Header { name: "smithy-protocol", value: "rpc-v2-cbor" }, Header { name: "X-Amzn-ErrorType", value: "Wrong" }],
@@ -319,23 +319,23 @@ test "an rpcv2Cbor error names its shape, and may carry a message" {
     assert aws.internal.error_of("rpcv2Cbor", headed).is("Right")
 }
 
-test "an rpcv2Cbor failure that is not one of the protocol is known by its status" {
+test "an rpcv2Cbor failure that is not one of the protocol has its status and no code" {
     // No header: a load balancer or a proxy answered, whatever the body looks like.
     let proxied = HttpResponse { status: 400, body: cbor_texts(["__type", "ns#NotTrusted", "message", "not read"]) }
     let e = aws.internal.error_of("rpcv2Cbor", proxied)
-    assert e.kind == .Service && e.is("BadRequest") && e.message == "" && e.status == 400 && !e.retryable
+    assert e.kind == .Service && e.code == "" && e.message == "" && e.status == 400 && !e.retryable
     let html = HttpResponse { status: 503, headers: [Header { name: "Content-Type", value: "text/html" }], body: std.bytes.of_str("<html>Service Unavailable</html>") }
     let down = aws.internal.error_of("rpcv2Cbor", html)
-    assert down.is("ServiceUnavailable") && down.retryable
+    assert down.code == "" && down.status == 503 && down.retryable
     assert aws.internal.error_of("rpcv2Cbor", HttpResponse { status: 429 }).retryable
-    assert aws.internal.error_of("rpcv2Cbor", HttpResponse { status: 418 }).is("UnknownError")
+    assert aws.internal.error_of("rpcv2Cbor", HttpResponse { status: 418 }).code == ""
 
     // The header, and a body that is no CBOR map: the status again.
     let cut = aws.internal.error_of("rpcv2Cbor", cbor_answer(500, "bf665f5f74"))
-    assert cut.is("InternalServerError") && cut.retryable
+    assert cut.code == "" && cut.status == 500 && cut.retryable
     let list = aws.internal.error_of("rpcv2Cbor", cbor_answer(404, "80"))
-    assert list.is("NotFound") && !list.retryable
-    assert aws.internal.error_of("rpcv2Cbor", cbor_answer(403, "")).is("Forbidden")
+    assert list.code == "" && list.status == 404 && !list.retryable
+    assert aws.internal.error_of("rpcv2Cbor", cbor_answer(403, "")).code == ""
 }
 
 test "Call.Live signs an rpcv2Cbor request and reads the failure of its answer" {

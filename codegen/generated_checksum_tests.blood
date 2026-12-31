@@ -167,8 +167,13 @@ test "S3 get_object asks for the checksum of the object and checks the body agai
         // An object that was uploaded in parts states a checksum of its parts' checksums.
         assert s3_got([aws.Header { name: "x-amz-checksum-crc32", value: "NhCmhg==-2" }]) == "hello world x-amz-checksum-mode: ENABLED"
         assert s3_got_streamed([aws.Header { name: "x-amz-checksum-crc32", value: "NhCmhg==-2" }])? == "hel|lo |wor|ld|"
-        // MD5 and the XXHASH family are not computed here: such an answer is not checked.
-        assert s3_got([aws.Header { name: "x-amz-checksum-xxhash64", value: "AAAAAAAAAAA=" }]) == "hello world x-amz-checksum-mode: ENABLED"
+        // MD5 and the XXHASH family are not computed here: such an answer is not handed over
+        // unchecked, whole or as it arrives, and one that states a checksum this client
+        // computes beside it is held against that one.
+        assert s3_got([aws.Header { name: "x-amz-checksum-xxhash64", value: "AAAAAAAAAAA=" }]) == "ChecksumNotVerified"
+        let unread = try s3_got_streamed([aws.Header { name: "x-amz-checksum-xxhash64", value: "AAAAAAAAAAA=" }])
+        assert unread is .Err(e) && e.code == "ChecksumNotVerified"
+        assert s3_got([aws.Header { name: "x-amz-checksum-xxhash64", value: "AAAAAAAAAAA=" }, stated_as("CRC32", "hello world")]) == "hello world x-amz-checksum-mode: ENABLED"
     }
 }
 
@@ -235,9 +240,15 @@ test "the generated S3 client presigns get, put, upload part, head and delete, a
     }
 }
 
-test "S3 behind a custom endpoint is presigned with the bucket in the path, and temporary keys with their token" {
+test "S3 behind a custom endpoint is presigned with the bucket where the addressing style puts it, and temporary keys with their token" {
     let keys = aws.Credentials { access_key_id: "AKIDEXAMPLE", secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", session_token: "a/b+c=" }
-    let local = aws.Config { region_name: "eu-west-1", endpoint_url: "http://localhost:9297" }
+    let local = aws.Config { region_name: "eu-west-1", endpoint_url: "http://localhost:9297", s3_addressing_style: .Path }
+    // Nothing said: in the host name, as for Java.
+    let named = aws.Config { region_name: "eu-west-1", endpoint_url: "http://localhost:9297" }
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(keys), aws.Signer.SigV4, SumFake(s3_answer([], "")), aws.Call.Live(named) } {
+        let get = aws.s3.presign.get_object(aws.s3.GetObjectRequest { bucket: "my-bucket", key: "k" }, 60)?
+        assert get.url.starts_with("http://my-bucket.localhost:9297/k?x-id=GetObject&")
+    }
     provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(keys), aws.Signer.SigV4, SumFake(s3_answer([], "")), aws.Call.Live(local) } {
         let get = aws.s3.presign.get_object(aws.s3.GetObjectRequest { bucket: "my-bucket", key: "k" }, 60)?
         assert get.url == "http://localhost:9297/my-bucket/k?x-id=GetObject&${signed_at_zero("AKIDEXAMPLE", 60)}&X-Amz-SignedHeaders=host&X-Amz-Security-Token=a%2Fb%2Bc%3D&X-Amz-Signature=8a1ae11b0e3928669e2ff406d4d48970f28bc4e557329c35f68fb4ed721f0304"
@@ -265,7 +276,7 @@ test "the generated S3 client presigns an upload without a checksum of a body, a
     }
     // An endpoint written with the port of its scheme: the URL names none, as the host that
     // was signed names none. botocore signs the same host and gives the same signature.
-    provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(sum_keys()), aws.Signer.SigV4, SumFake(s3_answer([], "")), aws.Call.Live(aws.Config { region_name: "eu-west-1", endpoint_url: "http://localhost:80" }) } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(sum_keys()), aws.Signer.SigV4, SumFake(s3_answer([], "")), aws.Call.Live(aws.Config { region_name: "eu-west-1", endpoint_url: "http://localhost:80", s3_addressing_style: .Path }) } {
         let get = aws.s3.presign.get_object(aws.s3.GetObjectRequest { bucket: "my-bucket", key: "k" }, 60)?
         assert get.url == "http://localhost/my-bucket/k?x-id=GetObject&${signed}&X-Amz-SignedHeaders=host&X-Amz-Signature=3ed0a8effdfa7f1af924a1a5b582b774bcff818ae09bb3e543f0f823713c2f67"
     }

@@ -10,7 +10,9 @@ pub fn bucket_exists(input: aws.s3.HeadBucketRequest, options: aws.WaitOptions) 
         max_delay_s: 120,
         acceptors: [
             aws.Acceptor.answered(true, .Success),
-            aws.Acceptor.failed("NotFound", .Retry),
+            aws.Acceptor.status(301, .Success),
+            aws.Acceptor.status(403, .Success),
+            aws.Acceptor.status(404, .Retry),
         ],
     }
     waiter.wait(options, { => try aws.s3.S3.head_bucket(input) }, { _ => aws.jmespath.Value.Null })?
@@ -24,7 +26,7 @@ pub fn bucket_not_exists(input: aws.s3.HeadBucketRequest, options: aws.WaitOptio
         min_delay_s: 5,
         max_delay_s: 120,
         acceptors: [
-            aws.Acceptor.failed("NotFound", .Success),
+            aws.Acceptor.status(404, .Success),
         ],
     }
     waiter.wait(options, { => try aws.s3.S3.head_bucket(input) }, { _ => aws.jmespath.Value.Null })?
@@ -39,7 +41,7 @@ pub fn object_exists(input: aws.s3.HeadObjectRequest, options: aws.WaitOptions) 
         max_delay_s: 120,
         acceptors: [
             aws.Acceptor.answered(true, .Success),
-            aws.Acceptor.failed("NotFound", .Retry),
+            aws.Acceptor.status(404, .Retry),
         ],
     }
     waiter.wait(options, { => try aws.s3.S3.head_object(input) }, { _ => aws.jmespath.Value.Null })?
@@ -53,7 +55,7 @@ pub fn object_not_exists(input: aws.s3.HeadObjectRequest, options: aws.WaitOptio
         min_delay_s: 5,
         max_delay_s: 120,
         acceptors: [
-            aws.Acceptor.failed("NotFound", .Success),
+            aws.Acceptor.status(404, .Success),
         ],
     }
     waiter.wait(options, { => try aws.s3.S3.head_object(input) }, { _ => aws.jmespath.Value.Null })?

@@ -167,7 +167,7 @@ test "a HEAD that is answered with a bare 301 or 400 is sent again where the buc
         // question would be the call itself.
         ExpressCtl.answers([elsewhere(400, "", "")])
         let refused = try aws.s3.S3.head_bucket(aws.s3.HeadBucketRequest { bucket: "fourth-bucket" })
-        assert refused is .Err(e) && e.status == 400 && e.code == "BadRequest"
+        assert refused is .Err(e) && e.status == 400 && e.code == ""
         assert ExpressCtl.sent().len() == 8
 
         // A 403 or a 404 says nothing of regions, whatever header comes with it.
@@ -311,7 +311,7 @@ test "a question that finds no region leaves the call with the error it was refu
 test "what is not a call to a bucket by its name is not sent anywhere else" {
     let redirecting: Vec<Result<aws.HttpResponse, aws.Error>> = [elsewhere(301, "us-west-2", permanent_redirect())]
     // With an address of the settings' own.
-    let own = aws.Config { region_name: "eu-west-1", endpoint_url: "https://store.example.com" }
+    let own = aws.Config { region_name: "eu-west-1", endpoint_url: "https://store.example.com", s3_addressing_style: .Path }
     provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(own), aws.Call.S3Redirect(own), aws.s3.S3.Live } {
         ExpressCtl.answers(redirecting)
         assert head_outcome("k") == "PermanentRedirect"
@@ -426,7 +426,7 @@ test "a region of another partition, and a name that is no region of any, is not
         provide { std.sys.Random.Fixed, std.sys.Clock.Test, ExpressFake([]), aws.Signer.SigV4, aws.Call.Live(there), aws.Call.S3Redirect(there), aws.s3.S3.Live } {
             for name in ["us-east-1", "eu-west-1", "us-iso-east-1"] {
                 ExpressCtl.answers([elsewhere(301, name, "")])
-                assert head_outcome("k") == "MovedPermanently"
+                assert head_outcome("k") == ""
             }
             assert ExpressCtl.sent().len() == 3
             assert all_stayed_in(home, if home == "cn-north-1" { "my-bucket.s3.cn-north-1.amazonaws.com.cn" } else { "my-bucket.s3.us-gov-west-1.amazonaws.com" })
@@ -457,9 +457,8 @@ test "a region is remembered only once Amazon S3 has answered the call there" {
         // where the settings say.
         let unproven: Vec<(Result<aws.HttpResponse, aws.Error>, str)> = [
             (no_answer(), "ConnectionError"),
-            (express_error(404, "NoSuchBucket"), "NoSuchBucket"),
-            (elsewhere(301, "us-east-2", ""), "MovedPermanently"),
-            (elsewhere(400, "", ""), "BadRequest"),
+            (elsewhere(301, "us-east-2", ""), ""),
+            (elsewhere(400, "", ""), ""),
         ]
         for (second, code) in unproven {
             let from = ExpressCtl.sent().len()
@@ -468,13 +467,21 @@ test "a region is remembered only once Amazon S3 has answered the call there" {
             assert head_outcome("k") == "ok"
             assert went_to(from) == ["HEAD my-bucket.s3.eu-west-1.amazonaws.com/k", "HEAD my-bucket.s3.us-west-2.amazonaws.com/k", "HEAD my-bucket.s3.eu-west-1.amazonaws.com/k"]
         }
+        // "No such bucket" is said in a document, which the answer to a `HEAD` has not (a 404
+        // to `HeadObject` is `NoSuchKey`, as for Java): a listing is told so.
+        let from_list = ExpressCtl.sent().len()
+        ExpressCtl.answers([elsewhere(301, "us-west-2", ""), express_error(404, "NoSuchBucket")])
+        let listed = try aws.s3.S3.list_objects_v2(aws.s3.ListObjectsV2Request { bucket: ELSEWHERE_BUCKET })
+        assert listed is .Err(e) && e.code == "NoSuchBucket"
+        assert head_outcome("k") == "ok"
+        assert went_to(from_list) == ["GET my-bucket.s3.eu-west-1.amazonaws.com/?list-type=2", "GET my-bucket.s3.us-west-2.amazonaws.com/?list-type=2", "HEAD my-bucket.s3.eu-west-1.amazonaws.com/k"]
         // An answer of Amazon S3 about the call itself, a failure as much as a success: the
         // bucket is there, and the next call goes there at once.
         let proven: Vec<(str, Result<aws.HttpResponse, aws.Error>, str)> = [
             ("bucket-a", express_error(404, "NoSuchKey"), "NoSuchKey"),
             ("bucket-b", express_error(403, "AccessDenied"), "AccessDenied"),
             ("bucket-c", express_error(503, "SlowDown"), "SlowDown"),
-            ("bucket-d", elsewhere(404, "", ""), "NotFound"),
+            ("bucket-d", elsewhere(404, "", ""), "NoSuchKey"),
         ]
         for (bucket, second, code) in proven {
             let from = ExpressCtl.sent().len()
@@ -556,7 +563,7 @@ test "a remembered region that is found wrong is dropped, and costs one request"
         let from_g = ExpressCtl.sent().len() + 2
         learn_us_west_2("bucket-g")?
         ExpressCtl.answers([express_error(403, "AccessDenied"), express_error(503, "SlowDown"), elsewhere(404, "", "")])
-        for code in ["AccessDenied", "SlowDown", "NotFound"] {
+        for code in ["AccessDenied", "SlowDown", "NoSuchKey"] {
             let failed = try express_head("bucket-g", "k")
             assert failed is .Err(e) && e.code == code
         }

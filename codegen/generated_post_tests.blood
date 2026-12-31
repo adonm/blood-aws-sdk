@@ -63,7 +63,7 @@ test "the generated S3 client presigns the form of an upload from a browser, and
 
 test "a form is presigned for the endpoint the settings name, with a session token, through the layers over the call" {
     let temporary = aws.Credentials { access_key_id: "ASIAEXAMPLE", secret_access_key: "secret", session_token: "a/b+c=" }
-    let local = aws.Config { region_name: "eu-west-1", endpoint_url: "http://localhost:9297" }
+    let local = aws.Config { region_name: "eu-west-1", endpoint_url: "http://localhost:9297", s3_addressing_style: .Path }
     provide { std.sys.Random.Fixed, std.sys.Clock.Test, aws.CredentialsProvider.Static(temporary), aws.Signer.SigV4, SumFake(s3_answer([], "")), aws.Call.Live(local), aws.Call.S3Redirect(local), aws.Call.Retry.Simple(aws.RetryPolicy {}) } {
         let post = aws.s3.presign.post_object("my-bucket", "k", 60)?
         assert post.url == "http://localhost:9297/my-bucket"

@@ -346,14 +346,14 @@ test "the codes that are sent again and the codes that are throttling are Java's
 
 test "an expired token the service declares as an error of its own is not sent again for its code" {
     let api = rt_call("Demo").api
-    let undeclared = aws.internal.error_for(api, HttpResponse { status: 400, headers: [Header { name: "x-amzn-errortype", value: "ExpiredTokenException" }] })
+    let undeclared = aws.internal.error_for(api, "Demo", HttpResponse { status: 400, headers: [Header { name: "x-amzn-errortype", value: "ExpiredTokenException" }] })
     assert undeclared.is("ExpiredTokenException") && undeclared.retryable
     api.token_errors = "ExpiredTokenException"
-    let declared = aws.internal.error_for(api, HttpResponse { status: 400, headers: [Header { name: "x-amzn-errortype", value: "ExpiredTokenException" }] })
+    let declared = aws.internal.error_for(api, "Demo", HttpResponse { status: 400, headers: [Header { name: "x-amzn-errortype", value: "ExpiredTokenException" }] })
     assert declared.is("ExpiredTokenException") && !declared.retryable
     // Its status still counts, and the other code is not the one declared.
-    assert aws.internal.error_for(api, HttpResponse { status: 503, headers: [Header { name: "x-amzn-errortype", value: "ExpiredTokenException" }] }).retryable
-    assert aws.internal.error_for(api, HttpResponse { status: 400, headers: [Header { name: "x-amzn-errortype", value: "ExpiredToken" }] }).retryable
+    assert aws.internal.error_for(api, "Demo", HttpResponse { status: 503, headers: [Header { name: "x-amzn-errortype", value: "ExpiredTokenException" }] }).retryable
+    assert aws.internal.error_for(api, "Demo", HttpResponse { status: 400, headers: [Header { name: "x-amzn-errortype", value: "ExpiredToken" }] }).retryable
 }
 
 test "a success gives back what the last retry took, and the quota never holds more than it started with" {

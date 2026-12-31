@@ -776,13 +776,15 @@ priv struct TailLine {
 @derive(Default)
 priv struct TailEvents {
     line: Option<TailLine> = .None
+    /// The name of an event the union does not know.
+    unknown: str = ""
 }
 
 impl aws.EventUnion for TailEvents {
     fn from_event(name: str, payload: [u8]) -> Option<TailEvents> fails { aws.Error } {
         match name {
             "line" => .Some(TailEvents { line: .Some(aws.internal.event_json<TailLine>(payload)?) }),
-            _ => .None,
+            _ => .Some(TailEvents { unknown: name.clone() }),
         }
     }
 
@@ -868,7 +870,7 @@ priv fn tail_told(read: std.sync.Atomic<u64>) -> str needs { TailDemo, aws.Call 
         let next = try answer.next()
         match next {
             .Ok(.Some(event)) => {
-                out.push("${(event.line ?? TailLine {}).text ?? "?"}|")
+                out.push(if event.unknown.is_empty() { "${(event.line ?? TailLine {}).text ?? "?"}|" } else { "unknown ${event.unknown}|" })
                 read.store(1, std.sync.Ordering.SeqCst)
             },
             .Ok(.None) => {
@@ -908,9 +910,9 @@ test "a client reads the events of an answer as the service sends them, over a r
                 std.tasks.Task.join(move client)
             }
             // The session came with the head; the first line was handed over while the
-            // second was half sent; the event nobody knows was passed over; and the error
+            // second was half sent; the event nobody knows was handed over by its name; and the error
             // of the model ended the stream under its code.
-            assert outcome? == "s-7>one|two|!ThrottlingException: slow down (tail-1)"
+            assert outcome? == "s-7>one|two|unknown heartbeat|!ThrottlingException: slow down (tail-1)"
             assert early.load(std.sync.Ordering.SeqCst) == 1
         }
     }

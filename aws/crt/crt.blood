@@ -362,7 +362,17 @@ pub linear struct Runtime {
 
 priv fn err_text(buf: [u8], len: u64, fallback: str) -> str {
     if len == 0 || len > buf.len() { return fallback.clone() }
+    // The words of a failure, to show: nothing is decided on them.
     std.text.from_utf8_lossy(buf[0..len])
+}
+
+/// The text the C side handed over as `bytes`, which is `what`. It is UTF-8: bytes that are
+/// not fail by what they were to be, and are not made a text with U+FFFD in it, which would
+/// be a key, a token, a region or a header nobody gave.
+priv fn handed_over(bytes: [u8], what: str) -> str fails { aws.Error } {
+    try { std.text.from_utf8(bytes.to_vec())? } catch {
+        _ => fail aws.Error { kind: .Serialization, code: aws.error.MALFORMED_RESPONSE, message: "${what} is not UTF-8 (${bytes.len()} bytes)" },
+    }
 }
 
 /// What a failed shim call means to `aws`. `resolving` says the call was after credentials.
@@ -430,23 +440,35 @@ priv fn pack_headers(headers: Vec<aws.Header>) -> Vec<u8> fails { aws.Error } {
     std.bytes.of_str(out)
 }
 
-priv fn unpack_headers(blob: [u8]) -> Vec<aws.Header> {
-    let lines = std.text.split(std.text.from_utf8_lossy(blob), "\n")
+/// The headers the C side packed as lines, a name and then its value. Each is UTF-8: a
+/// response with a header that is not fails by the name of that header, and the header is not
+/// handed over with U+FFFD where its bytes were (it was, before 2.0.0).
+priv fn unpack_headers(blob: [u8]) -> Vec<aws.Header> fails { aws.Error } {
+    let lines: Vec<Vec<u8>> = []
+    let from: u64 = 0
+    for i in 0..blob.len() {
+        if blob[i] == '\n' {
+            lines.push(blob[from..i].to_vec())
+            from = i + 1
+        }
+    }
+    lines.push(blob[from..blob.len()].to_vec())
     let out: Vec<aws.Header> = []
     loop (i: u64 = 0) {
         if i + 1 >= lines.len() { break }
-        out.push(aws.Header { name: lines[i].clone(), value: lines[i + 1].clone() })
+        let name = handed_over(lines[i], "the name of a header")?
+        out.push(aws.Header { name: name.clone(), value: handed_over(lines[i + 1], "the value of the header `${name}`")? })
         continue(i + 2)
     }
     out
 }
 
-priv fn result_headers(result: std.ffi.MutPtr<u8>) -> Vec<aws.Header> needs { Native } {
+priv fn result_headers(result: std.ffi.MutPtr<u8>) -> Vec<aws.Header> needs { Native } fails { aws.Error } {
     let len = Native.result_headers_len(result).to_u64()
     if len == 0 { return [] }
     let out = std.Vec.zeroed_u8(len)
     let n = Native.result_copy_headers(result, mut out.slice_mut(0, len)).to_u64()
-    unpack_headers(out[0..n])
+    unpack_headers(out[0..n])?
 }
 
 priv fn result_body(result: std.ffi.MutPtr<u8>) -> Vec<u8> needs { Native } {
@@ -584,7 +606,7 @@ priv fn send_on(h: Handle, req: aws.HttpRequest, timeout_ms: u64, how: Waiting) 
         if opened is .Some(head) {
             // From here to the return nothing fails: the open response is the caller's to close.
             defer Native.result_free(head)
-            return aws.HttpResponse { status: Native.result_status(head).to_u16(), headers: result_headers(head), stream }
+            return aws.HttpResponse { status: Native.result_status(head).to_u16(), headers: result_headers(head)?, stream }
         }
         if code != NOT_A_STREAM {
             fail failure(code, err_text(err_buf, err_len.to_u64(), "the response was not opened"), false)
@@ -597,7 +619,7 @@ priv fn send_on(h: Handle, req: aws.HttpRequest, timeout_ms: u64, how: Waiting) 
     defer Native.result_free(result)
     aws.HttpResponse {
         status: Native.result_status(result).to_u16(),
-        headers: result_headers(result),
+        headers: result_headers(result)?,
         body: result_body(result),
     }
 }
@@ -913,12 +935,12 @@ priv fn answer_on(h: Handle, upload: u64, how: Waiting) -> aws.HttpResponse need
     defer Native.result_free(result)
     if open != 0 {
         // The response is open under the number the request had: the caller's to read and close.
-        return aws.HttpResponse { status: Native.result_status(result).to_u16(), headers: result_headers(result), stream: upload }
+        return aws.HttpResponse { status: Native.result_status(result).to_u16(), headers: result_headers(result)?, stream: upload }
     }
     Native.stream_close(h.id, upload)
     aws.HttpResponse {
         status: Native.result_status(result).to_u16(),
-        headers: result_headers(result),
+        headers: result_headers(result)?,
         body: result_body(result),
     }
 }
@@ -967,7 +989,7 @@ priv fn sign_request(
     aws.HttpRequest {
         method: req.method.clone(),
         url: req.url.clone(),
-        headers: result_headers(result),
+        headers: result_headers(result)?,
         body: req.body.clone(),
         streamed: req.streamed,
         payload: req.payload.clone(),
@@ -1090,10 +1112,10 @@ priv fn credentials_on(h: Handle, timeout_ms: u64) -> aws.Credentials needs { Na
         fail failure(code, err_text(err_buf, err_len.to_u64(), "no credentials were found"), true)
     }
     aws.Credentials {
-        access_key_id: std.text.from_utf8_lossy(access_key[0..access_key_len.to_u64()]),
-        secret_access_key: std.text.from_utf8_lossy(secret_key[0..secret_key_len.to_u64()]),
-        session_token: std.text.from_utf8_lossy(token[0..token_len.to_u64()]),
-        account_id: std.text.from_utf8_lossy(account[0..account_len.to_u64()]),
+        access_key_id: handed_over(access_key[0..access_key_len.to_u64()], "the access key id of the credentials")?,
+        secret_access_key: handed_over(secret_key[0..secret_key_len.to_u64()], "the secret access key of the credentials")?,
+        session_token: handed_over(token[0..token_len.to_u64()], "the session token of the credentials")?,
+        account_id: handed_over(account[0..account_len.to_u64()], "the account id of the credentials")?,
     }
 }
 
@@ -1127,8 +1149,8 @@ priv fn identity_on(h: Handle, timeout_ms: u64) -> Identity needs { Native } fai
         fail failure(code, err_text(err_buf, err_len.to_u64(), "no credentials were found"), true)
     }
     Identity {
-        key_id: std.text.from_utf8_lossy(access_key[0..access_key_len.to_u64()]),
-        account_id: std.text.from_utf8_lossy(account[0..account_len.to_u64()]),
+        key_id: handed_over(access_key[0..access_key_len.to_u64()], "the access key id of the credentials")?,
+        account_id: handed_over(account[0..account_len.to_u64()], "the account id of the credentials")?,
     }
 }
 
@@ -1157,7 +1179,7 @@ priv fn sso_token_on(h: Handle, timeout_ms: u64) -> str needs { Native } fails {
     if code != 0 {
         fail token_failure(code, err_text(err_buf, err_len.to_u64(), "no bearer token was found"))
     }
-    std.text.from_utf8_lossy(token[0..token_len.to_u64()])
+    handed_over(token[0..token_len.to_u64()], "the bearer token")?
 }
 
 /// What a failed lookup of a bearer token means to `aws`: no token, where a lookup of
@@ -1191,7 +1213,7 @@ priv fn profile_region_in(config_file: str, profile: str) -> Option<str> needs {
     let out = std.Vec.zeroed_u8(REGION_CAP)
     let out_len = std.ffi.CSize.from_u64(0)
     let code = Native.profile_region(config_file, profile, mut out.slice_mut(0, REGION_CAP), mut out_len)
-    let name = if code == 0 { std.text.from_utf8_lossy(out[0..out_len.to_u64()]) } else { "" }
+    let name = if code == 0 { handed_over(out[0..out_len.to_u64()], "the region of the profile `${profile}`")? } else { "" }
     if code == 0 && name.is_empty() { return .None }
     if code != 0 || !aws.region_ok(name) {
         let which = if profile.is_empty() { "the profile the environment selects" } else { "the profile `${profile}`" }
@@ -1235,6 +1257,7 @@ priv fn config_in(options: Options, config_file: str) -> aws.Config needs { Nati
 pub fn error_text(code: i32) -> str needs { Native } {
     let out = std.Vec.zeroed_u8(ERR_CAP)
     let n = Native.error_text(code, mut out.slice_mut(0, ERR_CAP)).to_u64()
+    // The name and the description of an error, to show: nothing is decided on them.
     std.text.from_utf8_lossy(out[0..n])
 }
 

@@ -520,7 +520,10 @@ test "an S3 error is matched by its generated code, and one without a body by it
             assert false
             return
         }
-        assert e.is("NotFound")
+        // No code comes with it; the AWS SDK for Java v2 calls this one `NoSuchKey`, and so
+        // does this client (`aws.internal.error_for`).
+        assert e.is(aws.s3.error.NO_SUCH_KEY) && e.message == "The specified key does not exist."
+        assert !e.is("NotFound")
         assert e.status == 404
         assert e.request_id == "318BC8BC143432E5"
     }

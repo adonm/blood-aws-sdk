@@ -904,8 +904,9 @@ test "an awsQuery error document gives the code, the message and the request" {
     })
     assert slow.is("Throttling") && slow.retryable && slow.request_id == "from-header"
 
-    // No document at all: the status names the error.
-    assert aws.internal.error_of("awsQuery", HttpResponse { status: 503 }).is("ServiceUnavailable")
+    // No document at all: no code, and the status is what is known.
+    let bare = aws.internal.error_of("awsQuery", HttpResponse { status: 503 })
+    assert bare.code == "" && bare.status == 503
     assert aws.internal.error_of("awsQuery", HttpResponse { status: 503 }).retryable
 }
 

@@ -39,7 +39,7 @@ impl EventUnion for EvFeed {
             "tick" => .Some(.Tick(aws.internal.event_json<EvTick>(payload)?)),
             "chunk" => .Some(.Chunk(EvChunk { bytes: .Some(Blob { bytes: payload.to_vec() }) })),
             "done" => .Some(.Done(aws.internal.event_json<EvDone>(payload)?)),
-            _ => .None,
+            _ => .Some(.Unknown(aws.UnknownMember { name: name.clone() })),
         }
     }
 
@@ -97,7 +97,7 @@ impl EventUnion for EvCborFeed {
     fn from_event(name: str, payload: [u8]) -> Option<EvCborFeed> fails { Error } {
         match name {
             "tick" => .Some(.Tick(aws.internal.event_cbor<EvCborTick>(payload)?)),
-            _ => .None,
+            _ => .Some(.Unknown(aws.UnknownMember { name: name.clone() })),
         }
     }
 
@@ -291,7 +291,7 @@ priv fn ev_shown(e: EvFeed) -> str {
         },
         .Chunk(chunk) => "chunk ${std.enc.hex_str((chunk.bytes.clone() ?? Blob { bytes: [] }).bytes)}",
         .Done(_) => "done",
-        .Unknown(_) => "nothing",
+        .Unknown(member) => "unknown ${member.name}",
     }
 }
 
@@ -373,18 +373,51 @@ test "a stream that says nothing of the output starts with its first event" {
     }
 }
 
-test "an event this client does not know is passed over" {
+test "an event this client does not know is handed over as the unknown member of its union, with its name" {
+    // As the AWS SDK for Java v2 hands it to `visitDefault`. (It was passed over in silence
+    // before 2.0.0.)
     let tape = ev_tape([
         ev_event("initial-response", "{}"),
         ev_event("tick", "{\"n\":1}"),
         ev_event("brandNew", "{\"anything\":[1,2,3]}"),
-        // A message that says neither what it is nor what it is called.
-        ev_message([], std.bytes.of_str("?")),
         ev_event("done", ""),
     ])
     provide { Spooled(tape, 6, 0, 0) } {
-        assert ev_listen()? == "->tick 1|done|."
+        assert ev_listen()? == "->tick 1|unknown brandNew|done|."
     }
+}
+
+/// What the first ask of a stream that is the one message `message` fails with.
+priv fn ev_first_failure(message: Vec<u8>) -> str {
+    provide { Spooled(ev_tape([message.clone(), ev_event("done", "")]), 6, 0, 0) } {
+        let begun = try aws.internal.call_json_events<EvAsk, EvStarted, EvFeed>(ev_api("awsJson1_0"), "Listen", "", "", EvAsk {})
+        let .Ok(feed) = begun else { return "the call failed" }
+        defer feed.close()
+        let first = try feed.next()
+        let second = try feed.next()
+        // The message after the one that says nothing of itself is still read.
+        let after = if second is .Ok(.Some(e)) { ev_shown(e) } else { "nothing after" }
+        match first {
+            .Ok(_) => "read",
+            .Err(e) => "${e.kind.name()} ${e.code} [${e.request_id}]: ${e.message} / ${after}",
+        }
+    }
+}
+
+test "a message that does not say what it is is not taken for an event, and fails by the header it lacks" {
+    // Before 2.0.0 a message without `:message-type` was read as an event, and an event
+    // without `:event-type` as one nobody knows, which was passed over. Java fails on both.
+    assert ev_first_failure(ev_message([], std.bytes.of_str("?"))) == "serialization MalformedEvent [req-1]: a message has no `:message-type` header, so what it is cannot be told / done"
+    assert ev_first_failure(ev_message([":event-type", "tick"], std.bytes.of_str("{\"n\":1}"))) == "serialization MalformedEvent [req-1]: a message has no `:message-type` header, so what it is cannot be told / done"
+    assert ev_first_failure(ev_message([":message-type", "event"], std.bytes.of_str("{\"n\":1}"))) == "serialization MalformedEvent [req-1]: a message has no `:event-type` header, so what it is cannot be told / done"
+    // A header of that name that is no text says nothing either.
+    let typed = aws.eventstream.encode(aws.eventstream.Message { headers: [aws.eventstream.Header { name: ":message-type", value: aws.eventstream.Value.Int { value: 1 } }] }) ?? []
+    assert ev_first_failure(typed) == "serialization MalformedEvent [req-1]: the header `:message-type` of a message is an integer, not a text / done"
+    let coded = aws.eventstream.encode(aws.eventstream.Message { headers: [
+        aws.eventstream.Header { name: ":message-type", value: aws.eventstream.Value.Text { value: "exception" } },
+        aws.eventstream.Header { name: ":exception-type", value: aws.eventstream.Value.Bool { value: true } },
+    ] }) ?? []
+    assert ev_first_failure(coded) == "serialization MalformedEvent [req-1]: the header `:exception-type` of a message is a boolean, not a text / done"
 }
 
 /// Calls `Listen` and asks its stream for `asks` events, however each ask ends.
@@ -469,7 +502,7 @@ test "an error the model does not have says its code and message in headers" {
         assert ev_asked(3)? == "tick 1|${failure}${failure}"
     }
     provide { Spooled(ev_tape([ev_message([":message-type", "error"], [])]), 8, 0, 0) } {
-        assert ev_asked(1)? == "!service UnknownError:  [req-1] status=0 retryable=false|"
+        assert ev_asked(1)? == "!service :  [req-1] status=0 retryable=false|"
     }
 }
 
@@ -649,13 +682,14 @@ priv fn ev_rest_listen() -> str needs { Call } fails { Error } {
 
 test "a REST operation reads its output from the head of the response and its events from the body" {
     let tape = ev_tape([
-        // Not what a REST service sends, and no reason to fail: it is passed over.
+        // Not what a REST service sends: an event like any other the union does not know,
+        // which is handed over as its unknown member and not passed over.
         ev_event("initial-response", "{\"sessionId\":\"ignored\"}"),
         ev_event("tick", "{\"n\":1}"),
         ev_event("done", ""),
     ])
     provide { Spooled(tape, 12, 0, 0) } {
-        assert ev_rest_listen()? == "s-9 200>tick 1|done|."
+        assert ev_rest_listen()? == "s-9 200>unknown initial-response|tick 1|done|."
         let sent = SpoolCtl.sent()
         assert sent[0].streamed
         assert sent[0].method == "POST"
@@ -684,7 +718,7 @@ test "the payload of an XML event is read whatever its root is called" {
     let xml = aws.internal.event_exception("restXml", "NoSuchThing", 404, std.bytes.of_str("<NoSuchThing><Message>gone</Message></NoSuchThing>"), "r")
     assert xml.code == "NoSuchThing" && xml.message == "gone" && xml.request_id == "r" && xml.kind == .Service
     let json = aws.internal.event_exception("restJson1", "", 0, std.bytes.of_str("{\"errorMessage\":\"odd\"}"), "")
-    assert json.code == "UnknownError" && json.message == "odd"
+    assert json.code == "" && !json.has_code() && json.message == "odd"
 }
 
 priv fn ev_fake() -> Events<EvStarted, EvFeed> {
@@ -843,11 +877,19 @@ test "a stream that begins with an error lets the call return, and fails the fir
     }
     // An exception that does not say which.
     provide { Spooled(ev_tape([ev_message([":message-type", "exception"], std.bytes.of_str("{\"message\":\"m\"}"))]), 8, 0, 0) } {
-        assert ev_listened(1) == "returned: !UnknownError [req-1]|"
+        assert ev_listened(1) == "returned: ! [req-1]|"
     }
-    // A kind of message nobody knows, and an initial response that comes late: both passed over.
+    // A kind of message nobody knows fails the ask that meets it, by its kind, and the
+    // messages after it are still there (Java drops it with a line in its debug log). An
+    // initial response that comes late is an event the union does not know.
     provide { Spooled(ev_tape([ev_message([":message-type", "ping"], []), ev_event("tick", "{\"n\":1}"), ev_event("initial-response", "{\"sessionId\":\"late\"}"), ev_event("done", "")]), 8, 0, 0) } {
-        assert ev_listened(3) == "returned: tick 1|done|.|"
+        assert ev_listened(5) == "returned: !MalformedEvent [req-1]|tick 1|unknown initial-response|done|.|"
+    }
+    provide { Spooled(ev_tape([ev_message([":message-type", "ping"], [])]), 8, 0, 0) } {
+        let feed = aws.internal.call_json_events<EvAsk, EvStarted, EvFeed>(ev_api("awsJson1_0"), "Listen", "", "", EvAsk {})?
+        defer feed.close()
+        let out = try feed.next()
+        assert out is .Err(e) && e.kind == .Serialization && e.message == "a message says it is of the type `ping`, and this client knows `event`, `exception` and `error`"
     }
 }
 

@@ -376,7 +376,7 @@ test "fuzz json.answer: an answer and an error of the JSON protocols are read, o
             }
             for protocol in ["awsJson1_0", "awsJson1_1", "restJson1"] {
                 let e = error_of(protocol, aws.HttpResponse { status, headers: headers.clone(), body: input.clone() })
-                run.check(e.kind == .Service && !e.code.is_empty() && e.status == status, "${protocol}: an error without a code, or not of the service")
+                run.check(e.kind == .Service && e.status == status, "${protocol}: an error that is not of the service, or lost its status")
                 run.check(!std.text.contains(e.code, ":"), "${protocol}: the code of an error kept the address behind its name: `${e.code}`")
                 run.check(e.body.len() <= aws.ERROR_BODY_MAX, "an error that keeps more of its body than it may")
                 let _: FuzzJsonAnswer = error_json<FuzzJsonAnswer>(e)

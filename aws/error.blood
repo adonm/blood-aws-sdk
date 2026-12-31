@@ -44,9 +44,13 @@ pub struct Error {
     pub kind: ErrorKind
     /// What went wrong, as a name a program compares with. Of a `.Service` error: the code the
     /// service sent, a constant of the `error` namespace of its package
-    /// (`aws.sqs.error.QUEUE_DOES_NOT_EXIST`), or, when it sent none, the name of the HTTP
-    /// status (`aws.error.NOT_FOUND`). Of any other kind: one of the client's own codes, a
-    /// constant of `aws.error` (`aws.error.TIMEOUT`).
+    /// (`aws.sqs.error.QUEUE_DOES_NOT_EXIST`). Empty when the service sent none, as the
+    /// answer to a `HEAD` request and the page of a proxy do: nothing is made up from the
+    /// HTTP status, which `status` holds (`has_code`). The AWS SDK for Java v2 has `null`
+    /// there (`AwsErrorDetails.errorCode()`; `AwsXmlErrorUnmarshaller.java:145-150`,
+    /// `JsonErrorCodeParser.java:62-71`), with the exceptions of Amazon S3 it makes itself
+    /// (`aws.internal.error_for`). Of any other kind: one of the client's own codes, a
+    /// constant of `aws.error` (`aws.error.TIMEOUT`), never empty.
     pub code: str
     /// What went wrong, for a person: the service's message, or this client's. Not for a
     /// program to compare with.
@@ -78,7 +82,7 @@ pub const ERROR_BODY_MAX: u64 = 1048576
 
 /// One line for logs and for `main`'s last `catch`.
 pub fn Error.describe(e: Error) -> str {
-    let s = "${e.kind.name()} error ${e.code}"
+    let s = if e.code.is_empty() { "${e.kind.name()} error without a code" } else { "${e.kind.name()} error ${e.code}" }
     if e.status != 0 { s.push(" (HTTP ${e.status})") }
     if !e.message.is_empty() { s.push(": ${e.message}") }
     if !e.request_id.is_empty() { s.push(" [request ${e.request_id}]") }
@@ -87,13 +91,19 @@ pub fn Error.describe(e: Error) -> str {
 
 /// Whether `e` is the service error named `code`: an error response of the service
 /// (`kind` is `.Service`) with that code. The form for the codes of a service
-/// (`e.is(aws.sqs.error.QUEUE_DOES_NOT_EXIST)`) and for the names this client gives an error
-/// response that carries no code (`e.is(aws.error.NOT_FOUND)`).
+/// (`e.is(aws.sqs.error.QUEUE_DOES_NOT_EXIST)`). An error response that carries no code is
+/// none of them: ask for its status (`e.kind == .Service && e.status == 404`).
 ///
 /// Never true for a failure made on this side: `e.is(aws.error.TIMEOUT)` is always false,
 /// and `failed_as` is the form for those codes.
 pub fn Error.is(e: Error, code: str) -> bool {
-    e.kind == .Service && e.code == code
+    e.kind == .Service && !code.is_empty() && e.code == code
+}
+
+/// Whether `e` carries a code. False only for an error response in which the service sent
+/// none (`code` is then empty).
+pub fn Error.has_code(e: Error) -> bool {
+    !e.code.is_empty()
 }
 
 /// Whether `e` is the failure of this client named `code`: one that is no error response of

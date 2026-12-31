@@ -193,9 +193,10 @@ pub trait RestOutput {
     /// Support. The output, each member read from its place of the response.
     fn unbind(resp: HttpResponse) -> Self fails { Error }
 
-    /// Support. Whether `unbind` reads the body as an XML document, and so takes an error document in
-    /// a successful answer as the failure of the call (`Request.late_errors`). The deriver says
-    /// yes for an output with members in an XML body.
+    /// Support. Whether `unbind` reads the body as an XML document. Of Amazon S3, and of no
+    /// other service, an error document in a successful answer to such a call is the failure
+    /// of the call (`aws.internal.late_errors_of`, `Request.late_errors`). The deriver says yes
+    /// for an output with members in an XML body.
     fn xml_document() -> bool { false }
 }
 
@@ -276,7 +277,9 @@ impl<M: HttpMap> HttpMap for Option<M> {
 pub trait Payload {
     /// The body, or nothing for an absent value.
     fn to_payload(x: Self) -> Option<Vec<u8>>
-    fn from_payload(body: Vec<u8>) -> Self
+    /// The member a body is. It fails for a body the member cannot hold: a text that is not
+    /// UTF-8.
+    fn from_payload(body: Vec<u8>) -> Self fails { aws.Error }
 }
 
 impl Payload for Blob {
@@ -284,7 +287,7 @@ impl Payload for Blob {
         .Some(x.bytes.clone())
     }
 
-    fn from_payload(body: Vec<u8>) -> Blob {
+    fn from_payload(body: Vec<u8>) -> Blob fails { aws.Error } {
         Blob { bytes: body.clone() }
     }
 }
@@ -294,8 +297,17 @@ impl Payload for str {
         .Some(std.bytes.of_str(x))
     }
 
-    fn from_payload(body: Vec<u8>) -> str {
-        std.text.from_utf8_lossy(body)
+    /// A body that is a text is UTF-8. One that is not fails the read as `MalformedResponse`
+    /// and is not handed over with U+FFFD where its bytes were, which is a text nobody sent
+    /// (it was, before 2.0.0).
+    ///
+    /// Not Java's, as far as this was looked up: Java makes a `String` of bytes with
+    /// replacement characters, in silence; where the AWS SDK for Java v2 decodes a string
+    /// payload was not checked.
+    fn from_payload(body: Vec<u8>) -> str fails { aws.Error } {
+        try { std.text.from_utf8(body)? } catch {
+            _ => fail aws.Error { kind: .Serialization, code: aws.error.MALFORMED_RESPONSE, message: "the body, which is a text member of the output, is not UTF-8 (${body.len()} bytes)" },
+        }
     }
 }
 
@@ -305,8 +317,8 @@ impl<P: Payload> Payload for Option<P> {
         P.to_payload(value)
     }
 
-    fn from_payload(body: Vec<u8>) -> Option<P> {
-        .Some(P.from_payload(body))
+    fn from_payload(body: Vec<u8>) -> Option<P> fails { aws.Error } {
+        .Some(P.from_payload(body)?)
     }
 }
 
@@ -606,14 +618,14 @@ pub fn get_json_float<T: aws.JsonFloat>(resp: aws.HttpResponse, name: str) -> T 
 /// output has nothing to put in the member, so the member has to be an `Option`.
 pub fn get_payload_raw<P: aws.Payload>(resp: aws.HttpResponse) -> P fails { aws.Error } {
     if resp.stream != 0 { fail no_member("the payload, which is read from the response as it arrives,") }
-    aws.Payload.from_payload<P>(resp.body)
+    aws.Payload.from_payload<P>(resp.body)?
 }
 
 /// The same for a member that is an `Option`: the bytes of the body, which may be none, or
 /// `.None` for an open response, whose body is still on the wire.
-pub fn get_payload_raw_opt<P: aws.Payload>(resp: aws.HttpResponse) -> Option<P> {
+pub fn get_payload_raw_opt<P: aws.Payload>(resp: aws.HttpResponse) -> Option<P> fails { aws.Error } {
     if resp.stream != 0 { return .None }
-    .Some(aws.Payload.from_payload<P>(resp.body))
+    .Some(aws.Payload.from_payload<P>(resp.body)?)
 }
 
 /// A member that is the body, a JSON document, for a member the output has as an `Option`.
@@ -634,10 +646,8 @@ pub fn get_payload_json<T: std.Json>(resp: aws.HttpResponse) -> T fails { aws.Er
     }
 }
 
-/// The root element of a response body that is an XML document.
-///
-/// Amazon S3 answers some calls, `CompleteMultipartUpload` among them, with 200 and then an
-/// error document: that is the failure of the call, not its result.
+/// The root element of a response body that is an XML document. An error document that
+/// Amazon S3 sent with a status of success is found before the output is read (`late_fails`).
 priv fn xml_document(resp: aws.HttpResponse) -> aws.xml.Node fails { aws.Error } {
     let root = try { aws.xml.parse(resp.body)? } catch {
         aws.xml.Bad { at, reason } => fail aws.Error {
@@ -646,15 +656,38 @@ priv fn xml_document(resp: aws.HttpResponse) -> aws.xml.Node fails { aws.Error }
             message: "the response body is not the XML the model describes: ${reason} at byte ${at}",
         },
     }
-    if late_error_in(resp, root) is .Some(e) { fail e }
     root
+}
+
+/// Whether an answer of success to a call of `api` whose output is an XML document is looked
+/// at for an error document. Amazon S3 answers some calls, `CompleteMultipartUpload` and
+/// `CopyObject` among them, with 200 and then an error document: that is the failure of the
+/// call, not its result.
+///
+/// The AWS SDK for Java v2 does this for Amazon S3 and for no other service, and there for
+/// every operation whose output has members in the body and is not handed over as a stream
+/// (commit 7640e35): the response handler that looks is the one of `AwsS3ProtocolFactory`
+/// (`core/protocols/aws-xml-protocol/src/main/java/software/amazon/awssdk/protocols/xml/AwsS3ProtocolFactory.java:70-95`),
+/// which only the `customization.config` of S3 names (`customProtocolFactoryFqcn`, line 252
+/// of `services/s3/src/main/resources/codegen-resources/customization.config`; the config of
+/// every service was searched). The handler of the other restXml services
+/// (`AwsXmlProtocolFactory.java:158-163`) and those of awsQuery and ec2Query decide by the
+/// status alone. A body is parsed for it only when the output has body members and is no blob
+/// (`.../internal/unmarshall/XmlResponseParserUtils.java:49-57`), which is `xml_document`
+/// here.
+pub fn late_errors_of(api: aws.Api, xml_document: bool) -> bool {
+    xml_document && api.sdk_id == "S3"
 }
 
 /// The failure `root`, the document the body of `resp` is, describes when it is an error
 /// document. The response is only lent here, so what the error keeps of it is copied: the body
 /// only when it is short enough to be kept.
+///
+/// The document is one when its root element is called `Error`, whatever is in it
+/// (`ERROR_IN_SUCCESS_BODY_ELEMENT_NAME`,
+/// `.../internal/unmarshall/DecorateErrorFromResponseBodyUnmarshaller.java:33` and `79-82`).
 priv fn late_error_in(resp: aws.HttpResponse, root: aws.xml.Node) -> Option<aws.Error> {
-    if root.name != "Error" || !root.has_child("Code") { return .None }
+    if root.name != "Error" { return .None }
     .Some(xml_error_in(aws.HttpResponse { status: resp.status, headers: resp.headers.clone(), body: error_body_of(resp.body) }, root))
 }
 
@@ -698,7 +731,7 @@ priv fn opens_as_error(body: [u8]) -> bool {
 }
 
 /// The error document a service sent in a whole, successful answer, when there is one: what
-/// `xml_body` fails with when the output is read. A retry layer asks this of the answer to a
+/// the call fails with before the output is read. A retry layer asks this of the answer to a
 /// call marked `Request.late_errors`, since it sees the answer before anything reads it.
 pub fn late_error(resp: aws.HttpResponse) -> Option<aws.Error> {
     if resp.stream != 0 || !opens_as_error(resp.body) { return .None }
@@ -931,6 +964,13 @@ priv fn decoded<O: aws.RestOutput>(resp: aws.HttpResponse) -> O fails { aws.Erro
     }
 }
 
+/// Fails with the error document in `resp`, an answer of success, when the call is one that
+/// is looked at for it (`late_errors_of`) and there is one.
+priv fn late_fails(looked: bool, resp: aws.HttpResponse) fails { aws.Error } {
+    if !looked { return }
+    if late_error(resp) is .Some(e) { fail e }
+}
+
 priv fn new_parts(api: aws.Api, move token: str) -> aws.HttpParts {
     aws.HttpParts { xml_namespace: api.xml_namespace.clone(), token }
 }
@@ -950,11 +990,13 @@ priv fn bound<I: aws.RestInput>(api: aws.Api, input: I) -> aws.HttpParts needs {
 /// An operation with an input and an output structure.
 pub fn call_rest<I: aws.RestInput, O: aws.RestOutput>(api: aws.Api, op: aws.RestOp, input: I) -> O needs { aws.Call } fails { aws.Error } {
     let req = rest_request(api, op, bound<I>(api, input)?)?
-    req.late_errors = O.xml_document()
+    req.late_errors = late_errors_of(api, O.xml_document())
     // An answer that states a checksum of its body is read only if the body has it:
     // `aws.Call.Live` looks, beneath the layers that send a call again.
     req.checksum_answers = op.checksum_answers.clone()
-    decoded<O>(aws.Call.send(req)?)?
+    let resp = aws.Call.send(req)?
+    late_fails(req.late_errors, resp)?
+    decoded<O>(resp)?
 }
 
 /// An operation with no output.
@@ -965,8 +1007,10 @@ pub fn call_rest_unit<I: aws.RestInput>(api: aws.Api, op: aws.RestOp, input: I) 
 /// An operation with no input.
 pub fn call_rest_empty<O: aws.RestOutput>(api: aws.Api, op: aws.RestOp) -> O needs { aws.Call } fails { aws.Error } {
     let req = rest_request(api, op, new_parts(api, ""))?
-    req.late_errors = O.xml_document()
-    decoded<O>(aws.Call.send(req)?)?
+    req.late_errors = late_errors_of(api, O.xml_document())
+    let resp = aws.Call.send(req)?
+    late_fails(req.late_errors, resp)?
+    decoded<O>(resp)?
 }
 
 /// An operation with neither input nor output.
@@ -1024,7 +1068,17 @@ priv const HEAD_ONLY: u64 = 0xFFFF_FFFF_FFFF_FFFF
 /// response whose head cannot be read is closed before the call fails.
 priv fn streamed<O: aws.RestOutput>(move resp: aws.HttpResponse, answers: str, path: str) -> aws.Streamed<O> needs { aws.Call } fails { aws.Error } {
     let head = aws.HttpResponse { status: resp.status, headers: resp.headers.clone(), stream: HEAD_ONLY }
-    let stated = aws.checksum.to_check(answers, path, resp.status, resp.headers)
+    // A checksum this client cannot hold the body against fails the call before any of the
+    // body is handed over, and the response is closed.
+    let stated = match try aws.checksum.to_check(answers, path, resp.status, resp.headers) {
+        .Ok(found) => found,
+        .Err(e) => {
+            let failure = e.clone()
+            failure.status = resp.status
+            aws.Body.new(move resp).close()
+            fail failure
+        },
+    }
     match try decoded<O>(head) {
         .Ok(output) => aws.Streamed.new<O>(move output, aws.Body.checked(move resp, stated)),
         .Err(e) => {

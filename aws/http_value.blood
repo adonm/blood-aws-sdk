@@ -98,78 +98,215 @@ pub fn date_time(ns: i64) -> str {
 }
 
 /// An instant as seconds since the Unix epoch, with a fraction when it has one: `1398796238.25`.
+///
+/// The first millisecond of what a `std.time.Timestamp` holds is not whole, and what is in it
+/// is written as the first whole one (`floored_ns`), as the date forms write it: rounded down
+/// it would be an instant this client refuses to read back. Nothing of the AWS SDK for Java v2
+/// says so: its instants have no such end.
 pub fn epoch_seconds(ns: i64) -> str {
-    let ms = std.i64.div_floor(ns, 1_000_000)
+    let ms = floored_ns(ns, 1_000_000) / 1_000_000
     if ms % 1000 == 0 { return "${ms / 1000}" }
     // Millisecond precision survives an f64 for any real date.
     let seconds: f64 = ms.to_f64() / 1000.0
     "${seconds}"
 }
 
-priv fn http_date_ns(text: str) -> Option<i64> {
+priv fn http_date_ns(text: str) -> InstantRead {
     // weekday, day, month, year, time, zone
     let words = std.text.split_whitespace(text)
-    if words.len() != 6 { return .None }
+    if words.len() != 6 { return .Not }
     // An HTTP date is in GMT and says so. Any other zone is no HTTP date: reading its hour as
     // one of GMT would give an instant that is hours off, and nobody would be told.
     let zone = words[5]
-    if !(zone == "GMT" || zone == "UTC" || zone == "UT" || zone == "Z" || zone == "+0000" || zone == "-0000") { return .None }
+    if !(zone == "GMT" || zone == "UTC" || zone == "UT" || zone == "Z" || zone == "+0000" || zone == "-0000") { return .Not }
     let month: u64 = 0
     for i in 0..12 {
         if MONTHS[i] == words[2] { month = i + 1 }
     }
-    if month == 0 { return .None }
+    if month == 0 { return .Not }
     let day = if words[1].len() == 1 { "0${words[1]}" } else { words[1].clone() }
     let mm = if month < 10 { "0${month}" } else { "${month}" }
-    ns_of_rfc3339("${words[3]}-${mm}-${day}T${words[4]}Z")
+    rfc3339_read("${words[3]}-${mm}-${day}T${words[4]}Z")
 }
 
-/// Whole `seconds` since the Unix epoch in nanoseconds. Seconds beyond what an `i64` of
-/// nanoseconds holds give the nearest end of its range: see `aws.is_far_future`.
+/// Whole `seconds` since the Unix epoch in nanoseconds, where the nanoseconds of a
+/// `std.time.Timestamp` hold them, and the nearest end of their range where they do not. This
+/// is what `aws.from_epoch_seconds` makes of seconds a program gives it, and nothing a
+/// service sends is read with it: see `ns_of_whole_seconds`.
 pub fn ns_of_seconds(seconds: i64) -> i64 {
     std.i64.saturating_mul(seconds, 1_000_000_000)
 }
 
-/// The same for seconds with a fraction, to the millisecond. NaN is no instant.
-pub fn ns_of_number(seconds: f64) -> Option<i64> {
-    if std.f64.is_nan(seconds) { return .None }
-    let ms: f64 = seconds * 1000.0
-    let rounded: f64 = if ms < 0.0 { ms - 0.5 } else { ms + 0.5 }
-    // The conversion stops at the ends of an `i64`, and so does the product.
-    .Some(std.i64.saturating_mul(rounded.to_i64(), 1_000_000))
+/// What comes of reading an instant a service sent.
+///
+/// A `std.time.Timestamp` counts nanoseconds in an `i64`, from 1677-09-21 to 2262-04-11. The
+/// AWS SDK for Java v2 holds any instant in a `java.time.Instant`; this client cannot, and an
+/// instant outside that range is not read as the nearest end of it, which would be a date
+/// nobody sent (it was, before 2.0.0): it is `.Beyond`, and the read fails saying so
+/// (`beyond`), naming the member through the failure of the member it is part of.
+pub enum InstantRead {
+    /// The instant, in nanoseconds since 1970.
+    At(i64),
+    /// An instant, and one outside what a `std.time.Timestamp` holds.
+    Beyond,
+    /// No instant at all.
+    Not,
 }
 
-/// An RFC 3339 date and time in nanoseconds since the Unix epoch: `.None` when `text` is not
-/// one. A date beyond what the nanoseconds hold, `9999-12-31T23:59:59Z` for one, gives the
-/// nearest end of their range.
+/// The failure of reading the instant `text`, which no `std.time.Timestamp` holds.
+pub fn beyond(text: str) -> aws.Error {
+    aws.Error { kind: .Serialization, code: aws.error.MALFORMED_RESPONSE, message: "`${text}` is an instant outside what a `std.time.Timestamp` holds (1677-09-21 to 2262-04-11)" }
+}
+
+/// Whole `seconds` a service sent, in nanoseconds.
+pub fn ns_of_whole_seconds(seconds: i64) -> InstantRead {
+    if seconds > std.i64.MAX / 1_000_000_000 || seconds < std.i64.MIN / 1_000_000_000 { return .Beyond }
+    .At(seconds * 1_000_000_000)
+}
+
+/// Seconds with a fraction that came as a binary float (CBOR), to the millisecond, the
+/// nearest one. NaN is no instant.
+///
+/// What the AWS SDK for Java v2 makes of the fraction of such a float was not looked up: this
+/// is what this client did before, less the end of the range for seconds that do not fit.
+pub fn ns_of_number(seconds: f64) -> InstantRead {
+    if std.f64.is_nan(seconds) { return .Not }
+    let ms: f64 = seconds * 1000.0
+    let rounded: f64 = if ms < 0.0 { ms - 0.5 } else { ms + 0.5 }
+    // 2^63 nanoseconds are 9223372036854.775808 ms: what is beyond them does not fit.
+    if rounded >= 9_223_372_036_855.0 || rounded <= -9_223_372_036_855.0 { return .Beyond }
+    let whole = rounded.to_i64()
+    if whole > std.i64.MAX / 1_000_000 || whole < std.i64.MIN / 1_000_000 { return .Beyond }
+    .At(whole * 1_000_000)
+}
+
+/// Seconds since the Unix epoch written as a decimal number, `1398796238.25`, in nanoseconds,
+/// to the millisecond: what is finer is cut off, towards zero.
+///
+/// As the AWS SDK for Java v2 reads it (commit 7640e35,
+/// `utils/src/main/java/software/amazon/awssdk/utils/DateUtils.java:199-206`): the text is a
+/// `BigDecimal`, exact, which is scaled by a thousand and cut to a `long` of milliseconds.
+/// The number is read from its digits here too, and not through a binary float, which has no
+/// exact `1.001`. (Before 2.0.0 it went through an `f64` and was rounded to the nearest
+/// millisecond.)
+///
+/// Not Java's: `BigDecimal.longValue()` keeps the low 64 bits of milliseconds that do not fit
+/// a `long`, in silence, and Java refuses a text of more than 20 characters
+/// (`DateUtils.java:234-238`). Here a number is read whatever its length, and one whose
+/// instant no `std.time.Timestamp` holds is `.Beyond`.
+pub fn ns_of_decimal(text: str) -> InstantRead {
+    let n = text.len()
+    let at: u64 = 0
+    let negative = false
+    if at < n && (text.byte(at) == '-' || text.byte(at) == '+') {
+        negative = text.byte(at) == '-'
+        at += 1
+    }
+    // Every digit of the number, and how many of them stand behind the point.
+    let digits: Vec<u8> = []
+    let behind: i64 = 0
+    let whole: u64 = 0
+    while at < n && text.byte(at) >= '0' && text.byte(at) <= '9' {
+        digits.push(text.byte(at))
+        whole += 1
+        at += 1
+    }
+    let fraction: u64 = 0
+    if at < n && text.byte(at) == '.' {
+        at += 1
+        while at < n && text.byte(at) >= '0' && text.byte(at) <= '9' {
+            digits.push(text.byte(at))
+            fraction += 1
+            behind += 1
+            at += 1
+        }
+    }
+    if whole + fraction == 0 { return .Not }
+    if at < n && (text.byte(at) == 'e' || text.byte(at) == 'E') {
+        at += 1
+        let down = false
+        if at < n && (text.byte(at) == '-' || text.byte(at) == '+') {
+            down = text.byte(at) == '-'
+            at += 1
+        }
+        let exponent: i64 = 0
+        let some = false
+        while at < n && text.byte(at) >= '0' && text.byte(at) <= '9' {
+            some = true
+            // An exponent of more than a few digits is of no instant this client holds, and
+            // is not counted further than that shows.
+            if exponent < 100_000 { exponent = exponent * 10 + (text.byte(at) - '0').to_i64() }
+            at += 1
+        }
+        if !some { return .Not }
+        behind = if down { behind + exponent } else { behind - exponent }
+    }
+    if at != n { return .Not }
+    // Milliseconds are the digits with three fewer behind the point.
+    let drop = behind - 3
+    let kept: u64 = if drop <= 0 { digits.len() } else if drop.to_u64() >= digits.len() { 0 } else { digits.len() - drop.to_u64() }
+    let ms: i64 = 0
+    for i in 0..kept {
+        let d = (digits[i] - '0').to_i64()
+        if ms > (std.i64.MAX / 1_000_000 - d) / 10 { return .Beyond }
+        ms = ms * 10 + d
+    }
+    let more = -drop
+    while more > 0 && ms != 0 {
+        if ms > std.i64.MAX / 1_000_000 / 10 { return .Beyond }
+        ms = ms * 10
+        more -= 1
+    }
+    .At(if negative { -ms } else { ms } * 1_000_000)
+}
+
+/// An RFC 3339 date and time in nanoseconds since the Unix epoch, as `aws.lambda_runtime`
+/// reads it: `.None` when `text` is not one, and the nearest end of the range of the
+/// nanoseconds for a date beyond them. Kept as it was for that package alone, which the
+/// change that made `rfc3339_read` of it did not cover: nothing else here calls it.
 pub fn ns_of_rfc3339(text: str) -> Option<i64> {
-    if (try std.time.parse_rfc3339(text)).ok() is .Some(t) { return .Some(t.ns) }
+    match rfc3339_read(text) {
+        .At(ns) => .Some(ns),
+        .Not => .None,
+        // A date that is `.Beyond` begins with the four digits of its year.
+        .Beyond => .Some(if text[0..4] < "1970" { std.i64.MIN } else { std.i64.MAX }),
+    }
+}
+
+/// An RFC 3339 date and time in nanoseconds since the Unix epoch: `.Not` when `text` is not
+/// one, and `.Beyond` for a date beyond what the nanoseconds hold, `9999-12-31T23:59:59Z` for
+/// one.
+pub fn rfc3339_read(text: str) -> InstantRead {
+    if (try std.time.parse_rfc3339(text)).ok() is .Some(t) { return .At(t.ns) }
     // Not a date, or a date that does not fit? The same text in a year that fits tells the two
     // apart: a leap year for a leap year, so that a 29th of February is judged as written.
-    if text.len() < 5 || text.byte(4) != '-' { return .None }
+    if text.len() < 5 || text.byte(4) != '-' { return .Not }
     let year: u64 = 0
     for i in 0..4 {
         let c = text.byte(i)
-        if c < '0' || c > '9' { return .None }
+        if c < '0' || c > '9' { return .Not }
         year = year * 10 + (c - '0').to_u64()
     }
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
     let rest: str = text[4..text.len()].clone()
     let stand_in = if leap { "2000${rest}" } else { "2001${rest}" }
-    if (try std.time.parse_rfc3339(stand_in)).ok() is .None { return .None }
-    .Some(if year < 1970 { std.i64.MIN } else { std.i64.MAX })
+    if (try std.time.parse_rfc3339(stand_in)).ok() is .None { return .Not }
+    .Beyond
 }
 
 /// Reads an instant in any of the three forms a service may send it in: an HTTP date, an
-/// RFC 3339 date and time, or seconds since the Unix epoch. Nanoseconds since the epoch.
+/// RFC 3339 date and time, or seconds since the Unix epoch. Nanoseconds since the epoch. An
+/// instant no `std.time.Timestamp` holds fails as `beyond` says.
 pub fn instant(text: str) -> i64 fails { aws.Error } {
     let trimmed = text.trim()
-    if http_date_ns(trimmed) is .Some(ns) { return ns }
-    if ns_of_rfc3339(trimmed) is .Some(ns) { return ns }
-    let seconds = try { std.json.decode<f64>(trimmed)? } catch {
-        std.json.Bad { .. } => fail unreadable(trimmed, "a timestamp"),
+    let read = http_date_ns(trimmed)
+    if read is .Not { read = rfc3339_read(trimmed) }
+    if read is .Not { read = ns_of_decimal(trimmed) }
+    match read {
+        .At(ns) => ns,
+        .Beyond => fail beyond(trimmed),
+        .Not => fail unreadable(trimmed, "a timestamp"),
     }
-    ns_of_number(seconds) ?? fail unreadable(trimmed, "a timestamp")
 }
 
 priv fn instant_of(texts: Vec<str>) -> i64 fails { aws.Error } {
@@ -217,7 +354,7 @@ priv fn header_list(value: str) -> Vec<str> {
 /// comma of its own and is sent as it is all the same: that is how Smithy lists dates.
 priv fn header_item(text: str) -> str {
     if !text.contains(",") && !text.contains("\"") { return text.clone() }
-    if http_date_ns(text) is .Some(ns) && http_date(ns) == text { return text.clone() }
+    if http_date_ns(text) is .At(ns) && http_date(ns) == text { return text.clone() }
     let escaped = std.text.replace(std.text.replace(text, "\\", "\\\\"), "\"", "\\\"")
     "\"${escaped}\""
 }

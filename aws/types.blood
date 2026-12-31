@@ -66,8 +66,8 @@ impl std.Json for Blob {
 
 /// Whole `seconds` since the Unix epoch as an instant. Every timestamp of a generated client
 /// is a `std.time.Timestamp`, nanoseconds since 1970, which reach from 1677-09-21 to
-/// 2262-04-11: seconds beyond that give the nearest end, as a date a service sends does (see
-/// `is_far_future`).
+/// 2262-04-11: seconds beyond that give the nearest end (see `is_far_future`). A date a
+/// service sends is not read that way: one beyond the range fails the read.
 pub fn from_epoch_seconds(seconds: i64) -> std.time.Timestamp {
     std.time.Timestamp { ns: aws.internal.ns_of_seconds(seconds) }
 }
@@ -82,15 +82,16 @@ pub fn epoch_seconds(t: std.time.Timestamp) -> i64 {
 
 /// Whether `t` is the last instant a `std.time.Timestamp` holds, 2262-04-11T23:47:16Z.
 ///
-/// A service may send a date beyond it, `9999-12-31T23:59:59Z` for "never" being one. It is
-/// read as this instant, so that one far-off date does not cost the whole response, and this
-/// tells it from a real date.
+/// It is what `from_epoch_seconds` gives for seconds beyond it. A date beyond it that a
+/// service sends, `9999-12-31T23:59:59Z` for "never" being one, is not read as this instant
+/// since 2.0.0: reading it fails.
 pub fn is_far_future(t: std.time.Timestamp) -> bool {
     t.ns == std.i64.MAX
 }
 
 /// Whether `t` is the first instant a `std.time.Timestamp` holds, 1677-09-21T00:12:43Z: what
-/// a date before it, `0001-01-01T00:00:00Z` for one, is read as.
+/// `from_epoch_seconds` gives for seconds before it. A date before it that a service sends,
+/// `0001-01-01T00:00:00Z` for one, fails the read since 2.0.0.
 pub fn is_far_past(t: std.time.Timestamp) -> bool {
     t.ns == std.i64.MIN
 }
@@ -181,16 +182,18 @@ impl<P, W: Wire<P>> Wire<Map<str, P>> for Map<str, W> {
 /// parameter or a label. Nanoseconds since the Unix epoch, like `std.time.Timestamp`.
 ///
 /// The nanoseconds reach from 1677-09-21 to 2262-04-11. A service may send a date beyond
-/// them, `9999-12-31T23:59:59Z` for "never" being one: it is read as the nearest end of that
-/// range, `std.i64.MAX` or `std.i64.MIN`, so that one far-off date does not cost the whole
-/// response. The same holds for `WireDateTime`, `WireHttpDate` and `WireEpoch`.
+/// them, `9999-12-31T23:59:59Z` for "never" being one: reading it fails, naming the member
+/// and saying that no `std.time.Timestamp` holds it. It is not read as the nearest end of
+/// that range, a date nobody sent (it was, before 2.0.0). The same holds for `WireDateTime`,
+/// `WireHttpDate` and `WireEpoch`.
 @derive(Copy, Eq, Default)
 pub struct WireTime {
     pub ns: i64
 }
 
 priv fn timestamp_text(t: WireTime) -> str {
-    let ms = std.i64.div_floor(t.ns, 1_000_000)
+    // See `epoch_seconds` for the first millisecond of the range.
+    let ms = floored_ns(t.ns, 1_000_000) / 1_000_000
     let whole = ms / 1000
     let frac = ms % 1000
     let s = ""
@@ -209,11 +212,25 @@ priv fn instant_from_json(bytes: [u8], mut at: u64, depth: u64) -> i64 fails { s
     let start = std.json.skip_ws(bytes, at)
     if start < bytes.len() && bytes[start] == '"' {
         let text = std.json.get_str(bytes, mut at)?
-        return ns_of_rfc3339(text) ?? fail std.json.Bad { at: start, field: .None, expected: "timestamp", found: .Str }
+        return match rfc3339_read(text) {
+            .At(ns) => ns,
+            .Beyond => fail std.json.Bad { at: start, field: .None, expected: BEYOND, found: .Str },
+            .Not => fail std.json.Bad { at: start, field: .None, expected: "timestamp", found: .Str },
+        }
     }
-    let seconds: f64 = std.Json.from_json_at(bytes, mut at, depth)?
-    ns_of_number(seconds) ?? fail std.json.Bad { at: start, field: .None, expected: "timestamp", found: .Number }
+    // The number is checked as JSON, and then read from its digits: see `ns_of_decimal`. A
+    // number of JSON is ASCII, so the lossy decoding below loses nothing.
+    let _: f64 = std.Json.from_json_at(bytes, mut at, depth)?
+    match ns_of_decimal(std.text.from_utf8_lossy(bytes[start..at]).trim()) {
+        .At(ns) => ns,
+        .Beyond => fail std.json.Bad { at: start, field: .None, expected: BEYOND, found: .Number },
+        .Not => fail std.json.Bad { at: start, field: .None, expected: "timestamp", found: .Number },
+    }
 }
+
+/// What a JSON body is said to lack where it holds an instant no `std.time.Timestamp` holds:
+/// the failure names the member and the byte, and says this was expected.
+priv const BEYOND: str = "a timestamp a `std.time.Timestamp` holds (1677-09-21 to 2262-04-11)"
 
 impl std.Json for WireTime {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
@@ -274,7 +291,7 @@ priv fn text_instant_from_json(bytes: [u8], mut at: u64, depth: u64) -> i64 fail
     if start < bytes.len() && bytes[start] == '"' {
         let text = std.json.get_str(bytes, mut at)?
         return try { instant(text)? } catch {
-            aws.Error { .. } => fail std.json.Bad { at: start, field: .None, expected: "timestamp", found: .Str },
+            aws.Error { message, .. } => fail std.json.Bad { at: start, field: .None, expected: if std.text.contains(message, "outside what a `std.time.Timestamp` holds") { BEYOND } else { "timestamp" }, found: .Str },
         }
     }
     instant_from_json(bytes, mut at, depth)?

@@ -145,8 +145,8 @@ priv fn cbor_text(v: aws.cbor.Value, key: str) -> str {
 
 /// The error an rpcv2Cbor response carries: the code is the name of the shape its `__type`
 /// names, the message its `message`. A response that is not one of the protocol, or whose
-/// body is not a CBOR map that names a shape, is known by its status alone: `ServiceUnavailable`
-/// for 503. Neither a `code` member nor the `X-Amzn-ErrorType` header names the error in
+/// body is not a CBOR map that names a shape, has no code: `Error.code` is empty, as Java leaves
+/// it `null` (`JsonErrorCodeParser.java:62-71`), and `Error.status` is what is known of it. Neither a `code` member nor the `X-Amzn-ErrorType` header names the error in
 /// this protocol.
 priv fn cbor_error(move resp: aws.HttpResponse) -> aws.Error {
     let code = ""
@@ -162,6 +162,5 @@ priv fn cbor_error(move resp: aws.HttpResponse) -> aws.Error {
             .Err(_) => {},
         }
     }
-    if code.is_empty() { code = status_code_name(resp.status) }
     service_error(code, message, request_id(resp), move resp)
 }

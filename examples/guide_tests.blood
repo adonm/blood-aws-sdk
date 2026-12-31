@@ -681,7 +681,7 @@ test "a listing follows the continuation token" {
 }
 
 test "an object that is not there" {
-    provide { Scripted([refused(404, "NotFound")]), aws.s3.S3.Live } {
+    provide { Scripted([refused(404, aws.s3.error.NO_SUCH_KEY)]), aws.s3.S3.Live } {
         assert !exists("my-bucket", "nope")?
     }
     provide { Scripted([refused(404, aws.s3.error.NO_SUCH_KEY)]), aws.s3.S3.Live } {
@@ -1527,11 +1527,11 @@ priv shareable service Ledger {
 test "a service that takes a bearer token gets it from Call.Bearer" {
     let config = aws.Config { region_name: "eu-west-1" }
     provide { std.sys.Random.Fixed, std.sys.Env.Test } {
-        // The token is the caller's to find. The AWS SDKs read it from a
-        // variable named after the service, and so does
-        // `aws.bearer_token_from_env`.
-        std.sys.Env.Test.set("AWS_BEARER_TOKEN_LEDGER", "secret-token")
-        let token = aws.bearer_token_from_env("ledger")?
+        // The token is the caller's to find. For Amazon Bedrock the AWS
+        // SDKs read it from AWS_BEARER_TOKEN_BEDROCK, and so does
+        // `aws.bearer_token_from_env("bedrock")`; no other service has
+        // such a variable.
+        let token = "secret-token"
 
         // The layer names the service by the name it signs as, and gives
         // its calls the token.

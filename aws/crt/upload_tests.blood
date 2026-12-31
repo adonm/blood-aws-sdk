@@ -183,6 +183,21 @@ priv fn keep_in_pieces(size: u64, piece: u64, options: aws.BodyOptions) -> (str,
     (kept.stored ?? "?", (kept.echo ?? aws.Blob { bytes: [] }).bytes)
 }
 
+/// The host a request is signed and begun for when it is meant for the loopback server.
+priv const OVER_TLS: str = "https://keep.test"
+
+/// Sends a request that was begun for `OVER_TLS` to the server on `port` of this machine, in
+/// the clear: `aws.Call.Live` then does what it does over TLS, and a server this file plays,
+/// which has no certificate, sees the bytes.
+priv layer ToLoopback(port: u16): aws.Transport needs { aws.Transport } {
+    fn begin(req: aws.HttpRequest) -> u64 fails { aws.Error } {
+        let there = req.clone()
+        there.url = std.text.replace(req.url, OVER_TLS, "http://127.0.0.1:${port}")
+        aws.Transport.begin(there)?
+    }
+    ..
+}
+
 test "a client uploads megabytes through aws.Call and the CRT, a piece at a time" {
     provide {
         std.sys.Net.Live,
@@ -197,9 +212,11 @@ test "a client uploads megabytes through aws.Call and the CRT, a piece at a time
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let port: u16 = std.sys.Net.local_port(listener)?
-        let config = aws.Config { region_name: "us-east-1", endpoint_url: "http://127.0.0.1:${port}" }
+        // Begun for HTTPS, where a body may go out without the signature covering it, and sent
+        // to the loopback server in the clear.
+        let config = aws.Config { region_name: "us-east-1", endpoint_url: OVER_TLS }
         let size: u64 = 3_000_000
-        provide { aws.Call.Live(config), KeepDemo.Live } {
+        provide { ToLoopback(port), aws.Call.Live(config), KeepDemo.Live } {
             let outcome = scope {
                 let client: std.tasks.Task<(str, Vec<u8>), aws.Error> = fork { keep_in_pieces(size, 100_000, aws.BodyOptions { length: .Some(size) })? }
                 assert serve_upload(listener, false)
@@ -253,8 +270,8 @@ test "an upload the service refuses at once fails with its answer, long before t
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let port: u16 = std.sys.Net.local_port(listener)?
-        let config = aws.Config { region_name: "us-east-1", endpoint_url: "http://127.0.0.1:${port}" }
-        provide { aws.Call.Live(config), KeepDemo.Live } {
+        let config = aws.Config { region_name: "us-east-1", endpoint_url: OVER_TLS }
+        provide { ToLoopback(port), aws.Call.Live(config), KeepDemo.Live } {
             let outcome = scope {
                 let client: std.tasks.Task<str, aws.Error> = fork { refused_upload(200_000_000)? }
                 assert serve_upload(listener, true)
@@ -299,21 +316,6 @@ test "an upload nobody answers ends at the transport's timeout, and one that is 
         let over = try aws.Transport.write(upload, std.bytes.of_str("abcd"))
         assert over is .Err(e) && e.code == "InvalidRequest"
     }
-}
-
-/// The host a request is signed and begun for when it is meant for the loopback server.
-priv const OVER_TLS: str = "https://keep.test"
-
-/// Sends a request that was begun for `OVER_TLS` to the server on `port` of this machine, in
-/// the clear: `aws.Call.Live` then does what it does over TLS, and a server this file plays,
-/// which has no certificate, sees the bytes.
-priv layer ToLoopback(port: u16): aws.Transport needs { aws.Transport } {
-    fn begin(req: aws.HttpRequest) -> u64 fails { aws.Error } {
-        let there = req.clone()
-        there.url = std.text.replace(req.url, OVER_TLS, "http://127.0.0.1:${port}")
-        aws.Transport.begin(there)?
-    }
-    ..
 }
 
 /// Uploads `hello` and `world` to the operation that takes a checksum and returns the request

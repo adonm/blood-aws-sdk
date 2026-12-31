@@ -599,7 +599,7 @@ priv fn event_value(e: EventDef, read: str, payload: str) -> str {
             let part = if e.payload_kind == "blob" {
                 "aws.Blob.from_bytes(${payload})"
             } else if e.payload_kind == "text" {
-                "std.text.from_utf8_lossy(${payload})"
+                "aws.internal.event_text(${payload})?"
             } else {
                 "${read}<${unboxed(e.payload_ty)}>(${payload})?"
             }
@@ -648,7 +648,10 @@ priv fn render_events(d: StructDef) -> str {
     for e in d.events {
         out.push("            ${string_literal(e.wire)} => .Some(.${e.variant}(${event_value(e, read, payload)})),\n")
     }
-    out.push("            _ => .None,\n")
+    // An event the model does not have is handed over as the `Unknown` member, with its
+    // name, as the AWS SDK for Java v2 hands it to `visitDefault`
+    // (`EventStreamTaggedUnionPojoSupplier.java:38-41`): it is not passed over in silence.
+    out.push("            _ => .Some(.Unknown(aws.UnknownMember { name: name.clone() })),\n")
     out.push("        }\n")
     out.push("    }\n\n")
     out.push("    fn error_code(name: str) -> str {\n")
@@ -1411,6 +1414,7 @@ priv fn render_view(v: ViewDef, from: str, indent: str, mut n: u64, mut out: str
 priv fn render_acceptor(a: AcceptorDef) -> str {
     if a.matcher == "answered" { return "aws.Acceptor.answered(${a.flag}, .${a.state})" }
     if a.matcher == "failed" { return "aws.Acceptor.failed(${string_literal(a.text)}, .${a.state})" }
+    if a.matcher == "status" { return "aws.Acceptor.status(${a.text}, .${a.state})" }
     "aws.Acceptor.output(${string_literal(a.path)}, .${a.how}, ${string_literal(a.text)}, .${a.state})"
 }
 

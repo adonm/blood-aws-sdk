@@ -217,7 +217,7 @@ test "an error keeps a body of at most ERROR_BODY_MAX bytes, and none of a longe
     assert aws.internal.error_of("awsJson1_0", HttpResponse { status: 400, body: big.clone() }).body.is_empty()
     assert aws.internal.error_of("rpcv2Cbor", HttpResponse { status: 400, body: big.clone() }).body.is_empty()
     let page = aws.internal.error_of("awsQuery", HttpResponse { status: 503, body: big.clone() })
-    assert page.is("ServiceUnavailable") && page.body.is_empty()
+    assert page.code == "" && page.status == 503 && page.body.is_empty()
     assert aws.internal.event_exception("restJson1", "ThrottlingException", 429, big, "r").body.is_empty()
     assert aws.internal.event_exception("restJson1", "ThrottlingException", 429, padded_error(64), "r").body.len() == 64
     assert aws.internal.error_body_of(big).is_empty()

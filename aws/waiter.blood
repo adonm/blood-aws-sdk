@@ -39,6 +39,12 @@ pub enum Matcher {
     Answered { ok: bool }
     /// The call failed with this code, as `Error.code` holds it.
     Failed { code: str }
+    /// The service answered the call with an error of this HTTP status, whatever its code. The
+    /// `status` matcher of the waiters of the AWS SDK for Java v2, as far as it looks at a
+    /// failure (`ResponseStatusAcceptor.matches(Throwable)`,
+    /// `codegen/src/main/resources/software/amazon/awssdk/codegen/waiters/WaitersRuntime.java.resource:72-79`).
+    /// It never matches a call that succeeded: a waiter is not shown the status of one.
+    Status { status: u16 }
     /// The call succeeded, and the part of its answer the JMESPath expression `path` names is
     /// `expected` under `how`.
     Output { path: str, how: Comparator, expected: str }
@@ -56,6 +62,10 @@ pub fn Acceptor.answered(ok: bool, state: WaitState) -> Acceptor {
 
 pub fn Acceptor.failed(code: str, state: WaitState) -> Acceptor {
     Acceptor { matcher: .Failed(code.clone()), state }
+}
+
+pub fn Acceptor.status(status: u16, state: WaitState) -> Acceptor {
+    Acceptor { matcher: .Status(status), state }
 }
 
 pub fn Acceptor.output(path: str, how: Comparator, expected: str, state: WaitState) -> Acceptor {
@@ -128,6 +138,7 @@ pub fn Waiter.after_output(w: Waiter, doc: aws.jmespath.Value) -> WaitState fail
         match a.matcher {
             .Answered { ok } => { if ok { return a.state } },
             .Failed { .. } => {},
+            .Status { .. } => {},
             .Output { path, how, expected } => {
                 let read = try aws.jmespath.parse(path)
                 let e = match read {
@@ -146,7 +157,10 @@ pub fn Waiter.after_error(w: Waiter, e: Error) -> WaitState {
     for a in w.acceptors {
         match a.matcher {
             .Answered { ok } => { if !ok { return a.state } },
-            .Failed { code } => { if e.code == code { return a.state } },
+            // Java compares the code of a service error alone, and no code is no match
+            // (`errorCode`, `codegen/.../poet/waiters/BaseWaiterClassSpec.java:640-655`).
+            .Failed { code } => { if e.kind == .Service && e.has_code() && e.code == code { return a.state } },
+            .Status { status } => { if e.kind == .Service && e.status == status { return a.state } },
             .Output { .. } => {},
         }
     }

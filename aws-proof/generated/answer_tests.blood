@@ -43,47 +43,38 @@ test "another error of the service is recorded and fails nothing" {
 }
 
 test "an answer without a code is bare, unless the code was there to be read" {
-    assert class_of(service(403, "Forbidden", "")) == BARE
-    let html = service(404, "NotFound", "")
+    assert class_of(service(403, "", "")) == BARE
+    assert class_of(service(400, "", "")) == BARE
+    let html = service(404, "", "")
     html.body = std.slice.to_vec(std.bytes.of_str("<html><body>Not Found</body></html>"))
     assert class_of(html) == BARE
     assert !fails(BARE)
 
-    let json = service(400, "BadRequest", "")
+    let json = service(400, "", "")
     json.body = std.slice.to_vec(std.bytes.of_str("{\"__type\":\"com.amazon#ThrottlingException\",\"message\":\"slow\"}"))
     assert class_of(json) == UNREADABLE
-    let xml = service(403, "Forbidden", "")
+    let xml = service(403, "", "")
     xml.body = std.slice.to_vec(std.bytes.of_str("<Error><Code>AccessDenied</Code></Error>"))
     assert class_of(xml) == UNREADABLE
-    let header = service(403, "Forbidden", "")
+    let header = service(403, "", "")
     header.headers = [aws.Header { name: "X-Amzn-ErrorType", value: "AccessDeniedException" }]
     assert class_of(header) == UNREADABLE
-    assert class_of(service(400, "", "")) == UNREADABLE
+    // A code that is not a text, or lies deeper, is one the library did not give the error.
+    let number = service(400, "", "")
+    number.body = std.slice.to_vec(std.bytes.of_str("{\"code\":400}"))
+    assert class_of(number) == UNREADABLE
+    let deep = service(400, "", "")
+    deep.body = std.slice.to_vec(std.bytes.of_str("{\"Output\":{\"__type\":\"com.amazon.coral.service#UnknownOperationException\"}}"))
+    assert class_of(deep) == UNREADABLE
     assert fails(UNREADABLE)
 }
 
-test "a code that is the name of a status and is in the answer is the code of the service" {
-    // What the fourth run met: HTTP 400 with the code `BadRequest`. Where the answer names
-    // it, the library read it, and the call was refused by the service.
-    let header = service(400, "BadRequest", "")
-    header.headers = [aws.Header { name: "x-amzn-ErrorType", value: "BadRequest:http://internal.amazon.com/coral/" }]
-    assert class_of(header) == REFUSED
-    let json = service(400, "BadRequest", "")
-    json.body = std.slice.to_vec(std.bytes.of_str("{\"code\":\"BadRequest\",\"message\":null}"))
-    assert class_of(json) == REFUSED
-    let typed = service(403, "Forbidden", "")
-    typed.body = std.slice.to_vec(std.bytes.of_str("{\"__type\":\"com.amazon#Forbidden\"}"))
-    assert class_of(typed) == DENIED
-    let xml = service(404, "NotFound", "")
-    xml.body = std.slice.to_vec(std.bytes.of_str("<Error><Code>NotFound</Code></Error>"))
-    assert class_of(xml) == REFUSED
-    // A code that is not a text, or lies deeper, is one the library did not give the error.
-    let number = service(400, "BadRequest", "")
-    number.body = std.slice.to_vec(std.bytes.of_str("{\"code\":400}"))
-    assert class_of(number) == UNREADABLE
-    let deep = service(400, "BadRequest", "")
-    deep.body = std.slice.to_vec(std.bytes.of_str("{\"Output\":{\"__type\":\"com.amazon.coral.service#UnknownOperationException\"}}"))
-    assert class_of(deep) == UNREADABLE
+test "a code that is the name of a status is the code of the service, as any other" {
+    // What the fourth run met: HTTP 400 with the code `BadRequest`. The library names no
+    // error after its status, so such a code is always one the service sent.
+    assert class_of(service(400, "BadRequest", "")) == REFUSED
+    assert class_of(service(403, "Forbidden", "")) == DENIED
+    assert class_of(service(404, "NotFound", "")) == REFUSED
 }
 
 test "what an answer held is said without the id of an account" {
@@ -91,7 +82,7 @@ test "what an answer held is said without the id of an account" {
     e.headers = [aws.Header { name: "X-Amzn-ErrorType", value: "BadRequest" }, aws.Header { name: "Content-Type", value: "application/json" }]
     e.body = std.slice.to_vec(std.bytes.of_str("{\"message\":\"no stream in 123456789012\"}"))
     assert held(e) == "HTTP 400; x-amzn-errortype: BadRequest; content-type: application/json; a body of 39 bytes: {\"message\":\"no stream in <account>\"}"
-    assert held(service(403, "Forbidden", "")) == "HTTP 403; no header that names an error; content-type: none; a body of 0 bytes: "
+    assert held(service(403, "", "")) == "HTTP 403; no header that names an error; content-type: none; a body of 0 bytes: "
 }
 
 test "no answer is recorded, and a failure of this side fails" {

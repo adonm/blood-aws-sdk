@@ -41,7 +41,7 @@ priv fn lambda_told(mut answer: aws.Events<aws.lambda.InvokeWithResponseStreamRe
                 match event {
                     .PayloadChunk(chunk) => out.push("chunk ${std.text.from_utf8_lossy((chunk.payload ?? aws.Blob { bytes: [] }).bytes)}|"),
                     .InvokeComplete(done) => out.push("complete ${done.error_code ?? "-"} ${done.log_result ?? "-"}|"),
-                    .Unknown(_) => out.push("nothing|"),
+                    .Unknown(member) => out.push("unknown ${member.name}|"),
                 }
             },
             .Ok(.None) => {
@@ -65,7 +65,7 @@ test "Lambda invoke_with_response_stream hands over what the function writes, ch
     ], [
         stream_event("PayloadChunk", "application/octet-stream", std.bytes.of_str("{\"thumb")),
         stream_event("PayloadChunk", "application/octet-stream", std.bytes.of_str("nail\":1}")),
-        // An event a newer Lambda might send is passed over.
+        // An event a newer Lambda might send is handed over as the unknown member.
         stream_event("Heartbeat", "application/json", std.bytes.of_str("{}")),
         stream_event("InvokeComplete", "application/json", std.bytes.of_str("{\"LogResult\":\"bG9n\"}")),
     ])
@@ -82,7 +82,7 @@ test "Lambda invoke_with_response_stream hands over what the function writes, ch
         assert answer.output.status_code == .Some(200)
         assert answer.output.executed_version == .Some("7")
         assert answer.output.response_stream_content_type == .Some("application/vnd.amazon.eventstream")
-        assert lambda_told(mut answer) == "chunk {\"thumb|chunk nail\":1}|complete - bG9n|."
+        assert lambda_told(mut answer) == "chunk {\"thumb|chunk nail\":1}|unknown Heartbeat|complete - bG9n|."
         // A stream that has ended stays ended.
         assert answer.next()? is .None
     }
@@ -164,7 +164,7 @@ priv fn select_told(mut answer: aws.Events<aws.s3.SelectObjectContentOutput, aws
                     },
                     .Cont(_) => out.push("cont|"),
                     .End(_) => out.push("end|"),
-                    .Unknown(_) => out.push("nothing|"),
+                    .Unknown(member) => out.push("unknown ${member.name}|"),
                 }
             },
             .Ok(.None) => {

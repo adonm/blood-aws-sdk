@@ -769,7 +769,7 @@ test "values travel as the text each place wants" {
     assert texts<aws.internal.WireEpoch>(aws.internal.WireEpoch { ns: std.i64.MAX }, .Header) == "9223372036.854"
     assert texts<aws.internal.WireTime>(aws.internal.WireTime { ns: std.i64.MIN }, .Header) == "Tue, 21 Sep 1677 00:12:44 GMT"
     assert texts<aws.internal.WireTime>(aws.internal.WireTime { ns: std.i64.MIN }, .Query) == "1677-09-21T00:12:43.146Z"
-    assert texts<aws.internal.WireEpoch>(aws.internal.WireEpoch { ns: std.i64.MIN }, .Header) == "-9223372036.855"
+    assert texts<aws.internal.WireEpoch>(aws.internal.WireEpoch { ns: std.i64.MIN }, .Header) == "-9223372036.854"
 }
 
 test "values are read back from any form a service sends" {
@@ -782,13 +782,13 @@ test "values are read back from any form a service sends" {
     assert read<aws.internal.WireTime>("1700000000.25", .Header)?.ns == 1_700_000_000_250_000_000
     assert read<aws.internal.WireHttpDate>("1700000000", .Header)?.ns == 1_700_000_000_000_000_000
     // A date beyond what the nanoseconds hold is the nearest end of their range, in each form.
-    assert read<aws.internal.WireTime>("Fri, 31 Dec 9999 23:59:59 GMT", .Header)?.ns == std.i64.MAX
-    assert read<aws.internal.WireTime>("9999-12-31T23:59:59Z", .Header)?.ns == std.i64.MAX
-    assert read<aws.internal.WireTime>("253402300799", .Header)?.ns == std.i64.MAX
-    assert read<aws.internal.WireTime>("1e300", .Header)?.ns == std.i64.MAX
-    assert read<aws.internal.WireTime>("Mon, 01 Jan 0001 00:00:00 GMT", .Header)?.ns == std.i64.MIN
-    assert read<aws.internal.WireDateTime>("0001-01-01T00:00:00Z", .Header)?.ns == std.i64.MIN
-    assert read<aws.internal.WireEpoch>("-62135596800", .Header)?.ns == std.i64.MIN
+    assert (try read<aws.internal.WireTime>("Fri, 31 Dec 9999 23:59:59 GMT", .Header)) is .Err(e) && std.text.contains(e.message, "outside what a `std.time.Timestamp` holds")
+    assert (try read<aws.internal.WireTime>("9999-12-31T23:59:59Z", .Header)) is .Err(e) && std.text.contains(e.message, "outside what a `std.time.Timestamp` holds")
+    assert (try read<aws.internal.WireTime>("253402300799", .Header)) is .Err(e) && std.text.contains(e.message, "outside what a `std.time.Timestamp` holds")
+    assert (try read<aws.internal.WireTime>("1e300", .Header)) is .Err(e) && std.text.contains(e.message, "outside what a `std.time.Timestamp` holds")
+    assert (try read<aws.internal.WireTime>("Mon, 01 Jan 0001 00:00:00 GMT", .Header)) is .Err(e) && std.text.contains(e.message, "outside what a `std.time.Timestamp` holds")
+    assert (try read<aws.internal.WireDateTime>("0001-01-01T00:00:00Z", .Header)) is .Err(e) && std.text.contains(e.message, "outside what a `std.time.Timestamp` holds")
+    assert (try read<aws.internal.WireEpoch>("-62135596800", .Header)) is .Err(e) && std.text.contains(e.message, "outside what a `std.time.Timestamp` holds")
     assert (try read<aws.internal.WireTime>("Fri, 31 Feb 9999 23:59:59 GMT", .Header)).is_err()
     assert read<Option<i64>>("5", .Header)? == .Some(5)
     let listed = read<Vec<str>>("a, \"b, \\\"c\\\"\",d", .Header)?
@@ -885,4 +885,17 @@ test "an endpoint override keeps its host name" {
     assert config.url(request_to(api, "/things", "control-", ""))? == "http://127.0.0.1:5000/things"
     assert config.url(request_to(api, "/k?x-id=Upload", "", "my-bucket"))? == "http://127.0.0.1:5000/my-bucket/k?x-id=Upload"
     assert config.url(request_to(api, "/?uploads", "", "my-bucket"))? == "http://127.0.0.1:5000/my-bucket?uploads"
+}
+
+test "a body that is a text member is UTF-8, and one that is not fails the read" {
+    // Before 2.0.0 the member was the body with U+FFFD where its bytes were not UTF-8.
+    let sound = aws.HttpResponse { status: 200, body: std.bytes.of_str("né") }
+    assert aws.internal.get_payload_raw<str>(sound)? == "né"
+    assert aws.internal.get_payload_raw_opt<str>(sound)? == .Some("né")
+    let broken = aws.HttpResponse { status: 200, body: [0x6e, 0xff, 0xfe] }
+    for out in [try aws.internal.get_payload_raw<str>(broken), (try aws.internal.get_payload_raw_opt<str>(broken)).map { move found => found ?? "" }] {
+        assert out is .Err(e) && e.kind == .Serialization && e.code == "MalformedResponse" && e.message == "the body, which is a text member of the output, is not UTF-8 (3 bytes)"
+    }
+    // The same bytes are a blob as they are.
+    assert aws.internal.get_payload_raw<aws.Blob>(broken)?.bytes == [0x6e, 0xff, 0xfe]
 }

@@ -502,9 +502,8 @@ priv fn flag_param(name: str, value: bool) -> aws.rules.Param {
 priv const ACCOUNT_BUILT_IN: str = "AWS::Auth::AccountId"
 
 /// The built-ins the SDKs supply to the endpoint rules, from the settings of `config`, and
-/// the account of the caller where it is known: `account` is empty where it is not. `bucket`
-/// is the S3 bucket of the call, empty where it has none.
-priv fn built_ins_of(config: Config, bucket: str, account: str) -> Vec<aws.rules.Param> {
+/// the account of the caller where it is known: `account` is empty where it is not.
+priv fn built_ins_of(config: Config, account: str) -> Vec<aws.rules.Param> {
     let built_ins: Vec<aws.rules.Param> = []
     built_ins.push(text_param("AWS::Auth::AccountIdEndpointMode", config.account_id_endpoint_mode.text()))
     // The rules take an account that is there for a real one: one that is not known is left out.
@@ -514,7 +513,7 @@ priv fn built_ins_of(config: Config, bucket: str, account: str) -> Vec<aws.rules
     built_ins.push(flag_param("AWS::UseDualStack", config.use_dual_stack))
     if !config.endpoint_url.is_empty() { built_ins.push(text_param("SDK::Endpoint", config.endpoint_url)) }
     // What Amazon S3, S3 Control and STS take from settings of their own.
-    service_built_ins(config, bucket, mut built_ins)
+    service_built_ins(config, mut built_ins)
     built_ins
 }
 
@@ -588,7 +587,7 @@ priv fn target_cached(cache: std.sync.Mutex<aws.rules.Cache>, config: Config, re
     // With an address of your own the rules answer it whatever the account is: nobody is asked.
     if mode != .Disabled && req.api.auth == AUTH_SIGV4 && config.endpoint_url.is_empty() {
         // One look answers the many rule sets that take no account.
-        let without = built_ins_of(config, req.bucket, "")
+        let without = built_ins_of(config, "")
         let first = cache.with { mut c => try c.resolve_unless(req.api.sdk_id, req.api.endpoint_rules, req.operation, params, without, ACCOUNT_BUILT_IN) }
         match first {
             .Ok(.Some(endpoint)) => return config.aimed(req, endpoint, Signer.signs_v4a())?,
@@ -603,7 +602,7 @@ priv fn target_cached(cache: std.sync.Mutex<aws.rules.Cache>, config: Config, re
             .Err(e) => if mode == .Required || e.kind == .Credentials { fail e } else { "" },
         }
     }
-    let built_ins = built_ins_of(config, req.bucket, account)
+    let built_ins = built_ins_of(config, account)
     let found = cache.with { mut c => try c.resolve(req.api.sdk_id, req.api.endpoint_rules, req.operation, params, built_ins) }
     match found {
         .Ok(endpoint) => config.aimed(req, endpoint, Signer.signs_v4a())?,
@@ -642,7 +641,7 @@ pub fn Config.target(config: Config, req: Request) -> Target fails { Error } {
         return Target { url: patterned(config, req)?, signing_region: config.region_name.clone(), signing_name: req.api.signing_name.clone() }
     }
     region_checked(config)?
-    let endpoint = aws.rules.resolve(req.api.endpoint_rules, req.operation, rule_params_of(config, req), built_ins_of(config, req.bucket, ""))?
+    let endpoint = aws.rules.resolve(req.api.endpoint_rules, req.operation, rule_params_of(config, req), built_ins_of(config, ""))?
     config.aimed(req, endpoint, true)?
 }
 
@@ -1078,29 +1077,54 @@ priv fn take_trailer(mut all: Vec<Trailer>, upload: u64) -> Option<Trailer> {
 /// Why no checksum can come behind the body of the begun call `req`, which goes to `target`;
 /// empty where one can.
 ///
-/// A trailer is for a body the signature does not cover (`UNSIGNED_PAYLOAD`), and then only
-/// over TLS, as in the AWS SDKs: the checksum is all that vouches for such a body, and over
-/// plain HTTP the trailer would be signed chunk by chunk, which this client does not do. A
-/// body whose SHA-256 the caller gave is covered by the signature.
-priv fn no_trailer(target: Target, req: Request) -> str {
+/// A trailer is for a body the signature does not cover (`UNSIGNED_PAYLOAD`), which goes
+/// over HTTPS only (`unsigned_over_http`): the AWS SDK for Java v2 says
+/// `STREAMING-UNSIGNED-PAYLOAD-TRAILER` of exactly such a body
+/// (`checksummer`, `core/http-auth-aws/.../internal/signer/util/ChecksumUtil.java:203-239`). A body whose
+/// SHA-256 the caller gave is covered by the signature.
+priv fn no_trailer(req: Request) -> str {
     if req.api.auth != AUTH_SIGV4 { return "a checksum behind a body is for a call that is signed, and this one is not (`${req.api.auth}`)" }
     if req.payload != UNSIGNED_PAYLOAD { return "a checksum behind a body is for a body the signature does not cover, and the signature of this one covers it (`aws.BodyOptions.sha256`)" }
-    if !std.text.ascii_lower_str(target.url).starts_with("https://") { return "a checksum behind a body goes over HTTPS only, and this call goes over plain HTTP" }
     ""
 }
 
-/// The algorithm of the checksum that ends the body of the begun call `req`, which goes to
-/// `target`, or nothing where the body goes out as it is written, with no checksum.
+/// Refuses the begun call `req`, which goes to `target`, where its body would travel over
+/// plain HTTP without the signature covering it.
+///
+/// The AWS SDK for Java v2 leaves a body out of the signature over HTTPS only: over plain
+/// HTTP a request with a body is signed with its body whatever the service or the operation
+/// says of payload signing (commit 7640e35, `isPayloadSigning`,
+/// `core/http-auth-aws/src/main/java/software/amazon/awssdk/http/auth/aws/internal/signer/util/ChecksumUtil.java:159-178`),
+/// and a body that is written piece by piece then goes out in chunks that are each signed
+/// (`STREAMING-AWS4-HMAC-SHA256-PAYLOAD` and `-TRAILER`, `checksummer`, `ChecksumUtil.java:203-239`).
+///
+/// This client does not sign chunks, so it cannot send what Java's synchronous client sends.
+/// It does not send the body unsigned either, as it did before 2.0.0 and as Java's
+/// asynchronous client does with a line in its log
+/// (`.../internal/signer/DefaultAwsV4HttpSigner.java:248-263` and `295-299`, marked there as
+/// to be removed): the call is refused before anything is sent, and the message says what
+/// does go over plain HTTP.
+priv fn unsigned_over_http(target: Target, req: Request) fails { Error } {
+    if req.api.auth != AUTH_SIGV4 || req.payload != UNSIGNED_PAYLOAD { return }
+    if std.text.ascii_lower_str(target.url).starts_with("https://") { return }
+    fail Error {
+        kind: .Config,
+        code: aws.error.INVALID_REQUEST,
+        message: "${req.api.sdk_id} ${req.operation}: its body is written piece by piece and the call goes over plain HTTP, where a signature has to cover the body; this client signs no body chunk by chunk, so say the SHA-256 of the whole body before it starts (`aws.BodyOptions.sha256`), or send the body whole, with the operation that takes it in its input, or call the endpoint over HTTPS",
+    }
+}
+
+/// The algorithm of the checksum that ends the body of the begun call `req`, or nothing where the body goes out as it is written, with no checksum.
 ///
 /// It is the one `checksum_wanted` names, where a checksum can come behind the body
 /// (`no_trailer`). Where none can, the checksum nobody asked for is left out: the call is the
 /// one that was sent before bodies ended with checksums. One that was asked for is not left
 /// out in silence: a call that names an algorithm, or whose service requires a checksum, is
 /// refused as `InvalidRequest` before anything is sent.
-priv fn trailer_wanted(config: Config, target: Target, req: Request) -> str fails { Error } {
+priv fn trailer_wanted(config: Config, req: Request) -> str fails { Error } {
     let algorithm = checksum_wanted(config, req)?
     if algorithm.is_empty() { return "" }
-    let why_not = no_trailer(target, req)
+    let why_not = no_trailer(req)
     if why_not.is_empty() { return algorithm }
     let named: Option<str> = if req.checksum_algorithm.is_empty() { .None } else { find_header(req.headers, req.checksum_algorithm) }
     if named is .None && !req.checksum_required { return "" }
@@ -1226,8 +1250,10 @@ priv fn last_chunk_of(ended: Option<Trailer>) -> Option<Vec<u8>> {
 /// which Amazon S3 documents as required, so an upload to it says its length. The algorithm
 /// is the one the request names, else CRC32 where the service requires a checksum or
 /// `Config.request_checksums` is `.WhenSupported`. This is done for a body the signature
-/// does not cover (`UNSIGNED_PAYLOAD`), over HTTPS only. Over plain HTTP, and for a body
-/// whose SHA-256 the caller gave, no checksum can come behind the body: the one nobody asked
+/// does not cover (`UNSIGNED_PAYLOAD`), which goes over HTTPS only: over plain HTTP a body
+/// that is written piece by piece and that the signature does not cover is refused as
+/// `InvalidRequest` before anything is sent (`unsigned_over_http`). For a body whose SHA-256
+/// the caller gave, no checksum can come behind the body: the one nobody asked
 /// for is left out and the body goes out as it is written, and a call that names an algorithm
 /// or whose service requires a checksum is refused as `InvalidRequest` before anything is
 /// sent, since it would go out without what it asks for. A request that states a checksum in
@@ -1296,7 +1322,7 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         // An error comes whole. A transport that hands one over open all the same is not left
         // holding it: nobody would read the rest.
         if resp.stream != 0 { Transport.close(resp.stream) }
-        let e = aws.internal.error_for(req.api, move resp)
+        let e = aws.internal.error_for(req.api, req.operation, move resp)
         // A signature that was refused for its time: the clock of this machine is wrong. What
         // it is off by is kept for the requests that are signed from now on, and the error
         // says that the same call can succeed, which is what a retry layer sends it again for.
@@ -1345,7 +1371,8 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         }
         let streamed = req.streamed && Transport.streams()
         let target = target_for(rule_sets, config, req)?
-        let algorithm = trailer_wanted(config, target, req)?
+        unsigned_over_http(target, req)?
+        let algorithm = trailer_wanted(config, req)?
         let offset_s = skew_now(skew, std.sys.Clock.wall())
         if algorithm.is_empty() {
             let signed = authenticated(config, target, req, streamed, offset_s)?
@@ -1494,16 +1521,17 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
 /// `Call.Live`:
 ///
 /// ```blood
-/// let token = aws.bearer_token_from_env("codecatalyst")?
-/// provide { ..., aws.Call.Live(config), aws.Call.Bearer("codecatalyst", token), aws.codecatalyst.CodeCatalyst.Live } { ... }
+/// let token = aws.bearer_token_from_env("bedrock")?
+/// provide { ..., aws.Call.Live(config), aws.Call.Bearer("bedrock", token), aws.bedrockruntime.BedrockRuntime.Live } { ... }
 /// ```
 ///
-/// CodeCatalyst takes nothing but a token. A service that takes a signature or a token, as
-/// Amazon Bedrock does with its API keys (`bedrock`), is signed unless this layer names it.
+/// A service that takes a signature or a token, as Amazon Bedrock does with its API keys
+/// (`bedrock`), is signed unless this layer names it. CodeCatalyst takes nothing but a token.
 /// An operation that takes no authentication is sent as it is either way.
 ///
 /// The token is the caller's to find: `aws.bearer_token_from_env` reads the variable the AWS
-/// SDKs read. It is sent as it is, only over HTTPS, and never refreshed. For a token that is
+/// SDKs read for Amazon Bedrock, the one service they read one for. It is sent as it is, only
+/// over HTTPS, and never refreshed. For a token that is
 /// asked for at each call, see `Call.Bearer.WithProvider`.
 pub layer Call.Bearer(signing_name: str, token: str): Call needs { Call } {
     fn send(req: Request) -> HttpResponse fails { Error } {

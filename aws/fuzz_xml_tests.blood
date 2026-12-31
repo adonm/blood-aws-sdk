@@ -328,23 +328,23 @@ test "fuzz xml.answer: an answer and an error of the XML protocols are read, or 
             let input = run.text(aws.xml_fuzz_seeds(), aws.xml_fuzz_tokens())
             let status: u16 = [200u16, 301u16, 400u16, 404u16, 500u16, 503u16][aws.fuzz.below(mut run.rng, 6)]
             let resp = aws.HttpResponse { status, headers: [], body: input.clone() }
-            // An error document in an answer of success is the failure of the call: a failure of
-            // the service, with the code of the document or of the status.
+            // awsQuery and ec2Query decide by the status alone: an answer of success is read
+            // as the output, or is malformed.
             for api in [query.clone(), ec2.clone()] {
                 let read = try query_decoded<FuzzXmlAnswer>(api, "GetCallerIdentity", resp)
                 match read {
                     .Ok(_) => {},
-                    .Err(e) => run.check(fuzz_malformed_answer(e, status) || (e.kind == .Service && !e.code.is_empty() && e.status == status), "${api.protocol}: an answer failed as ${e.code}"),
+                    .Err(e) => run.check(fuzz_malformed_answer(e, status), "${api.protocol}: an answer failed as ${e.code}"),
                 }
             }
             let payload = try get_payload_xml<FuzzXmlAnswer>(resp)
             match payload {
                 .Ok(_) => {},
-                .Err(e) => run.check((e.kind == .Serialization && e.code == aws.error.MALFORMED_RESPONSE) || (e.kind == .Service && !e.code.is_empty()), "restXml: an answer failed as ${e.code}"),
+                .Err(e) => run.check(e.kind == .Serialization && e.code == aws.error.MALFORMED_RESPONSE, "restXml: an answer failed as ${e.code}"),
             }
             let late = late_error(resp)
             if late is .Some(e) {
-                run.check(e.kind == .Service && !e.code.is_empty(), "an error document without a code")
+                run.check(e.kind == .Service, "an error document that is no error of the service")
                 let parsed = try aws.xml.parse(input)
                 match parsed {
                     .Ok(root) => run.check(root.name == "Error", "an error document was found in an answer that is none"),
@@ -353,7 +353,7 @@ test "fuzz xml.answer: an answer and an error of the XML protocols are read, or 
             }
             for protocol in ["restXml", "awsQuery", "ec2Query"] {
                 let e = error_of(protocol, aws.HttpResponse { status, headers: [], body: input.clone() })
-                run.check(e.kind == .Service && !e.code.is_empty() && e.status == status, "${protocol}: an error without a code, or not of the service")
+                run.check(e.kind == .Service && e.status == status, "${protocol}: an error that is not of the service, or lost its status")
                 run.check(e.body.len() <= aws.ERROR_BODY_MAX, "an error that keeps more of its body than it may")
                 let _: FuzzXmlAnswer = error_xml<FuzzXmlAnswer>(e)
             }

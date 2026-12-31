@@ -607,10 +607,10 @@ impl aws.EventUnion for Events {
         match name {
             "Tick" => .Some(.Tick(aws.internal.event_json<Tick>(payload)?)),
             "chunk" => .Some(.Chunk(Chunk { bytes: .Some(aws.Blob.from_bytes(payload)) })),
-            "Line" => .Some(.Line(Line { text: .Some(std.text.from_utf8_lossy(payload)) })),
+            "Line" => .Some(.Line(Line { text: .Some(aws.internal.event_text(payload)?) })),
             "Detail" => .Some(.Detail(Detail { thing: .Some(aws.internal.event_json<Thing>(payload)?) })),
             "Idle" => .Some(.Idle(Unit {})),
-            _ => .None,
+            _ => .Some(.Unknown(aws.UnknownMember { name: name.clone() })),
         }
     }
 

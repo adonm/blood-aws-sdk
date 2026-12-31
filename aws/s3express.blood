@@ -271,8 +271,10 @@ priv fn create_session(req: Request, asked: Moment) -> Opened needs { Call } fai
     if has_control(key_id) || has_control(secret) || has_control(token) {
         fail session_failed(req, "answered with credentials that hold a control character")
     }
-    let .Some(until_ns) = aws.internal.ns_of_rfc3339((found.child_text("Expiration") ?? "").trim()) else {
-        fail session_failed(req, "answered with credentials that do not say when they end")
+    let until_ns = match aws.internal.rfc3339_read((found.child_text("Expiration") ?? "").trim()) {
+        .At(ns) => ns,
+        .Beyond => fail session_failed(req, "answered with credentials that end at an instant no `std.time.Timestamp` holds"),
+        .Not => fail session_failed(req, "answered with credentials that do not say when they end"),
     }
     let written_ns = match resp.header("date") {
         .Some(date) => (try aws.internal.instant(date)).ok() ?? asked.wall_ns,

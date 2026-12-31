@@ -193,7 +193,7 @@ impl aws.EventUnion for HxParts {
                 when: aws.internal.Wire.plain(aws.internal.event_header<aws.internal.WireDateTime>(message, "When")?),
             })),
             "note" => .Some(.Note(aws.internal.event_json<HxNote>(message.payload)?)),
-            _ => .None,
+            _ => .Some(.Unknown(aws.UnknownMember { name: name.clone() })),
         }
     }
 
@@ -474,7 +474,9 @@ test "what a union with headers writes is what it reads" {
     // An event without headers in such a union is read and written as in any other.
     let .Note(n) = hx_back(HxParts.Note(HxNote { text: .Some("hi") }))? else { fail hx_test_error("no note") }
     assert n.text == .Some("hi")
-    assert HxParts.from_message("later", aws.eventstream.Message.event("later", "", []))? is .None
+    // An event the union does not know is its unknown member, with its name.
+    let .Some(.Unknown(later)) = HxParts.from_message("later", aws.eventstream.Message.event("later", "", []))? else { fail hx_test_error("no unknown member") }
+    assert later.name == "later"
 }
 
 /// The failure of reading the event `part` whose message has the one header `h`.
@@ -639,24 +641,24 @@ test "every type a header member can have is the header of its type, both ways" 
     assert hx_header(hx_named("h", EventHeader.to_header<aws.internal.WireEpoch>(aws.internal.WireEpoch { ns: 5_000_000_000 }))) == "h=time 5000"
 
     let time = aws.eventstream.Value.Timestamp { millis: 1500 }
-    assert EventHeader.from_header<bool>(aws.eventstream.Value.Bool { value: false }) == .Some(false)
-    assert EventHeader.from_header<i8>(aws.eventstream.Value.Byte { value: -7 }) == .Some(-7)
-    assert EventHeader.from_header<i16>(aws.eventstream.Value.Short { value: -7 }) == .Some(-7)
-    assert EventHeader.from_header<i32>(aws.eventstream.Value.Int { value: -7 }) == .Some(-7)
-    assert EventHeader.from_header<i64>(aws.eventstream.Value.Long { value: -7 }) == .Some(-7)
-    assert EventHeader.from_header<str>(aws.eventstream.Value.Text { value: "né" }) == .Some("né")
-    assert EventHeader.from_header<Blob>(aws.eventstream.Value.Bytes { value: [1, 2] }) == .Some(Blob { bytes: [1, 2] })
-    assert EventHeader.from_header<aws.internal.WireTime>(time) == .Some(aws.internal.WireTime { ns: 1_500_000_000 })
-    assert EventHeader.from_header<aws.internal.WireDateTime>(time) == .Some(aws.internal.WireDateTime { ns: 1_500_000_000 })
-    assert EventHeader.from_header<aws.internal.WireHttpDate>(time) == .Some(aws.internal.WireHttpDate { ns: 1_500_000_000 })
-    assert EventHeader.from_header<aws.internal.WireEpoch>(time) == .Some(aws.internal.WireEpoch { ns: 1_500_000_000 })
+    assert EventHeader.from_header<bool>(aws.eventstream.Value.Bool { value: false })? == .Some(false)
+    assert EventHeader.from_header<i8>(aws.eventstream.Value.Byte { value: -7 })? == .Some(-7)
+    assert EventHeader.from_header<i16>(aws.eventstream.Value.Short { value: -7 })? == .Some(-7)
+    assert EventHeader.from_header<i32>(aws.eventstream.Value.Int { value: -7 })? == .Some(-7)
+    assert EventHeader.from_header<i64>(aws.eventstream.Value.Long { value: -7 })? == .Some(-7)
+    assert EventHeader.from_header<str>(aws.eventstream.Value.Text { value: "né" })? == .Some("né")
+    assert EventHeader.from_header<Blob>(aws.eventstream.Value.Bytes { value: [1, 2] })? == .Some(Blob { bytes: [1, 2] })
+    assert EventHeader.from_header<aws.internal.WireTime>(time)? == .Some(aws.internal.WireTime { ns: 1_500_000_000 })
+    assert EventHeader.from_header<aws.internal.WireDateTime>(time)? == .Some(aws.internal.WireDateTime { ns: 1_500_000_000 })
+    assert EventHeader.from_header<aws.internal.WireHttpDate>(time)? == .Some(aws.internal.WireHttpDate { ns: 1_500_000_000 })
+    assert EventHeader.from_header<aws.internal.WireEpoch>(time)? == .Some(aws.internal.WireEpoch { ns: 1_500_000_000 })
     // No type reads the header of another: a number is not widened, and a text is no bytes.
-    assert EventHeader.from_header<i64>(aws.eventstream.Value.Int { value: 1 }) is .None
-    assert EventHeader.from_header<i32>(aws.eventstream.Value.Short { value: 1 }) is .None
-    assert EventHeader.from_header<Blob>(aws.eventstream.Value.Text { value: "x" }) is .None
-    assert EventHeader.from_header<str>(aws.eventstream.Value.Bytes { value: [120] }) is .None
-    assert EventHeader.from_header<aws.internal.WireTime>(aws.eventstream.Value.Long { value: 1 }) is .None
-    assert EventHeader.from_header<bool>(aws.eventstream.Value.Byte { value: 1 }) is .None
+    assert EventHeader.from_header<i64>(aws.eventstream.Value.Int { value: 1 })? is .None
+    assert EventHeader.from_header<i32>(aws.eventstream.Value.Short { value: 1 })? is .None
+    assert EventHeader.from_header<Blob>(aws.eventstream.Value.Text { value: "x" })? is .None
+    assert EventHeader.from_header<str>(aws.eventstream.Value.Bytes { value: [120] })? is .None
+    assert EventHeader.from_header<aws.internal.WireTime>(aws.eventstream.Value.Long { value: 1 })? is .None
+    assert EventHeader.from_header<bool>(aws.eventstream.Value.Byte { value: 1 })? is .None
 }
 
 test "a timestamp in a header is its milliseconds, the one before for an instant between two" {
@@ -665,14 +667,22 @@ test "a timestamp in a header is its milliseconds, the one before for an instant
     assert hx_header(hx_named("h", aws.internal.header_of_ns(-1))) == "h=time -1"
     assert hx_header(hx_named("h", aws.internal.header_of_ns(-1_000_000))) == "h=time -1"
     assert hx_header(hx_named("h", aws.internal.header_of_ns(-1_000_001))) == "h=time -2"
-    assert hx_header(hx_named("h", aws.internal.header_of_ns(std.i64.MIN))) == "h=time -9223372036855"
-    assert aws.internal.ns_of_header(aws.eventstream.Value.Timestamp { millis: -2 }) == .Some(-2_000_000)
-    // An instant the nanoseconds have no room for is the nearest end of their range.
-    assert aws.internal.ns_of_header(aws.eventstream.Value.Timestamp { millis: 9_223_372_036_854 }) == .Some(9_223_372_036_854_000_000)
-    assert aws.internal.ns_of_header(aws.eventstream.Value.Timestamp { millis: 9_223_372_036_855 }) == .Some(std.i64.MAX)
-    assert aws.internal.ns_of_header(aws.eventstream.Value.Timestamp { millis: 253_402_300_799_000 }) == .Some(std.i64.MAX)
-    assert aws.internal.ns_of_header(aws.eventstream.Value.Timestamp { millis: -9_223_372_036_855 }) == .Some(std.i64.MIN)
-    assert aws.internal.ns_of_header(aws.eventstream.Value.Long { value: 5 }) is .None
+    assert hx_header(hx_named("h", aws.internal.header_of_ns(std.i64.MIN))) == "h=time -9223372036854"
+    assert aws.internal.ns_of_header(aws.eventstream.Value.Timestamp { millis: -2 })? == .Some(-2_000_000)
+    assert aws.internal.ns_of_header(aws.eventstream.Value.Timestamp { millis: 9_223_372_036_854 })? == .Some(9_223_372_036_854_000_000)
+    assert aws.internal.ns_of_header(aws.eventstream.Value.Long { value: 5 })? is .None
+}
+
+test "a timestamp header no std.time.Timestamp holds is refused by its header, and is no end of the range" {
+    // Before 2.0.0 each of these was read as the first or the last instant a timestamp
+    // holds, a date nobody sent.
+    for millis in [9_223_372_036_855i64, 253_402_300_799_000, -9_223_372_036_855] {
+        let out = try aws.internal.ns_of_header(aws.eventstream.Value.Timestamp { millis })
+        assert out is .Err(e) && e.kind == .Serialization && e.code == "MalformedEvent" && std.text.contains(e.message, "is the instant ${millis} ms from 1970, outside what a `std.time.Timestamp` holds")
+        let m = aws.eventstream.Message { headers: [aws.eventstream.Header { name: "When", value: aws.eventstream.Value.Timestamp { millis } }] }
+        let member = try aws.internal.event_header<aws.internal.WireTime>(m, "When")
+        assert member is .Err(e) && e.code == "MalformedEvent" && std.text.starts_with(e.message, "its header `When` is the instant ${millis} ms from 1970")
+    }
 }
 
 test "the payload the members of an event share leaves out the ones that are headers" {
@@ -686,4 +696,11 @@ test "the payload the members of an event share leaves out the ones that are hea
     // What is no object has no members to tell from headers.
     let refused = try aws.internal.sent_json_without<str>("x", ["trace"])
     assert refused is .Err(e) && e.kind == .Config && e.code == "InvalidRequest"
+}
+
+test "the payload of an event that is a text is UTF-8, and one that is not fails as MalformedEvent" {
+    // Before 2.0.0 a generated union read it with U+FFFD where its bytes were not UTF-8.
+    assert aws.internal.event_text(std.bytes.of_str("né"))? == "né"
+    let out = try aws.internal.event_text([0x6e, 0xff])
+    assert out is .Err(e) && e.kind == .Serialization && e.code == "MalformedEvent" && e.message == "its payload is a text and is not UTF-8 (2 bytes)"
 }

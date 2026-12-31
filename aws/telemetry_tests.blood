@@ -424,13 +424,13 @@ test "the tries of Call.Retry.Simple and Call.Retry.Adaptive are told with their
 
 test "without a retry layer a call has one try, and the layers alone tell what they can" {
     // Both layers and no retry layer.
-    provide { std.sys.Clock.Test, RtScripted([rt_failed(404, "NotFound")]), TmSeen(.None), Call.Observed.Attempts, Call.Observed(Config { region_name: "" }) } {
-        assert rt_try("Demo") == "NotFound"
+    provide { std.sys.Clock.Test, RtScripted([rt_failed(404, "NoSuchKey")]), TmSeen(.None), Call.Observed.Attempts, Call.Observed(Config { region_name: "" }) } {
+        assert rt_try("Demo") == "NoSuchKey"
         assert TmCtl.lines() == [
             "call 1 Demo.Do in  begun=false",
             "try 1 of 1 Demo.Do paused=0",
-            "try 1 of 1 ended 0ms status=404 id=r-1 id2= failed=true kind=service code=NotFound retryable=false",
-            "call 1 ended 0ms status=404 id=r-1 id2= failed=true kind=service code=NotFound retryable=false",
+            "try 1 of 1 ended 0ms status=404 id=r-1 id2= failed=true kind=service code=NoSuchKey retryable=false",
+            "call 1 ended 0ms status=404 id=r-1 id2= failed=true kind=service code=NoSuchKey retryable=false",
         ]
     }
     // The tries of a call nobody observes are not told: the request passes through.

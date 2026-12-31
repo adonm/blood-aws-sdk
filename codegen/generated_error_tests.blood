@@ -166,7 +166,7 @@ test "restXml: S3's InvalidObjectState says where the object is stored" {
     }
 }
 
-test "restXml: S3's NoSuchKey is its variant, and so is the NotFound of an answer without a body" {
+test "restXml: S3's NoSuchKey is its variant, and so is the 404 of a HeadObject without a body" {
     let w = rest_wire(404, [], "<Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message><Key>archive/2019.tar</Key><RequestId>4442587FB7D0A2F9</RequestId></Error>")
     defer rest_hang_up(move w)
     provide { RestFake(w), aws.s3.S3.Live } {
@@ -174,14 +174,14 @@ test "restXml: S3's NoSuchKey is its variant, and so is the NotFound of an answe
         let .Err(e) = failed else { fail went_through() }
         assert aws.s3.error.of(e) is .NoSuchKey(_)
     }
-    // The answer to a `HEAD` request has no body: the status names the error.
+    // The answer to a `HEAD` request has no body: it is `NoSuchKey`, as for Java.
     let bare = rest_wire(404, [], "")
     defer rest_hang_up(move bare)
     provide { RestFake(bare), aws.s3.S3.Live } {
         let failed = try aws.s3.S3.head_object(aws.s3.HeadObjectRequest { bucket: "my-bucket", key: "archive/2019.tar" })
         let .Err(e) = failed else { fail went_through() }
-        assert e.code == "NotFound"
-        assert aws.s3.error.of(e) is .NotFound(_)
+        assert e.code == "NoSuchKey" && e.status == 404
+        assert aws.s3.error.of(e) is .NoSuchKey(_)
     }
 }
 

@@ -138,7 +138,7 @@ test "fuzz answers.checksum: an answer passes for whole only when the checksum i
             let status: u16 = if aws.fuzz.below(mut run.rng, 8) == 0 { 206 } else { 200 }
             let path = ["/k", "/k?partNumber=1", "/k?x=1&partNumber=2"][aws.fuzz.below(mut run.rng, 3)]
             let checked = try aws.checksum.check(answers, path, HttpResponse { status, headers: headers.clone(), body: body.clone() })
-            let held = aws.checksum.to_check(answers, path, status, headers)
+            let held = (try aws.checksum.to_check(answers, path, status, headers)).ok() ?? .None
             match checked {
                 // Passed: nothing was to be checked, or the answer states the checksum of its
                 // body, letter for letter.

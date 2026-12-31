@@ -51,16 +51,18 @@ pub enum EndpointDiscovery {
 /// Where Amazon S3 is told the bucket of a call: the `addressing_style` of the AWS SDKs.
 @derive(Copy, Eq)
 pub enum S3AddressingStyle {
-    /// In the host name (`bucket.s3.eu-west-1.amazonaws.com`) where the name of the bucket can
-    /// be part of one, else in the path; and with `Config.endpoint_url` always in the path,
-    /// since an emulator or a proxy seldom answers under `bucket.its-host`.
+    /// In the host name (`bucket.s3.eu-west-1.amazonaws.com`, and `bucket.its-host` with
+    /// `Config.endpoint_url`) where the endpoint rules of S3 put it there: where the name of
+    /// the bucket can be part of a host name and the address is no number such as
+    /// `127.0.0.1`; else in the path. The same as `.Virtual`: it is what the AWS SDK for Java
+    /// v2 does while `pathStyleAccessEnabled` is left at its default, false
+    /// (`S3Configuration.java:50`). Before 2.0.0 `.Auto` put the bucket in the path with
+    /// `endpoint_url`: an emulator or a proxy that does not answer under `bucket.its-host`
+    /// now needs `.Path`.
     Auto
     /// In the path (`s3.eu-west-1.amazonaws.com/bucket`), wherever the call goes.
     Path
-    /// In the host name where the name of the bucket can be part of one, with
-    /// `Config.endpoint_url` too (`bucket.its-host`): for a store that answers under the names
-    /// of its buckets. An address that is a number, such as `127.0.0.1`, has the bucket in the
-    /// path all the same: the rules of S3 put no name in front of one.
+    /// What `.Auto` is.
     Virtual
 }
 
@@ -134,16 +136,16 @@ pub struct Config {
     pub s3_disable_express_session_auth: bool = false
     /// Call Amazon S3 at its Transfer Acceleration endpoint
     /// (`bucket.s3-accelerate.amazonaws.com`), for a bucket that has acceleration turned on:
-    /// the `use_accelerate_endpoint` of the AWS SDKs. The bucket is then in the host name
-    /// whatever `s3_addressing_style` says, and the rules of S3 refuse what acceleration does
-    /// not go with before anything is sent: `endpoint_url`, `use_fips`, a bucket whose name
-    /// cannot be part of a host name. A call that names no bucket goes to the regional
+    /// the `use_accelerate_endpoint` of the AWS SDKs. The rules of S3 refuse what acceleration
+    /// does not go with before anything is sent: `endpoint_url`, `use_fips`, a bucket whose
+    /// name cannot be part of a host name, and `s3_addressing_style: .Path` (the AWS SDK for
+    /// Java v2 refuses that pair too, `S3Configuration.java:120-122`). A call that names no bucket goes to the regional
     /// endpoint. The AWS SDKs read this from a configuration file only, and `from_env` leaves
     /// it off.
     pub s3_accelerate: bool = false
     /// Whether the bucket of an Amazon S3 call is in the host name or in the path: see
-    /// `S3AddressingStyle`. A bucket that is named by an ARN, as an access point is, is never
-    /// in the path. The AWS SDKs read this from a configuration file only, and `from_env`
+    /// `S3AddressingStyle`. A bucket that is named by an ARN, as an access point is, cannot
+    /// be in the path: the rules of S3 refuse `.Path` for one. The AWS SDKs read this from a configuration file only, and `from_env`
     /// leaves it at `.Auto`.
     pub s3_addressing_style: S3AddressingStyle = .Auto
     /// Whether a call that names its bucket or access point by an ARN goes to the region of
@@ -170,24 +172,22 @@ pub struct Config {
     pub sts_regional_endpoints: RegionalEndpoints = .Regional
 }
 
-/// Adds the built-ins of the endpoint rules that the settings of single services decide, for
-/// a call whose bucket is `bucket` (empty where it has none): those of Amazon S3, of Amazon
+/// Adds the built-ins of the endpoint rules that the settings of single services decide:
+/// those of Amazon S3, of Amazon
 /// S3 Control and of the AWS Security Token Service, with the values the AWS SDKs give them
 /// (botocore: `compute_endpoint_resolver_builtin_defaults`). The rules of another service bind
 /// none of them.
-priv fn service_built_ins(config: Config, bucket: str, mut built_ins: Vec<aws.rules.Param>) {
-    let custom = !config.endpoint_url.is_empty()
-    // The bucket is in the path with an address of the settings' own, where an emulator or a
-    // proxy seldom answers under `bucket.its-host`, unless the settings say otherwise. An ARN
-    // is never in the path, and acceleration is a host name of the bucket's.
-    let in_path = if config.s3_accelerate || bucket.starts_with("arn:") {
-        false
-    } else if custom {
-        config.s3_addressing_style != .Virtual
-    } else {
-        config.s3_addressing_style == .Path
-    }
-    built_ins.push(flag_param("AWS::S3::ForcePathStyle", in_path))
+priv fn service_built_ins(config: Config, mut built_ins: Vec<aws.rules.Param>) {
+    // The bucket is in the path only where the settings ask for it, with an address of the
+    // settings' own (`endpoint_url`) as without: the AWS SDK for Java v2 gives the rules
+    // `S3Configuration.pathStyleAccessEnabled()`, whose default is false whatever the endpoint
+    // (commit 7640e35, `services/s3/src/main/java/software/amazon/awssdk/services/s3/S3Configuration.java:50`
+    // and `101`; handed to the rules in `.../s3/internal/endpoints/S3EndpointUtils.java:123`
+    // and `.../s3/internal/signing/DefaultS3Presigner.java:853`). The rules themselves put
+    // the bucket in the path where it cannot be part of a host name or the address is a
+    // number, and refuse path style with acceleration or a bucket named by an ARN (Java
+    // refuses the first when the settings are made, `S3Configuration.java:120-122`).
+    built_ins.push(flag_param("AWS::S3::ForcePathStyle", config.s3_addressing_style == .Path))
     built_ins.push(flag_param("AWS::S3::Accelerate", config.s3_accelerate))
     built_ins.push(flag_param("AWS::S3::UseArnRegion", config.s3_use_arn_region ?? true))
     built_ins.push(flag_param("AWS::S3Control::UseArnRegion", config.s3_use_arn_region ?? false))

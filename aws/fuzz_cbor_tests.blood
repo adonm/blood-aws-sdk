@@ -369,7 +369,7 @@ test "fuzz cbor.answer: an answer and an error of rpcv2Cbor are read, or fail as
                 .Err(e) => run.check((e.kind == .Serialization && e.code == aws.error.MALFORMED_RESPONSE && !e.message.is_empty()) && e.status == status, "an answer failed as ${e.code}, not as MalformedResponse"),
             }
             let e = error_of("rpcv2Cbor", aws.HttpResponse { status, headers, body: input.clone() })
-            run.check(e.kind == .Service && !e.code.is_empty() && e.status == status, "an error without a code, or not of the service")
+            run.check(e.kind == .Service && e.status == status, "an error that is not of the service, or lost its status")
             run.check(e.body.len() <= aws.ERROR_BODY_MAX, "an error that keeps more of its body than it may")
             let _: FuzzCborAnswer = error_cbor<FuzzCborAnswer>(e)
             run.done()

@@ -74,7 +74,7 @@ test "what says that a bucket is elsewhere, and what does not" {
         assert bucket_said("GetObject", status, "AccessDenied", "eu-north-1", document) is .None
         assert bucket_said("HeadObject", status, "", "eu-north-1", plain) is .None
     }
-    assert bucket_said("HeadObject", 403, "Forbidden", "eu-north-1", "") is .None && bucket_said("HeadObject", 404, "NotFound", "eu-north-1", "") is .None
+    assert bucket_said("HeadObject", 403, "", "eu-north-1", "") is .None && bucket_said("HeadObject", 404, "NoSuchKey", "eu-north-1", "") is .None
 
     // Of an error, only one the service answered with; of an answer to a call that was
     // begun, only one that is not a success.
@@ -305,7 +305,7 @@ test "what shows that a bucket is not in the region it was called in, and what s
     // An answer of Amazon S3 about the call itself: the bucket is where it was asked for.
     let about_the_call: Vec<Error> = [
         Error { kind: .Service, code: "NoSuchKey", message: "", status: 404 },
-        Error { kind: .Service, code: "NotFound", message: "", status: 404 },
+        Error { kind: .Service, code: "NoSuchKey", message: "", status: 404 },
         Error { kind: .Service, code: "AccessDenied", message: "", status: 403 },
         Error { kind: .Service, code: "SlowDown", message: "", status: 503, retryable: true },
         Error { kind: .Service, code: "InternalError", message: "", status: 500, retryable: true },

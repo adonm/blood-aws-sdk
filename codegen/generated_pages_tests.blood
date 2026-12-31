@@ -39,7 +39,7 @@ priv layer TurnFake(w: std.sync.Shared<std.sync.Mutex<Turns>>): aws.Call {
             state.sent.push(line)
             state.answers[if at < state.answers.len() { at } else { state.answers.len() - 1 }].clone()
         })
-        if resp.status >= 300 { fail aws.internal.error_of(req.api.protocol, resp) }
+        if resp.status >= 300 { fail aws.internal.error_for(req.api, req.operation, resp) }
         resp
     }
 
@@ -266,7 +266,7 @@ test "S3 list_parts pages end where IsTruncated is false, though every answer na
 }
 
 test "the S3 waiters bucket_exists and object_exists ask while the answer is 404" {
-    // A HEAD has no body: the status is all the error says, and 404 is `NotFound`.
+    // A HEAD has no body: the acceptors are those of the AWS SDK for Java v2, on the status.
     let w = turns([said(404, ""), said(404, ""), said(200, "")])
     defer turns_over(move w)
     provide { std.sys.Clock.Test, TurnFake(w), aws.s3.S3.Live } {
@@ -284,14 +284,23 @@ test "the S3 waiters bucket_exists and object_exists ask while the answer is 404
     }
     assert turns_sent(object) == ["HeadObject /a%20b.txt (bucket my-bucket)", "HeadObject /a%20b.txt (bucket my-bucket)"]
 
-    // 403 is no acceptor's: the wait ends with it at once.
-    let denied = turns([said(403, ""), said(200, "")])
-    defer turns_over(move denied)
-    provide { std.sys.Clock.Test, TurnFake(denied), aws.s3.S3.Live } {
-        let out = try aws.s3.waiters.bucket_exists(aws.s3.HeadBucketRequest { bucket: "my-bucket" }, max_wait_s: 60)
-        assert out is .Err(e) && e.kind == .Service && e.status == 403
+    // For `bucket_exists` a 403 and a 301 say the bucket is there (Java's `waiters-2.json`).
+    for status in [403u16, 301u16] {
+        let denied = turns([said(status, ""), said(200, "")])
+        defer turns_over(move denied)
+        provide { std.sys.Clock.Test, TurnFake(denied), aws.s3.S3.Live } {
+            aws.s3.waiters.bucket_exists(aws.s3.HeadBucketRequest { bucket: "my-bucket" }, max_wait_s: 60)?
+        }
+        assert turns_sent(denied).len() == 1
     }
-    assert turns_sent(denied).len() == 1
+    // For `object_exists` 403 is no acceptor's: the wait ends with it at once.
+    let refused = turns([said(403, ""), said(200, "")])
+    defer turns_over(move refused)
+    provide { std.sys.Clock.Test, TurnFake(refused), aws.s3.S3.Live } {
+        let out = try aws.s3.waiters.object_exists(aws.s3.HeadObjectRequest { bucket: "my-bucket", key: "k" }, max_wait_s: 60)
+        assert out is .Err(e) && e.kind == .Service && e.status == 403 && e.code == ""
+    }
+    assert turns_sent(refused).len() == 1
 
     let gone = turns([said(200, ""), said(404, "")])
     defer turns_over(move gone)

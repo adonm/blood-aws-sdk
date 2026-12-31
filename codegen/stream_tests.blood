@@ -354,7 +354,7 @@ impl aws.EventUnion for Posts {
             "attachment" => .Some(.Attachment(Attachment { bytes: .Some(aws.Blob.from_bytes(payload)) })),
             "thread" => .Some(.Thread(ThreadEvent { thread: .Some(aws.Boxed.new(aws.internal.event_json<Thread>(payload)?)) })),
             "quiet" => .Some(.Quiet(aws.internal.event_json<Quiet>(payload)?)),
-            _ => .None,
+            _ => .Some(.Unknown(aws.UnknownMember { name: name.clone() })),
         }
     }
 
@@ -386,7 +386,7 @@ test "a stream without errors calls whatever ends it by its own name" {
     let posts = the_struct(p, "Posts")
     assert exceptions_of(posts).is_empty() && posts.fields.len() == 5
     assert render_struct(posts).ends_with(r#"            "calm" => .Some(.Calm(aws.internal.event_json<Quiet>(payload)?)),
-            _ => .None,
+            _ => .Some(.Unknown(aws.UnknownMember { name: name.clone() })),
         }
     }
 
@@ -515,10 +515,10 @@ impl aws.EventUnion for Events {
         match name {
             "Tick" => .Some(.Tick(aws.internal.event_json<Tick>(payload)?)),
             "chunk" => .Some(.Chunk(Chunk { bytes: .Some(aws.Blob.from_bytes(payload)) })),
-            "Line" => .Some(.Line(Line { text: .Some(std.text.from_utf8_lossy(payload)) })),
+            "Line" => .Some(.Line(Line { text: .Some(aws.internal.event_text(payload)?) })),
             "Detail" => .Some(.Detail(Detail { thing: .Some(aws.internal.event_json<Thing>(payload)?) })),
             "Idle" => .Some(.Idle(Unit {})),
-            _ => .None,
+            _ => .Some(.Unknown(aws.UnknownMember { name: name.clone() })),
         }
     }
 
