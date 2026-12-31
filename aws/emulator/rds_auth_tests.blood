@@ -1,0 +1,82 @@
+/// Tests for AWS RDS IAM SigV4 token signing and verification.
+namespace aws.emulator
+
+const RDS_TEST_NOW_MS: i64 = 1_767_052_800_000i64
+const RDS_TEST_AMZ_DATE: str = "20251230T000000Z"
+
+test "rds iam token signing and verification" {
+    let token = sign_rds_iam_token(RdsIamTokenSpec {
+        host: "127.0.0.1",
+        port: 5432u16,
+        db_user: "iam_user",
+        aws_region: "us-east-1",
+        access_key_id: "test",
+        secret_access_key: "test",
+        amz_date: RDS_TEST_AMZ_DATE,
+        expires_seconds: 900i64,
+        unsigned_payload: false,
+    })
+    assert looks_like_rds_iam_token(token)
+    assert !looks_like_rds_iam_token("plain-password")
+    assert token.starts_with("127.0.0.1:5432/?")
+    assert token.contains("X-Amz-Algorithm=AWS4-HMAC-SHA256")
+
+    let creds: Map<str, str> = Map.new()
+    creds.insert("test", "test")
+    let ctx = RdsIamVerifyContext {
+        expected_user: "iam_user",
+        expected_port: 5432u16,
+        allowed_hosts: ["127.0.0.1", "localhost"],
+        expected_region: "us-east-1",
+        now_ms: RDS_TEST_NOW_MS,
+    }
+    assert validate_rds_iam_token(token, ctx, creds) is .Ok(_)
+
+    let unsigned_token = sign_rds_iam_token(RdsIamTokenSpec {
+        host: "localhost",
+        port: 5432u16,
+        db_user: "iam_user",
+        aws_region: "us-east-1",
+        access_key_id: "test",
+        secret_access_key: "test",
+        amz_date: RDS_TEST_AMZ_DATE,
+        expires_seconds: 900i64,
+        unsigned_payload: true,
+    })
+    assert validate_rds_iam_token(unsigned_token, ctx, creds) is .Ok(_)
+
+    let wrong_port = RdsIamVerifyContext {
+        expected_user: "iam_user",
+        expected_port: 5433u16,
+        allowed_hosts: ["127.0.0.1", "localhost"],
+        expected_region: "us-east-1",
+        now_ms: RDS_TEST_NOW_MS,
+    }
+    assert validate_rds_iam_token(token, wrong_port, creds) is .Err(_)
+
+    let wrong_region = RdsIamVerifyContext {
+        expected_user: "iam_user",
+        expected_port: 5432u16,
+        allowed_hosts: ["127.0.0.1", "localhost"],
+        expected_region: "eu-west-1",
+        now_ms: RDS_TEST_NOW_MS,
+    }
+    assert validate_rds_iam_token(token, wrong_region, creds) is .Err(_)
+
+    let expired = RdsIamVerifyContext {
+        expected_user: "iam_user",
+        expected_port: 5432u16,
+        allowed_hosts: ["127.0.0.1", "localhost"],
+        expected_region: "us-east-1",
+        now_ms: RDS_TEST_NOW_MS + 1_000_000i64,
+    }
+    assert validate_rds_iam_token(token, expired, creds) is .Err(_)
+
+    let empty_creds: Map<str, str> = Map.new()
+    assert validate_rds_iam_token(token, ctx, empty_creds) is .Err(_)
+
+    let last_idx = token.len() - 1u64
+    let replacement = if token.byte(last_idx) == '0' { "1" } else { "0" }
+    let tampered = "${token[0u64..last_idx]}${replacement}"
+    assert validate_rds_iam_token(tampered, ctx, creds) is .Err(_)
+}
