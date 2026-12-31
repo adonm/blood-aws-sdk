@@ -1041,7 +1041,10 @@ the range, a date no service had sent.
 
 - **The whole answer fails, and not the member alone.** Nothing reads the rest of it.
 - **`aws.from_epoch_seconds` gives the nearest end** for seconds beyond the range, and does not
-  fail. `aws.is_far_future(t)` and `aws.is_far_past(t)` say whether `t` is that end.
+  fail. `aws.is_far_future(t)` and `aws.is_far_past(t)` say whether `t` is that end, and
+  `aws.from_epoch_seconds_checked`, *new in 2.1.0*, gives nothing for such seconds.
+- **An event of AWS Lambda with a date beyond it is refused** as `InvalidEvent`, *from 2.1.0*. 2.0.0
+  read the nearest end of the range.
 - **A date in an answer is read in any of the three forms**, whichever its member has in the model.
 
 ### What a timestamp costs {#timestamps}

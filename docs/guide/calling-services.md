@@ -146,6 +146,7 @@ The library adds four functions to the type:
 | Function | What it gives |
 |---|---|
 | `aws.from_epoch_seconds(seconds)` | The instant of whole seconds since the epoch. Seconds beyond what the type holds give the nearest end |
+| `aws.from_epoch_seconds_checked(seconds)` | *New in 2.1.0.* The same, and nothing for seconds beyond what the type holds |
 | `aws.epoch_seconds(t)` | The whole seconds of `t`, rounded down as the wire formats round, before 1970 too: one nanosecond before the epoch is `-1` |
 | `aws.is_far_future(t)` | Whether `t` is the last instant the type holds, which is what `aws.from_epoch_seconds` gives for seconds beyond it |
 | `aws.is_far_past(t)` | The same for the first |

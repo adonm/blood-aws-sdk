@@ -160,7 +160,9 @@ Some of them, in more words:
 - `InvalidFlag`: one of the five switches of the environment, `AWS_USE_FIPS_ENDPOINT` for one,
   holds something other than `true` or `false`. `aws.Config.from_env()` fails with it, and the
   message names the variable. See [Configuration](/guide/configuration#switches).
-- `InvalidRetryPolicy`: a number of tries or a delay of an `aws.RetryPolicy` is 0. The first call
+- `InvalidRetryPolicy`: `AWS_MAX_ATTEMPTS` or `AWS_RETRY_MODE` holds what [the function that reads
+  it](/guide/retries-logging#retry-environment) does not take, or a number of tries or a delay of an
+  `aws.RetryPolicy` is 0. The first call
   fails with it, and the message names the field.
 - `NoRandomBytes`: the system gave no random bytes for an idempotency token, or for the pause or the
   invocation id of a retry layer. Nothing else is taken in their place.

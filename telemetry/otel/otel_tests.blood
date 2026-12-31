@@ -455,3 +455,51 @@ test "a span the processor has no room for is counted by it, where the program r
         assert stats.enqueued == 1 && stats.dropped == 2 && stats.queued == 1
     }
 }
+
+// New in 2.1.0. A parent that came through `aws.TraceParent.from_headers` has lost such a
+// `tracestate` before the layer is told of it: up to 2.0.0 its span said nothing.
+test "a tracestate that from_headers left out is said on the span as well" {
+    let recording = Recording { tracer: tracer(otel.Sampler.always_on()), open: [] }
+    for (value, said) in [("a=1,a=2", true), ("a=1", false)] {
+        let headers: Vec<aws.Header> = [
+            aws.Header { name: "traceparent", value: "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" },
+            aws.Header { name: "tracestate", value: value.clone() },
+        ]
+        let call = aws.TelemetryCall { id: 1, service: "DynamoDB", operation: "GetItem", parent: aws.TraceParent.from_headers(headers) }
+        let _ = Recording.start(mut recording, call, false, 1_000)
+        let last = recording.open.len() - 1
+        assert written(recording.open[last].span.attributes).contains("blood_aws.tracestate.discarded=true") == said
+    }
+}
+
+/// A wall clock that is five nanoseconds before 1970.
+priv layer Before1970: std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp {
+        std.time.Timestamp { ns: -5 }
+    }
+
+    ..
+}
+
+priv fn sent_before_1970(spans: otel.SharedBatchProcessor) -> aws.HttpResponse needs { std.sys.Clock } fails { aws.Error } {
+    provide {
+        Before1970,
+        Scripted([ok("r-1")]),
+        aws.Call.Observed.Attempts,
+        Tracing(tracer(otel.Sampler.always_on()), spans, Options {}),
+        aws.Call.Observed(config()),
+    } {
+        aws.Call.send(get_item())?
+    }
+}
+
+// OpenTelemetry counts the times of a span from 1970 (`fixed64 start_time_unix_nano`). Up to
+// 2.0.0 such a span started at 1970 itself.
+test "a call by a clock before 1970 is made, and has no span" {
+    let spans = otel.SharedBatchProcessor.new(resource())
+    defer otel.SharedBatchProcessor.release(move spans)
+    provide { std.sys.Clock.Test } {
+        assert sent_before_1970(spans)?.status == 200
+        assert spans.drain_all().is_empty()
+    }
+}

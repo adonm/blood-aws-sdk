@@ -1019,3 +1019,26 @@ test "a parent that is a span of this program is told as one, and one that came 
         assert TmCtl.lines()[2] == "call 2 Demo.Do in eu-west-1 begun=false under 00f067aa0ba902b7 of elsewhere"
     }
 }
+
+test "a tracestate that is left out is kept beside the context, and is not sent" {
+    let named = Header { name: "traceparent", value: TM_TRACEPARENT }
+    let .Some(bad) = TraceParent.from_headers([named.clone(), Header { name: "tracestate", value: "a=1,a=2" }]) else {
+        assert false
+        return
+    }
+    assert bad.tracestate.is_empty() && bad.refused_tracestate == .Some("a=1,a=2")
+    let sent: Vec<Header> = []
+    bad.apply(mut sent)
+    assert sent == [named.clone()]
+    // One that is read, and none, leave nothing out.
+    let .Some(good) = TraceParent.from_headers([named.clone(), Header { name: "tracestate", value: "a=1" }]) else {
+        assert false
+        return
+    }
+    assert good.tracestate == "a=1" && good.refused_tracestate is .None
+    let .Some(bare) = TraceParent.from_headers([named]) else {
+        assert false
+        return
+    }
+    assert bare.tracestate.is_empty() && bare.refused_tracestate is .None
+}

@@ -369,6 +369,23 @@ priv fn patient() -> aws.RetryPolicy {
 }
 // #endregion retry-policy
 
+// #region retry-environment
+/// The retry AWS_RETRY_MODE and AWS_MAX_ATTEMPTS ask for: the standard strategy and three
+/// tries where they are not set.
+priv fn retry_of_environment() -> (aws.RetryMode, aws.RetryPolicy) needs { std.sys.Env } fails { aws.Error } {
+    (aws.RetryMode.from_env()? ?? .Standard, aws.RetryPolicy.from_env_or(aws.RetryPolicy {})?)
+}
+
+/// The URLs of the queues of the account, asked for with that retry over the `aws.Call` that
+/// stands around it: `aws.Call.Live(config)` in a program.
+priv fn queues() -> Vec<str> needs { aws.Call, std.sys.Clock, std.sys.Env, std.sys.Random } fails { aws.Error } {
+    let (mode, policy) = retry_of_environment()?
+    provide { aws.Call.Retry.InMode(mode, policy), aws.sqs.Sqs.Live } {
+        aws.sqs.Sqs.list_queues(aws.sqs.ListQueuesRequest {})?.queue_urls ?? []
+    }
+}
+// #endregion retry-environment
+
 // #region own-layer
 /// What a wrapping layer may want to tell the outside world.
 pub shareable service Meter {

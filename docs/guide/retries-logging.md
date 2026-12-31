@@ -19,7 +19,7 @@ says that can succeed. It is the "standard" retry strategy of the AWS SDKs, and 
 
 <<< @/.vitepress/excerpts/call-retry.blood
 
-There are three retry layers, and they take the same `aws.RetryPolicy`:
+There are three ways to retry, each a layer, and they take the same `aws.RetryPolicy`:
 
 <<< @/.vitepress/excerpts/call-retry-sdk.blood
 
@@ -28,6 +28,9 @@ There are three retry layers, and they take the same `aws.RetryPolicy`:
 | `aws.Call.Retry(policy)` | The standard strategy of the AWS SDKs: a pause with full jitter, the pause a service asks for, a retry quota, two headers on every try | Always, unless one of the two below fits better |
 | [`aws.Call.Retry.Adaptive(policy)`](#adaptive) | `aws.Call.Retry`, and a limit on how fast calls are sent to a service that throttles | A program sends so much to one service that it is throttled, and can wait |
 | [`aws.Call.Retry.Simple(policy)`](#simple) | A retry in which every call stands alone: no quota, no pause a service asks for, no header | A program wants nothing shared between its calls, or a test counts sleeps |
+
+`aws.Call.Retry.InMode(mode, policy)`, *new in 2.1.0*, is the first or the second of them, as
+[`mode`](#retry-environment) says.
 
 One of them stands in a stack, where the examples of this guide write `aws.Call.Retry(...)`.
 
@@ -66,6 +69,30 @@ The functions of the policy that the layers call, and the costs of the quota, ar
 documented and may change in a minor version. See [Compatibility](/project/compatibility#not-covered).
 
 <<< @/.vitepress/excerpts/retry-strategy.blood
+
+### The policy of DynamoDB {#dynamodb-policy}
+
+*New in 2.1.0.* The AWS SDK for Java gives its DynamoDB client four tries, and a backoff that starts at
+25 ms. `aws.RetryPolicy.dynamodb()` is that policy, for a retry layer that DynamoDB has to itself:
+`aws.Call.Retry(aws.RetryPolicy.dynamodb())`. The other numbers are the defaults. A layer provided with
+`aws.RetryPolicy {}` retries DynamoDB as any other service.
+
+### From the environment {#retry-environment}
+
+*New in 2.1.0.* No retry layer reads the environment. A program that is to follow the two variables of
+the AWS SDKs asks for them:
+
+<<< @/../examples/guide.blood#retry-environment{blood}
+
+- `aws.RetryMode.from_env()` reads `AWS_RETRY_MODE`: `standard`, `adaptive`, or nothing when it is not set
+  or empty. What stands for nothing is the program's to write; the AWS SDK for Java takes the standard
+  strategy. Any other word fails as `InvalidRetryPolicy`, and so does `legacy`, a strategy this library
+  does not have.
+- `aws.RetryPolicy.from_env_or(policy)` is `policy` with the `max_attempts` of `AWS_MAX_ATTEMPTS`, and
+  `policy` itself when that is not set. A value that is no whole number from 1 to 2147483647 fails as
+  `InvalidRetryPolicy`.
+
+The settings `retry_mode` and `max_attempts` of a profile are not read.
 
 ## The strategy of the AWS SDKs {#sdk-strategies}
 

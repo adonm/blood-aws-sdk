@@ -70,6 +70,66 @@ pub struct RetryPolicy {
     pub quota: u64 = 500
 }
 
+/// New in 2.1.0. The policy the AWS SDK for Java v2 gives its DynamoDB client where the
+/// program gives none: four tries in place of three, and a backoff that starts at 25 ms in
+/// place of 50 (`MAX_ATTEMPTS_V21` and `BASE_DELAY`,
+/// `services/dynamodb/src/main/java/software/amazon/awssdk/services/dynamodb/DynamoDbRetryPolicy.java:56-61`
+/// and `113-119`). The pause after a throttling error, the longest pause and the quota are
+/// those of every service: Java replaces the one backoff alone.
+///
+/// A retry layer serves the clients of every service provided above it, so this policy is for
+/// one that DynamoDB has to itself. `RetryPolicy {}` stays the policy of a program that does
+/// not ask for this one.
+pub fn RetryPolicy.dynamodb() -> RetryPolicy {
+    RetryPolicy { max_attempts: 4, base_delay_ms: 25 }
+}
+
+/// New in 2.1.0. `policy` with the `max_attempts` that the environment variable
+/// `AWS_MAX_ATTEMPTS` says, or `policy` as it is where that is not set. No retry layer reads
+/// the variable of its own accord.
+///
+/// Fails with `aws.error.INVALID_RETRY_POLICY` for a value that is no whole number from 1 to
+/// 2147483647, the empty one included, as the AWS SDK for Java v2 does: it reads the value
+/// without the blanks around it (`SystemSettingUtils.java:47-50`) with `Integer.parseInt`
+/// (`SystemSetting.java:109-111`), and builds no strategy with a number that is not positive
+/// (`BaseRetryStrategy.java:76`).
+pub fn RetryPolicy.from_env_or(policy: RetryPolicy) -> RetryPolicy needs { std.sys.Env } fails { Error } {
+    let .Some(written) = std.sys.Env.var("AWS_MAX_ATTEMPTS") else { return policy }
+    let tries = aws.internal.java_int(written.trim()) ?? 0
+    if tries < 1 {
+        fail Error { kind: .Config, code: aws.error.INVALID_RETRY_POLICY, message: "AWS_MAX_ATTEMPTS is `${written}`, and it can be a whole number from 1 to 2147483647" }
+    }
+    let out = policy
+    out.max_attempts = tries.to_u32()
+    out
+}
+
+/// New in 2.1.0. Which strategy of the AWS SDKs `Call.Retry.InMode` retries by.
+@derive(Copy, Eq)
+pub enum RetryMode {
+    /// What `Call.Retry` does: `standard`.
+    Standard
+    /// What `Call.Retry.Adaptive` does: `adaptive`.
+    Adaptive
+}
+
+/// New in 2.1.0. What the environment variable `AWS_RETRY_MODE` says, `standard` or
+/// `adaptive` in upper or lower case, and nothing where it is not set or empty, as the AWS
+/// SDK for Java v2 reads it (`RetryMode.java:223-257`). Where it says nothing Java takes
+/// `STANDARD`: `aws.RetryMode.from_env()? ?? .Standard`. No retry layer reads the variable of
+/// its own accord.
+///
+/// Fails with `aws.error.INVALID_RETRY_POLICY` for any other word, as Java does, and for
+/// `legacy`, which Java has and this library has not.
+pub fn RetryMode.from_env() -> Option<RetryMode> needs { std.sys.Env } fails { Error } {
+    let .Some(written) = std.sys.Env.var("AWS_RETRY_MODE") else { return .None }
+    let word = std.text.ascii_lower_str(written).trim()
+    if word.is_empty() { return .None }
+    if word == "standard" { return .Some(.Standard) }
+    if word == "adaptive" { return .Some(.Adaptive) }
+    fail Error { kind: .Config, code: aws.error.INVALID_RETRY_POLICY, message: "AWS_RETRY_MODE is `${written}`, and it can be `standard` or `adaptive`" }
+}
+
 priv fn bad_policy(field: str, value: u64) -> Error {
     Error { kind: .Config, code: aws.error.INVALID_RETRY_POLICY, message: "RetryPolicy.${field} is ${value}: it has to be positive" }
 }
@@ -453,6 +513,23 @@ pub layer Call.Retry.Adaptive(policy: RetryPolicy): Call needs { Call, std.sys.C
 
     fn send(req: Request) -> HttpResponse fails { Error } {
         send_with(state, policy, true, req)?
+    }
+    ..
+}
+
+/// New in 2.1.0. `Call.Retry` or `Call.Retry.Adaptive`, as `mode` says: for a program that
+/// learns which one when it runs, from `AWS_RETRY_MODE` for one.
+///
+/// ```blood
+/// let mode = aws.RetryMode.from_env()? ?? .Standard
+/// let policy = aws.RetryPolicy.from_env_or(aws.RetryPolicy {})?
+/// provide { ..., aws.Call.Live(config), aws.Call.Retry.InMode(mode, policy), aws.sqs.Sqs.Live } { ... }
+/// ```
+pub layer Call.Retry.InMode(mode: RetryMode, policy: RetryPolicy): Call needs { Call, std.sys.Clock, std.sys.Random } {
+    let state: std.sync.Mutex<RetryState> = new_retry_state(policy)
+
+    fn send(req: Request) -> HttpResponse fails { Error } {
+        send_with(state, policy, mode == .Adaptive, req)?
     }
     ..
 }

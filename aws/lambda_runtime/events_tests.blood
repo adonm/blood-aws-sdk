@@ -657,6 +657,60 @@ test "a notification of S3 has what its operation adds, and nothing of the other
     refuses<S3ReplicationEventData>("{\"failureReason\":1}", "a text for S3ReplicationEventData.failureReason")
 }
 
+test "a notification of S3 has the retention, the multipart upload, the annotation and the tags S3 adds" {
+    // The record is the example of an object that is put, of
+    // https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-content-structure.html,
+    // which gives each member added here its name and its place. The values are those of
+    // the same events in https://docs.aws.amazon.com/AmazonS3/latest/userguide/ev-events.html
+    let put: S3Record = std.json.decode("{\"eventVersion\":\"2.7\",\"eventSource\":\"aws:s3\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"1970-01-01T00:00:00.000Z\",\"eventName\":\"ObjectCreated:Put\",\"userIdentity\":{\"principalId\":\"AIDAJDPLRKLG7UEXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"172.16.0.1\"},\"responseElements\":{\"x-amz-request-id\":\"C3D13FE58DE4C810\",\"x-amz-id-2\":\"FMyUVURIY8/IgAtTv8xRjskZQpcIZ9KG4V5Wp6S7S/JRWeUWerMUE5JgHvANOjpD\"},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"testConfigRule\",\"bucket\":{\"name\":\"amzn-s3-demo-bucket\",\"ownerIdentity\":{\"principalId\":\"A3NL1KOZZKExample\"},\"arn\":\"arn:aws:s3:::amzn-s3-demo-bucket\"},\"object\":{\"key\":\"HappyFace.jpg\",\"size\":1024,\"eTag\":\"d41d8cd98f00b204e9800998ecf8427e\",\"versionId\":\"096fKKXTRTtl3on89fVO.nfljtsv6qko\",\"sequencer\":\"0055AED6DCD90281E5\"}}}")?
+    assert put.object_retention_event_data is .None && put.multipart_upload_event_data is .None && put.object_annotation is .None
+    assert put.s3.bucket.aws_generated_tags is .None
+    let .Some(plain) = put.s3.object.clone() else { fail aws.Error { kind: .Config, code: "Test", message: "no object" } }
+    assert plain.has_object_annotation is .None
+    let written = std.json.encode(put)
+    assert !written.contains("EventData") && !written.contains("nnotation") && !written.contains("awsGeneratedTags")
+
+    let retained: S3Record = std.json.decode("{\"eventVersion\":\"2.7\",\"eventSource\":\"aws:s3\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"1970-01-01T00:00:00.000Z\",\"eventName\":\"ObjectRetention:Put\",\"userIdentity\":{\"principalId\":\"AIDAJDPLRKLG7UEXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"172.16.0.1\"},\"responseElements\":{\"x-amz-request-id\":\"C3D13FE58DE4C810\",\"x-amz-id-2\":\"FMyUVURIY8/IgAtTv8xRjskZQpcIZ9KG4V5Wp6S7S/JRWeUWerMUE5JgHvANOjpD\"},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"testConfigRule\",\"bucket\":{\"name\":\"amzn-s3-demo-bucket\",\"ownerIdentity\":{\"principalId\":\"A3NL1KOZZKExample\"},\"arn\":\"arn:aws:s3:::amzn-s3-demo-bucket\"},\"object\":{\"key\":\"HappyFace.jpg\",\"size\":1024,\"eTag\":\"d41d8cd98f00b204e9800998ecf8427e\",\"versionId\":\"096fKKXTRTtl3on89fVO.nfljtsv6qko\",\"sequencer\":\"0055AED6DCD90281E5\"}},\"objectRetentionEventData\":{\"mode\":\"COMPLIANCE\",\"retainUntilDate\":\"2026-07-06T14:30:00Z\",\"eventHold\":\"ON\",\"eventHoldDuration\":{\"days\":90}}}")?
+    let .Some(retention) = retained.object_retention_event_data.clone() else { fail aws.Error { kind: .Config, code: "Test", message: "no retention" } }
+    assert retention.mode == "COMPLIANCE" && retention.retain_until_date.ns == 1783348200_000_000_000 && retention.event_hold == .Some("ON")
+    let .Some(hold) = retention.event_hold_duration.clone() else { fail aws.Error { kind: .Config, code: "Test", message: "no duration" } }
+    assert hold.days == .Some(90) && hold.years is .None
+    let retained_again: S3Record = std.json.decode(std.json.encode(retained))?
+    assert std.json.encode(retained_again) == std.json.encode(retained)
+    assert std.json.encode(retained).contains("\"eventHold\":\"ON\",\"eventHoldDuration\":{\"days\":90}")
+    // Without an event hold, S3 leaves its two members out.
+    let fixed: S3ObjectRetentionEventData = std.json.decode("{\"mode\":\"GOVERNANCE\",\"retainUntilDate\":\"2026-07-06T14:30:00Z\"}")?
+    assert fixed.event_hold is .None && fixed.event_hold_duration is .None
+
+    let part: S3Record = std.json.decode("{\"eventVersion\":\"2.7\",\"eventSource\":\"aws:s3\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"1970-01-01T00:00:00.000Z\",\"eventName\":\"MultipartUpload:PartUploaded\",\"userIdentity\":{\"principalId\":\"AIDAJDPLRKLG7UEXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"172.16.0.1\"},\"responseElements\":{\"x-amz-request-id\":\"C3D13FE58DE4C810\",\"x-amz-id-2\":\"FMyUVURIY8/IgAtTv8xRjskZQpcIZ9KG4V5Wp6S7S/JRWeUWerMUE5JgHvANOjpD\"},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"testConfigRule\",\"bucket\":{\"name\":\"amzn-s3-demo-bucket\",\"ownerIdentity\":{\"principalId\":\"A3NL1KOZZKExample\"},\"arn\":\"arn:aws:s3:::amzn-s3-demo-bucket\"},\"object\":{\"key\":\"HappyFace.jpg\",\"size\":1024,\"eTag\":\"d41d8cd98f00b204e9800998ecf8427e\",\"versionId\":\"096fKKXTRTtl3on89fVO.nfljtsv6qko\",\"sequencer\":\"0055AED6DCD90281E5\"}},\"multipartUploadEventData\":{\"uploadId\":\"VXBsb2FkIElEIGZvciA2aWWpbmcncyBteS1tb3ZpZS5tMnRzIHVwbG9hZA\",\"partNumber\":1,\"partSize\":5242880,\"partETag\":\"b54357faf0632cce46e942fa68356b38\"}}")?
+    let .Some(upload) = part.multipart_upload_event_data.clone() else { fail aws.Error { kind: .Config, code: "Test", message: "no upload" } }
+    assert upload.upload_id == "VXBsb2FkIElEIGZvciA2aWWpbmcncyBteS1tb3ZpZS5tMnRzIHVwbG9hZA" && upload.part_number == .Some(1)
+    assert upload.part_size == .Some(5242880) && upload.part_e_tag == .Some("b54357faf0632cce46e942fa68356b38")
+    assert std.json.encode(part).contains("\"partNumber\":1,\"partSize\":5242880,\"partETag\":\"b54357faf0632cce46e942fa68356b38\"")
+    // An upload that is completed or aborted has its id only.
+    let aborted: S3MultipartUploadEventData = std.json.decode("{\"uploadId\":\"VXBsb2FkIElEIGZvciA2aWWpbmcncyBteS1tb3ZpZS5tMnRzIHVwbG9hZA\"}")?
+    assert aborted.part_number is .None && aborted.part_size is .None && aborted.part_e_tag is .None
+
+    // AWS says "an array" and shows none: what is there is kept, whatever its form.
+    let annotated: S3Record = std.json.decode("{\"eventVersion\":\"2.7\",\"eventSource\":\"aws:s3\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"1970-01-01T00:00:00.000Z\",\"eventName\":\"ObjectAnnotation:Put\",\"userIdentity\":{\"principalId\":\"AIDAJDPLRKLG7UEXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"172.16.0.1\"},\"responseElements\":{\"x-amz-request-id\":\"C3D13FE58DE4C810\",\"x-amz-id-2\":\"FMyUVURIY8/IgAtTv8xRjskZQpcIZ9KG4V5Wp6S7S/JRWeUWerMUE5JgHvANOjpD\"},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"testConfigRule\",\"bucket\":{\"name\":\"amzn-s3-demo-bucket\",\"ownerIdentity\":{\"principalId\":\"A3NL1KOZZKExample\"},\"arn\":\"arn:aws:s3:::amzn-s3-demo-bucket\"},\"object\":{\"key\":\"HappyFace.jpg\",\"size\":1024,\"eTag\":\"d41d8cd98f00b204e9800998ecf8427e\",\"versionId\":\"096fKKXTRTtl3on89fVO.nfljtsv6qko\",\"sequencer\":\"0055AED6DCD90281E5\"}},\"objectAnnotation\":[{\"name\":\"my-annotation\",\"size\":24,\"eTag\":\"05df351ea190dffc26f55c74425b9d7a\"}]}")?
+    assert std.json.encode(annotated).contains("\"objectAnnotation\":[{\"name\":\"my-annotation\",\"size\":24,\"eTag\":\"05df351ea190dffc26f55c74425b9d7a\"}]")
+    let as_object: S3Record = std.json.decode("{\"eventVersion\":\"2.7\",\"eventSource\":\"aws:s3\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"1970-01-01T00:00:00.000Z\",\"eventName\":\"ObjectAnnotation:Delete\",\"userIdentity\":{\"principalId\":\"AIDAJDPLRKLG7UEXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"172.16.0.1\"},\"responseElements\":{\"x-amz-request-id\":\"C3D13FE58DE4C810\",\"x-amz-id-2\":\"FMyUVURIY8/IgAtTv8xRjskZQpcIZ9KG4V5Wp6S7S/JRWeUWerMUE5JgHvANOjpD\"},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"testConfigRule\",\"bucket\":{\"name\":\"amzn-s3-demo-bucket\",\"ownerIdentity\":{\"principalId\":\"A3NL1KOZZKExample\"},\"arn\":\"arn:aws:s3:::amzn-s3-demo-bucket\"},\"object\":{\"key\":\"HappyFace.jpg\",\"size\":1024,\"eTag\":\"d41d8cd98f00b204e9800998ecf8427e\",\"versionId\":\"096fKKXTRTtl3on89fVO.nfljtsv6qko\",\"sequencer\":\"0055AED6DCD90281E5\"}},\"objectAnnotation\":{\"name\":\"my-annotation\"}}")?
+    assert std.json.encode(as_object).contains("\"objectAnnotation\":{\"name\":\"my-annotation\"}")
+
+    let copied: S3Record = std.json.decode("{\"eventVersion\":\"2.7\",\"eventSource\":\"aws:s3\",\"awsRegion\":\"us-west-2\",\"eventTime\":\"1970-01-01T00:00:00.000Z\",\"eventName\":\"ObjectCreated:Copy\",\"userIdentity\":{\"principalId\":\"AIDAJDPLRKLG7UEXAMPLE\"},\"requestParameters\":{\"sourceIPAddress\":\"172.16.0.1\"},\"responseElements\":{\"x-amz-request-id\":\"C3D13FE58DE4C810\",\"x-amz-id-2\":\"FMyUVURIY8/IgAtTv8xRjskZQpcIZ9KG4V5Wp6S7S/JRWeUWerMUE5JgHvANOjpD\"},\"s3\":{\"s3SchemaVersion\":\"1.0\",\"configurationId\":\"testConfigRule\",\"bucket\":{\"name\":\"amzn-s3-demo-bucket\",\"ownerIdentity\":{\"principalId\":\"A3NL1KOZZKExample\"},\"arn\":\"arn:aws:s3:::amzn-s3-demo-bucket\",\"awsGeneratedTags\":{\"aws:cloudformation:logical-id\":\"S3DemoBucket\"}},\"object\":{\"key\":\"HappyFace.jpg\",\"size\":1024,\"eTag\":\"d41d8cd98f00b204e9800998ecf8427e\",\"versionId\":\"096fKKXTRTtl3on89fVO.nfljtsv6qko\",\"sequencer\":\"0055AED6DCD90281E5\",\"hasObjectAnnotation\":true}}}")?
+    let .Some(tags) = copied.s3.bucket.aws_generated_tags.clone() else { fail aws.Error { kind: .Config, code: "Test", message: "no tags" } }
+    assert tags.len() == 1 && tags.get("aws:cloudformation:logical-id")? == "S3DemoBucket"
+    let .Some(copy) = copied.s3.object.clone() else { fail aws.Error { kind: .Config, code: "Test", message: "no object" } }
+    assert copy.has_object_annotation == .Some(true)
+    let copied_again: S3Record = std.json.decode(std.json.encode(copied))?
+    assert std.json.encode(copied_again) == std.json.encode(copied) && std.json.encode(copied).contains("\"hasObjectAnnotation\":true")
+
+    refuses<S3ObjectRetentionEventData>("{\"mode\":\"COMPLIANCE\"}", "S3ObjectRetentionEventData.retainUntilDate, which is missing")
+    refuses<S3ObjectRetentionEventData>("{\"retainUntilDate\":\"2026-07-06T14:30:00Z\"}", "S3ObjectRetentionEventData.mode, which is missing")
+    refuses<S3MultipartUploadEventData>("{\"partNumber\":1}", "S3MultipartUploadEventData.uploadId, which is missing")
+    refuses<S3EventHoldDuration>("{\"days\":\"90\"}", "a whole number for S3EventHoldDuration.days")
+}
+
 test "a batch of Kinesis with a tumbling window is read with its window and its state" {
     // https://docs.aws.amazon.com/lambda/latest/dg/services-kinesis-windows.html
     let e: KinesisTimeWindowEvent = std.json.decode("{\"Records\":[{\"kinesis\":{\"kinesisSchemaVersion\":\"1.0\",\"partitionKey\":\"1\",\"sequenceNumber\":\"49590338271490256608559692538361571095921575989136588898\",\"data\":\"SGVsbG8sIHRoaXMgaXMgYSB0ZXN0Lg==\",\"approximateArrivalTimestamp\":1607497475.0},\"eventSource\":\"aws:kinesis\",\"eventVersion\":\"1.0\",\"eventID\":\"shardId-000000000006:49590338271490256608559692538361571095921575989136588898\",\"eventName\":\"aws:kinesis:record\",\"invokeIdentityArn\":\"arn:aws:iam::123456789012:role/lambda-kinesis-role\",\"awsRegion\":\"us-east-1\",\"eventSourceARN\":\"arn:aws:kinesis:us-east-1:123456789012:stream/lambda-stream\"}],\"window\":{\"start\":\"2020-12-09T07:04:00Z\",\"end\":\"2020-12-09T07:06:00Z\"},\"state\":{\"1\":282,\"2\":715},\"shardId\":\"shardId-000000000006\",\"eventSourceARN\":\"arn:aws:kinesis:us-east-1:123456789012:stream/lambda-stream\",\"isFinalInvokeForWindow\":false,\"isWindowTerminatedEarly\":false}")?
@@ -735,4 +789,10 @@ test "the answer to a tumbling window has its state, and the records to hand ove
     refuses<TimeWindowEventResponse>("{\"batchItemFailures\":[]}", "TimeWindowEventResponse.state, which is missing")
     refuses<TimeWindowEventResponse>("{\"state\":null}", "TimeWindowEventResponse.state, which is `null`")
     refuses<TimeWindowEventResponse>("{\"state\":{},\"batchItemFailures\":[{}]}", "BatchItemFailure.itemIdentifier, which is missing")
+}
+
+test "an instant of an event that no timestamp holds is refused, and is not the nearest one" {
+    for far in ["9999-12-31T23:59:59Z", "0001-01-01T00:00:00Z"] {
+        refuses<S3ObjectRetentionEventData>("{\"mode\":\"GOVERNANCE\",\"retainUntilDate\":\"${far}\"}", "an instant a `std.time.Timestamp` holds (1677-09-21 to 2262-04-11) for S3ObjectRetentionEventData.retainUntilDate")
+    }
 }

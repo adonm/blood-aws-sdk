@@ -16,7 +16,7 @@
 /// change stream of Amazon DocumentDB and the two events of AWS IoT Core.
 ///
 /// From 2.1.0 also: the certificate of a client of API Gateway, the name of a replay of
-/// EventBridge, what S3 adds to the events of four operations, and the tumbling windows of
+/// EventBridge, what S3 adds to the events of some operations, and the tumbling windows of
 /// Kinesis and of DynamoDB Streams.
 ///
 /// How an event is read, since 2.0.0 (`events_read.blood` has the rules, and the readers):
@@ -303,6 +303,10 @@ pub struct S3Bucket {
     /// In the event: `ownerIdentity`.
     pub owner_identity: S3Identity
     pub arn: str
+    /// The tags AWS services put on the bucket (`aws:cloudformation:stack-name`); nothing for a
+    /// bucket without one, and for the events of replication. New in 2.1.0.
+    /// In the event: `awsGeneratedTags`.
+    pub aws_generated_tags: Option<Map<str, str>> = .None
 }
 
 /// The object an event is about.
@@ -321,6 +325,9 @@ pub struct S3Object {
     /// Orders the events of one key: a greater value, compared as hexadecimal, is a later
     /// event.
     pub sequencer: Option<str> = .None
+    /// For `ObjectCreated:Copy`: whether the copy has annotations. New in 2.1.0.
+    /// In the event: `hasObjectAnnotation`.
+    pub has_object_annotation: Option<bool> = .None
 }
 
 /// What the event is about.
@@ -404,6 +411,52 @@ pub struct S3ReplicationEventData {
     pub failure_reason: Option<str> = .None
 }
 
+/// How long an object is held after its event: `eventHoldDuration`, which has one of the two.
+/// New in 2.1.0.
+pub struct S3EventHoldDuration {
+    pub days: Option<i64> = .None
+    pub years: Option<i64> = .None
+}
+
+/// What S3 adds to an `ObjectRetention:Put` event: `objectRetentionEventData`, the retention
+/// of S3 Object Lock after the change
+/// (https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-content-structure.html).
+/// New in 2.1.0.
+///
+/// AWS documents `mode` and `retainUntilDate` as always there.
+pub struct S3ObjectRetentionEventData {
+    /// `COMPLIANCE` or `GOVERNANCE`: the text S3 wrote.
+    pub mode: str
+    /// Until when the object is retained.
+    /// In the event: `retainUntilDate`.
+    pub retain_until_date: std.time.Timestamp
+    /// `ON` or `OFF`, for an operation on an event hold: the text S3 wrote.
+    /// In the event: `eventHold`.
+    pub event_hold: Option<str> = .None
+    /// When the duration of an event hold was set or changed.
+    /// In the event: `eventHoldDuration`.
+    pub event_hold_duration: Option<S3EventHoldDuration> = .None
+}
+
+/// What S3 adds to a `MultipartUpload:*` event, and to `ObjectCreated:CompleteMultipartUpload`:
+/// `multipartUploadEventData`
+/// (https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-content-structure.html).
+/// New in 2.1.0.
+///
+/// The three members of a part are there for `MultipartUpload:PartUploaded` and
+/// `MultipartUpload:PartCopied` only.
+pub struct S3MultipartUploadEventData {
+    /// In the event: `uploadId`.
+    pub upload_id: str
+    /// In the event: `partNumber`.
+    pub part_number: Option<i64> = .None
+    /// The size of the part in bytes.
+    /// In the event: `partSize`.
+    pub part_size: Option<i64> = .None
+    /// In the event: `partETag`.
+    pub part_e_tag: Option<str> = .None
+}
+
 /// One event of a notification.
 pub struct S3Record {
     pub event_version: str
@@ -420,8 +473,8 @@ pub struct S3Record {
     /// `x-amz-request-id` and `x-amz-id-2` of the request, for AWS Support.
     pub response_elements: Map<str, str>
     pub s3: S3Entity
-    /// For `ObjectRestore:Completed`, and nothing for any other event. New in 2.1.0, as the
-    /// three after it.
+    /// For `ObjectRestore:Completed`, and nothing for any other event. New in 2.1.0, as every
+    /// member after it.
     pub glacier_event_data: Option<S3GlacierEventData> = .None
     /// For `IntelligentTiering`.
     pub intelligent_tiering_event_data: Option<S3IntelligentTieringEventData> = .None
@@ -429,6 +482,15 @@ pub struct S3Record {
     pub lifecycle_event_data: Option<S3LifecycleEventData> = .None
     /// For the events of replication, `Replication:*`.
     pub replication_event_data: Option<S3ReplicationEventData> = .None
+    /// For `ObjectRetention:Put`.
+    pub object_retention_event_data: Option<S3ObjectRetentionEventData> = .None
+    /// For `MultipartUpload:*` and `ObjectCreated:CompleteMultipartUpload`.
+    pub multipart_upload_event_data: Option<S3MultipartUploadEventData> = .None
+    /// For `ObjectAnnotation:Put` and `ObjectAnnotation:Delete`, as the JSON S3 wrote. AWS
+    /// describes it in words, as an array with the name of the annotation and, for a `Put`,
+    /// its size and its `eTag`, and shows no example: no structure is made of it here.
+    /// In the event: `objectAnnotation`.
+    pub object_annotation: Option<std.json.Value> = .None
 }
 
 // Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
@@ -449,6 +511,9 @@ impl std.Json for S3Record {
         aws.internal.json_member_opt<S3IntelligentTieringEventData>(mut out, mut at, mut more, "intelligentTieringEventData", x.intelligent_tiering_event_data)
         aws.internal.json_member_opt<S3LifecycleEventData>(mut out, mut at, mut more, "lifecycleEventData", x.lifecycle_event_data)
         aws.internal.json_member_opt<S3ReplicationEventData>(mut out, mut at, mut more, "replicationEventData", x.replication_event_data)
+        aws.internal.json_member_opt<S3ObjectRetentionEventData>(mut out, mut at, mut more, "objectRetentionEventData", x.object_retention_event_data)
+        aws.internal.json_member_opt<S3MultipartUploadEventData>(mut out, mut at, mut more, "multipartUploadEventData", x.multipart_upload_event_data)
+        aws.internal.json_member_opt<std.json.Value>(mut out, mut at, mut more, "objectAnnotation", x.object_annotation)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -517,6 +582,18 @@ impl std.Json for S3Record {
                 "replicationEventData" => {
                     aws.internal.json_once(mut seen, 12, found, key)?
                     out.replication_event_data = opt_value_at<S3ReplicationEventData>(bytes, mut at, depth, "S3Record.replicationEventData")?
+                },
+                "objectRetentionEventData" => {
+                    aws.internal.json_once(mut seen, 13, found, key)?
+                    out.object_retention_event_data = opt_value_at<S3ObjectRetentionEventData>(bytes, mut at, depth, "S3Record.objectRetentionEventData")?
+                },
+                "multipartUploadEventData" => {
+                    aws.internal.json_once(mut seen, 14, found, key)?
+                    out.multipart_upload_event_data = opt_value_at<S3MultipartUploadEventData>(bytes, mut at, depth, "S3Record.multipartUploadEventData")?
+                },
+                "objectAnnotation" => {
+                    aws.internal.json_once(mut seen, 15, found, key)?
+                    out.object_annotation = opt_value_at<std.json.Value>(bytes, mut at, depth, "S3Record.objectAnnotation")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }

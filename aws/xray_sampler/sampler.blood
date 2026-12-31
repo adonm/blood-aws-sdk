@@ -37,6 +37,10 @@ pub struct Refreshed {
     /// that carried them failed and the one before it had failed as well (`Rules.unreport`).
     /// New in 2.0.0.
     pub dropped_requests: u64 = 0
+    /// New in 2.1.0. An `Interval` X-Ray answered with that is 0 or less, as
+    /// `rule: Interval is 0`: it is not waited by (`Assigned.refused_interval`). Up to 2.0.0 it
+    /// was read as one second, and nothing said so.
+    pub refused_interval: Option<str> = .None
 }
 
 /// Says which requests are recorded, by the sampling rules of AWS X-Ray.
@@ -209,6 +213,7 @@ priv fn report(live: std.sync.Mutex<LiveState>, documents: Vec<aws.xray.Sampling
                 if assigned.refresh_rules { refresh_rules = true }
                 interval_s = .Some(if interval_s is .Some(least) { std.num.min<u64>(least, assigned.interval_s) } else { assigned.interval_s })
                 for line in assigned.unprocessed { out.unprocessed.push(line.clone()) }
+                if out.refused_interval is .None { out.refused_interval = assigned.refused_interval.clone() }
                 out.reported = true
             },
             .Err(e) => {
@@ -222,7 +227,7 @@ priv fn report(live: std.sync.Mutex<LiveState>, documents: Vec<aws.xray.Sampling
         at = end
     }
     live.with { mut l =>
-        if interval_s is .Some(seconds) { l.targets_interval_ns = std.num.max<u64>(seconds, 1).saturating_mul(1_000_000_000) }
+        if interval_s is .Some(seconds) { l.targets_interval_ns = seconds.saturating_mul(1_000_000_000) }
         l.targets_due_ns = now_ns.saturating_add(l.targets_interval_ns)
     }
     refresh_rules

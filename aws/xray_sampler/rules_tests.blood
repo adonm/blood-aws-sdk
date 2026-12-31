@@ -798,3 +798,19 @@ test "what a failed report had counted goes with the next report once, and no fu
     assert told[0].request_count == .Some(4)
     assert rules.report(T0 + 60 * SECOND)[0].request_count == .Some(0)
 }
+
+// Of this package, new in 2.1.0. `Interval` is "The number of seconds for the service to wait
+// before getting sampling targets again" (API_SamplingTargetDocument.html): 0 or less is no
+// time to wait. Up to 2.0.0 it was read as 0, and the sampler waited a second.
+test "an interval that is no time to wait is not waited by, and is named" {
+    let rules = Rules.new(CLIENT_ID, T0)
+    rules.update([rule("test", 20), rule("other", 30)], T0)
+    for seconds in [0i32, -5] {
+        let alone = rules.assign(answer([target("test", 0.5, 5, T0 + 10 * SECOND, seconds)], T0), T0)
+        assert alone.interval_s == TARGETS_INTERVAL_S && alone.refused_interval == .Some("test: Interval is ${seconds}")
+        // The rest of the target is taken, and the interval of another one is.
+        assert rules.applied_as("test") == .Some((0.5, 5, false))
+        let beside = rules.assign(answer([target("test", 0.5, 5, T0 + 10 * SECOND, seconds), target("other", 0.5, 5, T0 + 10 * SECOND, 30)], T0), T0)
+        assert beside.interval_s == 30 && beside.refused_interval == .Some("test: Interval is ${seconds}")
+    }
+}

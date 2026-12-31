@@ -240,12 +240,17 @@ priv fn opt_blob_at(bytes: [u8], mut at: u64, depth: u64, what: str) -> Option<a
 /// An instant: a text in the form of RFC 3339 (`2015-10-08T16:53:06Z`), which is the one
 /// form the members that are instants have (`S3Record.eventTime`, `EventBridgeEvent.time`:
 /// both Powertools and aws-lambda-rust-runtime read a date-time text there, and their
-/// example events have one). A number and a text of another form are refused.
+/// example events have one). A number and a text of another form are refused, and so is an
+/// instant no `std.time.Timestamp` holds (`9999-12-31T23:59:59Z`), which up to 2.0.0 was read
+/// as the nearest one it holds: a date nobody sent.
 priv fn instant_at(bytes: [u8], mut at: u64, depth: u64, what: str) -> std.time.Timestamp fails { std.json.Bad } {
     let start = std.json.skip_ws(bytes, at)
     let text = text_at(bytes, mut at, depth, what)?
-    let .Some(ns) = aws.internal.ns_of_rfc3339(text) else { fail refused(bytes, start, what, "an instant (`2015-10-08T16:53:06Z`)") }
-    std.time.Timestamp { ns }
+    match aws.internal.rfc3339_read(text) {
+        .At(ns) => std.time.Timestamp { ns },
+        .Beyond => fail refused(bytes, start, what, "an instant a `std.time.Timestamp` holds (1677-09-21 to 2262-04-11)"),
+        .Not => fail refused(bytes, start, what, "an instant (`2015-10-08T16:53:06Z`)"),
+    }
 }
 
 /// A member of any other type (a structure, a list, a map, free JSON), read as its type

@@ -375,3 +375,17 @@ test "a refresh says which rules it left out, and how many requests the statisti
         assert aws.xray.XRayTest.script().get_sampling_targets.requests[2].sampling_statistics_documents[0].request_count == .Some(1)
     }
 }
+
+test "a refresh names an interval of X-Ray that is no time to wait, and waits by its own ten seconds" {
+    let script = aws.xray.XRayScript {}
+    script.get_sampling_rules.returns(aws.xray.GetSamplingRulesResult { sampling_rule_records: .Some([record(rule("checkout", 10))]) })
+    script.get_sampling_targets.returns(answer([target("checkout", 0.0, 2, 70 * SECOND, 0)], 0))
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, aws.xray.XRay.Test(script), Sampler.Live(Options { client_id: CLIENT_ID }) } {
+        assert Sampler.refresh().refused_interval is .None
+        let _ = Sampler.decide(orders())?
+        std.sys.Clock.Test.advance(std.time.seconds(10))
+        let refreshed = Sampler.refresh()
+        assert refreshed.reported && refreshed.refused_interval == .Some("checkout: Interval is 0")
+        assert refreshed.wait_ms == 10_000
+    }
+}

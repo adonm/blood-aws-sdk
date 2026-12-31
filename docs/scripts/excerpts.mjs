@@ -217,6 +217,7 @@ export const SOURCES = {
     decl('aws/retry.blood', 'layer', 'Call.Retry', { doc: false }),
     decl('aws/retry.blood', 'layer', 'Call.Retry.Adaptive', { doc: false }),
     decl('aws/retry.blood', 'layer', 'Call.Retry.Simple', { doc: false }),
+    decl('aws/retry.blood', 'layer', 'Call.Retry.InMode', { doc: false }),
   ],
   'retry-strategy.blood': [
     decl('aws/retry.blood', 'const', 'RETRY_COST'),
@@ -532,6 +533,9 @@ export const SOURCES = {
     decl('aws/lambda_runtime/events.blood', 'struct', 'S3LifecycleEventData'),
     decl('aws/lambda_runtime/events.blood', 'struct', 'S3TransitionEventData'),
     decl('aws/lambda_runtime/events.blood', 'struct', 'S3ReplicationEventData'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'S3ObjectRetentionEventData'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'S3EventHoldDuration'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'S3MultipartUploadEventData'),
   ],
   'lambda-events-eventbridge.blood': [decl('aws/lambda_runtime/events.blood', 'struct', 'EventBridgeEvent')],
   // New in 1.4.0: response streaming, and the events of six more sources.

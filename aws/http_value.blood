@@ -260,10 +260,11 @@ pub fn ns_of_decimal(text: str) -> InstantRead {
     .At(if negative { -ms } else { ms } * 1_000_000)
 }
 
-/// An RFC 3339 date and time in nanoseconds since the Unix epoch, as `aws.lambda_runtime`
-/// reads it: `.None` when `text` is not one, and the nearest end of the range of the
-/// nanoseconds for a date beyond them. Kept as it was for that package alone, which the
-/// change that made `rfc3339_read` of it did not cover: nothing else here calls it.
+/// An RFC 3339 date and time in nanoseconds since the Unix epoch: `.None` when `text` is not
+/// one, and the nearest end of the range of the nanoseconds for a date beyond them.
+/// `aws.lambda_runtime` read the instants of an event with it up to 2.0.0, and reads them
+/// with `rfc3339_read` since 2.1.0. It stays for the `aws.lambda_runtime` of 2.0.0: nothing
+/// a service sends is read with it.
 pub fn ns_of_rfc3339(text: str) -> Option<i64> {
     match rfc3339_read(text) {
         .At(ns) => .Some(ns),

@@ -218,7 +218,8 @@ providing one costs nothing.
   `traceparent`, and of `X-Amzn-Trace-Id` when there is no `traceparent` or one that names no
   context. A `tracestate` that came as several headers is read as one, their values in order
   with commas between them, and held to the rules as a whole; one that is not a `tracestate` is
-  dropped and the context read all the same.
+  dropped and the context read all the same. *From 2.1.0* `TraceParent.refused_tracestate` has the text
+  that was dropped, as it came. It is not sent.
   `TraceParent.from_xray` reads the digits of an X-Ray header in either case, and what is written
   from the context is in lower case. It keeps what the header holds beside `Root`, `Parent` and
   `Sampled`, so that it goes on with the new parent, and whether the header said `Sampled=?` or
@@ -367,8 +368,12 @@ written as that page has them.
   way, with what the sampler decided.
 - **A `tracestate` that is not one is not sent, and the span says so.** Where the parent has a
   `tracestate` the W3C's rules refuse, the call is made without it, and *from 2.0.0* its span has the
-  attribute `blood_aws.tracestate.discarded`, `true` (`TRACESTATE_DISCARDED`). `aws.Call.Traced` alone,
-  which records no span, leaves it out as before and [tells nobody](#propagation).
+  attribute `blood_aws.tracestate.discarded`, `true` (`TRACESTATE_DISCARDED`). *From 2.1.0* it
+  has it too where `TraceParent.from_headers` had dropped the `tracestate` before. `aws.Call.Traced` alone
+  records no span and leaves it out: [`refused_tracestate`](#propagation) is where a program reads it.
+- **A clock before 1970 gives no span.** OpenTelemetry counts the times of a span from 1970. *From 2.1.0*
+  a call that starts while the clock is before that is made, with the trace context it came with, and
+  has no span, and a try that ends then adds no event. 2.0.0 recorded the time as 1970.
 - **The request carries the span of the call and nothing of its parent.** `traceparent`, the
   `tracestate` of the span, and `X-Amzn-Trace-Id` when `Options.xray` says so or the parent came
   with one. A `tracestate` or an X-Ray header of the parent does not stay on the request; what
@@ -704,7 +709,7 @@ which rules are left out, follow the AWS X-Ray SDK for Java
 ([`aws-xray-sdk-java`](https://github.com/aws/aws-xray-sdk-java/tree/4cfad39/aws-xray-recorder-sdk-core/src/main/java/com/amazonaws/xray/strategy/sampling),
 at commit `4cfad39`) *from 2.0.0*.
 
-<a id="xray-sampling-differs"></a>It differs from that sampler in seven things:
+<a id="xray-sampling-differs"></a>It differs from that sampler in eight things:
 
 - **A reservoir counts, and saves nothing up.** So many requests are taken in each second of the
   clock, from its start, and the count begins anew with the next one. So a program records the first
@@ -737,6 +742,9 @@ at commit `4cfad39`) *from 2.0.0*.
   one whose version is not 1: no value is made up for it. *From 2.0.0* `Refreshed.left_out` has each
   such rule with the reason, `name: why`. The SDK for Java leaves out the same rules, but for a rule that
   names an ARN or attributes, which it cannot match and this sampler can.
+- **An interval that is no time to wait is not followed, and is named.** Where X-Ray answers with an
+  `Interval` of 0 or less, the sampler reports again after its own ten seconds, and *from 2.1.0*
+  `Refreshed.refused_interval` says which rule had it, `name: Interval is 0`. 2.0.0 waited one second.
 - **No sampling boost.** A rule's `SamplingRateBoost`, which has X-Ray raise the rate of a
   rule while it sees anomalies, is read and not acted on: the sampler reports no boost
   statistics and takes no boost from the targets.

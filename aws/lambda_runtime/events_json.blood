@@ -2323,6 +2323,7 @@ impl std.Json for S3Bucket {
         aws.internal.json_member<str>(mut out, mut at, mut more, "name", x.name)
         aws.internal.json_member<S3Identity>(mut out, mut at, mut more, "ownerIdentity", x.owner_identity)
         aws.internal.json_member<str>(mut out, mut at, mut more, "arn", x.arn)
+        aws.internal.json_member_opt<Map<str, str>>(mut out, mut at, mut more, "awsGeneratedTags", x.aws_generated_tags)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -2352,6 +2353,10 @@ impl std.Json for S3Bucket {
                     aws.internal.json_once(mut seen, 2, found, key)?
                     out.arn = text_at(bytes, mut at, depth, "S3Bucket.arn")?
                 },
+                "awsGeneratedTags" => {
+                    aws.internal.json_once(mut seen, 3, found, key)?
+                    out.aws_generated_tags = opt_value_at<Map<str, str>>(bytes, mut at, depth, "S3Bucket.awsGeneratedTags")?
+                },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
@@ -2375,6 +2380,7 @@ impl std.Json for S3Object {
         aws.internal.json_member_opt<str>(mut out, mut at, mut more, "eTag", x.e_tag)
         aws.internal.json_member_opt<str>(mut out, mut at, mut more, "versionId", x.version_id)
         aws.internal.json_member_opt<str>(mut out, mut at, mut more, "sequencer", x.sequencer)
+        aws.internal.json_member_opt<bool>(mut out, mut at, mut more, "hasObjectAnnotation", x.has_object_annotation)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -2411,6 +2417,10 @@ impl std.Json for S3Object {
                 "sequencer" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
                     out.sequencer = opt_text_at(bytes, mut at, depth, "S3Object.sequencer")?
+                },
+                "hasObjectAnnotation" => {
+                    aws.internal.json_once(mut seen, 5, found, key)?
+                    out.has_object_annotation = opt_flag_at(bytes, mut at, depth, "S3Object.hasObjectAnnotation")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
@@ -2936,6 +2946,171 @@ impl std.Json for S3ReplicationEventData {
 
     fn absent() -> S3ReplicationEventData fails { std.json.Bad } {
         fail absent_structure("S3ReplicationEventData")
+    }
+}
+
+impl std.Json for S3EventHoldDuration {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "days", x.days)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "years", x.years)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> S3EventHoldDuration fails { std.json.Bad } {
+        S3EventHoldDuration.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> S3EventHoldDuration fails { std.json.Bad } {
+        let days: Option<i64> = .None
+        let years: Option<i64> = .None
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        let found: u64 = 0
+        let seen: u64 = 0
+        loop {
+            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            match key {
+                "days" => {
+                    aws.internal.json_once(mut seen, 0, found, key)?
+                    days = opt_int_at(bytes, mut at, depth, "S3EventHoldDuration.days")?
+                },
+                "years" => {
+                    aws.internal.json_once(mut seen, 1, found, key)?
+                    years = opt_int_at(bytes, mut at, depth, "S3EventHoldDuration.years")?
+                },
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        S3EventHoldDuration {
+            days,
+            years,
+        }
+    }
+
+    fn absent() -> S3EventHoldDuration fails { std.json.Bad } {
+        fail absent_structure("S3EventHoldDuration")
+    }
+}
+
+impl std.Json for S3ObjectRetentionEventData {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "mode", x.mode)
+        aws.internal.json_member<aws.internal.WireDateTime>(mut out, mut at, mut more, "retainUntilDate", aws.internal.Wire.of(x.retain_until_date))
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "eventHold", x.event_hold)
+        aws.internal.json_member_opt<S3EventHoldDuration>(mut out, mut at, mut more, "eventHoldDuration", x.event_hold_duration)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> S3ObjectRetentionEventData fails { std.json.Bad } {
+        S3ObjectRetentionEventData.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> S3ObjectRetentionEventData fails { std.json.Bad } {
+        let mode: Option<str> = .None
+        let retain_until_date: Option<std.time.Timestamp> = .None
+        let event_hold: Option<str> = .None
+        let event_hold_duration: Option<S3EventHoldDuration> = .None
+        let open = std.json.skip_ws(bytes, at)
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        let found: u64 = 0
+        let seen: u64 = 0
+        loop {
+            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            match key {
+                "mode" => {
+                    aws.internal.json_once(mut seen, 0, found, key)?
+                    mode = .Some(text_at(bytes, mut at, depth, "S3ObjectRetentionEventData.mode")?)
+                },
+                "retainUntilDate" => {
+                    aws.internal.json_once(mut seen, 1, found, key)?
+                    retain_until_date = .Some(instant_at(bytes, mut at, depth, "S3ObjectRetentionEventData.retainUntilDate")?)
+                },
+                "eventHold" => {
+                    aws.internal.json_once(mut seen, 2, found, key)?
+                    event_hold = opt_text_at(bytes, mut at, depth, "S3ObjectRetentionEventData.eventHold")?
+                },
+                "eventHoldDuration" => {
+                    aws.internal.json_once(mut seen, 3, found, key)?
+                    event_hold_duration = opt_value_at<S3EventHoldDuration>(bytes, mut at, depth, "S3ObjectRetentionEventData.eventHoldDuration")?
+                },
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        S3ObjectRetentionEventData {
+            mode: given(move mode, open, "S3ObjectRetentionEventData.mode")?,
+            retain_until_date: given(move retain_until_date, open, "S3ObjectRetentionEventData.retainUntilDate")?,
+            event_hold,
+            event_hold_duration,
+        }
+    }
+
+    fn absent() -> S3ObjectRetentionEventData fails { std.json.Bad } {
+        fail absent_structure("S3ObjectRetentionEventData")
+    }
+}
+
+impl std.Json for S3MultipartUploadEventData {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "uploadId", x.upload_id)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "partNumber", x.part_number)
+        aws.internal.json_member_opt<i64>(mut out, mut at, mut more, "partSize", x.part_size)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "partETag", x.part_e_tag)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> S3MultipartUploadEventData fails { std.json.Bad } {
+        S3MultipartUploadEventData.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> S3MultipartUploadEventData fails { std.json.Bad } {
+        let upload_id: Option<str> = .None
+        let part_number: Option<i64> = .None
+        let part_size: Option<i64> = .None
+        let part_e_tag: Option<str> = .None
+        let open = std.json.skip_ws(bytes, at)
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        let found: u64 = 0
+        let seen: u64 = 0
+        loop {
+            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            match key {
+                "uploadId" => {
+                    aws.internal.json_once(mut seen, 0, found, key)?
+                    upload_id = .Some(text_at(bytes, mut at, depth, "S3MultipartUploadEventData.uploadId")?)
+                },
+                "partNumber" => {
+                    aws.internal.json_once(mut seen, 1, found, key)?
+                    part_number = opt_int_at(bytes, mut at, depth, "S3MultipartUploadEventData.partNumber")?
+                },
+                "partSize" => {
+                    aws.internal.json_once(mut seen, 2, found, key)?
+                    part_size = opt_int_at(bytes, mut at, depth, "S3MultipartUploadEventData.partSize")?
+                },
+                "partETag" => {
+                    aws.internal.json_once(mut seen, 3, found, key)?
+                    part_e_tag = opt_text_at(bytes, mut at, depth, "S3MultipartUploadEventData.partETag")?
+                },
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        S3MultipartUploadEventData {
+            upload_id: given(move upload_id, open, "S3MultipartUploadEventData.uploadId")?,
+            part_number,
+            part_size,
+            part_e_tag,
+        }
+    }
+
+    fn absent() -> S3MultipartUploadEventData fails { std.json.Bad } {
+        fail absent_structure("S3MultipartUploadEventData")
     }
 }
 

@@ -420,6 +420,25 @@ test "a throttled call is sent again, and nobody waits" {
     }
 }
 
+test "the tries of a call are the ones AWS_MAX_ATTEMPTS names" {
+    provide {
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+        std.sys.Env.Test,
+        Scripted([refused(503, "ServiceUnavailable")]),
+    } {
+        std.sys.Env.Test.set("AWS_MAX_ATTEMPTS", "2")
+        let answered = try queues()
+        assert answered is .Err(e) && e.code == "ServiceUnavailable"
+        assert Sent.requests().len() == 2
+        // A word that is no mode fails before anything is sent.
+        std.sys.Env.Test.set("AWS_RETRY_MODE", "legacy")
+        let refused_mode = try queues()
+        assert refused_mode is .Err(e) && e.code == aws.error.INVALID_RETRY_POLICY
+        assert Sent.requests().len() == 2
+    }
+}
+
 test "a refusal that no retry can change is sent once" {
     provide {
         std.sys.Clock.Test,

@@ -540,6 +540,10 @@ pub struct Assigned {
     pub interval_s: u64 = TARGETS_INTERVAL_S
     /// The statistics X-Ray did not take, as `rule: code message` each.
     pub unprocessed: Vec<str> = []
+    /// New in 2.1.0. The first `Interval` of such a target that is no time to wait, 0 or
+    /// less, as `rule: Interval is 0`: it is not taken for an interval, and counts in
+    /// `interval_s` as one that was not given.
+    pub refused_interval: Option<str> = .None
 }
 
 /// The rules a program samples by, with what is left of their reservoirs: the whole state of
@@ -771,7 +775,11 @@ pub fn Rules.assign(mut r: Rules, answer: aws.xray.GetSamplingTargetsResult, now
             if r.applied[i].name != name { continue }
             r.applied[i].assign(target, now_ns)
             if target.interval is .Some(seconds) {
-                let s: u64 = if seconds > 0 { seconds.to_u64() } else { 0 }
+                if seconds <= 0 {
+                    if out.refused_interval is .None { out.refused_interval = .Some("${name}: Interval is ${seconds}") }
+                    continue
+                }
+                let s = seconds.to_u64()
                 if shortest is .Some(least) {
                     if s < least { shortest = .Some(s) }
                 } else {

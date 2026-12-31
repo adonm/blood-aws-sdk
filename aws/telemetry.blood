@@ -45,6 +45,12 @@ pub struct TraceParent {
     /// longer than 256 bytes or names `Root`, `Parent`, `Sampled` or `Self` is not sent
     /// (`xray_header`).
     pub xray_fields: str = ""
+    /// New in 2.1.0. The `tracestate` that `from_headers` found and left out, as it came,
+    /// because it is not written as the W3C Trace Context writes one: `tracestate` is then
+    /// empty, as it is where none came, and this tells the two apart. It is never sent.
+    /// `.None` where nothing was left out. It holds what a stranger sent, line breaks
+    /// included.
+    pub refused_tracestate: Option<str> = .None
 }
 
 /// New in 1.4.0. What an `X-Amzn-Trace-Id` says of the sampling of a trace that is not
@@ -273,7 +279,8 @@ priv fn tracestate_in(headers: Vec<Header>) -> str {
 /// A `tracestate` that came as several headers is read as one, their values in order with
 /// commas between them, and is held to the rules as a whole: one that is not written as the
 /// W3C Trace Context writes one, or that names a key twice, is left out, as the
-/// specification says of one that cannot be read. An `X-Amzn-Trace-Id` beside a
+/// specification says of one that cannot be read, and is in `refused_tracestate` from 2.1.0
+/// on. An `X-Amzn-Trace-Id` beside a
 /// `traceparent` gives what it holds besides (`xray_fields`, `Lineage`) when it names the
 /// same trace, and nothing of a header of another trace.
 pub fn TraceParent.from_headers(headers: Vec<Header>) -> Option<TraceParent> {
@@ -281,7 +288,12 @@ pub fn TraceParent.from_headers(headers: Vec<Header>) -> Option<TraceParent> {
     if find_header(headers, TRACEPARENT_HEADER) is .Some(text) {
         if std.log.SpanContext.parse_traceparent(std.bytes.of_str(text.trim())) is .Some(context) {
             let state = tracestate_in(headers)
-            let out = TraceParent { context, tracestate: if tracestate_ok(state) { state } else { "" }, xray: xray is .Some(_) }
+            let out = TraceParent { context, xray: xray is .Some(_) }
+            if tracestate_ok(state) {
+                out.tracestate = state
+            } else if !state.is_empty() {
+                out.refused_tracestate = .Some(state)
+            }
             if xray is .Some(header) {
                 if TraceParent.from_xray(header) is .Some(beside) {
                     if beside.context.trace_id == context.trace_id { out.xray_fields = beside.xray_fields.clone() }

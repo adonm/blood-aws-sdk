@@ -578,6 +578,16 @@ test "Config.from_env reads the region and the endpoint override" {
         std.sys.Env.Test.set("AWS_S3_DISABLE_EXPRESS_SESSION_AUTH", "false")
         let every = Config.from_env()?
         assert every.sigv4a_signing_region_set == "*" && !every.s3_disable_express_session_auth
+        // Blanks around a name and an empty name are passed over, as Java does (from 2.1.0).
+        for (text, read) in [("us-east-1, eu-west-1", "us-east-1,eu-west-1"), (" us-east-1 ,, eu-west-1, ", "us-east-1,eu-west-1"), (" * ", "*")] {
+            std.sys.Env.Test.set("AWS_SIGV4A_SIGNING_REGION_SET", text)
+            assert Config.from_env()?.sigv4a_signing_region_set == read
+        }
+        // A set without a name in it is none.
+        for text in [",", " , ", " "] {
+            std.sys.Env.Test.set("AWS_SIGV4A_SIGNING_REGION_SET", text)
+            assert (try Config.from_env()) is .Err(e) && e.code == "InvalidRegion"
+        }
         // What would go into a signed header is held to region names.
         std.sys.Env.Test.set("AWS_SIGV4A_SIGNING_REGION_SET", "us-east-1 eu-west-1")
         let odd = try Config.from_env()

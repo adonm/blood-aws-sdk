@@ -805,3 +805,14 @@ test "a timestamp in the header of an event is its milliseconds, whatever form i
     let missing = try aws.internal.event_header_req<aws.internal.WireTime>(far, "Other")
     assert missing is .Err(e) && e.code == "MalformedEvent" && e.message == "its header `Other` is missing"
 }
+
+test "seconds no timestamp holds give nothing where they are checked" {
+    assert from_epoch_seconds_checked(1_700_000_000) == .Some(tt(1_700_000_000_000_000_000))
+    assert from_epoch_seconds_checked(0) == .Some(tt(0)) && from_epoch_seconds_checked(-1) == .Some(tt(-1_000_000_000))
+    // The last whole seconds an `i64` of nanoseconds holds, and the ones after them.
+    assert from_epoch_seconds_checked(9_223_372_036) == .Some(tt(9_223_372_036_000_000_000))
+    assert from_epoch_seconds_checked(9_223_372_037) == .None
+    assert from_epoch_seconds_checked(-9_223_372_036) == .Some(tt(-9_223_372_036_000_000_000))
+    assert from_epoch_seconds_checked(-9_223_372_037) == .None
+    assert from_epoch_seconds_checked(std.i64.MAX) == .None && from_epoch_seconds_checked(std.i64.MIN) == .None
+}

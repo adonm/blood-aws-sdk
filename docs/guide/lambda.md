@@ -386,10 +386,15 @@ service of AWS has sent one to a function written with it.
 - **The name of a replay.** `EventBridgeEvent.replay_name` is there for an event that
   [a replay](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-archive.html) sent again out of
   an archive, so that a function can tell it from the first delivery.
-- **What S3 adds for four operations.** `S3Record` has `glacier_event_data` for
+- **What S3 adds for some operations.** `S3Record` has `glacier_event_data` for
   `ObjectRestore:Completed`, with the time the restored copy goes, `intelligent_tiering_event_data` for
   `IntelligentTiering`, `lifecycle_event_data` for `LifecycleTransition`, and `replication_event_data`
-  for `Replication:*`, with the reason of a replication that failed.
+  for `Replication:*`, with the reason of a replication that failed. `object_retention_event_data` is
+  for `ObjectRetention:Put`, with the date the object is retained until, and `multipart_upload_event_data`
+  for `MultipartUpload:*` and `ObjectCreated:CompleteMultipartUpload`. `object_annotation`, for
+  `ObjectAnnotation:*`, is the JSON S3 wrote: AWS describes it as an array and shows no example.
+- **Two members of S3's bucket and object.** `S3Bucket.aws_generated_tags` has the tags AWS services put
+  on the bucket, and `S3Object.has_object_annotation` says of a copy whether it has annotations.
 
 These were held against the examples of AWS's pages and the samples of Powertools for AWS Lambda, which
 are the tests of the package. No service of AWS has sent one to a function written with it.

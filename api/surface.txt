@@ -119,6 +119,8 @@ derive aws.ErrorKind: Eq
 derive aws.Header: Eq
 derive aws.RegionalEndpoints: Copy
 derive aws.RegionalEndpoints: Eq
+derive aws.RetryMode: Copy
+derive aws.RetryMode: Eq
 derive aws.RetryPolicy: Copy
 derive aws.S3AddressingStyle: Copy
 derive aws.S3AddressingStyle: Eq
@@ -271,6 +273,7 @@ enum aws.EndpointDiscovery
 enum aws.ErrorKind
 enum aws.PostCondition
 enum aws.RegionalEndpoints
+enum aws.RetryMode
 enum aws.S3AddressingStyle
 enum aws.Scripted<O>
 enum aws.ScriptedUpload<O>
@@ -406,6 +409,7 @@ field aws.TelemetryResult.request_id: str = ""
 field aws.TelemetryResult.retryable: bool = false
 field aws.TelemetryResult.status: u16 = 0
 field aws.TraceParent.context: std.log.SpanContext
+field aws.TraceParent.refused_tracestate: Option<str> = .None
 field aws.TraceParent.tracestate: str = ""
 field aws.TraceParent.xray: bool = false
 field aws.TraceParent.xray_fields: str = ""
@@ -1128,6 +1132,7 @@ field aws.lambda_runtime.events.S3BatchJobTask.s3_key: Option<str> = .None
 field aws.lambda_runtime.events.S3BatchJobTask.s3_version_id: Option<str> = .None
 field aws.lambda_runtime.events.S3BatchJobTask.task_id: Option<str> = .None
 field aws.lambda_runtime.events.S3Bucket.arn: str
+field aws.lambda_runtime.events.S3Bucket.aws_generated_tags: Option<Map<str, str>> = .None
 field aws.lambda_runtime.events.S3Bucket.name: str
 field aws.lambda_runtime.events.S3Bucket.owner_identity: S3Identity
 field aws.lambda_runtime.events.S3Entity.bucket: S3Bucket
@@ -1135,15 +1140,26 @@ field aws.lambda_runtime.events.S3Entity.configuration_id: str
 field aws.lambda_runtime.events.S3Entity.object: Option<S3Object> = .None
 field aws.lambda_runtime.events.S3Entity.schema_version: str
 field aws.lambda_runtime.events.S3Event.records: Vec<S3Record>
+field aws.lambda_runtime.events.S3EventHoldDuration.days: Option<i64> = .None
+field aws.lambda_runtime.events.S3EventHoldDuration.years: Option<i64> = .None
 field aws.lambda_runtime.events.S3GlacierEventData.restore_event_data: S3RestoreEventData
 field aws.lambda_runtime.events.S3Identity.principal_id: str
 field aws.lambda_runtime.events.S3IntelligentTieringEventData.destination_access_tier: str
 field aws.lambda_runtime.events.S3LifecycleEventData.transition_event_data: S3TransitionEventData
+field aws.lambda_runtime.events.S3MultipartUploadEventData.part_e_tag: Option<str> = .None
+field aws.lambda_runtime.events.S3MultipartUploadEventData.part_number: Option<i64> = .None
+field aws.lambda_runtime.events.S3MultipartUploadEventData.part_size: Option<i64> = .None
+field aws.lambda_runtime.events.S3MultipartUploadEventData.upload_id: str
 field aws.lambda_runtime.events.S3Object.e_tag: Option<str> = .None
+field aws.lambda_runtime.events.S3Object.has_object_annotation: Option<bool> = .None
 field aws.lambda_runtime.events.S3Object.key: str
 field aws.lambda_runtime.events.S3Object.sequencer: Option<str> = .None
 field aws.lambda_runtime.events.S3Object.size: Option<i64> = .None
 field aws.lambda_runtime.events.S3Object.version_id: Option<str> = .None
+field aws.lambda_runtime.events.S3ObjectRetentionEventData.event_hold: Option<str> = .None
+field aws.lambda_runtime.events.S3ObjectRetentionEventData.event_hold_duration: Option<S3EventHoldDuration> = .None
+field aws.lambda_runtime.events.S3ObjectRetentionEventData.mode: str
+field aws.lambda_runtime.events.S3ObjectRetentionEventData.retain_until_date: std.time.Timestamp
 field aws.lambda_runtime.events.S3Record.aws_region: str
 field aws.lambda_runtime.events.S3Record.event_name: str
 field aws.lambda_runtime.events.S3Record.event_source: Option<str> = .None
@@ -1152,6 +1168,9 @@ field aws.lambda_runtime.events.S3Record.event_version: str
 field aws.lambda_runtime.events.S3Record.glacier_event_data: Option<S3GlacierEventData> = .None
 field aws.lambda_runtime.events.S3Record.intelligent_tiering_event_data: Option<S3IntelligentTieringEventData> = .None
 field aws.lambda_runtime.events.S3Record.lifecycle_event_data: Option<S3LifecycleEventData> = .None
+field aws.lambda_runtime.events.S3Record.multipart_upload_event_data: Option<S3MultipartUploadEventData> = .None
+field aws.lambda_runtime.events.S3Record.object_annotation: Option<std.json.Value> = .None
+field aws.lambda_runtime.events.S3Record.object_retention_event_data: Option<S3ObjectRetentionEventData> = .None
 field aws.lambda_runtime.events.S3Record.replication_event_data: Option<S3ReplicationEventData> = .None
 field aws.lambda_runtime.events.S3Record.request_parameters: S3RequestParameters
 field aws.lambda_runtime.events.S3Record.response_elements: Map<str, str>
@@ -1327,6 +1346,9 @@ fn aws.HttpRequest.header(r: HttpRequest, name: str) -> Option<str>
 fn aws.HttpResponse.header(r: HttpResponse, name: str) -> Option<str>
 fn aws.HttpResponse.text(r: HttpResponse) -> str
 fn aws.Pages.new<I>(move input: I) -> Pages<I>
+fn aws.RetryMode.from_env() -> Option<RetryMode> needs { std.sys.Env } fails { Error }
+fn aws.RetryPolicy.dynamodb() -> RetryPolicy
+fn aws.RetryPolicy.from_env_or(policy: RetryPolicy) -> RetryPolicy needs { std.sys.Env } fails { Error }
 fn aws.Script.always_fails_with<I, O>(mut s: Script<I, O>, move e: Error)
 fn aws.Script.always_returns<I, O>(mut s: Script<I, O>, move output: O)
 fn aws.Script.fails_with<I, O>(mut s: Script<I, O>, move e: Error)
@@ -1364,6 +1386,7 @@ fn aws.crt.profile_region(profile: str) -> Option<str> needs { Native } fails { 
 fn aws.epoch_seconds(t: std.time.Timestamp) -> i64
 fn aws.find_header(headers: Vec<Header>, name: str) -> Option<str>
 fn aws.from_epoch_seconds(seconds: i64) -> std.time.Timestamp
+fn aws.from_epoch_seconds_checked(seconds: i64) -> Option<std.time.Timestamp>
 fn aws.header_not_text(name: str, bytes: [u8]) -> Error
 fn aws.header_text(headers: Vec<Header>, name: str) -> Option<str> fails { Error }
 fn aws.is_far_future(t: std.time.Timestamp) -> bool
@@ -1593,11 +1616,14 @@ impl std.Json for aws.lambda_runtime.events.S3BatchResultCode
 impl std.Json for aws.lambda_runtime.events.S3Bucket
 impl std.Json for aws.lambda_runtime.events.S3Entity
 impl std.Json for aws.lambda_runtime.events.S3Event
+impl std.Json for aws.lambda_runtime.events.S3EventHoldDuration
 impl std.Json for aws.lambda_runtime.events.S3GlacierEventData
 impl std.Json for aws.lambda_runtime.events.S3Identity
 impl std.Json for aws.lambda_runtime.events.S3IntelligentTieringEventData
 impl std.Json for aws.lambda_runtime.events.S3LifecycleEventData
+impl std.Json for aws.lambda_runtime.events.S3MultipartUploadEventData
 impl std.Json for aws.lambda_runtime.events.S3Object
+impl std.Json for aws.lambda_runtime.events.S3ObjectRetentionEventData
 impl std.Json for aws.lambda_runtime.events.S3Record
 impl std.Json for aws.lambda_runtime.events.S3ReplicationEventData
 impl std.Json for aws.lambda_runtime.events.S3RequestParameters
@@ -1635,6 +1661,7 @@ layer aws.Call.Observed.Attempts: Call needs { Call, Telemetry, std.sys.Clock }
 layer aws.Call.Offline: Call
 layer aws.Call.Retry(policy: RetryPolicy): Call needs { Call, std.sys.Clock, std.sys.Random }
 layer aws.Call.Retry.Adaptive(policy: RetryPolicy): Call needs { Call, std.sys.Clock, std.sys.Random }
+layer aws.Call.Retry.InMode(mode: RetryMode, policy: RetryPolicy): Call needs { Call, std.sys.Clock, std.sys.Random }
 layer aws.Call.Retry.Simple(policy: RetryPolicy): Call needs { Call, std.sys.Clock }
 layer aws.Call.S3Express(config: Config): Call needs { Call, Signer, std.sys.Clock }
 layer aws.Call.S3Redirect(config: Config): Call needs { Call }
@@ -1918,11 +1945,14 @@ struct aws.lambda_runtime.events.S3BatchJobTask
 struct aws.lambda_runtime.events.S3Bucket
 struct aws.lambda_runtime.events.S3Entity
 struct aws.lambda_runtime.events.S3Event
+struct aws.lambda_runtime.events.S3EventHoldDuration
 struct aws.lambda_runtime.events.S3GlacierEventData
 struct aws.lambda_runtime.events.S3Identity
 struct aws.lambda_runtime.events.S3IntelligentTieringEventData
 struct aws.lambda_runtime.events.S3LifecycleEventData
+struct aws.lambda_runtime.events.S3MultipartUploadEventData
 struct aws.lambda_runtime.events.S3Object
+struct aws.lambda_runtime.events.S3ObjectRetentionEventData
 struct aws.lambda_runtime.events.S3Record
 struct aws.lambda_runtime.events.S3ReplicationEventData
 struct aws.lambda_runtime.events.S3RequestParameters
@@ -1986,6 +2016,8 @@ variant aws.PostCondition.Equals(str, str)
 variant aws.PostCondition.StartsWith(str, str)
 variant aws.RegionalEndpoints.Legacy
 variant aws.RegionalEndpoints.Regional
+variant aws.RetryMode.Adaptive
+variant aws.RetryMode.Standard
 variant aws.S3AddressingStyle.Auto
 variant aws.S3AddressingStyle.Path
 variant aws.S3AddressingStyle.Virtual

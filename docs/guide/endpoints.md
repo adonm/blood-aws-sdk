@@ -60,7 +60,7 @@ There are more, each the name of a setting of the AWS SDKs:
 | Field | From the environment | What the rules make of it |
 |---|---|---|
 | `endpoint_discovery` | `AWS_ENDPOINT_DISCOVERY_ENABLED`: `true`, `false` or `auto`, in upper or lower case, with or without blanks around the word | Which calls `aws.Call.Discovery` sends to a discovered address: [Endpoint discovery](#discovery-settings). `.Auto` when nothing says otherwise. Any other word in the variable fails `from_env()` with `InvalidEndpointDiscovery`. No rule set reads it: the layer and `aws.Call.Live` do |
-| `sigv4a_signing_region_set` | `AWS_SIGV4A_SIGNING_REGION_SET`: `*`, or region names with commas between them and no spaces | The regions a Signature Version 4A holds in: [How an endpoint is signed](#sigv4a). Empty by default: then the endpoint has to name them. Anything else in the variable fails `from_env()` with `InvalidRegion` |
+| `sigv4a_signing_region_set` | `AWS_SIGV4A_SIGNING_REGION_SET`: `*`, or region names with commas between them. *From 2.1.0* the variable may have blanks around a name; the member may not | The regions a Signature Version 4A holds in: [How an endpoint is signed](#sigv4a). Empty by default: then the endpoint has to name them. Anything else in the variable fails `from_env()` with `InvalidRegion` |
 | `s3_disable_express_session_auth` | `AWS_S3_DISABLE_EXPRESS_SESSION_AUTH` | A directory bucket is signed for with the caller's own credentials and no session: [Directory buckets](/guide/s3#directory-buckets) |
 | `s3_accelerate` | none: the AWS SDKs read it from a configuration file only | [The settings of S3](#s3-settings) |
 | `s3_addressing_style` | none, for the same reason | [The settings of S3](#s3-settings) |

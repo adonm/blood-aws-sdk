@@ -341,7 +341,8 @@ In `aws.lambda_runtime.events`. Every structure is read by the same rules
 - A whole number is an optional `-` and digits, within what the type holds. `1.0`, `1.5E3` and `1.9`
   are refused. An `f64` takes any number.
 - An instant is a text in the form of RFC 3339, and a blob a text in base64. One that is not is
-  refused.
+  refused, and *from 2.1.0* so is an instant before 1677-09-21 or after 2262-04-11, which a
+  `std.time.Timestamp` does not hold.
 - A member the structure does not have is skipped, and a member given twice is refused.
 
 What is refused fails the invocation as `InvalidEvent` under `run` and `run_streaming`.
@@ -370,8 +371,9 @@ Amazon SQS:
 <<< @/.vitepress/excerpts/lambda-events-sqs.blood
 
 A notification of Amazon S3. *New in 2.1.0*: what S3 adds for a restore that ended, for
-S3 Intelligent-Tiering, for a transition by a lifecycle rule and for replication, each in an `Option` of
-the record. A record of any other event has none of the four:
+S3 Intelligent-Tiering, for a transition by a lifecycle rule, for replication, for the retention of Object Lock, for a
+multipart upload and for an annotation, each in an `Option` of the record; `aws_generated_tags` of the
+bucket; and `has_object_annotation` of the object. An event S3 adds none of these to has none:
 
 <<< @/.vitepress/excerpts/lambda-events-s3.blood
 

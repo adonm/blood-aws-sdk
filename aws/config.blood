@@ -298,13 +298,26 @@ priv fn env_flag_opt(name: str) -> Option<bool> needs { std.sys.Env } fails { Er
     fail Error { kind: .Config, code: aws.error.INVALID_FLAG, message: "${name} is `${written}`, and it can be `true` or `false`" }
 }
 
-/// `AWS_SIGV4A_SIGNING_REGION_SET`: empty when it is not set.
+/// `AWS_SIGV4A_SIGNING_REGION_SET`: empty when it is not set. Blanks around a name and an
+/// empty name between two commas are passed over, as the AWS SDK for Java v2 passes over them
+/// (commit 7640e35,
+/// `core/aws-core/src/main/java/software/amazon/awssdk/awscore/internal/auth/Sigv4aSigningRegionSetProvider.java:75-84`);
+/// up to 2.0.0 `us-east-1, eu-west-1` was refused. A value that holds no name at all (`,` or
+/// blanks) is refused here, where Java takes it as not set.
 priv fn env_region_set() -> str needs { std.sys.Env } fails { Error } {
     let written = std.sys.Env.var_non_empty("AWS_SIGV4A_SIGNING_REGION_SET") ?? ""
-    if !written.is_empty() && !region_set_ok(written) {
+    if written.is_empty() { return "" }
+    let set = ""
+    for part in written.split(",") {
+        let name = part.trim()
+        if name.is_empty() { continue }
+        if !set.is_empty() { set.push(",") }
+        set.push(name)
+    }
+    if !region_set_ok(set) {
         fail Error { kind: .Config, code: aws.error.INVALID_REGION, message: "AWS_SIGV4A_SIGNING_REGION_SET is `${written}`, and it can be `*` or region names with commas between them" }
     }
-    written
+    set
 }
 
 /// `AWS_REGION`, else `AWS_DEFAULT_REGION`, plus the optional `AWS_ENDPOINT_URL`,

@@ -1679,8 +1679,8 @@ what it is fails as `MalformedEvent`.
 
 ## From 2.0.0 to 2.1.0 {#to-2-1-0}
 
-2.1.0 adds members and structures to the events of AWS Lambda, and nothing else. A program on 2.0.0
-compiles against it as it is: <SourceLink path="api/surface.txt" /> gained lines, and none was changed
+2.1.0 adds members and structures to the events of AWS Lambda, and settings of the retry that a program
+asks for. Five values that 2.0.0 made up or refused are read otherwise. A program on 2.0.0 compiles against it as it is: <SourceLink path="api/surface.txt" /> gained lines, and none was changed
 or removed. Its Blood is that of 2.0.0, 0.0.28.
 
 1. Write `v2.1.0` where `package.blood` says `v2.0.0`, in the line of every package of blood-aws.
@@ -1703,13 +1703,27 @@ one of another type, or a certificate without its serial number, fails the invoc
 The structures are held against AWS's pages and Powertools for AWS Lambda. An event written by hand for a
 test may differ: one with half a certificate was read by 2.0.0, and is refused now.
 
+| What | 2.0.0 | 2.1.0 |
+|---|---|---|
+| An instant of an event of Lambda before 1677-09-21 or after 2262-04-11 | The nearest end of that range | The event is refused, as `InvalidEvent` |
+| `AWS_SIGV4A_SIGNING_REGION_SET` with blanks around a name, or an empty name (`us-east-1, eu-west-1`) | `InvalidRegion` | Read as the AWS SDK for Java reads it |
+| The span of a call whose `tracestate` `TraceParent.from_headers` dropped | Says nothing of it | Has `blood_aws.tracestate.discarded` |
+| A call that starts while the clock is before 1970, under `aws.otel.Tracing` | A span that starts in 1970 | [No span](/guide/telemetry#otel-span); the call is made as before |
+| An `Interval` of 0 or less from X-Ray, in the sampler | One second | The sampler's ten seconds, and `Refreshed.refused_interval` names the rule |
+
 ### What is new {#new-2-1-0}
 
 - **The certificate of a client of API Gateway**, in both payload formats, **the name of a replay** of
   EventBridge, and **what S3 adds** to the events of a restore, of S3 Intelligent-Tiering, of a lifecycle
-  transition and of replication: [What 2.1.0 adds to an event](/guide/lambda#events-2-1-0).
+  transition, of replication, of a retention, of a multipart upload and of an annotation: [What 2.1.0 adds to an event](/guide/lambda#events-2-1-0).
 - **Tumbling windows** of Kinesis and of DynamoDB Streams, with the state a function is given and
   answers: [Tumbling windows](/guide/lambda#windows).
+- **The retry policy of DynamoDB** in the AWS SDK for Java, `aws.RetryPolicy.dynamodb()`:
+  [The policy of DynamoDB](/guide/retries-logging#dynamodb-policy). `aws.RetryPolicy {}` is what it was.
+- **`AWS_RETRY_MODE` and `AWS_MAX_ATTEMPTS`**, for a program that asks for them, and
+  `aws.Call.Retry.InMode`: [From the environment](/guide/retries-logging#retry-environment).
+- **`aws.from_epoch_seconds_checked`**, which gives nothing for seconds a timestamp does not hold.
+- **`TraceParent.refused_tracestate`**, the `tracestate` that was dropped.
 
 ## From a release before 0.7.0 {#before-0-7}
 

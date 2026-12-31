@@ -66,10 +66,22 @@ impl std.Json for Blob {
 
 /// Whole `seconds` since the Unix epoch as an instant. Every timestamp of a generated client
 /// is a `std.time.Timestamp`, nanoseconds since 1970, which reach from 1677-09-21 to
-/// 2262-04-11: seconds beyond that give the nearest end (see `is_far_future`). A date a
+/// 2262-04-11: seconds beyond that give the nearest end (see `is_far_future`), and
+/// `from_epoch_seconds_checked` gives nothing for them. A date a
 /// service sends is not read that way: one beyond the range fails the read.
 pub fn from_epoch_seconds(seconds: i64) -> std.time.Timestamp {
     std.time.Timestamp { ns: aws.internal.ns_of_seconds(seconds) }
+}
+
+/// New in 2.1.0. Whole `seconds` since the Unix epoch as an instant, and nothing for seconds
+/// no `std.time.Timestamp` holds: those before 1677-09-21 or after 2262-04-11, for which
+/// `from_epoch_seconds` gives the nearest end instead.
+pub fn from_epoch_seconds_checked(seconds: i64) -> Option<std.time.Timestamp> {
+    match aws.internal.ns_of_whole_seconds(seconds) {
+        .At(ns) => .Some(std.time.Timestamp { ns }),
+        .Beyond => .None,
+        .Not => .None,
+    }
 }
 
 /// The whole seconds since the Unix epoch of `t`, rounded down: the second `t` is in. What is

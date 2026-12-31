@@ -83,9 +83,12 @@ priv fn new_recording(tracer: otel.Tracer) -> std.sync.Mutex<Recording> {
     std.sync.Mutex.new(Recording { tracer: tracer.clone(), open: [] })
 }
 
-priv fn wall_ns() -> u64 needs { std.sys.Clock } {
+/// The time of the wall clock in nanoseconds since 1970, in which OpenTelemetry counts the
+/// times of a span (`fixed64 start_time_unix_nano`), and nothing for a clock before 1970,
+/// which has no such time: up to 2.0.0 it was read as 1970 itself.
+priv fn wall_ns() -> Option<u64> needs { std.sys.Clock } {
     let ns = std.sys.Clock.wall().ns
-    if ns < 0 { 0 } else { ns.to_u64() }
+    if ns < 0 { .None } else { .Some(ns.to_u64()) }
 }
 
 /// The parent of a span, as `otel` holds one, and whether its `tracestate` was left out
@@ -95,7 +98,8 @@ priv fn wall_ns() -> u64 needs { std.sys.Clock } {
 /// says so (`TRACESTATE_DISCARDED`), which before 2.0.0 nothing did.
 priv fn parent_context(parent: aws.TraceParent) -> (otel.TraceContext, bool) {
     match try otel.parse_tracestate(parent.tracestate) {
-        .Ok(trace_state) => (otel.TraceContext { span: parent.context, trace_state }, false),
+        // `aws.TraceParent.from_headers` leaves one out that it cannot read, and says so.
+        .Ok(trace_state) => (otel.TraceContext { span: parent.context, trace_state }, parent.refused_tracestate is .Some(_)),
         .Err(_) => (otel.TraceContext { span: parent.context, trace_state: otel.TraceState.empty() }, true),
     }
 }
@@ -266,12 +270,14 @@ priv fn Recording.end(mut r: Recording, call: aws.TelemetryCall, result: aws.Tel
 /// did not deliver; they are Blood's `otel.BatchStats`).
 ///
 /// It reads the wall clock, for the times of the spans: a `main` that needs `std.sys.Host`
-/// has one.
+/// has one. While that clock is before 1970 a span has no time OpenTelemetry can say: a call
+/// that starts then has no span, and is sent with the context it came with; a try that ends
+/// then adds no event. Up to 2.0.0 their time was 1970 itself.
 pub layer Tracing(tracer: otel.Tracer, spans: otel.SharedBatchProcessor, options: Options): aws.Telemetry needs { std.sys.Clock } {
     let recording: std.sync.Mutex<Recording> = new_recording(tracer)
 
     fn call_started(call: aws.TelemetryCall) -> Option<aws.TraceParent> {
-        let now_ns = wall_ns()
+        let .Some(now_ns) = wall_ns() else { return .None }
         .Some(recording.with { mut r => r.start(call, options.xray, now_ns) })
     }
 
@@ -287,7 +293,7 @@ pub layer Tracing(tracer: otel.Tracer, spans: otel.SharedBatchProcessor, options
 
     fn attempt_ended(attempt: aws.TelemetryAttempt, result: aws.TelemetryResult) {
         if !options.attempt_events { return }
-        let now_ns = wall_ns()
+        let .Some(now_ns) = wall_ns() else { return }
         recording.with { mut r => r.tried(attempt, result, now_ns) }
     }
 }
