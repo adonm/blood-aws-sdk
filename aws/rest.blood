@@ -502,7 +502,10 @@ priv fn misread(place: str, e: aws.Error) -> aws.Error {
 pub fn get_header<T: aws.HttpValue>(resp: aws.HttpResponse, name: str) -> T fails { aws.Error } {
     let texts: Vec<str> = []
     for h in resp.headers {
-        if std.text.eq_ignore_ascii_case(h.name, name) { texts.push(h.value.clone()) }
+        if !std.text.eq_ignore_ascii_case(h.name, name) { continue }
+        // A value that is not UTF-8 is no value of a member: the read fails by the header.
+        if h.not_text is .Some(bytes) { fail aws.header_not_text(h.name, bytes) }
+        texts.push(h.value.clone())
     }
     try { T.from_http(texts, .Header)? } catch {
         aws.Error { message, .. } => fail misread("header `${name}`", aws.Error { kind: .Serialization, code: "", message }),
@@ -513,6 +516,7 @@ pub fn get_header<T: aws.HttpValue>(resp: aws.HttpResponse, name: str) -> T fail
 pub fn get_header_base64_opt(resp: aws.HttpResponse, name: str) -> Option<str> fails { aws.Error } {
     for h in resp.headers {
         if !std.text.eq_ignore_ascii_case(h.name, name) { continue }
+        if h.not_text is .Some(bytes) { fail aws.header_not_text(h.name, bytes) }
         let sent = h.value.trim()
         let text = try { std.bytes.to_str(std.enc.base64_decode_vec(std.bytes.of_str(sent), .Standard)?)? } catch {
             std.Malformed { .. } => fail misread("header `${name}`", unreadable(sent, "the base64 of a text")),
@@ -537,6 +541,8 @@ pub fn get_prefix_headers<M: aws.HttpMap>(resp: aws.HttpResponse, prefix: str) -
     for h in resp.headers {
         let lower = std.text.ascii_lower_str(h.name)
         if lower.starts_with(lower_prefix) {
+            // The map has a text for each of its headers: one that is not UTF-8 fails the map.
+            if h.not_text is .Some(bytes) { fail aws.header_not_text(h.name, bytes) }
             pairs.push(aws.Header { name: lower[lower_prefix.len()..].clone(), value: h.value.clone() })
         }
     }

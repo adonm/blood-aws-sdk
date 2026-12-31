@@ -191,19 +191,11 @@ pub fn ResponseStream.write_text(mut s: ResponseStream, text: str) needs { Runti
 }
 
 /// Tells Lambda that the invocation failed because Lambda did not take its answer, as
-/// `refusal` says: the failure of that invocation, as for an answer of `run`.
+/// `refusal` says: the failure of that invocation, as for an answer of `run`
+/// (`answer_refused`). When Lambda refuses that report too, the loop ends with a failure
+/// that names the invocation and both statuses; before 2.0.0 it went on without a word.
 priv fn stream_refused(s: ResponseStream, refusal: aws.Error) needs { RuntimeApi } fails { aws.Error } {
-    let refused = Failure {
-        error_message: "the function streamed ${s.written} bytes, and Lambda did not take the answer (HTTP ${refusal.status}): ${refusal.message}",
-        error_type: if refusal.status == 413 { ANSWER_TOO_LARGE } else { ANSWER_REFUSED },
-        stack_trace: [],
-    }
-    let told = try RuntimeApi.report(s.request_id, refused)
-    // Lambda may have closed the invocation with the refusal, and then takes no failure
-    // for it either: the invocation is over, and the function is not.
-    if told is .Err(again) {
-        if !refuses_this_one(again) { fail again }
-    }
+    answer_refused(s.request_id, "the function streamed ${s.written} bytes", refusal)?
 }
 
 /// Ends the stream of one invocation after its handler returned `outcome`.
@@ -261,8 +253,8 @@ priv fn stream_settle(mut s: ResponseStream, outcome: Result<(), aws.Error>) nee
 /// that is no `E` is reported as `InvalidEvent`, without the handler being asked. An answer
 /// Lambda refuses with a status from 400 to 499, at its end or while it is written (413 for
 /// one that grew too large), is reported as the failure of its invocation, with the type
-/// `Function.ResponseSizeTooLarge` for a 413 and `ResponseRefused` otherwise, as `run`
-/// reports one. The loop goes on after each of these.
+/// `RuntimeApiRefused`, as `run` reports one. The loop goes on after each of these, unless
+/// Lambda refuses that report as well: then it ends, as `run` does.
 ///
 /// It fails when the Runtime API does, as `run` does, and also when a `write` failed for
 /// another reason than such a refusal: a stream that broke half way leaves nothing to go

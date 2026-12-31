@@ -1,20 +1,27 @@
 /// The little of HTTP/1.1 the Runtime API takes: one connection, one request after the
-/// other, each written whole and answered whole, with a `Content-Length` or in chunks
-/// (`Transfer-Encoding: chunked`). Lambda's Runtime API and its emulator answer in both
-/// ways: the emulator sends an event of more than about 2 KB in chunks. Nothing here is
-/// for another server.
+/// other, each written whole and answered whole. Lambda's Runtime API and its emulator answer
+/// with a `Content-Length` and in chunks (`Transfer-Encoding: chunked`): the emulator sends an
+/// event of more than about 2 KB in chunks. Nothing here is for another server.
+///
+/// How an answer is read is RFC 9112 (HTTP/1.1), named by section where a rule is applied:
+/// the status line (section 4), the header lines (5, 5.1, 5.2), the length of the body (6.1
+/// to 6.3) and the chunks (7.1). What RFC 9112 lets a recipient choose, and what this does
+/// not read, is said where it is.
 namespace aws.lambda_runtime
 
-/// The most bytes the head of an answer may have: its status line and its headers.
+/// The most bytes the head of an answer may have: its status line and its headers. The
+/// library's own bound: neither RFC 9112 nor Lambda's documentation names one.
 priv const MAX_HEAD: u64 = 65_536
 
-/// The most bytes the body of an answer may have. An event is 6 MB at most as Lambda
-/// documents it; this leaves room, and bounds what a wrong `Content-Length` or a wrong size
-/// of a chunk makes this read.
+/// The most bytes the body of an answer may have. The library's own bound, on what a wrong
+/// `Content-Length` or a wrong size of a chunk makes this read: Lambda's documentation
+/// names no bound for the answers of the Runtime API. An answer beyond it fails
+/// (`MalformedResponse`), and is not cut.
 priv const MAX_BODY: u64 = 33_554_432
 
 /// The most bytes the line that says the size of a chunk may have, with what follows the
-/// size on it, and the most bytes the lines after the last chunk may have together.
+/// size on it, and the most bytes the lines after the last chunk may have together. The
+/// library's own bound.
 priv const MAX_CHUNK_LINE: u64 = 4096
 
 /// An answer of the Runtime API.
@@ -25,14 +32,20 @@ priv struct Answer {
     /// Its status line says HTTP/1.0: a server of that version closes the connection after
     /// its answer unless the answer says `Connection: keep-alive` (`says_close`).
     priv http10: bool = false
+    /// Its body was all that came until the Runtime API closed the connection (`Head.until_close`):
+    /// nothing more is said on that connection.
+    priv closed: bool = false
 }
 
 /// What the head of an answer says: the answer without its body, and how long that is,
-/// or that it comes in chunks, which say their own lengths.
+/// or that it comes in chunks, which say their own lengths, or that it says neither.
 priv struct Head {
     priv answer: Answer
     priv length: u64 = 0
     priv chunked: bool = false
+    /// The answer says neither a length nor that it comes in chunks: its body is what
+    /// comes until the server closes the connection (RFC 9112, section 6.3, rule 8).
+    priv until_close: bool = false
 }
 
 priv fn malformed(why: str) -> aws.Error {
@@ -71,45 +84,164 @@ priv fn head_end(seen: [u8]) -> Option<u64> {
     if at < seen.len() { .Some(at) } else { .None }
 }
 
-/// Reads the head of an answer: `text` is what stands before the empty line.
-priv fn parse_head(text: str) -> Head fails { aws.Error } {
+/// Whether `c` is a character of a token of HTTP, which a header's name is made of (RFC
+/// 9110, section 5.6.2, `tchar`).
+priv fn is_tchar(c: u8) -> bool {
+    if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { return true }
+    let others = "!#$$%&'*+-.^_`|~"
+    for i in 0..others.len() {
+        if c == others.byte(i) { return true }
+    }
+    false
+}
+
+/// `bytes` without the spaces and the tabs around it: the optional whitespace around the
+/// value of a header is no part of it (RFC 9112, section 5: `field-line = field-name ":" OWS
+/// field-value OWS`; section 5.1: "excluding such whitespace" from the value).
+priv fn without_ows(bytes: [u8]) -> Vec<u8> {
+    let from: u64 = 0
+    let to = bytes.len()
+    while from < to && (bytes[from] == ' ' || bytes[from] == '\t') { from += 1 }
+    while to > from && (bytes[to - 1] == ' ' || bytes[to - 1] == '\t') { to -= 1 }
+    bytes[from..to].to_vec()
+}
+
+/// The status line `line` read as RFC 9112, section 4, has it: `HTTP-version SP status-code
+/// SP [ reason-phrase ]`, with `HTTP-version = "HTTP/" DIGIT "." DIGIT` (section 2.3) and
+/// `status-code = 3DIGIT`. The version is `1.` and a digit: a recipient treats a higher
+/// minor version as the highest it knows (RFC 9110, section 2.5), and HTTP/1.0 is told apart
+/// for what it says of the connection (`says_close`). Another major version is not read.
+priv fn status_line(line: [u8], mut out: Head) fails { aws.Error } {
+    let prefix = "HTTP/1."
+    if line.len() < 12 { fail malformed("its first line is not a status line") }
+    for i in 0..7 {
+        if line[i] != prefix.byte(i) { fail malformed("its first line is not a status line of HTTP/1") }
+    }
+    if line[7] < '0' || line[7] > '9' || line[8] != ' ' { fail malformed("its first line is not a status line of HTTP/1") }
+    let status: u16 = 0
+    for i in 9..12 {
+        if line[i] < '0' || line[i] > '9' { fail malformed("its status is no number of three digits") }
+        status = status * 10 + (line[i] - '0').to_u16()
+    }
+    // After the status: a space and the reason, or the end of the line where a server left
+    // the space out with the reason.
+    if line.len() > 12 && line[12] != ' ' { fail malformed("its status is no number of three digits") }
+    if status < 100 || status > 599 { fail malformed("its status is ${status}") }
+    out.answer.status = status
+    out.answer.http10 = line[7] == '0'
+}
+
+/// The text of the header `name` of the head, which this reads to know how long the body is:
+/// one that is not UTF-8 is no length and no coding.
+priv fn framing_text(h: aws.Header) -> str fails { aws.Error } {
+    if h.not_text is .Some(_) { fail malformed("its `${h.name}` is not text") }
+    h.value.clone()
+}
+
+/// Reads the head of an answer: `head` is what stands before the empty line.
+///
+/// A header line is `field-name ":" OWS field-value OWS` (RFC 9112, section 5). The name is
+/// a token, with no whitespace before the colon (section 5.1: "No whitespace is allowed
+/// between the field name and colon"). A line that begins with a space or a tab continues the
+/// value of the line before it, with a space in its place (section 5.2: a user agent "MUST
+/// replace each received obs-fold with one or more SP octets"). A value that is not UTF-8 is
+/// kept as its bytes (`aws.Header.not_text`) and fails what reads it as text.
+///
+/// The length of the body is what section 6.3 says, in its order: none after a status from
+/// 100 to 199, 204 or 304 (rule 1); with a `Transfer-Encoding` and a `Content-Length` both,
+/// the answer fails (rule 3: it "ought to be handled as an error"); in chunks where
+/// `Transfer-Encoding` is `chunked` (rule 4), and another coding is one this does not decode
+/// and fails; a `Content-Length` that is no number, or two that differ, fails (rule 5), and a
+/// valid one is the length (rule 6); with neither, the body is all that comes until the
+/// server closes the connection (rule 8). Before 2.0.0 that last answer was read as one
+/// with no body.
+priv fn parse_head(head: [u8]) -> Head fails { aws.Error } {
     let out = Head { answer: Answer {} }
-    let has_length = false
     let first = true
-    for line in text.split("\r\n") {
+    let at: u64 = 0
+    loop {
+        if at > head.len() { break }
+        let eol = std.bytes.find(head, at, head.len(), "\r\n")
+        let line = head[at..eol]
+        at = eol + 2
         if first {
             first = false
-            if !line.starts_with("HTTP/1.") { fail malformed("its first line is not a status line") }
-            let parts = line.split(" ")
-            if parts.len() < 2 { fail malformed("its status line has no status") }
-            let status = (try std.num.parse_u16(parts[1])).ok() ?? fail malformed("its status is no number")
-            if status < 100 || status > 599 { fail malformed("its status is ${status}") }
-            out.answer.status = status
-            out.answer.http10 = parts[0] == "HTTP/1.0"
+            if line.len() == 0 { fail malformed("it is empty") }
+            status_line(line, mut out)?
             continue
         }
-        let colon = (try line.find(":")).ok() ?? fail malformed("a header has no colon")
-        let name = line[0..colon].trim().clone()
-        let value = line[colon + 1..line.len()].trim().clone()
-        if name.is_empty() { fail malformed("a header has no name") }
-        if std.text.eq_ignore_ascii_case(name, "transfer-encoding") {
-            // In chunks is the one way this reads a body that says no length.
-            if !std.text.eq_ignore_ascii_case(value, "chunked") { fail malformed("its body is encoded in a way this does not read (`Transfer-Encoding: ${value}`)") }
-            out.chunked = true
+        if line.len() > 0 && (line[0] == ' ' || line[0] == '\t') {
+            let n = out.answer.headers.len()
+            if n == 0 { fail malformed("its first header line begins with whitespace") }
+            let last = out.answer.headers[n - 1].clone()
+            let whole: Vec<u8> = match last.not_text {
+                .Some(bytes) => bytes,
+                .None => std.bytes.of_str(last.value),
+            }
+            whole.push(' ')
+            whole.append_cloned(without_ows(line))
+            out.answer.headers[n - 1] = header_of_bytes(last.name, whole)
+            continue
         }
-        if std.text.eq_ignore_ascii_case(name, "content-length") {
-            let length = (try std.num.parse_u64(value)).ok() ?? fail malformed("its `Content-Length` is no number")
-            if has_length && length != out.length { fail malformed("it has two `Content-Length` that differ") }
-            if length > MAX_BODY { fail malformed("its body is ${length} bytes, and ${MAX_BODY} is the most that is read") }
-            has_length = true
-            out.length = length
+        let colon = std.bytes.find(line, 0, line.len(), ":")
+        if colon >= line.len() { fail malformed("a header has no colon") }
+        if colon == 0 { fail malformed("a header has no name") }
+        let name = ""
+        for i in 0..colon {
+            let c = line[i]
+            if c >= 128 || !is_tchar(c) { fail malformed("the name of a header holds a byte that no name of a header has (0x${std.enc.hex_str(line[i..i + 1])}): whitespace before the colon, or no token") }
+            name.push_byte(c)
         }
-        out.answer.headers.push(aws.Header { name, value })
+        out.answer.headers.push(header_of_bytes(name, without_ows(line[colon + 1..line.len()])))
     }
     if first { fail malformed("it is empty") }
-    // A body in chunks ends where its chunks say, whatever a `Content-Length` beside it says.
-    if out.chunked { out.length = 0 }
+    let codings: Vec<str> = []
+    let length: Option<u64> = .None
+    for h in out.answer.headers {
+        if std.text.eq_ignore_ascii_case(h.name, "transfer-encoding") {
+            for coding in framing_text(h)?.split(",") { codings.push(std.text.ascii_lower_str(coding.trim())) }
+        }
+        if std.text.eq_ignore_ascii_case(h.name, "content-length") {
+            let said = (try std.num.parse_u64(framing_text(h)?)).ok() ?? fail malformed("its `Content-Length` is no number")
+            if length is .Some(other) && other != said { fail malformed("it has two `Content-Length` that differ") }
+            length = .Some(said)
+        }
+    }
+    let status = out.answer.status
+    if status < 200 || status == 204 || status == 304 { return out }
+    if !codings.is_empty() {
+        if length is .Some(_) { fail malformed("it has a `Transfer-Encoding` and a `Content-Length` both, which RFC 9112 (section 6.3) has handled as an error") }
+        // In chunks is the one coding this decodes.
+        if codings.len() != 1 || codings[0] != "chunked" { fail malformed("its body is encoded in a way this does not read (`Transfer-Encoding: ${listed(codings)}`)") }
+        out.chunked = true
+        return out
+    }
+    match length {
+        .Some(n) => {
+            if n > MAX_BODY { fail malformed("its body is ${n} bytes, and ${MAX_BODY} is the most that is read") }
+            out.length = n
+        },
+        .None => out.until_close = true,
+    }
     out
+}
+
+priv fn listed(items: Vec<str>) -> str {
+    let out = ""
+    for item in items {
+        if !out.is_empty() { out.push(", ") }
+        out.push(item)
+    }
+    out
+}
+
+/// The header `name` with the value `value`, as text where it is UTF-8 and as its bytes
+/// where it is not.
+priv fn header_of_bytes(name: str, value: Vec<u8>) -> aws.Header {
+    match try std.text.from_utf8(value) {
+        .Ok(text) => aws.Header { name: name.clone(), value: text },
+        .Err(_) => aws.Header { name: name.clone(), value: "", not_text: .Some(value.clone()) },
+    }
 }
 
 /// A body that comes in chunks, as far as it was read: `at` is where the next line starts
@@ -163,7 +295,10 @@ priv fn read_chunks(mut c: Chunks, seen: [u8]) -> bool fails { aws.Error } {
             return false
         }
         if c.last {
-            // The lines after the last chunk (trailers) are read and dropped; an empty one ends the body.
+            // The lines after the last chunk (trailers) are read and not kept, which RFC 9112,
+            // section 7.1.2, lets a recipient do ("MAY selectively retain or discard the
+            // received trailer fields"): nothing this runtime reads of the Runtime API
+            // travels in one. An empty line ends the body.
             let length = eol - c.at
             c.at = eol + 2
             if length == 0 { return true }
@@ -257,9 +392,13 @@ priv fn send_within(conn: std.os.Fd, bytes: [u8], doing: str, stall_ns: u64) -> 
     if stall_ns == 0 { return (try std.sys.Net.send(conn, bytes)).err() }
     if (try std.sys.Net.set_nonblocking(conn, true)) is .Err(e) { return .Some(e.clone()) }
     let out = try send_pieces(conn, bytes, doing, stall_ns)
-    // Read as it was, whatever came of the write: `next` waits on this connection.
-    std.sys.Net.set_nonblocking(conn, false) ?? ()
-    out?
+    // Read as it was, whatever came of the write: `next` waits on this connection. A
+    // connection that could not be made to block again is one `next` cannot wait on: that
+    // is the failure of this write, unless the write had one of its own already.
+    let back = try std.sys.Net.set_nonblocking(conn, false)
+    let done = out?
+    if done is .None && back is .Err(e) { return .Some(e.clone()) }
+    done
 }
 
 /// The request as it is written: its line, its headers, the empty line, and `body`.
@@ -279,9 +418,10 @@ priv fn write_request(conn: std.os.Fd, endpoint: str, method: str, path: str, he
     if sent is .Err(e) { fail broken(e, "${method} ${path}") }
 }
 
-/// Reads more of an answer into `seen`. With `pending` the connection does not block, and
-/// what is read is what is there: no more there is the end of it, as a connection closed is.
-priv fn read_more(conn: std.os.Fd, mut seen: std.bytes.Bytes, doing: str, stall_ns: u64, pending: bool) needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+/// Reads more of an answer into `seen`: true when bytes came, false when the other side
+/// closed the connection. With `pending` the connection does not block, and what is read is
+/// what is there: no more there is the end of it, as a connection closed is.
+priv fn read_some(conn: std.os.Fd, mut seen: std.bytes.Bytes, doing: str, stall_ns: u64, pending: bool) -> bool needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
     if stall_ns > 0 && !pending {
         let ready = try ready_within(conn, .Readable, stall_ns)
         match ready {
@@ -292,14 +432,18 @@ priv fn read_more(conn: std.os.Fd, mut seen: std.bytes.Bytes, doing: str, stall_
     }
     let got = try std.sys.Net.recv_upto(conn, mut seen, 65_536)
     match got {
-        .Ok(n) => {
-            if n == 0 { fail ended(doing) }
-        },
+        .Ok(n) => n > 0,
         .Err(e) => {
-            if pending && e.kind is .WouldBlock { fail ended(doing) }
+            if pending && e.kind is .WouldBlock { return false }
             fail broken(e, doing)
         },
     }
+}
+
+/// `read_some` for an answer that says where it ends: a connection closed before that is
+/// a failure.
+priv fn read_more(conn: std.os.Fd, mut seen: std.bytes.Bytes, doing: str, stall_ns: u64, pending: bool) needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
+    if !read_some(conn, mut seen, doing, stall_ns, pending)? { fail ended(doing) }
 }
 
 /// Reads one answer off the connection, whole. With `stall_ns` 0 nothing bounds the wait
@@ -313,26 +457,50 @@ priv fn read_answer(conn: std.os.Fd, doing: str, stall_ns: u64) -> Answer needs 
 
 priv fn read_answer_as(conn: std.os.Fd, doing: str, stall_ns: u64, pending: bool) -> Answer needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
     let seen = std.bytes.Bytes.new()
-    let end: u64 = loop {
-        if head_end(seen.view_of()) is .Some(at) { break at }
-        if seen.len() > MAX_HEAD { fail malformed("its headers are longer than ${MAX_HEAD} bytes") }
-        read_more(conn, mut seen, doing, stall_ns, pending)?
-    }
-    let head = parse_head(std.text.from_utf8_lossy(seen.view_range(0, end)))?
-    let from = end + 4
-    if head.chunked {
-        let chunks = Chunks { at: from }
-        while !read_chunks(mut chunks, seen.view_of())? {
+    // Where the head being read starts: after the interim answers that came before it.
+    let start: u64 = 0
+    loop {
+        let end: u64 = loop {
+            if head_end(seen.view_range(start, seen.len())) is .Some(at) { break start + at }
+            if seen.len() - start > MAX_HEAD { fail malformed("its headers are longer than ${MAX_HEAD} bytes") }
             read_more(conn, mut seen, doing, stall_ns, pending)?
         }
-        return Answer { status: head.answer.status, headers: head.answer.headers.clone(), http10: head.answer.http10, body: chunks.body }
+        let head = parse_head(seen.view_range(start, end))?
+        let from = end + 4
+        // An interim answer (a status from 100 to 199) is not the answer: it has no body, and
+        // the answer follows it (RFC 9110, section 15.2: a client "MUST be able to parse one
+        // or more 1xx responses received prior to a final response"). 101 changes the
+        // protocol of the connection, which nothing here asked for.
+        if head.answer.status < 200 {
+            if head.answer.status == 101 { fail malformed("it switches the protocol of the connection (101), which was not asked for") }
+            start = from
+            continue
+        }
+        if head.chunked {
+            let chunks = Chunks { at: from }
+            while !read_chunks(mut chunks, seen.view_of())? {
+                read_more(conn, mut seen, doing, stall_ns, pending)?
+            }
+            return Answer { status: head.answer.status, headers: head.answer.headers.clone(), http10: head.answer.http10, body: chunks.body }
+        }
+        if head.until_close {
+            // No length and no chunks: the body is what comes until the Runtime API closes
+            // the connection (RFC 9112, section 6.3, rule 8).
+            loop {
+                if seen.len() - from > MAX_BODY { fail malformed("its body is more than ${MAX_BODY} bytes, the most that is read") }
+                if !read_some(conn, mut seen, doing, stall_ns, pending)? { break }
+            }
+            let out = Answer { status: head.answer.status, headers: head.answer.headers.clone(), http10: head.answer.http10, closed: true }
+            out.body.push_bytes(seen.view_range(from, seen.len()))
+            return out
+        }
+        while seen.len() < from + head.length {
+            read_more(conn, mut seen, doing, stall_ns, pending)?
+        }
+        let out = Answer { status: head.answer.status, headers: head.answer.headers.clone(), http10: head.answer.http10 }
+        out.body.push_bytes(seen.view_range(from, from + head.length))
+        return out
     }
-    while seen.len() < from + head.length {
-        read_more(conn, mut seen, doing, stall_ns, pending)?
-    }
-    let out = Answer { status: head.answer.status, headers: head.answer.headers.clone(), http10: head.answer.http10 }
-    out.body.push_bytes(seen.view_range(from, from + head.length))
-    out
 }
 
 /// Reads the answer the connection holds already, and waits for nothing: what is not there
@@ -347,9 +515,12 @@ priv fn read_answer_as(conn: std.os.Fd, doing: str, stall_ns: u64, pending: bool
 priv fn read_pending(conn: std.os.Fd, doing: str) -> Answer needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
     if (try std.sys.Net.set_nonblocking(conn, true)) is .Err(e) { fail broken(e, doing) }
     let got = try read_answer_as(conn, doing, 0, true)
-    // Read as it was, whatever came of it: a connection that is kept waits in `next`.
-    std.sys.Net.set_nonblocking(conn, false) ?? ()
-    got?
+    // Read as it was, whatever came of it: a connection that is kept waits in `next`. One
+    // that could not be made to block again fails here, unless the read failed already.
+    let back = try std.sys.Net.set_nonblocking(conn, false)
+    let answer = got?
+    if back is .Err(e) { fail broken(e, doing) }
+    answer
 }
 
 /// What the Runtime API answered already to a request it has only the start of, where it
@@ -363,7 +534,12 @@ priv fn read_pending(conn: std.os.Fd, doing: str) -> Answer needs { std.sys.Net,
 /// How much there is to read is asked of the system, which waits for nothing; once some is
 /// there the answer is read as any other, within `stall_ns`.
 priv fn answered_already(conn: std.os.Fd, doing: str, stall_ns: u64) -> Option<Answer> needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
-    let there = (try std.sys.Net.readable(conn)).ok() ?? 0
+    // A connection that cannot say what it holds has failed: that is the failure, and not
+    // "nothing is there".
+    let there = match try std.sys.Net.readable(conn) {
+        .Ok(n) => n,
+        .Err(e) => fail broken(e, doing),
+    }
     if there == 0 { return .None }
     .Some(read_answer(conn, doing, stall_ns)?)
 }

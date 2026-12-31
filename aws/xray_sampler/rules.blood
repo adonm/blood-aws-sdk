@@ -15,9 +15,13 @@
 /// Where those pages leave a case open, this follows the remote sampler of the OpenTelemetry
 /// SDK for Python (`opentelemetry-sdk-extension-aws`, the directory `trace/sampler` of
 /// `open-telemetry/opentelemetry-python-contrib` at commit `90085e17`), and the tests of
-/// this package name the file of that sampler each of them is held against. In one thing it
+/// this package name the file of that sampler each of them is held against. In two things it
 /// follows the AWS X-Ray SDKs against that sampler: a pattern matches without regard to case
-/// (`wildcard_match`).
+/// (`wildcard_match`), and, from 2.0.0, what a rule does while no quota holds and what a
+/// target changes of it (`Applied.decide`, `Applied.assign`), which are those of the AWS
+/// X-Ray SDK for Java (`aws/aws-xray-sdk-java` at commit `4cfad39`). How a reservoir counts
+/// its second is still the OpenTelemetry sampler's (`Reservoir.take`), where the SDK for
+/// Java counts by the second of the clock (`CentralizedReservoir.take`).
 namespace aws.xray_sampler
 
 /// The reservoir of the default when the rules of X-Ray are not known: one request a second.
@@ -316,10 +320,16 @@ priv struct Applied {
     priv name: str
     priv fixed_rate: f64
     priv reservoir: Reservoir
-    /// Before X-Ray assigned a quota: the reservoir is borrowed from, one request a second.
+    /// What is borrowed from while no quota holds: one request a second for a rule that has
+    /// a reservoir, none for one that has not.
+    priv lender: Reservoir
+    /// No quota holds, as far as the last decision or target knew: the reservoir is
+    /// borrowed from.
     priv borrowing: bool
-    /// Until when the quota holds, in nanoseconds since 1970; `u64.MAX` while borrowing.
-    priv expires_ns: u64
+    /// Until when the quota holds, in nanoseconds since 1970; none before X-Ray gave a time,
+    /// which is a quota that does not hold (the SDK for Java starts at 1970 there,
+    /// `CentralizedReservoir.java:37`).
+    priv expires_ns: Option<u64>
     priv requests: i32 = 0
     priv sampled: i32 = 0
     priv borrowed: i32 = 0
@@ -346,14 +356,14 @@ priv fn Applied.new(rule: aws.xray.SamplingRule, now_ns: u64) -> Option<Applied>
     let .Some(name) = rule.rule_name else { return .None }
     let .Some(fixed_rate) = rule.fixed_rate else { return .None }
     let .Some(reservoir_size) = rule.reservoir_size else { return .None }
-    let borrowing = reservoir_size > 0
     .Some(Applied {
         rule: rule.clone(),
         name: name.clone(),
         fixed_rate,
-        reservoir: if borrowing { Reservoir.full(1, now_ns) } else { Reservoir.empty(0, now_ns) },
-        borrowing,
-        expires_ns: std.u64.MAX,
+        reservoir: Reservoir.empty(0, now_ns),
+        lender: if reservoir_size > 0 { Reservoir.full(1, now_ns) } else { Reservoir.empty(0, now_ns) },
+        borrowing: true,
+        expires_ns: .None,
     })
 }
 
@@ -361,12 +371,29 @@ priv fn bump(n: i32) -> i32 {
     if n == std.i32.MAX { n } else { n + 1 }
 }
 
+/// What the rule makes of one request, as `CentralizedRule.doSampleCustomerRule` of the AWS
+/// X-Ray SDK for Java does (`aws-xray-sdk-java`, commit 4cfad39,
+/// `aws-xray-recorder-sdk-core/src/main/java/com/amazonaws/xray/strategy/sampling/rule/CentralizedRule.java:197-232`):
+/// while no quota holds, which is before the first and after one has expired, a request is
+/// borrowed where the second has one left and the rule has a reservoir
+/// (`reservoir/CentralizedReservoir.java:50-57`), and the fixed rate decides otherwise; while
+/// a quota holds, the quota gives its requests and the fixed rate decides for the rest. A
+/// quota has expired once the time is after the one X-Ray gave (`isExpired`, line 46-48).
+///
+/// Before 2.0.0 a rule whose quota had expired did not borrow again, as the OpenTelemetry
+/// samplers do not.
 priv fn Applied.decide(mut a: Applied, draw: u64, now_ns: u64) -> Decision {
     a.requests = bump(a.requests)
-    if now_ns < a.expires_ns && a.reservoir.take(now_ns) {
+    a.borrowing = a.expired(now_ns)
+    if a.borrowing {
+        if a.lender.take(now_ns) {
+            a.sampled = bump(a.sampled)
+            a.borrowed = bump(a.borrowed)
+            return Decision { sampled: true, rule: a.name.clone(), how: .Borrowed }
+        }
+    } else if a.reservoir.take(now_ns) {
         a.sampled = bump(a.sampled)
-        if a.borrowing { a.borrowed = bump(a.borrowed) }
-        return Decision { sampled: true, rule: a.name.clone(), how: if a.borrowing { .Borrowed } else { .Reservoir } }
+        return Decision { sampled: true, rule: a.name.clone(), how: .Reservoir }
     }
     if rate_takes(a.fixed_rate, draw) {
         a.sampled = bump(a.sampled)
@@ -379,23 +406,30 @@ priv fn ns_of(t: std.time.Timestamp) -> u64 {
     if t.ns < 0 { 0 } else { t.ns.to_u64() }
 }
 
-/// What a target of X-Ray makes of a rule: its fixed rate, and a quota of the reservoir with
-/// the time it holds until. A target without a quota leaves the reservoir as it was, so a
-/// rule that was borrowing goes on borrowing: "The response from X-Ray might not include a
-/// quota the first time you call it. Continue borrowing from the reservoir until you are
-/// assigned a quota" (xray-api-sampling.html). A quota without a time is one that has ended.
+/// What a target of X-Ray makes of a rule: its fixed rate, a quota of the reservoir, and the
+/// time the quota holds until, each where the target has it and as it was where it has not
+/// (`CentralizedReservoir.update`, `reservoir/CentralizedReservoir.java:63-77` of
+/// `aws-xray-sdk-java`, commit 4cfad39). So a target without a time leaves a rule that was
+/// borrowing to borrow on: "The response from X-Ray might not include a quota the first time
+/// you call it. Continue borrowing from the reservoir until you are assigned a quota"
+/// (xray-api-sampling.html). Before 2.0.0 a quota without a time ended at once, and a time
+/// without a quota was not read.
 ///
-/// A rule that was assigned a quota does not borrow again: once the quota has ended and
-/// until X-Ray assigns the next, its reservoir gives nothing and its fixed rate decides
-/// alone. Both OpenTelemetry samplers do the same (`_SamplingRuleApplier` for Python,
-/// `SamplingRuleApplier` for Java). The AWS X-Ray SDKs borrow one request a second again
-/// while a quota has expired (`CentralizedRule.doSampleCustomerRule` of `aws-xray-sdk-java`).
+/// A quota below 0 is one of 0: the SDK for Java takes nothing from it either (`quota > used`,
+/// line 85).
 priv fn Applied.assign(mut a: Applied, target: aws.xray.SamplingTargetDocument, now_ns: u64) {
     if target.fixed_rate is .Some(rate) { a.fixed_rate = rate }
-    let .Some(quota) = target.reservoir_quota else { return }
-    a.reservoir = Reservoir.empty(if quota > 0 { quota.to_u64() } else { 0 }, now_ns)
-    a.borrowing = false
-    a.expires_ns = if target.reservoir_quota_ttl is .Some(until) { ns_of(until) } else { now_ns }
+    if target.reservoir_quota is .Some(quota) { a.reservoir = Reservoir.empty(if quota > 0 { quota.to_u64() } else { 0 }, now_ns) }
+    if target.reservoir_quota_ttl is .Some(until) { a.expires_ns = .Some(ns_of(until)) }
+    a.borrowing = a.expired(now_ns)
+}
+
+/// True while no quota holds at `now_ns`: X-Ray gave no time yet, or the time it gave is past.
+priv fn Applied.expired(a: Applied, now_ns: u64) -> bool {
+    match a.expires_ns {
+        .Some(until) => now_ns > until,
+        .None => true,
+    }
 }
 
 priv fn same_attributes(a: Option<Map<str, str>>, b: Option<Map<str, str>>) -> bool {
@@ -496,7 +530,7 @@ pub fn Rules.names(r: Rules) -> Vec<str> {
 /// rate, the requests a second its reservoir gives, and whether that is borrowed.
 pub fn Rules.applied_as(r: Rules, rule: str) -> Option<(f64, u64, bool)> {
     for i in 0..r.applied.len() {
-        if r.applied[i].name == rule { return .Some((r.applied[i].fixed_rate, r.applied[i].reservoir.quota, r.applied[i].borrowing)) }
+        if r.applied[i].name == rule { return .Some((r.applied[i].fixed_rate, if r.applied[i].borrowing { r.applied[i].lender.quota } else { r.applied[i].reservoir.quota }, r.applied[i].borrowing)) }
     }
     .None
 }

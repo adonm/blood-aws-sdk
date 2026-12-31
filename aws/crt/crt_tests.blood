@@ -123,6 +123,55 @@ test "the CRT transport exchanges a request with a local server" {
     }
 }
 
+/// Accepts one connection, reads its request and answers with a header whose value is Latin-1.
+priv fn serve_latin1_header(listener: std.os.Fd) needs { std.sys.Net } {
+    let accepted = try std.sys.Net.accept(listener)
+    let .Ok(conn) = accepted else { return }
+    let seen = std.bytes.Bytes.new()
+    loop {
+        if (try std.text.find(std.text.from_utf8_lossy(seen.view_of()), "\r\n\r\n")) is .Ok(_) { break }
+        if (std.sys.Net.recv_upto(conn, mut seen, 4096) ?? 0) == 0 { break }
+    }
+    let reply: Vec<u8> = std.bytes.of_str("HTTP/1.1 200 OK\r\ncontent-length: 2\r\nx-served-by: caf")
+    // `é` in Latin-1: a byte HTTP lets a value hold (`obs-text`), and no UTF-8.
+    reply.push(0xe9)
+    reply.append_cloned(std.bytes.of_str("\r\nx-after: yes\r\n\r\nok"))
+    std.sys.Net.send(conn, reply) ?? ()
+    std.sys.Net.close(move conn) ?? ()
+}
+
+test "a response with a header that is not UTF-8 is handed over, the header with its bytes and no text" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks, Native } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let port: u16 = std.sys.Net.local_port(listener)?
+        let req = aws.HttpRequest { method: "GET", url: "http://127.0.0.1:${port}/" }
+        let outcome = scope {
+            let client: std.tasks.Task<aws.HttpResponse, aws.Error> = fork { send_once(req, 10_000)? }
+            serve_latin1_header(listener)
+            std.tasks.Task.join(move client)
+        }
+        let resp = outcome?
+        assert resp.status == 200 && resp.text() == "ok"
+        assert (resp.header("x-after") ?? "") == "yes"
+        let odd: Option<aws.Header> = .None
+        for h in resp.headers {
+            if std.text.eq_ignore_ascii_case(h.name, "x-served-by") { odd = .Some(h.clone()) }
+        }
+        assert odd is .Some(h) && h.value == "" && h.not_text is .Some(bytes) && bytes == [0x63u8, 0x61, 0x66, 0xe9]
+        assert resp.header("x-served-by") is .None
+        let asked = try aws.header_text(resp.headers, "x-served-by")
+        assert asked is .Err(e) && e.code == "MalformedResponse" && std.text.contains(e.message, "the value of the header `x-served-by` is not UTF-8")
+        // A request is not sent with such a header.
+        let back = try pack_headers([h_not_text()])
+        assert back is .Err(e) && e.code == "InvalidHeader"
+    }
+}
+
+priv fn h_not_text() -> aws.Header {
+    aws.Header { name: "x-odd", value: "", not_text: .Some([0xe9]) }
+}
+
 /// Signs with the CRT and with `aws.sigv4`, checks that they agree and returns the authorization.
 priv fn both_sign(rt: Runtime, method: str, url: str, headers: Vec<aws.Header>, body: str, token: str) -> str needs { Native } fails { aws.Error } {
     let creds = aws.Credentials {

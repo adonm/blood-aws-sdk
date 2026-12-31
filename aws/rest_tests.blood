@@ -899,3 +899,30 @@ test "a body that is a text member is UTF-8, and one that is not fails the read"
     // The same bytes are a blob as they are.
     assert aws.internal.get_payload_raw<aws.Blob>(broken)?.bytes == [0x6e, 0xff, 0xfe]
 }
+
+/// A header whose value is not UTF-8, as a transport hands it over: no text, and its bytes.
+priv fn latin1_header(name: str) -> Header {
+    // `café` in Latin-1: 0xE9 alone is no UTF-8.
+    Header { name: name.clone(), value: "", not_text: .Some([0x63, 0x61, 0x66, 0xe9]) }
+}
+
+test "a header that is not UTF-8 fails the member bound to it and the map that takes it in, by its name, and nothing else" {
+    // No member reads `x-served-by`: the answer is read, and the header is there with its bytes.
+    let unrelated = HttpResponse { status: 200, headers: [latin1_header("x-served-by"), Header { name: "ETag", value: "\"a\"" }, Header { name: "x-meta-team", value: "blue" }] }
+    let read = aws.RestOutput.unbind<ThingOutput>(unrelated)?
+    assert read.etag is .Some(tag) && tag == "\"a\""
+    assert unrelated.headers[0].value == "" && unrelated.headers[0].not_text is .Some(bytes) && bytes == [0x63u8, 0x61, 0x66, 0xe9]
+    // `find_header` returns no text for it, and `header_text` fails by its name.
+    assert unrelated.header("x-served-by") is .None
+    let asked = try aws.header_text(unrelated.headers, "X-Served-By")
+    assert asked is .Err(e) && e.code == "MalformedResponse" && std.text.contains(e.message, "`x-served-by`") && std.text.contains(e.message, "not UTF-8") && std.text.contains(e.message, "636166e9")
+    assert (aws.header_text(unrelated.headers, "etag")? ?? "") == "\"a\""
+
+    // The same header where a member is bound to it.
+    let bound = try aws.RestOutput.unbind<ThingOutput>(HttpResponse { status: 200, headers: [latin1_header("ETag")] })
+    assert bound is .Err(e) && e.kind == .Serialization && e.code == "MalformedResponse" && std.text.contains(e.message, "the value of the header `ETag` is not UTF-8")
+
+    // And where a map of headers takes it in.
+    let mapped = try aws.RestOutput.unbind<ThingOutput>(HttpResponse { status: 200, headers: [Header { name: "x-meta-team", value: "blue" }, latin1_header("X-Meta-Owner")] })
+    assert mapped is .Err(e) && e.code == "MalformedResponse" && std.text.contains(e.message, "the value of the header `X-Meta-Owner` is not UTF-8")
+}

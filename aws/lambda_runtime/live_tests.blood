@@ -122,9 +122,15 @@ priv fn live_round(endpoint: str) -> Seen needs { std.sys.Net } fails { aws.Erro
         RuntimeApi.respond(first.context.request_id, std.bytes.of_str("{\"ok\":true}"))?
         let .Some(second) = RuntimeApi.next()? else { fail aws.Error { kind: .Config, code: "Test", message: "Live said the function is to end" } }
         RuntimeApi.report(second.context.request_id, Failure { error_message: "no", error_type: "Nope", stack_trace: [] })?
-        // Once an invocation was asked for, a failure to start is not sent: the server would see it.
-        RuntimeApi.init_failed(Failure { error_message: "late", error_type: "Late", stack_trace: [] })?
+        // Once an invocation was asked for, a failure to start is not sent: the server would
+        // see it. And the caller is told that it was not: before 2.0.0 this returned as if
+        // Lambda had been told.
+        let late = try RuntimeApi.init_failed(Failure { error_message: "late", error_type: "Late", stack_trace: [] })
         let out = Seen { first }
+        match late {
+            .Ok(_) => fail aws.Error { kind: .Config, code: "Test", message: "a failure to start was taken after an invocation was asked for" },
+            .Err(e) => if !e.failed_as(aws.lambda_runtime.error.INIT_OVER) { fail e },
+        }
         // The server has closed: there is no third invocation.
         let third = try RuntimeApi.next()
         if third is .Err(e) { out.later.push(e) }
@@ -153,9 +159,9 @@ test "the live Runtime API asks for an invocation, answers it, reports a failure
         let ctx = seen.first.context.clone()
         assert ctx.request_id == "8476a536-e9f4-11e8-9739-2dfe598c3fcd"
         assert ctx.deadline.ns == 1_542_409_706_888_000_000
-        assert ctx.invoked_function_arn == "arn:aws:lambda:us-east-2:123456789012:function:custom-runtime"
-        assert ctx.trace_id == "Root=1-5bef4de7-ad49b0e87f6ef6c87fc2e700;Parent=9a9197af755a6419;Sampled=1"
-        assert ctx.client_context == "" && ctx.cognito_identity == "" && ctx.tenant_id == ""
+        assert ctx.invoked_function_arn == .Some("arn:aws:lambda:us-east-2:123456789012:function:custom-runtime")
+        assert ctx.trace_id == .Some("Root=1-5bef4de7-ad49b0e87f6ef6c87fc2e700;Parent=9a9197af755a6419;Sampled=1")
+        assert ctx.client_context is .None && ctx.cognito_identity is .None && ctx.tenant_id is .None && ctx.invocation_id is .None
         assert std.text.from_utf8_lossy(seen.first.payload) == "{\"a\":1}"
         assert seen.later.len() == 1 && seen.later[0].kind == .Transport && seen.later[0].failed_as(aws.error.CONNECTION_ERROR)
 
@@ -167,7 +173,7 @@ test "the live Runtime API asks for an invocation, answers it, reports a failure
         assert std.text.starts_with(asked[3], "POST /2018-06-01/runtime/invocation/second-1/error HTTP/1.1\r\n")
         assert std.text.contains(asked[3], "\r\nContent-Type: application/vnd.aws.lambda.error+json\r\n")
         assert std.text.contains(asked[3], "\r\nLambda-Runtime-Function-Error-Type: Nope\r\n")
-        assert std.text.ends_with(asked[3], "\r\n\r\n{\"errorMessage\":\"no\",\"errorType\":\"Nope\",\"stackTrace\":[]}")
+        assert std.text.ends_with(asked[3], "\r\n\r\n{\"errorMessage\":\"no\",\"errorType\":\"Nope\"}")
     }
 }
 
@@ -194,7 +200,7 @@ test "a failure to start is posted to the Runtime API before any invocation is a
         assert asked.len() == 1
         assert std.text.starts_with(asked[0], "POST /2018-06-01/runtime/init/error HTTP/1.1\r\n")
         assert std.text.contains(asked[0], "\r\nLambda-Runtime-Function-Error-Type: NoTable\r\n")
-        assert std.text.ends_with(asked[0], "\r\n\r\n{\"errorMessage\":\"config error NoTable: TABLE is not set\",\"errorType\":\"NoTable\",\"stackTrace\":[]}")
+        assert std.text.ends_with(asked[0], "\r\n\r\n{\"errorMessage\":\"config error NoTable: TABLE is not set\",\"errorType\":\"NoTable\"}")
     }
 }
 
@@ -225,7 +231,7 @@ test "an answer that refuses, one without an id and one that is no HTTP are fail
             Reply { status: 500, body: "{\"errorMessage\":\"State transition is not allowed\",\"errorType\":\"InvalidStateTransition\"}" },
             Reply { status: 413, body: "{\"errorType\":\"RequestEntityTooLarge\"}" },
             Reply { status: 200, body: "{}" },
-            Reply { status: 200, headers: [aws.Header { name: "Transfer-Encoding", value: "gzip" }] },
+            Reply { status: 200, headers: [aws.Header { name: "Transfer-Encoding", value: "gzip" }], raw: "abc" },
         ]
         let asked: Vec<str> = []
         let outcome = scope {
@@ -347,11 +353,11 @@ test "an answer Lambda refuses as too large is reported as the failure of its in
         let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
         defer { std.sys.Net.close(move listener) ?? () }
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
-        // What Lambda's emulator answers, word for word: 413 to the answer, then 403 to the failure.
+        // 413 to the answer, and the failure reported for it is taken.
         let replies: Vec<Reply> = [
             next_reply("r-1", "\"large\""),
             Reply { status: 413, body: "{\"errorMessage\":\"Exceeded maximum allowed payload size (6291556 bytes).\",\"errorType\":\"RequestEntityTooLarge\"}\n" },
-            Reply { status: 403, body: "{\"errorMessage\":\"State transition from RuntimeResponseSentState to InvocationErrorResponse failed for runtime. Error: State transition is not allowed\",\"errorType\":\"InvalidStateTransition\"}\n" },
+            accepted_reply(),
             next_reply("r-2", "\"small\""),
             accepted_reply(),
             next_reply("r-3", "\"last\""),
@@ -370,12 +376,46 @@ test "an answer Lambda refuses as too large is reported as the failure of its in
         assert asked.len() == 7
         assert std.text.starts_with(asked[1], "POST /2018-06-01/runtime/invocation/r-1/response ")
         assert std.text.starts_with(asked[2], "POST /2018-06-01/runtime/invocation/r-1/error HTTP/1.1\r\n")
-        assert std.text.contains(asked[2], "\r\nLambda-Runtime-Function-Error-Type: Function.ResponseSizeTooLarge\r\n")
+        assert std.text.contains(asked[2], "\r\nLambda-Runtime-Function-Error-Type: RuntimeApiRefused\r\n")
         assert std.text.contains(asked[2], "\"errorMessage\":\"the function answered with 7 bytes, and Lambda did not take the answer (HTTP 413): ")
         assert std.text.starts_with(asked[3], "GET /2018-06-01/runtime/invocation/next ")
         assert std.text.starts_with(asked[4], "POST /2018-06-01/runtime/invocation/r-2/response ") && std.text.ends_with(asked[4], "\r\n\r\n\"small\"")
         // After the 500 nothing more was sent: no failure for r-3, no further `next`.
         assert std.text.starts_with(asked[6], "POST /2018-06-01/runtime/invocation/r-3/response ")
+    }
+}
+
+test "an answer Lambda refuses, and then the report of that too, ends the loop with both, and no further invocation is asked for" {
+    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        // What Lambda's emulator answers, word for word: 413 to the answer, then 403 to the
+        // failure. Before 2.0.0 the 403 was dropped and the loop went on: nobody was told of
+        // the invocation r-1. From 2.0.0 the loop ends, as that of AWS's runtime for Java does.
+        let replies: Vec<Reply> = [
+            next_reply("r-1", "\"large\""),
+            Reply { status: 413, body: "{\"errorMessage\":\"Exceeded maximum allowed payload size (6291556 bytes).\",\"errorType\":\"RequestEntityTooLarge\"}\n" },
+            Reply { status: 403, body: "{\"errorMessage\":\"State transition from RuntimeResponseSentState to InvocationErrorResponse failed for runtime. Error: State transition is not allowed\",\"errorType\":\"InvalidStateTransition\"}\n" },
+            next_reply("r-2", "\"small\""),
+            accepted_reply(),
+        ]
+        let asked: Vec<str> = []
+        let outcome = scope {
+            let client: std.tasks.Task<Result<(), aws.Error>, std.tasks.NoError> = fork { serves_all(endpoint) }
+            asked = serve_script(listener, replies)
+            std.tasks.Task.join(move client)
+        }
+        let ended = outcome?
+        assert ended is .Err(_)
+        if ended is .Err(e) {
+            assert e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.status == 403
+            assert std.text.contains(e.message, "the invocation r-1: Lambda did not take its answer (HTTP 413: ")
+            assert std.text.contains(e.message, "RequestEntityTooLarge") && std.text.contains(e.message, "InvalidStateTransition")
+            assert std.text.contains(e.message, "Lambda was told nothing of this invocation")
+        }
+        assert asked.len() == 3
+        assert std.text.starts_with(asked[2], "POST /2018-06-01/runtime/invocation/r-1/error HTTP/1.1\r\n")
     }
 }
 
@@ -479,7 +519,7 @@ priv fn stream_round(endpoint: str) -> Vec<aws.Error> needs { std.sys.Net } fail
         let refused = try RuntimeApi.stream_close(third.context.request_id, .None)
         if refused is .Err(e) { out.push(e) }
         // The stream is over either way: the connection is where the next request starts.
-        RuntimeApi.report(third.context.request_id, Failure { error_message: "too large", error_type: "Function.ResponseSizeTooLarge", stack_trace: [] })?
+        RuntimeApi.report(third.context.request_id, Failure { error_message: "too large", error_type: "RuntimeApiRefused", stack_trace: [] })?
         out
     }
 }
@@ -512,7 +552,7 @@ test "the live Runtime API streams an answer in chunks, and says a failure in it
         assert !std.text.contains(asked[1], "Content-Length")
         assert std.text.starts_with(asked[3], "POST /2018-06-01/runtime/invocation/s-2/response HTTP/1.1\r\n")
         assert std.text.contains(asked[3], "\r\nContent-Type: application/vnd.awslambda.http-integration-response\r\n\r\n4\r\npart\r\n0\r\n")
-        let body = std.enc.base64_str(std.bytes.of_str("{\"errorMessage\":\"cut\",\"errorType\":\"CutShort\",\"stackTrace\":[]}"), .Standard)
+        let body = std.enc.base64_str(std.bytes.of_str("{\"errorMessage\":\"cut\",\"errorType\":\"CutShort\"}"), .Standard)
         assert std.text.ends_with(asked[3], "\r\n0\r\nLambda-Runtime-Function-Error-Type: CutShort\r\nLambda-Runtime-Function-Error-Body: ${body}\r\n\r\n")
         // A stream of nothing is a request with the last chunk alone.
         assert std.text.ends_with(asked[5], "\r\nContent-Type: application/octet-stream\r\n\r\n0\r\n\r\n")
@@ -709,7 +749,7 @@ test "a stream Lambda refuses while it is written is the failure of its invocati
             if streamed.ended is .Err(e) { assert e.kind == .Transport && e.failed_as(aws.error.CONNECTION_ERROR) }
             assert asked.len() == 3
             assert std.text.starts_with(asked[0], "POST /2018-06-01/runtime/invocation/z-1/error HTTP/1.1\r\n")
-            assert std.text.contains(asked[0], "\r\nLambda-Runtime-Function-Error-Type: Function.ResponseSizeTooLarge\r\n")
+            assert std.text.contains(asked[0], "\r\nLambda-Runtime-Function-Error-Type: RuntimeApiRefused\r\n")
             assert std.text.contains(asked[0], " bytes, and Lambda did not take the answer (HTTP 413): the Lambda Runtime API refused streaming the answer of the invocation z-1: ")
             assert std.text.starts_with(asked[1], "GET /2018-06-01/runtime/invocation/next ")
             assert std.text.starts_with(asked[2], "POST /2018-06-01/runtime/invocation/z-2/response HTTP/1.1\r\n") && std.text.ends_with(asked[2], "\r\n7\r\n\"small\"\r\n0\r\n\r\n")
@@ -740,7 +780,7 @@ test "a stream Lambda refuses at its end with a connection it closes is told on 
         assert outcome is .Err(_)
         assert asked.len() == 3
         assert std.text.starts_with(asked[0], "POST /2018-06-01/runtime/invocation/y-1/error HTTP/1.1\r\n")
-        assert std.text.contains(asked[0], "\r\nLambda-Runtime-Function-Error-Type: Function.ResponseSizeTooLarge\r\n")
+        assert std.text.contains(asked[0], "\r\nLambda-Runtime-Function-Error-Type: RuntimeApiRefused\r\n")
         assert std.text.starts_with(asked[2], "POST /2018-06-01/runtime/invocation/y-2/response HTTP/1.1\r\n") && std.text.ends_with(asked[2], "\r\n3\r\ntwo\r\n0\r\n\r\n")
     }
 }
@@ -775,7 +815,7 @@ test "an answer sent whole that Lambda refuses before it has it is the failure o
             if ended is .Err(e) { assert e.kind == .Transport && e.failed_as(aws.error.CONNECTION_ERROR) }
             assert asked.len() == 3
             assert std.text.starts_with(asked[0], "POST /2018-06-01/runtime/invocation/x-1/error HTTP/1.1\r\n")
-            assert std.text.contains(asked[0], "\r\nLambda-Runtime-Function-Error-Type: Function.ResponseSizeTooLarge\r\n")
+            assert std.text.contains(asked[0], "\r\nLambda-Runtime-Function-Error-Type: RuntimeApiRefused\r\n")
             assert std.text.contains(asked[0], "\"errorMessage\":\"the function answered with 26214400 bytes, and Lambda did not take the answer (HTTP 413): ")
             assert std.text.starts_with(asked[2], "POST /2018-06-01/runtime/invocation/x-2/response ") && std.text.ends_with(asked[2], "\r\n\r\n\"small\"")
         }
@@ -1149,7 +1189,7 @@ priv fn answers_much_within(endpoint: str) -> Result<(), aws.Error> needs { std.
 /// What the second connection of these tests has to have been asked: the failure of the
 /// invocation `id` as an answer that was too large, the next invocation, and its answer.
 priv fn told_too_large(asked: Vec<str>, id: str, next_id: str) -> bool {
-    asked.len() == 3 && std.text.starts_with(asked[0], "POST /2018-06-01/runtime/invocation/${id}/error HTTP/1.1\r\n") && std.text.contains(asked[0], "\r\nLambda-Runtime-Function-Error-Type: Function.ResponseSizeTooLarge\r\n") && std.text.contains(asked[0], "Lambda did not take the answer (HTTP 413): ") && std.text.starts_with(asked[1], "GET /2018-06-01/runtime/invocation/next ") && std.text.starts_with(asked[2], "POST /2018-06-01/runtime/invocation/${next_id}/response HTTP/1.1\r\n")
+    asked.len() == 3 && std.text.starts_with(asked[0], "POST /2018-06-01/runtime/invocation/${id}/error HTTP/1.1\r\n") && std.text.contains(asked[0], "\r\nLambda-Runtime-Function-Error-Type: RuntimeApiRefused\r\n") && std.text.contains(asked[0], "Lambda did not take the answer (HTTP 413): ") && std.text.starts_with(asked[1], "GET /2018-06-01/runtime/invocation/next ") && std.text.starts_with(asked[2], "POST /2018-06-01/runtime/invocation/${next_id}/response HTTP/1.1\r\n")
 }
 
 test "under the bound too, an answer Lambda refuses before it has it whole is the failure of its invocation, and the next one is served" {

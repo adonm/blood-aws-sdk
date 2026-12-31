@@ -429,6 +429,9 @@ priv fn breaks_a_line(bytes: [u8]) -> bool {
 priv fn pack_headers(headers: Vec<aws.Header>) -> Vec<u8> fails { aws.Error } {
     let out = ""
     for h in headers {
+        if h.not_text is .Some(_) {
+            fail aws.Error { kind: .Config, code: aws.error.INVALID_HEADER, message: "the header `${h.name}` of the request is marked as holding bytes that are no text (`not_text`), which only a header of an answer is: it is not sent" }
+        }
         if h.name.is_empty() || breaks_a_line(h.name) || breaks_a_line(h.value) {
             fail aws.Error { kind: .Config, code: aws.error.INVALID_HEADER, message: "a header has an empty name or holds a line break" }
         }
@@ -440,9 +443,17 @@ priv fn pack_headers(headers: Vec<aws.Header>) -> Vec<u8> fails { aws.Error } {
     std.bytes.of_str(out)
 }
 
-/// The headers the C side packed as lines, a name and then its value. Each is UTF-8: a
-/// response with a header that is not fails by the name of that header, and the header is not
-/// handed over with U+FFFD where its bytes were (it was, before 2.0.0).
+/// The headers the C side packed as lines, a name and then its value.
+///
+/// A name is UTF-8 or the answer fails: aws-c-http hands over no name that is not a token of
+/// HTTP, which is ASCII (`aws-c-http/source/h1_decoder.c`, `s_linestate_header`: "Invalid
+/// incoming header, bad name."), so one that is not text is not an answer of HTTP.
+///
+/// A value may hold any byte from 0x80 up (RFC 9110, section 5.5, `obs-text`; aws-c-http lets
+/// them through, `aws-c-http/source/strutil.c`, `s_http_field_content_table`). One that is not
+/// UTF-8 does not fail the answer: it is handed over with its bytes in `aws.Header.not_text`
+/// and no text, and fails what reads it as text. Nothing is put where its bytes were (U+FFFD
+/// was, before 2.0.0).
 priv fn unpack_headers(blob: [u8]) -> Vec<aws.Header> fails { aws.Error } {
     let lines: Vec<Vec<u8>> = []
     let from: u64 = 0
@@ -457,7 +468,10 @@ priv fn unpack_headers(blob: [u8]) -> Vec<aws.Header> fails { aws.Error } {
     loop (i: u64 = 0) {
         if i + 1 >= lines.len() { break }
         let name = handed_over(lines[i], "the name of a header")?
-        out.push(aws.Header { name: name.clone(), value: handed_over(lines[i + 1], "the value of the header `${name}`")? })
+        match try std.text.from_utf8(lines[i + 1].clone()) {
+            .Ok(value) => out.push(aws.Header { name, value }),
+            .Err(_) => out.push(aws.Header { name, value: "", not_text: .Some(lines[i + 1].clone()) }),
+        }
         continue(i + 2)
     }
     out

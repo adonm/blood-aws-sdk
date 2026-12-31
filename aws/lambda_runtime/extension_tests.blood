@@ -15,7 +15,7 @@ priv struct Extended {
 }
 
 priv fn new_extended() -> std.sync.Mutex<Extended> {
-    std.sync.Mutex.new(Extended { registration: Registration {} })
+    std.sync.Mutex.new(Extended { registration: Registration { extension_id: "test", function_name: "greeter", function_version: "$$LATEST", handler: "bootstrap" } })
 }
 
 /// An extension as a program writes one: it registers, keeps what Lambda said, and serves
@@ -48,7 +48,7 @@ test "the live Extensions API registers the extension, hands over an invocation 
             // The event as Lambda's emulator and AWS's examples show it.
             event_reply("{\"eventType\":\"INVOKE\",\"deadlineMs\":1542409706888,\"requestId\":\"9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d\",\"invokedFunctionArn\":\"arn:aws:lambda:us-east-2:123456789012:function:greeter\",\"tracing\":{\"type\":\"X-Amzn-Trace-Id\",\"value\":\"Root=1-5bef4de7-ad49b0e87f6ef6c87fc2e700;Parent=9a9197af755a6419;Sampled=1\"}}\n"),
             // In chunks, without tracing, and with a member this does not know.
-            chunked_reply("", in_chunks("{\"eventType\":\"SHUTDOWN\",\"deadlineMs\":\"1542409708888\",\"shutdownReason\":\"SPINDOWN\",\"more\":[1,2]}", 7, "", ""), 3),
+            chunked_reply("", in_chunks("{\"eventType\":\"SHUTDOWN\",\"deadlineMs\":1542409708888,\"shutdownReason\":\"spindown\",\"more\":[1,2]}", 7, "", ""), 3),
             // Not asked for: the loop ended with the shutdown.
             event_reply("{\"eventType\":\"INVOKE\"}"),
         ]
@@ -61,18 +61,19 @@ test "the live Extensions API registers the extension, hands over an invocation 
         let seen = outcome?
         assert seen.registration.extension_id == "b1c2d3e4-0000-4000-8000-000000000001"
         assert seen.registration.function_name == "greeter" && seen.registration.function_version == "$$LATEST"
-        assert seen.registration.handler == "bootstrap" && seen.registration.account_id == "123456789012"
+        assert seen.registration.handler == "bootstrap" && seen.registration.account_id == .Some("123456789012")
         assert seen.events.len() == 2
         let invoke = seen.events[0].clone()
         assert invoke.is_invoke() && !invoke.is_shutdown() && invoke.event_type == "INVOKE"
         assert invoke.deadline.ns == 1_542_409_706_888_000_000
-        assert invoke.request_id == "9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d"
-        assert invoke.invoked_function_arn == "arn:aws:lambda:us-east-2:123456789012:function:greeter"
-        assert invoke.trace_id == "Root=1-5bef4de7-ad49b0e87f6ef6c87fc2e700;Parent=9a9197af755a6419;Sampled=1" && invoke.shutdown_reason == ""
+        assert invoke.request_id == .Some("9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d")
+        assert invoke.invoked_function_arn == .Some("arn:aws:lambda:us-east-2:123456789012:function:greeter")
+        assert invoke.trace_id == .Some("Root=1-5bef4de7-ad49b0e87f6ef6c87fc2e700;Parent=9a9197af755a6419;Sampled=1") && invoke.shutdown_reason is .None
+        assert invoke.tracing_type == .Some("X-Amzn-Trace-Id") && invoke.event_id == .Some("e-1")
         assert invoke.trace_parent() is .Some(_)
         let shutdown = seen.events[1].clone()
-        assert shutdown.is_shutdown() && shutdown.shutdown_reason == "SPINDOWN" && shutdown.deadline.ns == 1_542_409_708_888_000_000
-        assert shutdown.request_id == "" && shutdown.trace_id == "" && shutdown.trace_parent() is .None
+        assert shutdown.is_shutdown() && shutdown.shutdown_reason == .Some("spindown") && shutdown.deadline.ns == 1_542_409_708_888_000_000
+        assert shutdown.request_id is .None && shutdown.trace_id is .None && shutdown.trace_parent() is .None
 
         assert asked.len() == 3
         assert asked[0] == "POST /2020-01-01/extension/register HTTP/1.1\r\nHost: ${endpoint}\r\nUser-Agent: blood-aws-lambda-runtime/${aws.VERSION}\r\nLambda-Extension-Name: watcher\r\nLambda-Extension-Accept-Feature: accountId\r\nContent-Type: application/json\r\nContent-Length: 32\r\n\r\n{\"events\":[\"INVOKE\",\"SHUTDOWN\"]}"
@@ -86,7 +87,7 @@ priv fn extension_fails(endpoint: str, early: bool) needs { std.sys.Net } fails 
     provide { ExtensionsApi.Live(endpoint, "watcher") } {
         start_extension(ExtensionEvents { shutdown: false }, { _registration =>
             if early { return .Err(aws.Error { kind: .Config, code: "NoBucket", message: "BUCKET is not set" }) }
-            try run_extension({ _event => .Err(aws.Error { kind: .Transport, code: "Flush Failed\r\n", message: "the flush failed" }) })
+            try run_extension({ _event => .Err(aws.Error { kind: .Transport, code: "Flush Failed", message: "the flush failed" }) })
         })?
     }
 }
@@ -97,7 +98,7 @@ test "an extension that fails tells Lambda so: as a failure to start before its 
             let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
             defer { std.sys.Net.close(move listener) ?? () }
             let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
-            let replies: Vec<Reply> = if early { [registered_reply("x-1", "{}"), accepted_reply(), accepted_reply()] } else { [registered_reply("x-1", "{}"), event_reply("{\"eventType\":\"INVOKE\",\"requestId\":\"r-1\"}"), accepted_reply(), accepted_reply()] }
+            let replies: Vec<Reply> = if early { [registered_reply("x-1", "{\"functionName\":\"greeter\",\"functionVersion\":\"$$LATEST\",\"handler\":\"bootstrap\"}"), accepted_reply(), accepted_reply()] } else { [registered_reply("x-1", "{\"functionName\":\"greeter\",\"functionVersion\":\"$$LATEST\",\"handler\":\"bootstrap\"}"), event_reply("{\"eventType\":\"INVOKE\",\"deadlineMs\":1542409706888,\"requestId\":\"r-1\",\"invokedFunctionArn\":\"arn:aws:lambda:us-east-2:123456789012:function:greeter\"}"), accepted_reply(), accepted_reply()] }
             let asked: Vec<str> = []
             let outcome = scope {
                 let client: std.tasks.Task<(), aws.Error> = fork { extension_fails(endpoint, early)? }
@@ -106,7 +107,7 @@ test "an extension that fails tells Lambda so: as a failure to start before its 
             }
             // The failure itself comes back to the program, which ends with it.
             assert outcome is .Err(_)
-            if outcome is .Err(e) { assert e.code == (if early { "NoBucket" } else { "Flush Failed\r\n" }) }
+            if outcome is .Err(e) { assert e.code == (if early { "NoBucket" } else { "Flush Failed" }) }
             // One of the two was posted, and nothing after it.
             assert asked.len() == (if early { 2 } else { 3 })
             assert asked[0] == "POST /2020-01-01/extension/register HTTP/1.1\r\nHost: ${endpoint}\r\nUser-Agent: blood-aws-lambda-runtime/${aws.VERSION}\r\nLambda-Extension-Name: watcher\r\nLambda-Extension-Accept-Feature: accountId\r\nContent-Type: application/json\r\nContent-Length: 21\r\n\r\n{\"events\":[\"INVOKE\"]}"
@@ -114,12 +115,12 @@ test "an extension that fails tells Lambda so: as a failure to start before its 
             if early {
                 assert std.text.starts_with(last, "POST /2020-01-01/extension/init/error HTTP/1.1\r\n")
                 assert std.text.contains(last, "\r\nLambda-Extension-Identifier: x-1\r\nLambda-Extension-Function-Error-Type: NoBucket\r\nContent-Type: application/json\r\n")
-                assert std.text.ends_with(last, "\r\n\r\n{\"errorMessage\":\"config error NoBucket: BUCKET is not set\",\"errorType\":\"NoBucket\",\"stackTrace\":[]}")
+                assert std.text.ends_with(last, "\r\n\r\n{\"errorMessage\":\"config error NoBucket: BUCKET is not set\",\"errorType\":\"NoBucket\"}")
             } else {
                 assert std.text.starts_with(last, "POST /2020-01-01/extension/exit/error HTTP/1.1\r\n")
-                // The type goes into a header without what a header cannot hold.
-                assert std.text.contains(last, "\r\nLambda-Extension-Identifier: x-1\r\nLambda-Extension-Function-Error-Type: FlushFailed\r\n")
-                assert std.text.contains(last, "\"errorType\":\"Flush Failed\\r\\n\"")
+                // The type goes into the header as it is: "Lambda accepts any string".
+                assert std.text.contains(last, "\r\nLambda-Extension-Identifier: x-1\r\nLambda-Extension-Function-Error-Type: Flush Failed\r\n")
+                assert std.text.contains(last, "\"errorType\":\"Flush Failed\"")
             }
         }
     }
@@ -154,8 +155,7 @@ test "a registration Lambda refuses, one without an id, an event that is none an
         let replies: Vec<Reply> = [
             // As Lambda's emulator refuses a name it does not know with events only an external extension takes.
             Reply { status: 403, body: "{\"errorMessage\":\"SHUTDOWN: event is not supported for internal extensions\",\"errorType\":\"Extension.InvalidEventType\"}\n" },
-            // Registered, with a body that says nothing.
-            registered_reply("x-2", "null"),
+            registered_reply("x-2", "{\"functionName\":\"greeter\",\"functionVersion\":\"$$LATEST\",\"handler\":\"bootstrap\"}"),
             event_reply("{\"deadlineMs\":1}"),
             event_reply("not JSON"),
         ]
@@ -201,14 +201,14 @@ test "a registration Lambda refuses, one without an id, an event that is none an
 }
 
 test "an extension is tested against a scripted Extensions API, which keeps what it was told" {
-    let registration = Registration { extension_id: "test", function_name: "greeter", function_version: "7", handler: "bootstrap", account_id: "123456789012" }
+    let registration = Registration { extension_id: "test", function_name: "greeter", function_version: "7", handler: "bootstrap", account_id: .Some("123456789012") }
     // It serves its events to the shutdown, and no further.
     provide { ExtensionsApi.Scripted(registration, [ExtensionEvent.invoke("r-1"), ExtensionEvent.invoke("r-2"), ExtensionEvent.shutdown("SPINDOWN"), ExtensionEvent.invoke("r-3")]) } {
         let seen: Vec<str> = []
         start_extension(ExtensionEvents { shutdown: true }, { said =>
-            assert said.function_name == "greeter" && said.account_id == "123456789012"
+            assert said.function_name == "greeter" && said.account_id == .Some("123456789012")
             try run_extension({ event =>
-                seen.push(if event.is_invoke() { event.request_id.clone() } else { event.shutdown_reason.clone() })
+                seen.push((if event.is_invoke() { event.request_id.clone() } else { event.shutdown_reason.clone() }) ?? "neither")
                 .Ok(())
             })
         })?
@@ -218,7 +218,7 @@ test "an extension is tested against a scripted Extensions API, which keeps what
         ()
     }
     // Events that end without a shutdown: the loop returns when there is none to come.
-    provide { ExtensionsApi.Scripted(Registration {}, [ExtensionEvent.invoke("r-1")]) } {
+    provide { ExtensionsApi.Scripted(Registration { extension_id: "test", function_name: "greeter", function_version: "$$LATEST", handler: "bootstrap" }, [ExtensionEvent.invoke("r-1")]) } {
         let count: u64 = 0
         start_extension(ExtensionEvents { shutdown: false }, { _said =>
             try run_extension({ _event =>
@@ -231,7 +231,7 @@ test "an extension is tested against a scripted Extensions API, which keeps what
     }
     // A failure while it sets up, and one at an event: each told once, as what it is.
     for early in [true, false] {
-        provide { ExtensionsApi.Scripted(Registration {}, [ExtensionEvent.invoke("r-1")]) } {
+        provide { ExtensionsApi.Scripted(Registration { extension_id: "test", function_name: "greeter", function_version: "$$LATEST", handler: "bootstrap" }, [ExtensionEvent.invoke("r-1")]) } {
             let ended = try start_extension(ExtensionEvents {}, { _said =>
                 if early { return .Err(aws.Error { kind: .Config, code: "NoBucket", message: "BUCKET is not set" }) }
                 try run_extension({ _event => .Err(aws.Error { kind: .Config, code: "NoBucket", message: "BUCKET is not set" }) })
@@ -239,22 +239,36 @@ test "an extension is tested against a scripted Extensions API, which keeps what
             assert ended is .Err(_)
             let told = ExtensionRecorded.told()
             assert told.len() == 2 && told[1].what == (if early { "init-error" } else { "exit-error" })
-            assert told[1].body == "{\"errorMessage\":\"config error NoBucket: BUCKET is not set\",\"errorType\":\"NoBucket\",\"stackTrace\":[]}"
+            assert told[1].body == "{\"errorMessage\":\"config error NoBucket: BUCKET is not set\",\"errorType\":\"NoBucket\"}"
             ()
         }
     }
     // Before the registration nothing is handed out and nothing is taken, and there is one registration.
-    provide { ExtensionsApi.Scripted(Registration {}, [ExtensionEvent.invoke("r-1")]) } {
+    provide { ExtensionsApi.Scripted(Registration { extension_id: "test", function_name: "greeter", function_version: "$$LATEST", handler: "bootstrap" }, [ExtensionEvent.invoke("r-1")]) } {
         let before = try ExtensionsApi.next()
         assert before is .Err(_)
         if before is .Err(e) { assert e.failed_as(aws.error.INVALID_INPUT) }
-        ExtensionsApi.init_failed(Failure { error_message: "no", error_type: "Nope", stack_trace: [] })?
-        ExtensionsApi.exit_failed(Failure { error_message: "no", error_type: "Nope", stack_trace: [] })?
+        // A failure said before the registration is taken by nobody, and says so: before
+        // 2.0.0 the two calls returned as if Lambda had been told.
+        let unstarted = try ExtensionsApi.init_failed(Failure { error_message: "no", error_type: "Nope", stack_trace: [] })
+        let unended = try ExtensionsApi.exit_failed(Failure { error_message: "no", error_type: "Nope", stack_trace: [] })
+        assert unstarted is .Err(_) && unended is .Err(_)
+        if unstarted is .Err(e) { assert e.failed_as(aws.error.INVALID_INPUT) && std.text.contains(e.message, "before it registered") }
+        if unended is .Err(e) { assert e.failed_as(aws.error.INVALID_INPUT) && std.text.contains(e.message, "before it registered") }
         let _ = ExtensionsApi.register(ExtensionEvents { invoke: false, shutdown: false })?
         let twice = try ExtensionsApi.register(ExtensionEvents {})
         assert twice is .Err(_)
         let told = ExtensionRecorded.told()
         assert told.len() == 1 && told[0].body == "{\"events\":[]}"
+        // Once an event was asked for, the extension has started: a failure to start is
+        // not taken, and says so (`InitOver`); one to end with is.
+        let _ = ExtensionsApi.next()?
+        let late = try ExtensionsApi.init_failed(Failure { error_message: "no", error_type: "Nope", stack_trace: [] })
+        assert late is .Err(_)
+        if late is .Err(e) { assert e.failed_as(aws.lambda_runtime.error.INIT_OVER) }
+        assert ExtensionRecorded.told().len() == 1
+        ExtensionsApi.exit_failed(Failure { error_message: "no", error_type: "Nope", stack_trace: [] })?
+        assert ExtensionRecorded.told().len() == 2 && ExtensionRecorded.told()[1].what == "exit-error"
         ()
     }
 }

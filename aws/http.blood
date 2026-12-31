@@ -6,8 +6,19 @@ pub struct Header {
     /// The name, in whatever case it was written or came in: compare it ignoring ASCII case,
     /// as `aws.find_header` does.
     pub name: str
-    /// The value, without the spaces around it.
+    /// The value, without the spaces around it. Empty for a header whose value is no text
+    /// (`not_text`).
     pub value: str
+    /// Set on a header of a response whose value is not UTF-8, and only there: the bytes of
+    /// the value as they came, which `value` then does not hold. HTTP lets a value carry any
+    /// byte from 0x80 up (RFC 9110, section 5.5, `obs-text`), so such a header does not fail
+    /// the call it came with. It fails what reads it as text, by its name: a member of an
+    /// output bound to it, a map of headers that takes it in, `aws.header_text`, and the call
+    /// itself where the header is one this library reads (`aws.internal.RUNTIME_HEADERS`).
+    /// `find_header` does not return it. Nothing is put where its bytes were. A request with
+    /// such a header is refused. New in 2.0.0. The library's own choice of shape: the AWS SDK
+    /// for Java v2 hands every header over as a `String` and has no such case.
+    pub not_text: Option<Vec<u8>> = .None
 }
 
 /// An HTTP request with an absolute `url` and a whole in-memory body.
@@ -82,10 +93,29 @@ pub struct HttpResponse {
     pub stream: u64 = 0
 }
 
-/// The first header called `name`, ignoring ASCII case.
+/// The first header called `name` that is text, ignoring ASCII case. A header whose value is
+/// not UTF-8 (`Header.not_text`) has no text and is not returned: `header_text` fails on it,
+/// and `headers` shows it.
 pub fn find_header(headers: Vec<Header>, name: str) -> Option<str> {
     for h in headers {
+        if h.not_text is .Some(_) { continue }
         if std.text.eq_ignore_ascii_case(h.name, name) { return .Some(h.value.clone()) }
+    }
+    .None
+}
+
+/// The failure of reading as text the header `name` of an answer, whose value is not UTF-8.
+pub fn header_not_text(name: str, bytes: [u8]) -> Error {
+    Error { kind: .Serialization, code: aws.error.MALFORMED_RESPONSE, message: "the value of the header `${name}` is not UTF-8 (${bytes.len()} bytes, ${std.enc.hex_str(bytes)} in hexadecimal): it is not read as text" }
+}
+
+/// The first header called `name`, ignoring ASCII case, as `find_header` reads it, but one
+/// whose value is not UTF-8 fails by its name where `find_header` passes over it. New in 2.0.0.
+pub fn header_text(headers: Vec<Header>, name: str) -> Option<str> fails { Error } {
+    for h in headers {
+        if !std.text.eq_ignore_ascii_case(h.name, name) { continue }
+        if h.not_text is .Some(bytes) { fail header_not_text(h.name, bytes) }
+        return .Some(h.value.clone())
     }
     .None
 }

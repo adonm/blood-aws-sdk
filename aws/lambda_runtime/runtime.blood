@@ -3,28 +3,39 @@ namespace aws.lambda_runtime
 /// The version of the Runtime API this package speaks, as its paths name it.
 pub const API_VERSION: str = "2018-06-01"
 
-/// What Lambda says of one invocation. The handler gets it beside the event.
+/// What Lambda says of one invocation, in the headers of its answer to `next`
+/// (https://docs.aws.amazon.com/lambda/latest/dg/runtimes-api.html, "Next invocation"). The
+/// handler gets it beside the event.
+///
+/// From 2.0.0 a header Lambda did not send is `.None`, where it was an empty text: the id
+/// and the deadline are the two an invocation is not handed over without
+/// (`RuntimeApi.Live` fails `next` by the name of the one that is missing).
 pub struct Context {
     /// The id of the invocation (`Lambda-Runtime-Aws-Request-Id`): what its logs and its
     /// answer are filed under.
     pub request_id: str
     /// When Lambda ends the invocation (`Lambda-Runtime-Deadline-Ms`). `remaining` says how
-    /// long that is from now.
+    /// long that is from now. A `Context` a test writes without one has 1970 here.
     pub deadline: std.time.Timestamp = std.time.Timestamp { ns: 0 }
     /// The ARN the function was invoked by, with the version or the alias the caller named
     /// (`Lambda-Runtime-Invoked-Function-Arn`).
-    pub invoked_function_arn: str = ""
-    /// The AWS X-Ray tracing header (`Lambda-Runtime-Trace-Id`); empty when Lambda sent none.
-    pub trace_id: str = ""
+    pub invoked_function_arn: Option<str> = .None
+    /// The AWS X-Ray tracing header (`Lambda-Runtime-Trace-Id`).
+    pub trace_id: Option<str> = .None
     /// What a mobile SDK said of the client, as the JSON Lambda sent
-    /// (`Lambda-Runtime-Client-Context`); empty for every other caller.
-    pub client_context: str = ""
+    /// (`Lambda-Runtime-Client-Context`: "For invocations from the AWS Mobile SDK").
+    pub client_context: Option<str> = .None
     /// The Amazon Cognito identity of the caller, as the JSON Lambda sent
-    /// (`Lambda-Runtime-Cognito-Identity`); empty for every other caller.
-    pub cognito_identity: str = ""
-    /// The tenant the invocation is for (`Lambda-Runtime-Aws-Tenant-Id`); empty for a
-    /// function that does not isolate tenants.
-    pub tenant_id: str = ""
+    /// (`Lambda-Runtime-Cognito-Identity`: "For invocations from the AWS Mobile SDK").
+    pub cognito_identity: Option<str> = .None
+    /// The tenant the invocation is for (`Lambda-Runtime-Aws-Tenant-Id`), for a function
+    /// that isolates tenants.
+    pub tenant_id: Option<str> = .None
+    /// New in 2.0.0. The id of this attempt at the invocation (`Lambda-Runtime-Invocation-Id`:
+    /// "A unique identifier for this invocation attempt"). `RuntimeApi.Live` and its kin
+    /// send it back with the answer and with the failure, as Lambda asks ("Echo this value
+    /// back on /response and /error calls").
+    pub invocation_id: Option<str> = .None
 }
 
 /// The time left before Lambda ends the invocation; nothing once the deadline has passed.
@@ -49,7 +60,8 @@ pub fn Context.remaining(c: Context) -> std.time.Duration needs { std.sys.Clock 
 /// }
 /// ```
 pub fn Context.trace_parent(c: Context) -> Option<aws.TraceParent> {
-    aws.TraceParent.from_xray(c.trace_id)
+    let .Some(header) = c.trace_id else { return .None }
+    aws.TraceParent.from_xray(header)
 }
 
 /// One invocation as the Runtime API hands it over: what Lambda says of it, and the event.
@@ -66,22 +78,33 @@ pub fn Invocation.of(request_id: str, json: str) -> Invocation {
 }
 
 /// What Lambda is told of a failure, and what the caller of the function reads as its
-/// answer: `{"errorMessage":"...","errorType":"...","stackTrace":[]}`.
+/// answer: `{"errorMessage":"...","errorType":"..."}`, the `ErrorRequest` of the Runtime API
+/// (https://docs.aws.amazon.com/lambda/latest/dg/runtimes-api.html: `errorMessage`,
+/// `errorType`, `stackTrace`, "Required: no"; its OpenAPI document requires none of the
+/// three members).
 @derive(std.Json, Default)
 pub struct Failure {
     /// What went wrong, for a person.
     @std.Json(rename: "errorMessage", default: true)
     pub error_message: str
-    /// What went wrong, as a name: Lambda files the failure under it.
-    @std.Json(rename: "errorType", default: true)
+    /// What went wrong, as a name: Lambda files the failure under it ("Lambda accepts any
+    /// value for errorType"). A failure without one is sent without the member, and without
+    /// the header `Lambda-Runtime-Function-Error-Type`: from 2.0.0 nothing stands in for it.
+    @std.Json(rename: "errorType", default: true, omit_empty: true)
     pub error_type: str
-    /// Where it went wrong, one frame a line. This package has none to give and leaves it
-    /// empty.
-    @std.Json(rename: "stackTrace", default: true)
+    /// Where it went wrong, one frame a line. This package has none to give, and a failure
+    /// without frames is sent without the member, as AWS's runtime for Rust sends it
+    /// (`lambda-runtime/src/diagnostic.rs:43-56`); before 2.0.0 an empty list was sent.
+    @std.Json(rename: "stackTrace", default: true, omit_empty: true)
     pub stack_trace: Vec<str>
 }
 
-/// The failure `e` as Lambda is told it: its code as the type, `e.describe()` as the message.
+/// The failure `e` as Lambda is told it: its code as the type, `e.describe()` as the
+/// message. An error without a code is a failure without a type.
+///
+/// The library's own choice of type: the code of an `aws.Error` is the nearest it has to the
+/// name of the class or type AWS's runtimes send (Java, `LambdaErrorConverter.java:23`:
+/// `throwable.getClass().getName()`; Rust, `diagnostic.rs:69-70`: `type_name_of_val`).
 pub fn Failure.of(e: aws.Error) -> Failure {
     Failure { error_message: e.describe(), error_type: e.code.clone(), stack_trace: [] }
 }
@@ -105,7 +128,7 @@ pub service RuntimeApi {
 
     /// Says that the function could not start, and how: for a failure before the first
     /// invocation was asked for. Lambda takes it only then, so once `next` was asked this
-    /// does nothing.
+    /// sends nothing and fails as `InitOver` (before 2.0.0 it did nothing and said nothing).
     fn init_failed(failure: Failure) fails { aws.Error }
 
     /// Support. New in 1.4.0. Begins the answer of the invocation `request_id` as a stream
@@ -170,41 +193,58 @@ priv fn invalid_event(b: std.json.Bad) -> aws.Error {
     aws.Error { kind: .Serialization, code: aws.lambda_runtime.error.INVALID_EVENT, message }
 }
 
-/// What Lambda is told as the type of the failure of an invocation whose answer it did not
-/// take for its size (the status 413): the type Lambda itself gives the caller for it.
-priv const ANSWER_TOO_LARGE: str = "Function.ResponseSizeTooLarge"
-
-/// The type for an answer Lambda did not take for another reason of that invocation.
-priv const ANSWER_REFUSED: str = "ResponseRefused"
-
 /// True when `e` is the Runtime API refusing one request for what that request is (a status
-/// from 400 to 499): the next request may be taken. Lambda documents 400, 403 and 413 for
-/// the answer of an invocation, and 500 for a function that is to end promptly; a 500, a
-/// connection that broke and an answer that is no HTTP are not this.
+/// from 400 to 499). The OpenAPI document of the Runtime API names 400, 403 and 413 for
+/// the answer of an invocation, 400 and 403 for its failure, and 500 for a "Container
+/// error. Non-recoverable state. Runtime should exit promptly."; a 500, a connection that
+/// broke and an answer that is no HTTP are not this, and end the loop.
 priv fn refuses_this_one(e: aws.Error) -> bool {
     e.kind == .Service && e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.status >= 400 && e.status <= 499
 }
 
+/// Tells Lambda that the invocation `id` failed because Lambda did not take its answer
+/// (`refusal`, a status from 400 to 499), of which `said` says the size.
+///
+/// This is what AWS's runtime for Java does with an answer the Runtime API refuses: the
+/// failure to post it is caught with the failures of the handler and reported as the error
+/// of the invocation, and where that report fails too, the loop ends with it
+/// (`AWSLambda.java:328-349`, commit 9f9998d). AWS's runtime for Rust writes a line to
+/// its log and asks for the next invocation in both cases
+/// (`lambda-runtime/src/layers/api_client.rs:102-127`); where the two differ, Java's way is
+/// taken. Before 2.0.0 a report that was refused was dropped and the loop went on: nobody
+/// was told of that invocation.
+///
+/// The type Lambda is told is `RuntimeApiRefused`, the code of the refusal and this
+/// library's own name, as Java sends the name of its own exception. Before 2.0.0 it was
+/// `Function.ResponseSizeTooLarge` for a 413 and `ResponseRefused` otherwise: the second
+/// was invented here, and for the first no source was found (not the Runtime API's page,
+/// not its OpenAPI document, not either runtime).
+priv fn answer_refused(id: str, said: str, refusal: aws.Error) needs { RuntimeApi } fails { aws.Error } {
+    let failure = Failure {
+        error_message: "${said}, and Lambda did not take the answer (HTTP ${refusal.status}): ${refusal.message}",
+        error_type: refusal.code.clone(),
+        stack_trace: [],
+    }
+    let told = try RuntimeApi.report(id, failure)
+    let .Err(again) = told else { return }
+    if !refuses_this_one(again) { fail again }
+    fail aws.Error {
+        kind: .Service,
+        code: aws.lambda_runtime.error.RUNTIME_API_REFUSED,
+        status: again.status,
+        message: "the invocation ${id}: Lambda did not take its answer (HTTP ${refusal.status}: ${refusal.message}), and did not take the report of that either (HTTP ${again.status}: ${again.message}): Lambda was told nothing of this invocation",
+    }
+}
+
 /// Sends `payload` as the answer of the invocation `id`. An answer Lambda refuses for what
-/// it is (too large, 413, above all) is the failure of that invocation and not of the
-/// function: Lambda is told so, and the loop goes on. Any other failure is passed on.
+/// it is (413, too large, above all) is the failure of that invocation: Lambda is told so
+/// (`answer_refused`), and the loop goes on when it took that. Any other failure is passed on.
 priv fn answer(id: str, payload: Vec<u8>) needs { RuntimeApi } fails { aws.Error } {
     let size = payload.len()
     let sent = try RuntimeApi.respond(id, payload)
     let .Err(e) = sent else { return }
     if !refuses_this_one(e) { fail e }
-    let failure = Failure {
-        error_message: "the function answered with ${size} bytes, and Lambda did not take the answer (HTTP ${e.status}): ${e.message}",
-        error_type: if e.status == 413 { ANSWER_TOO_LARGE } else { ANSWER_REFUSED },
-        stack_trace: [],
-    }
-    let told = try RuntimeApi.report(id, failure)
-    // Lambda may have closed the invocation with the refusal, and then takes no failure for
-    // it either (403, as its emulator answers after a 413): the invocation is over, and the
-    // function is not. Anything else is the Runtime API failing.
-    if told is .Err(again) {
-        if !refuses_this_one(again) { fail again }
-    }
+    answer_refused(id, "the function answered with ${size} bytes", e)?
 }
 
 /// Serves invocations until the function is to end: each event is read as `E` and given to
@@ -219,7 +259,8 @@ priv fn answer(id: str, payload: Vec<u8>) needs { RuntimeApi } fails { aws.Error
 ///
 /// An answer Lambda refuses with a status from 400 to 499 (413 for one that is too large)
 /// does not end the loop either: it is reported as the failure of that invocation, with the
-/// type `Function.ResponseSizeTooLarge` for a 413 and `ResponseRefused` otherwise.
+/// type `RuntimeApiRefused`. When Lambda refuses that report as well, the loop ends with a
+/// failure that names the invocation and both statuses.
 ///
 /// It fails only when the Runtime API does: no answer, one that is no HTTP, a status from
 /// 500 on (Lambda's sign that the function is to end), or a refusal of anything but the
@@ -259,45 +300,73 @@ pub fn run_raw(handler: (Vec<u8>, Context) -> Result<Vec<u8>, aws.Error>) needs 
 /// fails before the first invocation was asked for, Lambda is told that the function could
 /// not start (`RuntimeApi.init_failed`), so that the failure shows as an init error with its
 /// type and message and not as a program that ended. The failure is passed on either way.
+///
+/// When Lambda could not be told, the failure that is passed on says so, after its own
+/// message: before 2.0.0 the failure of the report was dropped. A `body` that fails after
+/// an invocation was asked for has no failure to start to report (`InitOver`), and its
+/// failure is passed on as it is.
 pub fn start(body: () -> Result<(), aws.Error>) needs { RuntimeApi } fails { aws.Error } {
     match body() {
         .Ok(_) => {},
         .Err(e) => {
-            // Whatever comes of telling Lambda, the failure to pass on is the function's own.
-            RuntimeApi.init_failed(Failure.of(e)) ?? ()
-            fail e
+            let told = try RuntimeApi.init_failed(Failure.of(e))
+            match told {
+                .Ok(_) => fail e,
+                .Err(untold) => {
+                    if untold.failed_as(aws.lambda_runtime.error.INIT_OVER) { fail e }
+                    let both = e.clone()
+                    both.message = "${e.message}; and Lambda was not told that the function could not start: ${untold.describe()}"
+                    fail both
+                },
+            }
         },
     }
 }
 
-/// What Lambda says of the function in the environment of the program it runs.
+/// What Lambda says of the function in the environment of the program it runs: the
+/// reserved variables of
+/// https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html#configuration-envvars-runtime.
+/// That page promises none of them for every function ("The presence of specific variables
+/// or their values can vary on earlier runtimes"; the two of the logs "are not available in
+/// Lambda SnapStart functions"), so each is an `Option`: `.None` for a variable that is not
+/// set. Before 2.0.0 such a one read as an empty text, and the memory as 0.
 pub struct Function {
     /// `AWS_LAMBDA_FUNCTION_NAME`.
-    pub name: str = ""
-    /// `AWS_LAMBDA_FUNCTION_VERSION`: `$LATEST` or a number.
-    pub version: str = ""
-    /// `AWS_LAMBDA_FUNCTION_MEMORY_SIZE`, in MB; 0 when it is not set or no number.
-    pub memory_mb: u32 = 0
+    pub name: Option<str> = .None
+    /// `AWS_LAMBDA_FUNCTION_VERSION`: `$$LATEST` or a number.
+    pub version: Option<str> = .None
+    /// `AWS_LAMBDA_FUNCTION_MEMORY_SIZE`, in MB.
+    pub memory_mb: Option<u32> = .None
     /// `AWS_LAMBDA_LOG_GROUP_NAME`.
-    pub log_group: str = ""
+    pub log_group: Option<str> = .None
     /// `AWS_LAMBDA_LOG_STREAM_NAME`.
-    pub log_stream: str = ""
+    pub log_stream: Option<str> = .None
     /// `AWS_REGION`.
-    pub aws_region: str = ""
-    /// `AWS_LAMBDA_INITIALIZATION_TYPE`: `on-demand`, `provisioned-concurrency`, `snap-start`.
-    pub initialization_type: str = ""
+    pub aws_region: Option<str> = .None
+    /// `AWS_LAMBDA_INITIALIZATION_TYPE`: `on-demand`, `provisioned-concurrency`, `snap-start`,
+    /// `lambda-managed-instances`.
+    pub initialization_type: Option<str> = .None
 }
 
 /// The function, read from the environment. A variable that is not set leaves its field
-/// empty: nothing here fails where Lambda is not what runs the program.
-pub fn Function.from_env() -> Function needs { std.sys.Env } {
+/// `.None`, so nothing here fails where Lambda is not what runs the program. One thing
+/// fails: an `AWS_LAMBDA_FUNCTION_MEMORY_SIZE` that is set and is no whole number of MB
+/// (`InvalidInput`), which before 2.0.0 read as 0.
+pub fn Function.from_env() -> Function needs { std.sys.Env } fails { aws.Error } {
+    let memory_mb: Option<u32> = match std.sys.Env.var("AWS_LAMBDA_FUNCTION_MEMORY_SIZE") {
+        .None => .None,
+        .Some(text) => {
+            let read: Option<u32> = try std.num.parse_u32(text)
+            .Some(read ?? fail aws.Error { kind: .Config, code: aws.error.INVALID_INPUT, message: "AWS_LAMBDA_FUNCTION_MEMORY_SIZE is `${text}`, which is no whole number of MB" })
+        },
+    }
     Function {
-        name: std.sys.Env.var("AWS_LAMBDA_FUNCTION_NAME") ?? "",
-        version: std.sys.Env.var("AWS_LAMBDA_FUNCTION_VERSION") ?? "",
-        memory_mb: (try std.num.parse_u32((std.sys.Env.var("AWS_LAMBDA_FUNCTION_MEMORY_SIZE") ?? "").trim())).ok() ?? 0,
-        log_group: std.sys.Env.var("AWS_LAMBDA_LOG_GROUP_NAME") ?? "",
-        log_stream: std.sys.Env.var("AWS_LAMBDA_LOG_STREAM_NAME") ?? "",
-        aws_region: std.sys.Env.var("AWS_REGION") ?? "",
-        initialization_type: std.sys.Env.var("AWS_LAMBDA_INITIALIZATION_TYPE") ?? "",
+        name: std.sys.Env.var("AWS_LAMBDA_FUNCTION_NAME"),
+        version: std.sys.Env.var("AWS_LAMBDA_FUNCTION_VERSION"),
+        memory_mb,
+        log_group: std.sys.Env.var("AWS_LAMBDA_LOG_GROUP_NAME"),
+        log_stream: std.sys.Env.var("AWS_LAMBDA_LOG_STREAM_NAME"),
+        aws_region: std.sys.Env.var("AWS_REGION"),
+        initialization_type: std.sys.Env.var("AWS_LAMBDA_INITIALIZATION_TYPE"),
     }
 }

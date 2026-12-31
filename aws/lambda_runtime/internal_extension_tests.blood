@@ -230,10 +230,10 @@ priv fn plays_inside_closing(listener: std.os.Fd, registered: Reply) -> Vec<str>
 // `next` failed with "the connection was closed before the answer was whole".
 test "a registration of an internal extension that Lambda answers as it closes the connection is followed on a new connection" {
     provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
-        let closing = registered_reply(INSIDE_ID, "{}")
+        let closing = registered_reply(INSIDE_ID, "{\"functionName\":\"greeter\",\"functionVersion\":\"$$LATEST\",\"handler\":\"bootstrap\"}")
         closing.headers.push(aws.Header { name: "Connection", value: "close" })
         // An answer of HTTP/1.0 that does not say `keep-alive` says the same without a header.
-        let old = registered_reply(INSIDE_ID, "{}")
+        let old = registered_reply(INSIDE_ID, "{\"functionName\":\"greeter\",\"functionVersion\":\"$$LATEST\",\"handler\":\"bootstrap\"}")
         old.http10 = true
         let both: Vec<Reply> = [closing, old]
         for registered in both {

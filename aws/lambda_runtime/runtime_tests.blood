@@ -29,7 +29,7 @@ test "the loop answers each event, reports a failure of the handler, and goes on
         assert told.len() == 3
         assert told[0].what == "response" && told[0].request_id == "r1" && told[0].body == "{\"greeting\":\"hello Ada, this is r1\"}"
         assert told[1].what == "error" && told[1].request_id == "r2"
-        assert told[1].body == "{\"errorMessage\":\"config error NoSuchName: nobody is no name\",\"errorType\":\"NoSuchName\",\"stackTrace\":[]}"
+        assert told[1].body == "{\"errorMessage\":\"config error NoSuchName: nobody is no name\",\"errorType\":\"NoSuchName\"}"
         assert told[2].what == "response" && told[2].body == "{\"greeting\":\"hello Grace, this is r3\"}"
         ()
     }
@@ -84,7 +84,7 @@ priv layer RuntimeApi.Refusing(answer_status: u16, report_status: u16): RuntimeA
     }
 
     fn report(request_id: str, failure: Failure) fails { aws.Error } {
-        if failure.error_type == "Function.ResponseSizeTooLarge" || failure.error_type == "ResponseRefused" || failure.error_type == "NoSuchName" {
+        if failure.error_type == "RuntimeApiRefused" || failure.error_type == "NoSuchName" {
             if report_status == 1 { fail gone() }
             if report_status != 0 { fail refusal(report_status, "{\"errorType\":\"InvalidStateTransition\"}") }
         }
@@ -108,7 +108,7 @@ test "an answer Lambda refuses is the failure of its invocation, and the functio
         assert told[0].what == "response" && told[0].request_id == "r1"
         assert told[1].what == "error" && told[1].request_id == "r2"
         let failure: Failure = std.json.decode(told[1].body)?
-        assert failure.error_type == "Function.ResponseSizeTooLarge"
+        assert failure.error_type == "RuntimeApiRefused"
         assert failure.error_message == "the function answered with 71 bytes, and Lambda did not take the answer (HTTP 413): the Lambda Runtime API refused it: {\"errorType\":\"RequestEntityTooLarge\"}"
         assert told[2].what == "response" && told[2].request_id == "r3" && told[2].body == "{\"greeting\":\"hello Bo, this is r3\"}"
         ()
@@ -119,7 +119,7 @@ test "an answer Lambda refuses is the failure of its invocation, and the functio
             run<Ask, Said>({ ask, ctx => try greet(ask, ctx) })?
             let told = Recorded.told()
             assert told.len() == 3 && told[1].what == "error" && told[1].request_id == "r2" && told[2].what == "response"
-            assert std.text.contains(told[1].body, "\"errorType\":\"ResponseRefused\"") && std.text.contains(told[1].body, "(HTTP ${status})")
+            assert std.text.contains(told[1].body, "\"errorType\":\"RuntimeApiRefused\"") && std.text.contains(told[1].body, "(HTTP ${status})")
             ()
         }
     }
@@ -131,21 +131,31 @@ test "an answer Lambda refuses is the failure of its invocation, and the functio
         })?
         let told = Recorded.told()
         assert told.len() == 2
-        assert told[0].what == "error" && told[0].request_id == "r1" && std.text.contains(told[0].body, "\"errorType\":\"Function.ResponseSizeTooLarge\"") && std.text.contains(told[0].body, "answered with 41 bytes")
+        assert told[0].what == "error" && told[0].request_id == "r1" && std.text.contains(told[0].body, "\"errorType\":\"RuntimeApiRefused\"") && std.text.contains(told[0].body, "answered with 41 bytes")
         assert told[1].what == "response" && told[1].body == "small"
         ()
     }
 }
 
-test "after a refused answer Lambda may take no failure for that invocation either, and the function still goes on" {
+test "after a refused answer, a report of it that Lambda refuses too ends the loop, and says that Lambda was told nothing" {
     // Lambda's emulator closes the invocation with its 413 and answers 403 to the failure.
+    // Before 2.0.0 the loop went on, and nobody was told of the invocation r2: not Lambda,
+    // which refused both, and not the program. From 2.0.0 the loop ends with it, as that of
+    // AWS's runtime for Java does (`AWSLambda.java:328-349`).
     for status in [403u16, 400] {
         provide { RuntimeApi.Scripted(three_events()), RuntimeApi.Refusing(413, status) } {
-            run<Ask, Said>({ ask, ctx => try greet(ask, ctx) })?
+            let got = try run<Ask, Said>({ ask, ctx => try greet(ask, ctx) })
+            assert got is .Err(_)
+            if got is .Err(e) {
+                assert e.kind == .Service && e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.status == status
+                assert std.text.contains(e.message, "the invocation r2: Lambda did not take its answer (HTTP 413: ")
+                assert std.text.contains(e.message, "and did not take the report of that either (HTTP ${status}: ")
+                assert std.text.contains(e.message, "Lambda was told nothing of this invocation")
+            }
+            // The third invocation was not asked for.
             let told = Recorded.told()
-            assert told.len() == 2
+            assert told.len() == 1
             assert told[0].what == "response" && told[0].request_id == "r1"
-            assert told[1].what == "response" && told[1].request_id == "r3"
             ()
         }
     }
@@ -205,7 +215,7 @@ test "a failure before the first invocation is told to Lambda as a failure to st
         let told = Recorded.told()
         assert told.len() == 1
         assert told[0].what == "init-error" && told[0].request_id == ""
-        assert told[0].body == "{\"errorMessage\":\"config error NoTable: TABLE is not set\",\"errorType\":\"NoTable\",\"stackTrace\":[]}"
+        assert told[0].body == "{\"errorMessage\":\"config error NoTable: TABLE is not set\",\"errorType\":\"NoTable\"}"
         ()
     }
     provide { RuntimeApi.Scripted([Invocation.of("r1", "{\"name\":\"Ada\"}")]) } {
@@ -226,7 +236,7 @@ test "a failure is the JSON Lambda reads, and is read back" {
     let f = Failure.of(aws.Error { kind: .Service, code: "Throttled", message: "slow \"down\"", status: 429, request_id: "abc" })
     assert f.error_type == "Throttled"
     let text = std.json.encode(f)
-    assert text == "{\"errorMessage\":\"service error Throttled (HTTP 429): slow \\\"down\\\" [request abc]\",\"errorType\":\"Throttled\",\"stackTrace\":[]}"
+    assert text == "{\"errorMessage\":\"service error Throttled (HTTP 429): slow \\\"down\\\" [request abc]\",\"errorType\":\"Throttled\"}"
     let back: Failure = std.json.decode(text)?
     assert back.error_message == f.error_message && back.error_type == "Throttled" && back.stack_trace.is_empty()
 }
@@ -261,8 +271,10 @@ test "the Runtime API is where the environment says, and nowhere without it" {
 
 test "the function is what the environment says of it" {
     provide { std.sys.Env.Test } {
-        let bare = Function.from_env()
-        assert bare.name == "" && bare.memory_mb == 0
+        // Nothing is set: nothing is known, and nothing stands in for it.
+        let bare = Function.from_env()?
+        assert bare.name is .None && bare.version is .None && bare.memory_mb is .None
+        assert bare.log_group is .None && bare.log_stream is .None && bare.aws_region is .None && bare.initialization_type is .None
         std.sys.Env.Test.set("AWS_LAMBDA_FUNCTION_NAME", "orders")
         std.sys.Env.Test.set("AWS_LAMBDA_FUNCTION_VERSION", "$$LATEST")
         std.sys.Env.Test.set("AWS_LAMBDA_FUNCTION_MEMORY_SIZE", "512")
@@ -270,19 +282,22 @@ test "the function is what the environment says of it" {
         std.sys.Env.Test.set("AWS_LAMBDA_LOG_STREAM_NAME", "2026/12/27/[$$LATEST]abc")
         std.sys.Env.Test.set("AWS_REGION", "eu-west-1")
         std.sys.Env.Test.set("AWS_LAMBDA_INITIALIZATION_TYPE", "on-demand")
-        let f = Function.from_env()
-        assert f.name == "orders" && f.version == "$$LATEST" && f.memory_mb == 512
-        assert f.log_group == "/aws/lambda/orders" && f.log_stream == "2026/12/27/[$$LATEST]abc"
-        assert f.aws_region == "eu-west-1" && f.initialization_type == "on-demand"
+        let f = Function.from_env()?
+        assert f.name == .Some("orders") && f.version == .Some("$$LATEST") && f.memory_mb == .Some(512u32)
+        assert f.log_group == .Some("/aws/lambda/orders") && f.log_stream == .Some("2026/12/27/[$$LATEST]abc")
+        assert f.aws_region == .Some("eu-west-1") && f.initialization_type == .Some("on-demand")
+        // A size that is no number is said, and is not read as 0 MB.
         std.sys.Env.Test.set("AWS_LAMBDA_FUNCTION_MEMORY_SIZE", "a lot")
-        assert Function.from_env().memory_mb == 0
+        let odd = try Function.from_env()
+        assert odd is .Err(_)
+        if odd is .Err(e) { assert e.failed_as(aws.error.INVALID_INPUT) && std.text.contains(e.message, "AWS_LAMBDA_FUNCTION_MEMORY_SIZE is `a lot`") }
         ()
     }
 }
 
 test "the trace header of an invocation is a trace context: the trace, the parent and the sampling" {
     // The header of Lambda's own documentation of the Runtime API.
-    let sampled = Context { request_id: "r-1", trace_id: "Root=1-5bef4de7-ad49b0e87f6ef6c87fc2e700;Parent=9a9197af755a6419;Sampled=1" }
+    let sampled = Context { request_id: "r-1", trace_id: .Some("Root=1-5bef4de7-ad49b0e87f6ef6c87fc2e700;Parent=9a9197af755a6419;Sampled=1") }
     let .Some(parent) = sampled.trace_parent() else {
         assert false
         return
@@ -292,22 +307,22 @@ test "the trace header of an invocation is a trace context: the trace, the paren
     assert parent.context.is_sampled() && parent.context.is_remote
     assert parent.context.to_traceparent() == "00-5bef4de7ad49b0e87f6ef6c87fc2e700-9a9197af755a6419-01"
     // It goes on to the services as it came, too.
-    assert parent.xray && parent.xray_header() == sampled.trace_id
+    assert parent.xray && sampled.trace_id == .Some(parent.xray_header())
 
     // A header of the same form that is not sampled, with the part Lambda adds beside the
     // three (`Lineage`), which goes on to the services as it came.
-    let unsampled = Context { request_id: "r-2", trace_id: "Root=1-67e2f7c2-1c5a2b9e3d4f5a6b7c8d9e0f;Parent=4c721bf33e3caf8f;Sampled=0;Lineage=1:a1b2c3d4:0" }
+    let unsampled = Context { request_id: "r-2", trace_id: .Some("Root=1-67e2f7c2-1c5a2b9e3d4f5a6b7c8d9e0f;Parent=4c721bf33e3caf8f;Sampled=0;Lineage=1:a1b2c3d4:0") }
     let .Some(off) = unsampled.trace_parent() else {
         assert false
         return
     }
     assert off.context.to_traceparent() == "00-67e2f7c21c5a2b9e3d4f5a6b7c8d9e0f-4c721bf33e3caf8f-00"
-    assert off.xray_header() == unsampled.trace_id
+    assert unsampled.trace_id == .Some(off.xray_header())
 
     // No header, and a header without a parent.
     assert (Context { request_id: "r-3" }).trace_parent() is .None
-    assert (Context { request_id: "r-4", trace_id: "Root=1-5bef4de7-ad49b0e87f6ef6c87fc2e700;Sampled=1" }).trace_parent() is .None
-    assert (Context { request_id: "r-5", trace_id: "not a header" }).trace_parent() is .None
+    assert (Context { request_id: "r-4", trace_id: .Some("Root=1-5bef4de7-ad49b0e87f6ef6c87fc2e700;Sampled=1") }).trace_parent() is .None
+    assert (Context { request_id: "r-5", trace_id: .Some("not a header") }).trace_parent() is .None
 }
 
 // ---- Response streaming
@@ -341,10 +356,10 @@ test "a streaming handler's writes are the answer, and a failure is told as it s
         assert told[0].content_type == "application/octet-stream" && told[0].failure == ""
         // Before the first write the invocation has no answer yet: it failed, as one of `run`.
         assert told[1].what == "error" && told[1].request_id == "r2" && told[1].content_type == ""
-        assert told[1].body == "{\"errorMessage\":\"config error NoSuchName: nobody is no name\",\"errorType\":\"NoSuchName\",\"stackTrace\":[]}"
+        assert told[1].body == "{\"errorMessage\":\"config error NoSuchName: nobody is no name\",\"errorType\":\"NoSuchName\"}"
         // After it the stream is the answer, and ends as one that failed.
         assert told[2].what == "stream" && told[2].request_id == "r3" && told[2].body == "hello "
-        assert told[2].failure == "{\"errorMessage\":\"config error CutShort: cut after 6 bytes\",\"errorType\":\"CutShort\",\"stackTrace\":[]}"
+        assert told[2].failure == "{\"errorMessage\":\"config error CutShort: cut after 6 bytes\",\"errorType\":\"CutShort\"}"
         // A handler that wrote nothing answered with nothing.
         assert told[3].what == "stream" && told[3].request_id == "r4" && told[3].body == "" && told[3].failure == ""
         assert told[4].what == "error" && told[4].request_id == "r5" && std.text.contains(told[4].body, "\"errorType\":\"InvalidEvent\"")
@@ -433,16 +448,21 @@ test "a stream Lambda refuses at its end is the failure of its invocation, and o
         assert told.len() == 4
         assert told[0].what == "stream" && told[0].request_id == "r1" && told[1].what == "error" && told[1].request_id == "r1"
         let failure: Failure = std.json.decode(told[1].body)?
-        assert failure.error_type == "Function.ResponseSizeTooLarge"
+        assert failure.error_type == "RuntimeApiRefused"
         assert failure.error_message == "the function streamed 10 bytes, and Lambda did not take the answer (HTTP 413): the Lambda Runtime API refused it: {\"errorType\":\"RequestEntityTooLarge\"}"
         assert told[2].what == "stream" && told[2].request_id == "r2" && told[3].what == "error"
         ()
     }
-    // Refused for another reason, and Lambda takes no failure for it either: still not the
-    // end of the function.
+    // Refused for another reason, and Lambda takes no failure for it either: the loop ends,
+    // and says that Lambda was told nothing of that invocation. Before 2.0.0 it went on.
     provide { RuntimeApi.Scripted([Invocation.of("r1", "a"), Invocation.of("r2", "b")]), RuntimeApi.StreamsBadly(400, 403) } {
-        run_streaming_raw({ payload, _ctx, out => try stream_bytes(payload, mut out) })?
-        assert Recorded.told().len() == 2
+        let got = try run_streaming_raw({ payload, _ctx, out => try stream_bytes(payload, mut out) })
+        assert got is .Err(_)
+        if got is .Err(e) {
+            assert e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.status == 403
+            assert std.text.contains(e.message, "the invocation r1: Lambda did not take its answer (HTTP 400: ") && std.text.contains(e.message, "Lambda was told nothing of this invocation")
+        }
+        assert Recorded.told().len() == 1
         ()
     }
     // A status from 500 on, and a connection that broke, at the end of a stream or in it.
@@ -509,13 +529,13 @@ test "a stream Lambda refuses while it is written is the failure of its invocati
         assert told[0].what == "stream" && told[0].request_id == "r1" && told[0].body == "abc"
         assert told[1].what == "error" && told[1].request_id == "r1"
         let failure: Failure = std.json.decode(told[1].body)?
-        assert failure.error_type == "Function.ResponseSizeTooLarge"
+        assert failure.error_type == "RuntimeApiRefused"
         assert failure.error_message == "the function streamed 3 bytes, and Lambda did not take the answer (HTTP 413): the Lambda Runtime API refused it: {\"errorType\":\"RequestEntityTooLarge\"}"
         // The next invocation is served.
         assert told[2].what == "stream" && told[2].request_id == "r2" && told[2].body == "b" && told[2].failure == ""
         // A handler that fails after the refusal: the refusal is what is told, once.
         assert told[3].what == "stream" && told[3].body == "x" && told[4].what == "error" && told[4].request_id == "r3"
-        assert std.text.contains(told[4].body, "\"errorType\":\"Function.ResponseSizeTooLarge\"")
+        assert std.text.contains(told[4].body, "\"errorType\":\"RuntimeApiRefused\"")
         ()
     }
     // The write that was refused failed with what Lambda said, and so did each write after
@@ -525,12 +545,14 @@ test "a stream Lambda refuses while it is written is the failure of its invocati
         assert e.kind == .Service && e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.status == 413
     }
 
-    // Refused for another reason, and Lambda takes no failure for it either: the function
-    // still goes on.
+    // Refused for another reason, and Lambda takes no failure for it either: the loop ends
+    // with that, and the next invocation is not asked for. Before 2.0.0 it went on.
     provide { RuntimeApi.Scripted([Invocation.of("r1", "full"), Invocation.of("r2", "b")]), RuntimeApi.FillsUp(400, 403) } {
-        run_streaming_raw({ payload, _ctx, out => try stream_parts(payload, mut out, mut failed) })?
+        let got = try run_streaming_raw({ payload, _ctx, out => try stream_parts(payload, mut out, mut failed) })
+        assert got is .Err(_)
+        if got is .Err(e) { assert e.is(aws.lambda_runtime.error.RUNTIME_API_REFUSED) && e.status == 403 && std.text.contains(e.message, "Lambda was told nothing of this invocation") }
         let told = Recorded.told()
-        assert told.len() == 2 && told[0].request_id == "r1" && told[1].what == "stream" && told[1].request_id == "r2" && told[1].body == "b"
+        assert told.len() == 1 && told[0].request_id == "r1"
         ()
     }
     // A status from 500 on and a connection that broke end the loop, as they do at the end
@@ -570,7 +592,7 @@ test "a write of no bytes does not begin the stream: a handler that fails after 
         assert told.len() == 4
         // The failure of the invocation, as `run` tells one: no empty stream with a failure at its end.
         assert told[0].what == "error" && told[0].request_id == "r1"
-        assert told[0].body == "{\"errorMessage\":\"config error Early: failed before any byte, after 0\",\"errorType\":\"Early\",\"stackTrace\":[]}"
+        assert told[0].body == "{\"errorMessage\":\"config error Early: failed before any byte, after 0\",\"errorType\":\"Early\"}"
         // A handler that returns having written nothing answered with nothing.
         assert told[1].what == "stream" && told[1].body == "" && told[1].failure == ""
         assert told[2].what == "stream" && told[2].content_type == "text/plain" && told[2].body == "text"

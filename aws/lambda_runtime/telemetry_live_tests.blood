@@ -146,13 +146,13 @@ priv struct Held {
     priv answers: Vec<str> = []
 }
 
-priv const INVOKE_EVENT: str = "{\"eventType\":\"INVOKE\",\"deadlineMs\":1542409706888,\"requestId\":\"9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d\"}\n"
+priv const INVOKE_EVENT: str = "{\"eventType\":\"INVOKE\",\"deadlineMs\":1542409706888,\"requestId\":\"9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d\",\"invokedFunctionArn\":\"arn:aws:lambda:us-east-2:123456789012:function:greeter\"}\n"
 priv const SHUTDOWN_EVENT: str = "{\"eventType\":\"SHUTDOWN\",\"deadlineMs\":1542409708888,\"shutdownReason\":\"SPINDOWN\"}\n"
 
 /// Lambda up to the first `next` of the extension: the port of its listener.
 priv fn until_first_next(conn: std.os.Fd, mut out: Held) -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
     let .Some(_) = read_request(conn)? else { return 0 }
-    send_reply(conn, registered_reply("b1c2d3e4-0000-4000-8000-000000000001", "{}\n"))?
+    send_reply(conn, registered_reply("b1c2d3e4-0000-4000-8000-000000000001", "{\"functionName\":\"greeter\",\"functionVersion\":\"$$LATEST\",\"handler\":\"bootstrap\"}"))?
     let .Some(subscribe) = read_request(conn)? else { return 0 }
     send_reply(conn, Reply { body: "\"OK\"\n" })?
     let .Some(_) = read_request(conn)? else { return 0 }

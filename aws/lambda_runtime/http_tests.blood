@@ -2,36 +2,92 @@ namespace aws.lambda_runtime
 
 test "the head of an answer gives its status, its headers and the length of its body" {
     let head = parse_head("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nLambda-Runtime-Aws-Request-Id:  8476a536 \r\ncontent-length: 12\r\nX-Empty:")?
-    assert head.answer.status == 200 && head.length == 12
+    assert head.answer.status == 200 && head.length == 12 && !head.until_close
     assert head.answer.headers.len() == 4
     assert (aws.find_header(head.answer.headers, "lambda-runtime-aws-request-id") ?? "") == "8476a536"
     assert (aws.find_header(head.answer.headers, "x-empty") ?? "-") == ""
-    // No length is no body, and a status needs no words after it.
-    let bare = parse_head("HTTP/1.1 202")?
-    assert bare.answer.status == 202 && bare.length == 0
+    // A status needs no words after it.
+    let bare = parse_head("HTTP/1.1 202\r\nContent-Length: 0")?
+    assert bare.answer.status == 202 && bare.length == 0 && !bare.until_close
     // The same length twice is one length.
     assert parse_head("HTTP/1.0 200 OK\r\nContent-Length: 3\r\nContent-Length: 3")?.length == 3
-    // A body in chunks says so, and a length beside it is not what ends it.
-    let chunked = parse_head("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked")?
-    assert chunked.chunked && chunked.length == 0 && !head.chunked && !bare.chunked
-    let both = parse_head("HTTP/1.1 200 OK\r\nContent-Length: 7\r\ntransfer-encoding:  Chunked ")?
-    assert both.chunked && both.length == 0
+    // A body in chunks says so.
+    let chunked = parse_head("HTTP/1.1 200 OK\r\ntransfer-encoding:  Chunked ")?
+    assert chunked.chunked && chunked.length == 0 && !chunked.until_close && !head.chunked && !bare.chunked
+}
+
+test "the length of a body is what RFC 9112 says it is: none for some statuses, and to the end of the connection without a length" {
+    // RFC 9112, section 6.3, rule 8: neither a coding nor a length, and the body is what
+    // comes until the server closes. Before 2.0.0 this was read as no body, and the bytes
+    // of the body as the next answer.
+    let open = parse_head("HTTP/1.1 200 OK\r\nContent-Type: application/json")?
+    assert open.until_close && !open.chunked && open.length == 0
+    // Rule 1: no body after 1xx, 204 and 304, whatever the head says of one.
+    for status in ["100 Continue", "103 Early Hints", "204 No Content", "304 Not Modified"] {
+        let none = parse_head("HTTP/1.1 ${status}\r\nContent-Length: 9")?
+        assert !none.until_close && !none.chunked && none.length == 0
+        let bare = parse_head("HTTP/1.1 ${status}")?
+        assert !bare.until_close && bare.length == 0
+    }
+    // A higher minor version is read as HTTP/1.1 (RFC 9110, section 2.5), and 1.0 is told apart.
+    let later = parse_head("HTTP/1.2 200 OK\r\nContent-Length: 0")?
+    assert later.answer.status == 200 && !later.answer.http10
+    assert parse_head("HTTP/1.0 200 OK\r\nContent-Length: 0")?.answer.http10
+}
+
+test "a header is read as RFC 9112 writes one: a line that continues one, and a value that is no text" {
+    // Section 5.2: a line that begins with whitespace continues the value before it, with
+    // a space in its place. Before 2.0.0 such a line was a header without a colon.
+    let folded = parse_head("HTTP/1.1 200 OK\r\nLambda-Runtime-Client-Context: {\"a\":\r\n\t 1}\r\nContent-Length: 0")?
+    assert folded.answer.headers.len() == 2
+    assert (aws.find_header(folded.answer.headers, "Lambda-Runtime-Client-Context") ?? "") == "{\"a\": 1}"
+    // A value that is not UTF-8 is kept as its bytes, with no text, and U+FFFD stands in
+    // for none of them: before 2.0.0 the whole head was read with U+FFFD for such bytes.
+    let raw: Vec<u8> = std.bytes.of_str("HTTP/1.1 200 OK\r\nX-Latin: caf")
+    raw.push(0xe9)
+    raw.push_bytes(std.bytes.of_str("\r\nContent-Length: 0"))
+    let latin = parse_head(raw)?
+    assert latin.answer.headers.len() == 2 && latin.answer.headers[0].name == "X-Latin" && latin.answer.headers[0].value == ""
+    let .Some(bytes) = latin.answer.headers[0].not_text else {
+        assert false
+        return
+    }
+    assert bytes.len() == 4 && bytes[3] == 0xe9
+    assert aws.find_header(latin.answer.headers, "X-Latin") is .None
+    let read = try aws.header_text(latin.answer.headers, "X-Latin")
+    assert read is .Err(_)
+    if read is .Err(e) { assert e.failed_as(aws.error.MALFORMED_RESPONSE) && std.text.contains(e.message, "`X-Latin` is not UTF-8") }
+    // The length of the body is not read from bytes that are no text.
+    let odd: Vec<u8> = std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: 1")
+    odd.push(0xff)
+    let refused = try parse_head(odd)
+    assert refused is .Err(_)
+    if refused is .Err(e) { assert std.text.contains(e.message, "its `Content-Length` is not text") }
 }
 
 test "what is no answer this runtime reads is refused, and says why" {
     let wrong: Vec<(str, str)> = [
-        ("", "its first line is not a status line"),
+        ("", "it is empty"),
         ("hello", "its first line is not a status line"),
         ("HTTP/2 200", "its first line is not a status line"),
-        ("HTTP/1.1", "its status line has no status"),
-        ("HTTP/1.1 OK", "its status is no number"),
-        ("HTTP/1.1 99 Low", "its status is 99"),
+        ("HTTP/2.0 200 OK", "its first line is not a status line of HTTP/1"),
+        ("HTTP/1.1", "its first line is not a status line"),
+        ("HTTP/1.1 OK", "its first line is not a status line"),
+        ("HTTP/1.1 OKAY", "its status is no number of three digits"),
+        ("HTTP/1.1 99 Low", "its status is no number of three digits"),
+        ("HTTP/1.1 2000 OK", "its status is no number of three digits"),
+        ("HTTP/1.1  200 OK", "its status is no number of three digits"),
         ("HTTP/1.1 600 High", "its status is 600"),
         ("HTTP/1.1 200 OK\r\nno colon here", "a header has no colon"),
         ("HTTP/1.1 200 OK\r\n: nameless", "a header has no name"),
+        // RFC 9112, section 5.1: no whitespace between the name and the colon.
+        ("HTTP/1.1 200 OK\r\nContent-Length : 3", "the name of a header holds a byte that no name of a header has (0x20)"),
+        ("HTTP/1.1 200 OK\r\n continued: nothing", "its first header line begins with whitespace"),
         ("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip", "its body is encoded in a way this does not read (`Transfer-Encoding: gzip`)"),
         ("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked", "its body is encoded in a way this does not read"),
         ("HTTP/1.1 200 OK\r\nTransfer-Encoding:", "its body is encoded in a way this does not read"),
+        // Section 6.3, rule 3: both is an error. Before 2.0.0 the length was dropped.
+        ("HTTP/1.1 200 OK\r\nContent-Length: 7\r\ntransfer-encoding:  Chunked ", "it has a `Transfer-Encoding` and a `Content-Length` both"),
         ("HTTP/1.1 200 OK\r\nContent-Length: many", "its `Content-Length` is no number"),
         ("HTTP/1.1 200 OK\r\nContent-Length: -1", "its `Content-Length` is no number"),
         ("HTTP/1.1 200 OK\r\nContent-Length: 3\r\ncontent-length: 4", "it has two `Content-Length` that differ"),
@@ -227,17 +283,25 @@ test "the id of an invocation is a part of a path, and nothing that would be ano
 }
 
 test "the type of a failure goes into a header as what a header takes" {
-    let plain = failure_headers(Failure { error_message: "m", error_type: "NoSuchKey", stack_trace: [] })
+    let plain = failure_headers(Failure { error_message: "m", error_type: "NoSuchKey", stack_trace: [] })?
     assert (aws.find_header(plain, "Content-Type") ?? "") == "application/vnd.aws.lambda.error+json"
     assert (aws.find_header(plain, "Lambda-Runtime-Function-Error-Type") ?? "") == "NoSuchKey"
-    let odd = failure_headers(Failure { error_message: "m", error_type: "No Such\r\nKey: é", stack_trace: [] })
-    assert (aws.find_header(odd, "Lambda-Runtime-Function-Error-Type") ?? "") == "NoSuchKey:"
-    let none = failure_headers(Failure { error_message: "m", error_type: "", stack_trace: [] })
-    assert (aws.find_header(none, "Lambda-Runtime-Function-Error-Type") ?? "") == "Unhandled"
+    // A type with a space in it is a value of a header, and goes as it is.
+    let spaced = failure_headers(Failure { error_message: "m", error_type: "Cut Short", stack_trace: [] })?
+    assert (aws.find_header(spaced, "Lambda-Runtime-Function-Error-Type") ?? "") == "Cut Short"
+    // A type no header carries is not rewritten into one that nobody gave: it fails, by
+    // the type and with the message of the failure. Before 2.0.0 this was sent as `NoSuchKey:`.
+    let odd = try failure_headers(Failure { error_message: "the object is gone", error_type: "No Such\r\nKey: é", stack_trace: [] })
+    assert odd is .Err(_)
+    if odd is .Err(e) { assert e.failed_as(aws.error.INVALID_INPUT) && std.text.contains(e.message, "Lambda-Runtime-Function-Error-Type") && std.text.contains(e.message, "the object is gone") }
+    // A failure without a type goes without the header, which is optional: before 2.0.0
+    // it was sent as `Unhandled`, a word of this library.
+    let none = failure_headers(Failure { error_message: "m", error_type: "", stack_trace: [] })?
+    assert aws.find_header(none, "Lambda-Runtime-Function-Error-Type") is .None && none.len() == 1
 }
 
 test "an answer that is streamed is a request in chunks, which this reads back as it wrote it" {
-    let head = std.text.from_utf8_lossy(stream_request_head("127.0.0.1:9001", "/2018-06-01/runtime/invocation/r1/response", "text/plain"))
+    let head = std.text.from_utf8_lossy(stream_request_head("127.0.0.1:9001", "/2018-06-01/runtime/invocation/r1/response", "text/plain", []))
     assert head == "POST /2018-06-01/runtime/invocation/r1/response HTTP/1.1\r\nHost: 127.0.0.1:9001\r\nUser-Agent: blood-aws-lambda-runtime/${aws.VERSION}\r\nLambda-Runtime-Function-Response-Mode: streaming\r\nTransfer-Encoding: chunked\r\nTrailer: Lambda-Runtime-Function-Error-Type, Lambda-Runtime-Function-Error-Body\r\nContent-Type: text/plain\r\n\r\n"
 
     assert std.text.from_utf8_lossy(chunk_bytes("a")) == "1\r\na\r\n"
@@ -251,18 +315,18 @@ test "an answer that is streamed is a request in chunks, which this reads back a
     for n in sizes {
         let wire = chunk_bytes(text[0..n])
         assert std.text.starts_with(std.text.from_utf8_lossy(wire), "${hex_of(n)}\r\n")
-        wire.push_bytes(stream_end_bytes(.None))
+        wire.push_bytes(stream_end_bytes(.None)?)
         let back = dechunked(wire, 4096)?
         assert back.len() == n && std.text.from_utf8_lossy(back) == text[0..n]
     }
 
-    assert std.text.from_utf8_lossy(stream_end_bytes(.None)) == "0\r\n\r\n"
+    assert std.text.from_utf8_lossy(stream_end_bytes(.None)?) == "0\r\n\r\n"
     // A failure after the first byte: its type as a header takes it, and the JSON Lambda
     // reads a failure from, in base64.
     let failure = Failure { error_message: "cut\r\nshort", error_type: "Cut Short", stack_trace: [] }
-    let end = std.text.from_utf8_lossy(stream_end_bytes(.Some(failure)))
-    let body = std.enc.base64_str(std.bytes.of_str("{\"errorMessage\":\"cut\\r\\nshort\",\"errorType\":\"Cut Short\",\"stackTrace\":[]}"), .Standard)
-    assert end == "0\r\nLambda-Runtime-Function-Error-Type: CutShort\r\nLambda-Runtime-Function-Error-Body: ${body}\r\n\r\n"
+    let end = std.text.from_utf8_lossy(stream_end_bytes(.Some(failure))?)
+    let body = std.enc.base64_str(std.bytes.of_str("{\"errorMessage\":\"cut\\r\\nshort\",\"errorType\":\"Cut Short\"}"), .Standard)
+    assert end == "0\r\nLambda-Runtime-Function-Error-Type: Cut Short\r\nLambda-Runtime-Function-Error-Body: ${body}\r\n\r\n"
     assert !std.text.contains(body, "\r") && !std.text.contains(body, "\n")
     // The trailers are lines after the last chunk: the body before them is whole.
     let wire = chunk_bytes("abc")

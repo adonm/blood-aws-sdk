@@ -83,8 +83,10 @@ const aws.lambda_runtime.LOGS_API_VERSION: str = "2020-08-15"
 const aws.lambda_runtime.LOGS_SCHEMA_VERSION: str = "2021-03-18"
 const aws.lambda_runtime.TELEMETRY_API_VERSION: str = "2022-07-01"
 const aws.lambda_runtime.TELEMETRY_SCHEMA_VERSION: str = "2025-01-29"
+const aws.lambda_runtime.error.INIT_OVER: str = "InitOver"
 const aws.lambda_runtime.error.INVALID_EVENT: str = "InvalidEvent"
 const aws.lambda_runtime.error.NO_RUNTIME_API: str = "NoRuntimeApi"
+const aws.lambda_runtime.error.NO_SIGNAL_WATCHER: str = "NoSignalWatcher"
 const aws.lambda_runtime.error.RUNTIME_API_REFUSED: str = "RuntimeApiRefused"
 const aws.lambda_runtime.error.RUNTIME_API_TIMEOUT: str = "RuntimeApiTimeout"
 const aws.lambda_runtime.events.CLOUDWATCH_LOGS_MAX_BYTES: u64 = 67_108_864
@@ -331,6 +333,7 @@ field aws.Error.retryable: bool = false
 field aws.Error.status: u16 = 0
 field aws.Events.output: O
 field aws.Header.name: str
+field aws.Header.not_text: Option<Vec<u8>> = .None
 field aws.Header.value: str
 field aws.HttpRequest.body: Vec<u8> = []
 field aws.HttpRequest.headers: Vec<Header> = []
@@ -429,39 +432,42 @@ field aws.crt.Options.max_connections: u32 = 16
 field aws.crt.Options.profile: str = ""
 field aws.crt.Options.proxy_from_env: bool = true
 field aws.crt.Options.request_timeout_ms: u64 = 60_000
-field aws.lambda_runtime.Context.client_context: str = ""
-field aws.lambda_runtime.Context.cognito_identity: str = ""
+field aws.lambda_runtime.Context.client_context: Option<str> = .None
+field aws.lambda_runtime.Context.cognito_identity: Option<str> = .None
 field aws.lambda_runtime.Context.deadline: std.time.Timestamp = std.time.Timestamp { ns: 0 }
-field aws.lambda_runtime.Context.invoked_function_arn: str = ""
+field aws.lambda_runtime.Context.invocation_id: Option<str> = .None
+field aws.lambda_runtime.Context.invoked_function_arn: Option<str> = .None
 field aws.lambda_runtime.Context.request_id: str
-field aws.lambda_runtime.Context.tenant_id: str = ""
-field aws.lambda_runtime.Context.trace_id: str = ""
+field aws.lambda_runtime.Context.tenant_id: Option<str> = .None
+field aws.lambda_runtime.Context.trace_id: Option<str> = .None
 field aws.lambda_runtime.ExtensionEvent.deadline: std.time.Timestamp = std.time.Timestamp { ns: 0 }
-field aws.lambda_runtime.ExtensionEvent.event_type: str = ""
-field aws.lambda_runtime.ExtensionEvent.invoked_function_arn: str = ""
-field aws.lambda_runtime.ExtensionEvent.request_id: str = ""
-field aws.lambda_runtime.ExtensionEvent.shutdown_reason: str = ""
-field aws.lambda_runtime.ExtensionEvent.trace_id: str = ""
+field aws.lambda_runtime.ExtensionEvent.event_id: Option<str> = .None
+field aws.lambda_runtime.ExtensionEvent.event_type: str
+field aws.lambda_runtime.ExtensionEvent.invoked_function_arn: Option<str> = .None
+field aws.lambda_runtime.ExtensionEvent.request_id: Option<str> = .None
+field aws.lambda_runtime.ExtensionEvent.shutdown_reason: Option<str> = .None
+field aws.lambda_runtime.ExtensionEvent.trace_id: Option<str> = .None
+field aws.lambda_runtime.ExtensionEvent.tracing_type: Option<str> = .None
 field aws.lambda_runtime.ExtensionEvents.invoke: bool = true
 field aws.lambda_runtime.ExtensionEvents.shutdown: bool = true
 field aws.lambda_runtime.Failure.error_message: str
 field aws.lambda_runtime.Failure.error_type: str
 field aws.lambda_runtime.Failure.stack_trace: Vec<str>
-field aws.lambda_runtime.Function.aws_region: str = ""
-field aws.lambda_runtime.Function.initialization_type: str = ""
-field aws.lambda_runtime.Function.log_group: str = ""
-field aws.lambda_runtime.Function.log_stream: str = ""
-field aws.lambda_runtime.Function.memory_mb: u32 = 0
-field aws.lambda_runtime.Function.name: str = ""
-field aws.lambda_runtime.Function.version: str = ""
+field aws.lambda_runtime.Function.aws_region: Option<str> = .None
+field aws.lambda_runtime.Function.initialization_type: Option<str> = .None
+field aws.lambda_runtime.Function.log_group: Option<str> = .None
+field aws.lambda_runtime.Function.log_stream: Option<str> = .None
+field aws.lambda_runtime.Function.memory_mb: Option<u32> = .None
+field aws.lambda_runtime.Function.name: Option<str> = .None
+field aws.lambda_runtime.Function.version: Option<str> = .None
 field aws.lambda_runtime.Invocation.context: Context
 field aws.lambda_runtime.Invocation.payload: Vec<u8> = []
 field aws.lambda_runtime.LiveOptions.stall_timeout_ms: u64 = 30_000
-field aws.lambda_runtime.Registration.account_id: str = ""
-field aws.lambda_runtime.Registration.extension_id: str = ""
-field aws.lambda_runtime.Registration.function_name: str = ""
-field aws.lambda_runtime.Registration.function_version: str = ""
-field aws.lambda_runtime.Registration.handler: str = ""
+field aws.lambda_runtime.Registration.account_id: Option<str> = .None
+field aws.lambda_runtime.Registration.extension_id: str
+field aws.lambda_runtime.Registration.function_name: str
+field aws.lambda_runtime.Registration.function_version: str
+field aws.lambda_runtime.Registration.handler: str
 field aws.lambda_runtime.StreamedHttpHead.cookies: Vec<str> = []
 field aws.lambda_runtime.StreamedHttpHead.headers: Option<Map<str, str>> = .None
 field aws.lambda_runtime.StreamedHttpHead.status_code: u16 = 200
@@ -1266,6 +1272,8 @@ fn aws.crt.profile_region(profile: str) -> Option<str> needs { Native } fails { 
 fn aws.epoch_seconds(t: std.time.Timestamp) -> i64
 fn aws.find_header(headers: Vec<Header>, name: str) -> Option<str>
 fn aws.from_epoch_seconds(seconds: i64) -> std.time.Timestamp
+fn aws.header_not_text(name: str, bytes: [u8]) -> Error
+fn aws.header_text(headers: Vec<Header>, name: str) -> Option<str> fails { Error }
 fn aws.is_far_future(t: std.time.Timestamp) -> bool
 fn aws.is_far_past(t: std.time.Timestamp) -> bool
 fn aws.lambda_runtime.Context.remaining(c: Context) -> std.time.Duration needs { std.sys.Clock }
@@ -1277,7 +1285,7 @@ fn aws.lambda_runtime.ExtensionEvent.remaining(e: ExtensionEvent) -> std.time.Du
 fn aws.lambda_runtime.ExtensionEvent.shutdown(reason: str) -> ExtensionEvent
 fn aws.lambda_runtime.ExtensionEvent.trace_parent(e: ExtensionEvent) -> Option<aws.TraceParent>
 fn aws.lambda_runtime.Failure.of(e: aws.Error) -> Failure
-fn aws.lambda_runtime.Function.from_env() -> Function needs { std.sys.Env }
+fn aws.lambda_runtime.Function.from_env() -> Function needs { std.sys.Env } fails { aws.Error }
 fn aws.lambda_runtime.Invocation.of(request_id: str, json: str) -> Invocation
 fn aws.lambda_runtime.ResponseStream.set_content_type(mut s: ResponseStream, content_type: str) fails { aws.Error }
 fn aws.lambda_runtime.ResponseStream.set_http_head(mut s: ResponseStream, head: StreamedHttpHead) fails { aws.Error }
@@ -1312,7 +1320,7 @@ fn aws.lambda_runtime.events.DocumentDbChange.changed_at(change: DocumentDbChang
 fn aws.lambda_runtime.events.KafkaRecord.header(record: KafkaRecord, key: str) -> Option<aws.Blob>
 fn aws.lambda_runtime.events.RabbitMqBasicProperties.header_text(properties: RabbitMqBasicProperties, name: str) -> Option<str> fails { aws.Error }
 fn aws.lambda_runtime.events.SqsMessage.sns_message(message: SqsMessage) -> SnsMessage fails { aws.Error }
-fn aws.lambda_runtime.extension_name() -> str needs { std.sys.Env }
+fn aws.lambda_runtime.extension_name() -> str needs { std.sys.Env } fails { aws.Error }
 fn aws.lambda_runtime.run<E: std.Json, O: std.Json>(handler: (E, Context) -> Result<O, aws.Error>) needs { RuntimeApi } fails { aws.Error }
 fn aws.lambda_runtime.run_extension(handler: (ExtensionEvent) -> Result<(), aws.Error>) needs { ExtensionsApi } fails { aws.Error }
 fn aws.lambda_runtime.run_raw(handler: (Vec<u8>, Context) -> Result<Vec<u8>, aws.Error>) needs { RuntimeApi } fails { aws.Error }

@@ -98,9 +98,12 @@ pub layer RuntimeApi.Scripted(events: Vec<Invocation>): RuntimeApi, Recorded {
     }
 
     fn init_failed(failure: Failure) fails { aws.Error } {
-        tape.with { mut t =>
+        let taken: bool = tape.with { mut t =>
             if !t.asked { t.told.push(Told { what: "init-error", body: std.json.encode(failure) }) }
+            !t.asked
         }
+        // As `Live`: once an invocation was asked for, no failure to start is taken.
+        if !taken { fail init_over() }
     }
 
     fn stream_open(request_id: str, content_type: str) fails { aws.Error } {

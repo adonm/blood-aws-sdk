@@ -540,11 +540,11 @@ test "a target replaces the rate and the reservoir of its rule, until the time i
     let rules = Rules.new(CLIENT_ID, T0)
     rules.update([rule("test", 20)], T0)
     assert rules.applied_as("test") == .Some((0.11, 1, true))
-    assert rules.applied[0].expires_ns == std.u64.MAX
+    assert rules.applied[0].expires_ns is .None
     let until: u64 = 1_707_764_006_000_000_000
     rules.assign(answer([target("test", 1.0, 30, until, 10)], 0), T0)
     assert rules.applied_as("test") == .Some((1.0, 30, false))
-    assert rules.applied[0].expires_ns == until
+    assert rules.applied[0].expires_ns == .Some(until)
 }
 
 // test_sampling_rule_applier.py: test_populate_and_get_then_reset_statistics, where both
@@ -554,7 +554,7 @@ test "what was decided by a rule is reported once, and counted from zero again" 
     let ten = rule("test", 20)
     ten.reservoir_size = .Some(10)
     rules.update([ten], T0)
-    rules.applied[0].reservoir = Reservoir.full(3, T0)
+    rules.applied[0].lender = Reservoir.full(3, T0)
     for _i in 0..3 { assert rules.decide(Request {}, NEVER, T0).sampled }
     let report = rules.report(T0)
     assert report.len() == 1
@@ -605,7 +605,7 @@ test "a rule borrows one request a second, then gives its quota until that ends"
     ten.fixed_rate = .Some(0.0)
     let rules = Rules.new(CLIENT_ID, T0)
     rules.update([ten], T0)
-    rules.applied[0].reservoir = Reservoir.empty(1, T0)
+    rules.applied[0].lender = Reservoir.empty(1, T0)
     let now = T0 + 2 * SECOND
     // Borrowing: one, though two seconds passed.
     assert recorded(mut rules, size + 10, now) == 1
@@ -616,13 +616,20 @@ test "a rule borrows one request a second, then gives its quota until that ends"
     // Half of it after half a second.
     now += SECOND / 2
     assert recorded(mut rules, size + 10, now) == 5
-    // The quota ended at ten seconds: nothing.
+    // At the very time the quota holds until, it holds: what ends it is a time after that
+    // one (`CentralizedReservoir.isExpired` of the AWS X-Ray SDK for Java: `now.isAfter`).
     now += 15 * SECOND / 2
-    assert recorded(mut rules, size + 10, now) == 0
+    assert recorded(mut rules, size + 10, now) == size
+    // After it no quota holds, and one request a second is borrowed again, as that SDK does
+    // (`CentralizedRule.doSampleCustomerRule`). Before 2.0.0 the rule gave nothing here, as
+    // the reference of this test does not.
+    now += SECOND
+    assert recorded(mut rules, size + 10, now) == 1
+    assert rules.applied_as("test") == .Some((0.0, 1, true))
     let report = rules.report(now)
-    assert report[0].request_count == .Some(80)
-    assert report[0].sampled_count == .Some(16)
-    assert report[0].borrow_count == .Some(1)
+    assert report[0].request_count == .Some(100)
+    assert report[0].sampled_count == .Some(27)
+    assert report[0].borrow_count == .Some(2)
 }
 
 // Of this package, and where it leaves the reference: "Before receiving a quota, record
@@ -648,17 +655,32 @@ test "a rule without a reservoir decides by its fixed rate alone" {
     none.fixed_rate = .Some(0.5)
     let rules = Rules.new(CLIENT_ID, T0)
     rules.update([none], T0)
-    assert rules.applied_as("rate-only") == .Some((0.5, 0, false))
+    // No quota holds yet, and there is nothing to borrow from.
+    assert rules.applied_as("rate-only") == .Some((0.5, 0, true))
     assert rules.decide(Request {}, NEVER, T0) == Decision { sampled: false, rule: "rate-only", how: .NotSampled }
     assert rules.decide(Request {}, ALWAYS, T0) == Decision { sampled: true, rule: "rate-only", how: .FixedRate }
     rules.assign(answer([target("rate-only", 0.5, 2, T0 + 10 * SECOND, 10)], 0), T0)
     assert rules.decide(Request {}, NEVER, T0 + SECOND) == Decision { sampled: true, rule: "rate-only", how: .Reservoir }
-    // A quota without a time it holds until has ended.
+    // A quota without a time holds until the time X-Ray gave before it
+    // (`CentralizedReservoir.update` of the AWS X-Ray SDK for Java leaves what a target
+    // does not have as it was). Before 2.0.0 such a quota had ended at once.
     let bare = aws.xray.GetSamplingTargetsResult {
         sampling_target_documents: .Some([aws.xray.SamplingTargetDocument { rule_name: .Some("rate-only"), reservoir_quota: .Some(5) }]),
     }
     rules.assign(bare, T0 + SECOND)
-    assert !rules.decide(Request {}, NEVER, T0 + 3 * SECOND).sampled
+    assert rules.applied_as("rate-only") == .Some((0.5, 5, false))
+    assert rules.decide(Request {}, NEVER, T0 + 3 * SECOND) == Decision { sampled: true, rule: "rate-only", how: .Reservoir }
+    // And once that time is past, the rule has no reservoir to borrow from.
+    assert rules.decide(Request {}, NEVER, T0 + 11 * SECOND) == Decision { sampled: false, rule: "rate-only", how: .NotSampled }
+
+    // A quota for a rule that never had a time does not hold: the rule borrows on.
+    let rules = Rules.new(CLIENT_ID, T0)
+    rules.update([rule("test", 20)], T0)
+    let untimed = aws.xray.GetSamplingTargetsResult {
+        sampling_target_documents: .Some([aws.xray.SamplingTargetDocument { rule_name: .Some("test"), reservoir_quota: .Some(5) }]),
+    }
+    rules.assign(untimed, T0)
+    assert rules.decide(Request {}, NEVER, T0) == Decision { sampled: true, rule: "test", how: .Borrowed }
 }
 
 // "Evaluate rules ... in ascending order of priority" and the first that matches decides

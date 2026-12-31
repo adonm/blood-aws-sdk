@@ -16,58 +16,85 @@ priv fn extension_id_of(id: std.sync.Mutex<str>) -> str {
     id.with { mut s => s.clone() }
 }
 
-/// The member `key` of the object `v` as a text: a text as it is, and anything else, a
-/// member that is not there and `null` included, as `""`.
-priv fn member_text(v: std.json.Value, key: str) -> str {
-    let .Some(member) = v.get_view(key) else { return "" }
-    member.as_str() ?? ""
+/// The header an event's own id travels in ("Lambda-Extension-Event-Identifier – Unique
+/// identifier for the event (UUID string)").
+priv const EXTENSION_EVENT_ID_HEADER: str = "Lambda-Extension-Event-Identifier"
+
+/// The member `key` of the object `v`, which is `what`, as a text, where it is there: a
+/// member that is there and is no text fails by its name.
+priv fn text_member(v: std.json.Value, key: str, what: str) -> Option<str> fails { aws.Error } {
+    let .Some(member) = v.get_view(key) else { return .None }
+    let .Some(text) = member.as_str() else { fail malformed("the member `${key}` of ${what} is no text") }
+    .Some(text.clone())
 }
 
-/// `deadlineMs` of an event as an instant; the start of the Unix epoch for what is none.
-priv fn deadline_of(v: std.json.Value) -> std.time.Timestamp {
-    let .Some(member) = v.get_view("deadlineMs") else { return std.time.Timestamp { ns: 0 } }
-    let ms: i64 = member.as_i64() ?? ((try std.num.parse_i64((member.as_str() ?? "").trim())).ok() ?? 0)
-    // Beyond what the nanoseconds hold there is no deadline to count to.
-    std.time.Timestamp { ns: if ms > 0 && ms < 9_000_000_000_000 { ms * 1_000_000 } else { 0 } }
+/// The same for a member `what` is not without: one that is missing fails by its name, and
+/// nothing stands in for it.
+priv fn needed_member(v: std.json.Value, key: str, what: str) -> str fails { aws.Error } {
+    text_member(v, key, what)? ?? fail malformed("${what} has no `${key}`")
 }
 
-/// The registration the answer to `register` holds.
+/// `deadlineMs` of an event as an instant: a whole number of milliseconds since 1970
+/// (`deadlineMs: type: integer` in the OpenAPI document of the Extensions API, "The date
+/// that the function times out in Unix time milliseconds"). An event without it, or with
+/// one that is no such number, fails: before 2.0.0 it was read as 1970, and a number
+/// written as a text was taken too.
+priv fn deadline_of(v: std.json.Value, what: str) -> std.time.Timestamp fails { aws.Error } {
+    let .Some(member) = v.get_view("deadlineMs") else { fail malformed("${what} has no `deadlineMs`") }
+    let .Some(ms) = member.as_i64() else { fail malformed("the `deadlineMs` of ${what} is no whole number") }
+    if ms < 0 || ms > MAX_DEADLINE_MS { fail malformed("the `deadlineMs` of ${what} is ${ms}, which is no instant a `std.time.Timestamp` holds") }
+    std.time.Timestamp { ns: ms * 1_000_000 }
+}
+
+/// The registration the answer to `register` holds: the id from the header
+/// `Lambda-Extension-Identifier` ("required for all subsequent requests") and, from the
+/// body, what Lambda says of the function ("200 – Response body contains the function name,
+/// function version, and handler name";
+/// https://docs.aws.amazon.com/lambda/latest/dg/runtimes-extensions-api.html). The three are
+/// required, as AWS's extension client for Rust reads them (`lambda-extension/src/extension.rs:544-548`);
+/// `accountId` is there for an extension that asked for it, and an `Option`. Before 2.0.0 a
+/// body that was no JSON, and a member that was missing, read as empty texts.
 priv fn registration_of(a: Answer) -> Registration fails { aws.Error } {
     accepted(a, "the registration of the extension")?
-    let extension_id = header_of(a, EXTENSION_ID_HEADER)
-    if extension_id.is_empty() { fail malformed("the answer to the registration of the extension has no `${EXTENSION_ID_HEADER}`") }
-    if !header_text_ok(extension_id) { fail malformed("the `${EXTENSION_ID_HEADER}` of the answer to the registration is no value of a header") }
-    // A body that is no JSON object says nothing of the function: the registration stands.
-    let said = (try std.json.Value.parse_bytes(a.body)).ok() ?? std.json.Value.Null
+    let what = "the answer to the registration of the extension"
+    let extension_id = needed(a, EXTENSION_ID_HEADER)?
+    if !header_text_ok(extension_id) { fail malformed("the `${EXTENSION_ID_HEADER}` of ${what} is no value of a header") }
+    let said = (try std.json.Value.parse_bytes(a.body)).ok() ?? fail malformed("the body of ${what} is no JSON")
     Registration {
         extension_id,
-        function_name: member_text(said, "functionName"),
-        function_version: member_text(said, "functionVersion"),
-        handler: member_text(said, "handler"),
-        account_id: member_text(said, "accountId"),
+        function_name: needed_member(said, "functionName", what)?,
+        function_version: needed_member(said, "functionVersion", what)?,
+        handler: needed_member(said, "handler", what)?,
+        account_id: text_member(said, "accountId", what)?,
     }
 }
 
-/// The event the answer to `event/next` holds.
+/// The event the answer to `event/next` holds: `EventInvoke` or `EventShutdown` of the
+/// OpenAPI document of the Extensions API ("the next event, which can be an Invoke event or
+/// a Shutdown event"). Another `eventType` fails. The members an event of its type has are
+/// required, as AWS's extension client for Rust reads them (`lambda-extension/src/events.rs:14-36`):
+/// `deadlineMs` for both, `requestId` and `invokedFunctionArn` for an invocation,
+/// `shutdownReason` for a shutdown. `tracing` is an `Option` (`#[serde(default)]` there).
 priv fn extension_event_of(a: Answer) -> ExtensionEvent fails { aws.Error } {
     accepted(a, "to hand over the next event of the extension")?
-    let said = (try std.json.Value.parse_bytes(a.body)).ok() ?? fail malformed("the next event of the extension is no JSON")
-    let event_type = member_text(said, "eventType")
-    if event_type.is_empty() { fail malformed("the next event of the extension has no `eventType`") }
-    let trace_id = ""
-    if said.get_view("tracing") is .Some(tracing) {
-        // The one type there is; another is a header this does not know how to read.
-        let kind = member_text(tracing, "type")
-        if kind.is_empty() || std.text.eq_ignore_ascii_case(kind, "X-Amzn-Trace-Id") { trace_id = member_text(tracing, "value") }
+    let what = "the next event of the extension"
+    let body = (try std.json.Value.parse_bytes(a.body)).ok() ?? fail malformed("${what} is no JSON")
+    let event_type = needed_member(body, "eventType", what)?
+    let event = ExtensionEvent { event_type: event_type.clone(), deadline: deadline_of(body, what)?, event_id: said(a, EXTENSION_EVENT_ID_HEADER)? }
+    if event_type == "INVOKE" {
+        event.request_id = .Some(needed_member(body, "requestId", what)?)
+        event.invoked_function_arn = .Some(needed_member(body, "invokedFunctionArn", what)?)
+        if body.get_view("tracing") is .Some(tracing) {
+            event.tracing_type = .Some(needed_member(tracing, "type", "the `tracing` of ${what}")?)
+            event.trace_id = .Some(needed_member(tracing, "value", "the `tracing` of ${what}")?)
+        }
+        return event
     }
-    ExtensionEvent {
-        event_type,
-        deadline: deadline_of(said),
-        request_id: member_text(said, "requestId"),
-        invoked_function_arn: member_text(said, "invokedFunctionArn"),
-        trace_id,
-        shutdown_reason: member_text(said, "shutdownReason"),
+    if event_type == "SHUTDOWN" {
+        event.shutdown_reason = .Some(needed_member(body, "shutdownReason", what)?)
+        return event
     }
+    fail malformed("${what} has the `eventType` `${event_type}`, and an event is `INVOKE` or `SHUTDOWN`")
 }
 
 priv fn extension_path(last: str) -> str {
@@ -105,12 +132,19 @@ priv fn live_extension_next(link: std.sync.Mutex<Option<std.os.Fd>>, endpoint: s
 
 /// Posts `failure` to `init/error` or `exit/error`: the type in a header, as a failure of
 /// a function goes to the Runtime API, and the failure as JSON in the body.
+///
+/// The header is required here ("Lambda-Extension-Function-Error-Type – Error type that the
+/// extension encountered. Required: yes."), so a failure without a type is not sent and
+/// fails as `InvalidInput`: before 2.0.0 it was sent as `Unhandled`, a type nobody gave.
 priv fn live_extension_failed(link: std.sync.Mutex<Option<std.os.Fd>>, endpoint: str, id: std.sync.Mutex<str>, last: str, failure: Failure) needs { std.sys.Net, std.sys.Poll } fails { aws.Error } {
     let extension_id = extension_id_of(id)
     if extension_id.is_empty() { fail not_registered("said that it failed") }
+    let .Some(kind) = error_type_value(failure, EXTENSION_ERROR_HEADER)? else {
+        fail aws.Error { kind: .Config, code: aws.error.INVALID_INPUT, message: "the failure of the extension has no type, and Lambda takes none without one (`${EXTENSION_ERROR_HEADER}` is required): it was not sent. The failure: ${failure.error_message}" }
+    }
     let headers: Vec<aws.Header> = [
         aws.Header { name: EXTENSION_ID_HEADER, value: extension_id },
-        aws.Header { name: EXTENSION_ERROR_HEADER, value: failure_headers(failure)[1].value.clone() },
+        aws.Header { name: EXTENSION_ERROR_HEADER, value: kind },
         aws.Header { name: "Content-Type", value: "application/json" },
     ]
     accepted(ask(link, endpoint, "POST", extension_path(last), headers, failure_body(failure), 0)?, "the failure of the extension")?
@@ -129,7 +163,8 @@ priv fn live_extension_failed(link: std.sync.Mutex<Option<std.os.Fd>>, endpoint:
 /// so that `Registration.account_id` is given.
 ///
 /// An event asked for and a failure said before the registration, and a second
-/// registration, fail as `InvalidInput`, and nothing is sent for them.
+/// registration, fail as `InvalidInput`, and nothing is sent for them. A failure to start
+/// said after the first event was asked for fails as `InitOver`, and is not sent either.
 pub layer ExtensionsApi.Live(endpoint: str, name: str): ExtensionsApi needs { std.sys.Net } fails { aws.Error } {
     let link: std.sync.Mutex<Option<std.os.Fd>> = open_link(endpoint)?
     defer close_link(move link)
@@ -145,12 +180,11 @@ pub layer ExtensionsApi.Live(endpoint: str, name: str): ExtensionsApi needs { st
     }
 
     fn init_failed(failure: Failure) fails { aws.Error } {
-        if was_asked(asked) { return }
+        if was_asked(asked) { fail extension_init_over() }
         provide { NoPoll } { live_extension_failed(link, endpoint, id, "init/error", failure)? }
     }
 
     fn exit_failed(failure: Failure) fails { aws.Error } {
-        if !was_asked(asked) { return }
         provide { NoPoll } { live_extension_failed(link, endpoint, id, "exit/error", failure)? }
     }
 }

@@ -992,3 +992,29 @@ test "a header the endpoint asks for takes the place of one of that name the req
     add_endpoint_headers(plain, mut headers)
     assert headers.len() == 4 && headers[0].name == "content-type"
 }
+
+test "an answer with a header that is not UTF-8 is handed over, unless the header is one this library reads" {
+    // 0xE9 alone is no UTF-8.
+    let odd = Header { name: "x-served-by", value: "", not_text: .Some([0x63, 0x61, 0x66, 0xe9]) }
+    let unrelated: Result<HttpResponse, Error> = .Ok(HttpResponse { status: 200, headers: [odd, Header { name: "x-amzn-RequestId", value: "req-1" }], body: std.bytes.of_str("{\"Message\":\"pong\"}") })
+    provide { std.sys.Random.Fixed, Taped([unrelated]), std.sys.Clock.Test, Call.Live(eu()), Demo.Live } {
+        let out = Demo.echo(EchoInput { message: "ping" })?
+        assert out.message == "pong"
+    }
+    // The id of the request is read by this library: it is not read as absent.
+    let id = Header { name: "x-amzn-RequestId", value: "", not_text: .Some([0x63, 0x61, 0x66, 0xe9]) }
+    let read: Result<HttpResponse, Error> = .Ok(HttpResponse { status: 200, headers: [id], body: std.bytes.of_str("{\"Message\":\"pong\"}") })
+    provide { std.sys.Random.Fixed, Taped([read]), std.sys.Clock.Test, Call.Live(eu()), Demo.Live } {
+        let out = try Demo.echo(EchoInput { message: "ping" })
+        assert out is .Err(e) && e.code == "MalformedResponse" && std.text.contains(e.message, "the value of the header `x-amzn-RequestId` is not UTF-8")
+        ()
+    }
+    // A checksum the answer states is read too, whatever its algorithm.
+    let sum = Header { name: "x-amz-checksum-crc32", value: "", not_text: .Some([0xff]) }
+    let summed: Result<HttpResponse, Error> = .Ok(HttpResponse { status: 200, headers: [sum], body: std.bytes.of_str("{\"Message\":\"pong\"}") })
+    provide { std.sys.Random.Fixed, Taped([summed]), std.sys.Clock.Test, Call.Live(eu()), Demo.Live } {
+        let out = try Demo.echo(EchoInput { message: "ping" })
+        assert out is .Err(e) && e.code == "MalformedResponse" && std.text.contains(e.message, "`x-amz-checksum-crc32`")
+        ()
+    }
+}

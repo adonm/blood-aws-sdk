@@ -42,7 +42,7 @@ priv fn watch_telemetry() needs { aws.lambda_runtime.ExtensionsApi, aws.lambda_r
             let last_wait_ms: u64 = if subscribed.delivers { 500 } else { 0 }
             aws.lambda_runtime.run_telemetry_extension(last_wait_ms, { event, telemetry =>
                 lines += tell(telemetry)
-                if event.is_shutdown() { note("shutdown (${event.shutdown_reason}) after ${lines} lines of the function") }
+                if event.shutdown_reason is .Some(reason) { note("shutdown (${reason}) after ${lines} lines of the function") }
                 .Ok(())
             })?
         }
@@ -53,7 +53,7 @@ priv fn live_telemetry(protocol: aws.lambda_runtime.TelemetryProtocol) needs { s
     // In place of `ExtensionsApi.Live`: this layer is the Extensions API as well, and listens
     // for what Lambda sends on a port the system chooses. `protocol` is `.Http` unless the
     // function is set to ask for TCP (`WATCHER_TELEMETRY=tcp`).
-    provide { aws.lambda_runtime.TelemetryApi.Live(aws.lambda_runtime.endpoint()?, aws.lambda_runtime.extension_name(), aws.lambda_runtime.TelemetryOptions { protocol }) } {
+    provide { aws.lambda_runtime.TelemetryApi.Live(aws.lambda_runtime.endpoint()?, aws.lambda_runtime.extension_name()?, aws.lambda_runtime.TelemetryOptions { protocol }) } {
         watch_telemetry()?
     }
 }

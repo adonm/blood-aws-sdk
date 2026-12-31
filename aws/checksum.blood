@@ -227,11 +227,29 @@ pub fn of_parts(value: str) -> bool {
 /// (`core/sdk-core/src/main/java/software/amazon/awssdk/core/internal/util/HttpChecksumUtils.java:347-374`).
 /// Here a body the service stated a checksum of is not handed over as though it had been
 /// held against it.
-pub fn not_verified(algorithm: str, request_id: str) -> aws.Error {
+///
+/// `algorithms` is every algorithm of the operation's list the answer states a checksum under,
+/// with a space between them. The message names each with its header, says that this client
+/// computes none of them, and names the setting under which the call does not ask the service
+/// for a checksum of its answer: `response_checksums: .WhenRequired` of `aws.Config`
+/// (`AWS_RESPONSE_CHECKSUM_VALIDATION=when_required`), with the member of the input that asks
+/// left unset. A service that states a
+/// checksum it was not asked for is still held to it: Java checks only an answer it asked a
+/// checksum of (`HttpChecksumUtils.java:382-386`), and here every stated one is checked.
+pub fn not_verified(algorithms: str, request_id: str) -> aws.Error {
+    let named = ""
+    let count: u64 = 0
+    for algorithm in algorithms.split(" ") {
+        if algorithm.is_empty() { continue }
+        if count > 0 { named.push(", ") }
+        named.push("${algorithm} (`${header_name(algorithm)}`)")
+        count += 1
+    }
+    let which = if count == 1 { "a checksum of its body under ${named}, an algorithm this client cannot compute" } else { "checksums of its body under ${named}, algorithms this client cannot compute" }
     aws.Error {
         kind: .Transport,
         code: aws.error.CHECKSUM_NOT_VERIFIED,
-        message: "the answer states a ${algorithm} checksum of its body (`${header_name(algorithm)}`), which this client does not compute, and states none it computes (CRC32, CRC32C, CRC64NVME, SHA1, SHA256, SHA512): the body is not handed over unchecked; a call that does not ask for the checksum of its answer (`aws.Config.response_checksums: .WhenRequired`, and no `x-amz-checksum-mode` in the input) reads it without the check",
+        message: "the answer states ${which}, and none under one it computes (CRC32, CRC32C, CRC64NVME, SHA1, SHA256, SHA512): the body cannot be verified and is not handed over unchecked. To make the call without asking for a checksum of its answer, set `response_checksums: .WhenRequired` in `aws.Config` (or `AWS_RESPONSE_CHECKSUM_VALIDATION=when_required` in the environment) and leave the input's checksum mode unset: the request then carries no `x-amz-checksum-mode: ENABLED`",
         request_id: request_id.clone(),
     }
 }
@@ -255,7 +273,8 @@ pub fn stated(answers: str, headers: Vec<aws.Header>) -> Option<Stated> fails { 
     for algorithm in answers.split(" ") {
         let .Some(value) = aws.find_header(headers, header_name(algorithm)) else { continue }
         if !known(algorithm) {
-            if unread.is_empty() { unread = algorithm.clone() }
+            if !unread.is_empty() { unread.push(" ") }
+            unread.push(algorithm)
             continue
         }
         if of_parts(value) { return .None }

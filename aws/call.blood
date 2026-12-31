@@ -1313,6 +1313,7 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
         let offset_s = skew_now(skew, std.sys.Clock.wall())
         let signed = authenticated(config, target_for(rule_sets, config, whole)?, whole, streamed, offset_s)?
         let resp = Transport.send(signed)?
+        aws.internal.runtime_headers_text(resp.headers)?
         if resp.status >= 200 && resp.status < 300 {
             // Bytes that are not the ones the service sent fail this try, for a retry layer to
             // send again.
@@ -1440,7 +1441,9 @@ pub layer Call.Live(config: Config): Call needs { Signer, Transport, std.sys.Ran
     }
 
     fn answer(upload: u64) -> HttpResponse fails { Error } {
-        Transport.answer(upload)?
+        let resp = Transport.answer(upload)?
+        aws.internal.runtime_headers_text(resp.headers)?
+        resp
     }
 
     fn begin_events(req: Request) -> EventsBegun fails { Error } {
@@ -1669,6 +1672,34 @@ pub layer Call.Offline: Call {
 }
 
 namespace aws.internal
+
+/// The headers of an answer this library reads itself, in lower case: the ids of the request,
+/// the code of an error, the date a refused signature is corrected by, what a checksum is held
+/// against (with every `x-amz-checksum-` header, see `runtime_headers_text`), the pause a
+/// service asks for, the region of a bucket, the protocol of an answer, the length and the
+/// range of a body. Each is read with `aws.find_header`, which passes over a header that is
+/// no text: so `Call.Live` fails an answer in which one of these is not UTF-8, by its name,
+/// before anything reads it. The list is kept by hand next to the reads; a header that is not
+/// on it and is no text fails nothing until a member of an output is bound to it.
+pub const RUNTIME_HEADERS: [str; 12] = [
+    "x-amzn-requestid", "x-amz-request-id", "x-amzn-request-id", "x-amz-id-2", "x-amzn-errortype",
+    "date", "x-amz-retry-after", "x-amz-bucket-region", "smithy-protocol", "content-length",
+    "content-range", "content-type",
+]
+
+/// Fails by the name of the first header of `headers` that this library reads
+/// (`RUNTIME_HEADERS`, and every `x-amz-checksum-` header) and whose value is not UTF-8.
+pub fn runtime_headers_text(headers: Vec<aws.Header>) fails { aws.Error } {
+    for h in headers {
+        let .Some(bytes) = h.not_text else { continue }
+        let lower = std.text.ascii_lower_str(h.name)
+        let read = lower.starts_with("x-amz-checksum-")
+        for name in RUNTIME_HEADERS {
+            if lower == name { read = true }
+        }
+        if read { fail aws.header_not_text(h.name, bytes) }
+    }
+}
 
 /// `api` for one call: with the parameters the call's input gives the endpoint rules.
 pub fn addressed(api: aws.Api, params: Vec<aws.rules.Param>) -> aws.Api {

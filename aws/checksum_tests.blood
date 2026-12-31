@@ -67,8 +67,14 @@ test "the checksum an answer states is the first of the model's list it has, whe
     // (Before 2.0.0 it was, in silence, as Java hands it over.)
     for (answers, algorithm) in [("MD5 SHA1", "MD5"), ("XXHASH64 MD5", "MD5"), ("MD5", "MD5")] {
         let out = try stated(answers, headers)
-        assert out is .Err(e) && e.kind == .Transport && e.code == "ChecksumNotVerified" && !e.retryable && std.text.contains(e.message, "states a ${algorithm} checksum of its body (`x-amz-checksum-md5`)")
+        assert out is .Err(e) && e.kind == .Transport && e.code == "ChecksumNotVerified" && !e.retryable && std.text.contains(e.message, "states a checksum of its body under ${algorithm} (`x-amz-checksum-md5`), an algorithm this client cannot compute")
+        // The setting that makes the call without the check, as a caller writes it.
+        assert out is .Err(e) && std.text.contains(e.message, "set `response_checksums: .WhenRequired` in `aws.Config`") && std.text.contains(e.message, "AWS_RESPONSE_CHECKSUM_VALIDATION=when_required") && std.text.contains(e.message, "`x-amz-checksum-mode: ENABLED`")
     }
+    // Two algorithms this client does not compute: both are named, each with its header.
+    let both: Vec<aws.Header> = [aws.Header { name: "x-amz-checksum-xxhash64", value: "x" }, aws.Header { name: "x-amz-checksum-md5", value: "m" }]
+    let two = try stated("CRC32 MD5 XXHASH64", both)
+    assert two is .Err(e) && e.code == "ChecksumNotVerified" && std.text.contains(e.message, "checksums of its body under MD5 (`x-amz-checksum-md5`), XXHASH64 (`x-amz-checksum-xxhash64`), algorithms this client cannot compute") && std.text.contains(e.message, "response_checksums: .WhenRequired")
     let hashed: Vec<aws.Header> = [aws.Header { name: "x-amz-checksum-xxhash64", value: "x" }, aws.Header { name: "x-amz-request-id", value: "r-1" }]
     let out = try stated("CRC32 XXHASH64", hashed)
     assert out is .Err(e) && e.code == "ChecksumNotVerified" && e.request_id == "r-1" && std.text.contains(e.message, "XXHASH64")

@@ -150,7 +150,7 @@ test "an extension that takes telemetry is tested against the two scripted layer
         [TelemetryEvent.function_log("hello"), TelemetryEvent.of("platform.report", "{\"requestId\":\"r-1\",\"metrics\":{\"durationMs\":2.5}}")],
     ]
     let told: Vec<Told> = []
-    provide { ExtensionsApi.Scripted(Registration { function_name: "greeter" }, [ExtensionEvent.invoke("r-1"), ExtensionEvent.invoke("r-2"), ExtensionEvent.shutdown("SPINDOWN")]), TelemetryApi.Scripted(batches) } {
+    provide { ExtensionsApi.Scripted(Registration { extension_id: "test", function_name: "greeter", function_version: "$$LATEST", handler: "bootstrap" }, [ExtensionEvent.invoke("r-1"), ExtensionEvent.invoke("r-2"), ExtensionEvent.shutdown("SPINDOWN")]), TelemetryApi.Scripted(batches) } {
         let ended = try start_extension(ExtensionEvents {}, { _ => try hears(heard, false, 2000) })
         assert ended is .Ok(_)
         // A second subscription, to the Logs API, is kept as well: the scripted layer refuses none.
@@ -249,7 +249,7 @@ priv fn play_on(conn: std.os.Fd, script: Script, mut out: Played) needs { std.sy
     out.asked.push(first)
     // The extension waits for its event: Lambda sends, and the extension takes it there.
     for d in script.early { out.answers.push(deliver(port, d, script.piece)) }
-    send_reply(conn, event_reply("{\"eventType\":\"INVOKE\",\"deadlineMs\":1542409706888,\"requestId\":\"9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d\"}\n"))?
+    send_reply(conn, event_reply("{\"eventType\":\"INVOKE\",\"deadlineMs\":1542409706888,\"requestId\":\"9ca08945-de9b-46ec-adc6-3fe9ef0d2e8d\",\"invokedFunctionArn\":\"arn:aws:lambda:us-east-2:123456789012:function:greeter\"}\n"))?
     let .Some(second) = read_request(conn)? else { return }
     out.asked.push(second)
     for d in script.between { out.answers.push(deliver(port, d, script.piece)) }
@@ -375,7 +375,7 @@ test "a subscription Lambda refuses, one before the registration and one that as
         let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
         // docs.aws.amazon.com/lambda/latest/dg/telemetry-api-reference.html: the answer 400.
         let replies: Vec<Reply> = [
-            registered_reply("b1c2d3e4-0000-4000-8000-000000000001", "{}"),
+            registered_reply("b1c2d3e4-0000-4000-8000-000000000001", "{\"functionName\":\"greeter\",\"functionVersion\":\"$$LATEST\",\"handler\":\"bootstrap\"}"),
             Reply { status: 400, body: "{\"errorType\":\"ValidationError\",\"errorMessage\":\"URI port is not provided; types should not be empty\"}" },
         ]
         let asked: Vec<str> = []
@@ -401,7 +401,7 @@ test "a subscription Lambda refuses, one before the registration and one that as
         assert unasked.is_empty() && early is .Ok(.Some(e)) && e.failed_as(aws.error.INVALID_INPUT) && std.text.contains(e.message, "before it registered")
         let empty = scope {
             let client: std.tasks.Task<Option<aws.Error>, aws.Error> = fork { subscribes_only(endpoint, true, TelemetrySubscription { types: TelemetryTypes { platform: false, function: false } })? }
-            unasked = serve_script(listener, [registered_reply("b1c2d3e4-0000-4000-8000-000000000001", "{}"), accepted_reply()])
+            unasked = serve_script(listener, [registered_reply("b1c2d3e4-0000-4000-8000-000000000001", "{\"functionName\":\"greeter\",\"functionVersion\":\"$$LATEST\",\"handler\":\"bootstrap\"}"), accepted_reply()])
             std.tasks.Task.join(move client)
         }
         assert unasked.len() == 1 && empty is .Ok(.Some(e)) && e.failed_as(aws.error.INVALID_INPUT)

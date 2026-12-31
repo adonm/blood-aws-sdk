@@ -262,7 +262,11 @@ priv fn serve_stream(places: Places) needs { aws.lambda_runtime.RuntimeApi, aws.
 }
 
 priv fn serve_probe() needs { aws.lambda_runtime.RuntimeApi, Served, aws.sts.Sts, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { aws.Error } {
-    let function = aws.lambda_runtime.Function.from_env()
+    let function = aws.lambda_runtime.Function.from_env()?
+    // The probe reports the three: a function without one of them has nothing to report.
+    let log_stream = function.log_stream ?? fail proof.app.unexpected("AWS_LAMBDA_LOG_STREAM_NAME is not set")
+    let initialization_type = function.initialization_type ?? fail proof.app.unexpected("AWS_LAMBDA_INITIALIZATION_TYPE is not set")
+    let aws_region = function.aws_region ?? fail proof.app.unexpected("AWS_REGION is not set")
     let session_token = std.sys.Env.var_non_empty("AWS_SESSION_TOKEN") is .Some(_)
     aws.lambda_runtime.run<proof.app.Ask, proof.app.Probed>({ ask, ctx =>
         let served = Served.next()
@@ -276,9 +280,9 @@ priv fn serve_probe() needs { aws.lambda_runtime.RuntimeApi, Served, aws.sts.Sts
                 arn: who.arn ?? "",
                 account: who.account ?? "",
                 served,
-                log_stream: function.log_stream.clone(),
-                initialization_type: function.initialization_type.clone(),
-                aws_region: function.aws_region.clone(),
+                log_stream: log_stream.clone(),
+                initialization_type: initialization_type.clone(),
+                aws_region: aws_region.clone(),
                 session_token,
                 request_id: ctx.request_id.clone(),
             }

@@ -38,9 +38,10 @@ priv fn watch() needs { aws.lambda_runtime.ExtensionsApi, std.sys.Env, std.sys.S
             aws.lambda_runtime.run_extension({ event =>
                 if event.is_invoke() {
                     invocations += 1
-                    note("invocation ${invocations}: ${event.request_id}")
-                } else {
-                    note("shutdown (${event.shutdown_reason}) after ${invocations} invocations")
+                    // An invocation Lambda sends has its id; an event a test wrote may have none.
+                    if event.request_id is .Some(id) { note("invocation ${invocations}: ${id}") }
+                } else if event.shutdown_reason is .Some(reason) {
+                    note("shutdown (${reason}) after ${invocations} invocations")
                 }
                 .Ok(())
             })?
@@ -50,7 +51,7 @@ priv fn watch() needs { aws.lambda_runtime.ExtensionsApi, std.sys.Env, std.sys.S
 
 priv fn live() needs { std.sys.Env, std.sys.Net, std.sys.Stdio } fails { aws.Error } {
     // The name Lambda knows the extension by is the file name of this program.
-    provide { aws.lambda_runtime.ExtensionsApi.Live(aws.lambda_runtime.endpoint()?, aws.lambda_runtime.extension_name()) } {
+    provide { aws.lambda_runtime.ExtensionsApi.Live(aws.lambda_runtime.endpoint()?, aws.lambda_runtime.extension_name()?) } {
         watch()?
     }
 }

@@ -90,6 +90,9 @@ priv fn internal_ready_on(mut l: InternalLink, endpoint: str) needs { std.sys.Ne
         // The `INVOKE` event of the invocation the function just served: Lambda sent it
         // with the invocation, so it is there. What it says the function knows from its
         // `Context`; that it is an answer the Extensions API gives in order is checked.
+        // No bound in time, as for any wait for an event ("Do not set a timeout on the GET
+        // call, as the extension can be suspended for a period of time until there is an
+        // event to return").
         let got: Result<Answer, aws.Error> = if l.conn is .Some(conn) { try read_answer(conn, doing, 0) } else { .Err(no_link()) }
         let answer = got?
         l.pending = false
@@ -97,6 +100,9 @@ priv fn internal_ready_on(mut l: InternalLink, endpoint: str) needs { std.sys.Ne
         let _ = extension_event_of(answer)?
     }
     let headers: Vec<aws.Header> = [aws.Header { name: EXTENSION_ID_HEADER, value: l.id.clone() }]
+    // After an answer that closed the connection, the next request needs another: where
+    // none can be opened, this fails with what the opening failed with.
+    linked(mut l.conn, endpoint)?
     let wrote: Result<(), aws.Error> = if l.conn is .Some(conn) { try write_request(conn, endpoint, "GET", path, headers, []) } else { .Err(no_link()) }
     wrote?
     l.pending = true

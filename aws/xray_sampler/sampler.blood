@@ -101,30 +101,50 @@ priv fn draw() -> u64 needs { std.sys.Random } {
     n
 }
 
-/// 24 hexadecimal digits, drawn at random.
-priv fn random_client_id() -> str needs { std.sys.Random } {
-    let bytes: Vec<u8> = (try std.sys.Random.bytes(12)).ok() ?? []
-    if bytes.len() < 12 { bytes.resize_u8(12, 0) }
+/// 24 hexadecimal digits, drawn at random: the name this program reports under. Without
+/// random bytes from the system there is none, and that is a failure: before 2.0.0 the
+/// name was then 24 zeros, the same for every program without them, whose reports X-Ray
+/// would have taken for those of one client.
+priv fn random_client_id() -> str needs { std.sys.Random } fails { aws.Error } {
+    let bytes: Vec<u8> = match try std.sys.Random.bytes(12) {
+        .Ok(bytes) => bytes,
+        .Err(e) => fail no_random("the system gave no random bytes (errno ${e.code})"),
+    }
+    if bytes.len() < 12 { fail no_random("the system gave ${bytes.len()} random bytes of 12") }
     let out = ""
     std.enc.push_hex_in(mut out, bytes.view_of(), 12, .Lower)
     out
 }
 
-/// Every sampling rule of the account, page after page.
+priv fn no_random(why: str) -> aws.Error {
+    aws.Error { kind: .Config, code: aws.error.INVALID_INPUT, message: "the sampler has no name to report to X-Ray under: ${why}. Give `Options.client_id` one, 24 hexadecimal digits" }
+}
+
+/// The most pages of rules that are followed. The library's own bound: AWS documents none,
+/// and the AWS X-Ray SDK for Java asks for one page and follows no token
+/// (`pollers/RulePoller.java:90-91` of `aws-xray-sdk-java`, commit 4cfad39).
+priv const MAX_RULE_PAGES: u64 = 100
+
+/// Every sampling rule of the account, page after page. An answer that still names a next
+/// page after `MAX_RULE_PAGES` fails: before 2.0.0 the rules read so far were taken as all
+/// of them, without a word.
 priv fn fetch_rules() -> Vec<aws.xray.SamplingRule> needs { aws.xray.XRay } fails { aws.Error } {
     let out: Vec<aws.xray.SamplingRule> = []
     let token: Option<str> = .None
-    // No account has a hundred pages of rules: an answer that never ends is not followed.
-    for _page in 0..100 {
+    for _page in 0..MAX_RULE_PAGES {
         let page = aws.xray.XRay.get_sampling_rules(aws.xray.GetSamplingRulesRequest { next_token: token.clone() })?
         for record in page.sampling_rule_records ?? [] {
             if record.sampling_rule is .Some(rule) { out.push(rule.clone()) }
         }
-        let .Some(next) = page.next_token else { break }
-        if next.is_empty() { break }
+        let .Some(next) = page.next_token else { return out }
+        if next.is_empty() { return out }
         token = .Some(next)
     }
-    out
+    fail aws.Error {
+        kind: .Serialization,
+        code: aws.error.MALFORMED_RESPONSE,
+        message: "X-Ray named a next page of sampling rules after ${MAX_RULE_PAGES} pages (${out.len()} rules): the rules are not followed further, and those read are not taken as all of them",
+    }
 }
 
 /// Fetches the rules and takes them, or says in `out` why not. After a failure the rules
@@ -197,8 +217,8 @@ priv fn report(live: std.sync.Mutex<LiveState>, documents: Vec<aws.xray.Sampling
 /// ascending order of priority: a rule with a reservoir gives one request a second until
 /// X-Ray assigns this program a quota, then that quota for as long as X-Ray says, and the
 /// fixed rate of the rule decides for the requests the reservoir did not take. Once a quota
-/// has ended the reservoir gives nothing until the next, and does not go back to one
-/// request a second.
+/// has ended the rule borrows one request a second again until the next, as the AWS X-Ray
+/// SDK for Java does (before 2.0.0 its reservoir gave nothing then).
 ///
 /// A report that does not reach X-Ray goes with the next one, once: what two reports in a
 /// row could not tell is dropped.
@@ -221,8 +241,16 @@ pub layer Sampler.Live(options: Options): Sampler needs { aws.xray.XRay, std.sys
         let now_ns = wall_ns()
         let out = Refreshed {}
         if (live.with { mut l => l.rules.client_id.is_empty() }) {
-            let id = random_client_id()
-            live.with { mut l => l.rules.client_id = id.clone() }
+            match try random_client_id() {
+                .Ok(id) => live.with { mut l => l.rules.client_id = id.clone() },
+                .Err(e) => {
+                    // Nothing is fetched or reported without a name: the failure says why,
+                    // and the next refresh tries again.
+                    out.failure = .Some(e)
+                    out.wait_ms = TARGETS_INTERVAL_S * 1000
+                    return out
+                },
+            }
         }
         if (live.with { mut l => now_ns >= l.rules_due_ns }) {
             take_rules(live, mut out, now_ns)

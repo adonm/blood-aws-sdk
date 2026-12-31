@@ -247,3 +247,48 @@ test "the scripted sampler answers with what the test gave it, and says what it 
         assert Asked.refreshes() == 1
     }
 }
+
+// Of this package, new in 2.0.0: before it, the rules of the first hundred pages were taken
+// as all of them.
+test "rules that go on past the pages that are followed are a failure, and are not taken as all of them" {
+    let script = aws.xray.XRayScript {}
+    for i in 0..100u64 {
+        script.get_sampling_rules.returns(aws.xray.GetSamplingRulesResult { sampling_rule_records: .Some([record(rule("r${i}", 10))]), next_token: .Some("page-${i + 2}") })
+    }
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, aws.xray.XRay.Test(script), Sampler.Live(Options { client_id: CLIENT_ID }) } {
+        let refreshed = Sampler.refresh()
+        assert !refreshed.fetched_rules && refreshed.rules == 0
+        assert refreshed.failure is .Some(_)
+        if refreshed.failure is .Some(e) {
+            assert e.failed_as(aws.error.MALFORMED_RESPONSE)
+            assert std.text.contains(e.message, "after 100 pages (100 rules)")
+        }
+        assert aws.xray.XRayTest.script().get_sampling_rules.requests.len() == 100
+    }
+}
+
+/// A system without random bytes.
+priv layer NoRandom: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: 38 }
+    }
+}
+
+// Of this package, new in 2.0.0: before it, the sampler reported as `000000000000000000000000`.
+test "a sampler that cannot draw its name fetches and reports nothing, and says why" {
+    let script = aws.xray.XRayScript {}
+    script.get_sampling_rules.returns(aws.xray.GetSamplingRulesResult { sampling_rule_records: .Some([record(rule("checkout", 10))]) })
+    provide { std.sys.Clock.Test, NoRandom, aws.xray.XRay.Test(script), Sampler.Live(Options {}) } {
+        let refreshed = Sampler.refresh()
+        assert !refreshed.fetched_rules && refreshed.wait_ms == 10_000
+        assert refreshed.failure is .Some(_)
+        if refreshed.failure is .Some(e) { assert e.failed_as(aws.error.INVALID_INPUT) && std.text.contains(e.message, "no name to report to X-Ray under") && std.text.contains(e.message, "Options.client_id") }
+        assert aws.xray.XRayTest.script().get_sampling_rules.requests.is_empty()
+    }
+    // With a name that was given, nothing is drawn for it.
+    let named = aws.xray.XRayScript {}
+    named.get_sampling_rules.returns(aws.xray.GetSamplingRulesResult { sampling_rule_records: .Some([record(rule("checkout", 10))]) })
+    provide { std.sys.Clock.Test, NoRandom, aws.xray.XRay.Test(named), Sampler.Live(Options { client_id: CLIENT_ID }) } {
+        assert Sampler.refresh().fetched_rules
+    }
+}

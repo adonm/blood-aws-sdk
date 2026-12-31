@@ -2,6 +2,12 @@
 /// (`CONNECTION_ERROR`, `MALFORMED_RESPONSE`, `INVALID_INPUT`). Their values are part of what the
 /// compatibility promise covers: `InvalidEvent` is also what Lambda is told as the type of
 /// the error, and what a caller of the function then reads.
+///
+/// Every name here is this library's own. None is a name of AWS: Lambda documents no type
+/// for these failures ("Lambda accepts any value for errorType",
+/// https://docs.aws.amazon.com/lambda/latest/dg/runtimes-api.html), and AWS's runtimes send
+/// the name of their own type or class for them (Rust, `lambda-runtime/src/diagnostic.rs:58-65`;
+/// Java, `LambdaErrorConverter.java:19-31`).
 namespace aws.lambda_runtime.error
 
 /// `Serialization`: the event of an invocation is not the JSON the handler reads.
@@ -22,3 +28,12 @@ pub const RUNTIME_API_REFUSED: str = "RuntimeApiRefused"
 /// `RuntimeApi.Graceful.With`: the other layers wait without a bound). The connection is closed
 /// and opened anew, and the loop ends with the failure, as it does for a connection that broke.
 pub const RUNTIME_API_TIMEOUT: str = "RuntimeApiTimeout"
+
+/// New in 2.0.0. `Config`: `RuntimeApi.init_failed` was called after the function asked for
+/// an invocation. Lambda takes the report of a failure to start only before that, so nothing
+/// was sent. `start` passes the function's own failure on in that case.
+pub const INIT_OVER: str = "InitOver"
+
+/// New in 2.0.0. `Config`: `RuntimeApi.Graceful` was provided where the system gives no
+/// watcher for SIGTERM, which is what the layer is for.
+pub const NO_SIGNAL_WATCHER: str = "NoSignalWatcher"
