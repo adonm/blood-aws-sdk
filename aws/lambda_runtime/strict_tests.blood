@@ -1,0 +1,383 @@
+/// New in 2.0.0. Tests of what the runtime and the extension client no longer make up or
+/// keep to themselves: each fails on the code before 2.0.0.
+namespace aws.lambda_runtime
+
+priv fn next_answer(headers: Vec<aws.Header>, body: str) -> Answer {
+    Answer { status: 200, headers: headers.clone(), body: std.bytes.of_str(body) }
+}
+
+priv fn h(name: str, value: str) -> aws.Header {
+    aws.Header { name: name.clone(), value: value.clone() }
+}
+
+test "an invocation without its id, its deadline or its event is no invocation, and a header Lambda did not send is not there" {
+    // The two headers that are required and the event: nothing more.
+    let bare = invocation_of(next_answer([h("Lambda-Runtime-Aws-Request-Id", "r-1"), h("Lambda-Runtime-Deadline-Ms", "1542409706888")], "{}"))?
+    assert bare.context.request_id == "r-1" && bare.context.deadline.ns == 1_542_409_706_888_000_000
+    // Before 2.0.0 each of these was an empty text.
+    assert bare.context.invoked_function_arn is .None && bare.context.trace_id is .None && bare.context.client_context is .None
+    assert bare.context.cognito_identity is .None && bare.context.tenant_id is .None && bare.context.invocation_id is .None
+    assert bare.context.trace_parent() is .None
+
+    let full = invocation_of(next_answer([
+        h("lambda-runtime-aws-request-id", "r-2"),
+        h("Lambda-Runtime-Deadline-Ms", "1542409706888"),
+        h("Lambda-Runtime-Invoked-Function-Arn", "arn:aws:lambda:us-east-2:123456789012:function:f"),
+        h("Lambda-Runtime-Invocation-Id", "i-7"),
+        h("Lambda-Runtime-Aws-Tenant-Id", "blue"),
+        h("Lambda-Runtime-Client-Context", "{}"),
+    ], "[1]"))?
+    assert full.context.invocation_id == .Some("i-7") && full.context.tenant_id == .Some("blue") && full.context.client_context == .Some("{}")
+    assert full.context.invoked_function_arn == .Some("arn:aws:lambda:us-east-2:123456789012:function:f")
+
+    // Before 2.0.0: a deadline of 1970 for the first two, and an event of no bytes for the third.
+    let wrong: Vec<(Answer, str)> = [
+        (next_answer([h("Lambda-Runtime-Aws-Request-Id", "r-1")], "{}"), "has no `Lambda-Runtime-Deadline-Ms`"),
+        (next_answer([h("Lambda-Runtime-Aws-Request-Id", "r-1"), h("Lambda-Runtime-Deadline-Ms", "soon")], "{}"), "is `soon`, which is no number of milliseconds"),
+        (next_answer([h("Lambda-Runtime-Aws-Request-Id", "r-1"), h("Lambda-Runtime-Deadline-Ms", "-5")], "{}"), "is -5, which is no instant"),
+        (next_answer([h("Lambda-Runtime-Aws-Request-Id", "r-1"), h("Lambda-Runtime-Deadline-Ms", "1542409706888")], ""), "the next invocation (`r-1`) has no event"),
+        (next_answer([h("Lambda-Runtime-Deadline-Ms", "1542409706888")], "{}"), "has no `Lambda-Runtime-Aws-Request-Id`"),
+    ]
+    for case in wrong {
+        let got = try invocation_of(case.0)
+        assert got is .Err(_)
+        if got is .Err(e) {
+            assert e.failed_as(aws.error.MALFORMED_RESPONSE)
+            assert std.text.contains(e.message, case.1)
+        }
+    }
+
+    // A header this reads whose value is not UTF-8 fails by its name; one it does not read
+    // is no matter.
+    let latin: Vec<u8> = [0x63, 0x61, 0x66, 0xe9]
+    let beside = next_answer([h("Lambda-Runtime-Aws-Request-Id", "r-1"), h("Lambda-Runtime-Deadline-Ms", "1542409706888"), aws.Header { name: "X-Other", value: "", not_text: .Some(latin.clone()) }], "{}")
+    assert invocation_of(beside)?.context.request_id == "r-1"
+    let read = next_answer([h("Lambda-Runtime-Aws-Request-Id", "r-1"), h("Lambda-Runtime-Deadline-Ms", "1542409706888"), aws.Header { name: "Lambda-Runtime-Trace-Id", value: "", not_text: .Some(latin.clone()) }], "{}")
+    let refused = try invocation_of(read)
+    assert refused is .Err(_)
+    if refused is .Err(e) { assert e.failed_as(aws.error.MALFORMED_RESPONSE) && std.text.contains(e.message, "`Lambda-Runtime-Trace-Id` is not UTF-8") }
+}
+
+/// A Runtime API that answers one request with `bytes` as they are and closes the
+/// connection, and then serves `replies` on the next connection.
+priv fn serve_raw_then(listener: std.os.Fd, bytes: str, replies: Vec<Reply>) -> Vec<str> needs { std.sys.Net, std.sys.Poll } {
+    let asked: Vec<str> = []
+    let accepted = try std.sys.Net.accept(listener)
+    match accepted {
+        .Ok(conn) => {
+            if (try read_request(conn)) is .Ok(.Some(request)) {
+                asked.push(request)
+                let _ = try std.sys.Net.send(conn, bytes)
+            }
+            std.sys.Net.close(move conn) ?? ()
+        },
+        .Err(_) => return asked,
+    }
+    for request in serve_next(listener, replies) { asked.push(request.clone()) }
+    asked
+}
+
+priv fn answers_one(endpoint: str) -> Invocation needs { std.sys.Net } fails { aws.Error } {
+    provide { RuntimeApi.Live(endpoint) } {
+        let first = must_next()?
+        RuntimeApi.respond(first.context.request_id, std.bytes.of_str("{\"ok\":true}"))?
+        first
+    }
+}
+
+test "an answer without a length is read to the end of the connection, an interim answer before it is none, and the id of the attempt goes back" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        // RFC 9110, section 15.2: a 1xx is an interim answer, and the final one follows it.
+        // RFC 9112, section 6.3, rule 8: no length and no coding, the body ends with the
+        // connection. Before 2.0.0 the 103 was read as the answer, and without it the event
+        // as one of no bytes.
+        let wire = "HTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\nHTTP/1.1 200 OK\r\nLambda-Runtime-Aws-Request-Id: r-1\r\nLambda-Runtime-Deadline-Ms: 1542409706888\r\nLambda-Runtime-Invocation-Id: i-1\r\n\r\n{\"a\":[1,2,3]}"
+        let asked: Vec<str> = []
+        let outcome = scope {
+            let client: std.tasks.Task<Invocation, aws.Error> = fork { answers_one(endpoint)? }
+            asked = serve_raw_then(listener, wire, [accepted_reply()])
+            std.tasks.Task.join(move client)
+        }
+        let first = outcome?
+        assert std.text.from_utf8_lossy(first.payload) == "{\"a\":[1,2,3]}"
+        assert first.context.request_id == "r-1" && first.context.invocation_id == .Some("i-1")
+        // The answer went on a new connection, with the id of the attempt.
+        assert asked.len() == 2
+        assert std.text.starts_with(asked[1], "POST /2018-06-01/runtime/invocation/r-1/response HTTP/1.1\r\n")
+        assert std.text.contains(asked[1], "\r\nLambda-Runtime-Invocation-Id: i-1\r\n")
+    }
+}
+
+/// Answers one request with `reply`, which says that the connection closes, after it has
+/// closed the listener: the client cannot open another connection.
+priv fn serve_last(move listener: std.os.Fd, reply: Reply) needs { std.sys.Net } {
+    let accepted = try std.sys.Net.accept(listener)
+    std.sys.Net.close(move listener) ?? ()
+    match accepted {
+        .Ok(conn) => {
+            if (try read_request(conn)) is .Ok(.Some(_)) {
+                let _ = try send_reply(conn, reply)
+            }
+            std.sys.Net.close(move conn) ?? ()
+        },
+        .Err(_) => {},
+    }
+}
+
+priv fn answers_into_nothing(endpoint: str) -> Result<(), aws.Error> needs { std.sys.Net } fails { aws.Error } {
+    provide { RuntimeApi.Live(endpoint) } {
+        let first = must_next()?
+        try RuntimeApi.respond(first.context.request_id, std.bytes.of_str("{}"))
+    }
+}
+
+test "where no connection can be opened after Lambda closed one, the next request fails with what the opening failed with" {
+    provide { std.sys.Net.Live, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        let port: u16 = match try std.sys.Net.local_port(listener) {
+            .Ok(p) => p,
+            .Err(e) => {
+                std.sys.Net.close(move listener) ?? ()
+                fail broken(e, "asking for the port in the test")
+            },
+        }
+        let endpoint = "127.0.0.1:${port}"
+        let outcome = scope {
+            let client: std.tasks.Task<Result<(), aws.Error>, aws.Error> = fork { answers_into_nothing(endpoint)? }
+            serve_last(move listener, closing_reply("r-1", "{}"))
+            std.tasks.Task.join(move client)
+        }
+        let answered = outcome?
+        assert answered is .Err(_)
+        if answered is .Err(e) {
+            // Before 2.0.0: "there is no connection", and why none could be opened was dropped.
+            assert e.kind == .Transport && e.failed_as(aws.error.CONNECTION_ERROR)
+            assert std.text.contains(e.message, "connecting to ${endpoint}")
+        }
+    }
+}
+
+priv fn no_watcher() -> std.sys.IoError {
+    std.sys.IoError { kind: .Invalid, path: "no watcher in this test" }
+}
+
+/// Signals of a system that gives no watcher.
+priv layer NoWatcher: std.sys.Signals needs { std.sys.Signals } {
+    fn open(signals: Vec<std.sys.Signal>) -> std.sys.SignalWatcher fails { std.sys.IoError } {
+        fail no_watcher()
+    }
+
+    ..
+}
+
+priv fn graceful_once(endpoint: str) needs { std.sys.Net, std.sys.Poll, std.sys.Signals } fails { aws.Error } {
+    provide { RuntimeApi.Graceful(endpoint) } {
+        let _ = RuntimeApi.next()?
+    }
+}
+
+test "Graceful without a watcher of signals is no layer, and an invocation that is there is served before the signal" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let listener: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let endpoint = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        // A connection with bytes to read, and a SIGTERM that is there as well: the bytes
+        // first (true). Before 2.0.0 the signal went first, and the invocation Lambda had
+        // handed over was answered by nobody.
+        let client: std.os.Fd = match try std.sys.Net.connect(std.sys.SocketAddr.parse(endpoint)?, .None) {
+            .Ok(fd) => fd,
+            .Err(e) => fail broken(e, "connecting in the test"),
+        }
+        defer { std.sys.Net.close(move client) ?? () }
+        let served: std.os.Fd = match try std.sys.Net.accept(listener) {
+            .Ok(fd) => fd,
+            .Err(e) => fail broken(e, "accepting in the test"),
+        }
+        defer { std.sys.Net.close(move served) ?? () }
+        let watcher = match try std.sys.Signals.open([.Term]) {
+            .Ok(w) => w,
+            .Err(e) => fail broken(e, "watching in the test"),
+        }
+        defer { std.sys.Signals.close(move watcher) ?? () }
+        if (try std.sys.Net.send(served, "HTTP/1.1 200 OK\r\n")) is .Err(e) { fail broken(e, "sending in the test") }
+        assert comes_soon(client)
+        std.sys.Signals.TestControl.inject(.Term)
+        let first = try answer_or_signal(client, watcher)
+        assert first is .Ok(true)
+        // The signal stayed with the watcher: it ends the function when nothing is there to read.
+        let more: std.os.Fd = match try std.sys.Net.connect(std.sys.SocketAddr.parse(endpoint)?, .None) {
+            .Ok(fd) => fd,
+            .Err(e) => fail broken(e, "connecting in the test"),
+        }
+        defer { std.sys.Net.close(move more) ?? () }
+        let second = try answer_or_signal(more, watcher)
+        assert second is .Ok(false)
+
+        // Before 2.0.0 the layer was provided, watched nothing and said nothing.
+        let got = provide { NoWatcher } { try graceful_once(endpoint) }
+        assert got is .Err(_)
+        if got is .Err(e) { assert e.kind == .Config && e.failed_as(aws.lambda_runtime.error.NO_SIGNAL_WATCHER) && std.text.contains(e.message, "RuntimeApi.Live") }
+    }
+}
+
+/// A Runtime API around the one in scope that takes no failure to start.
+priv layer RuntimeApi.DeafToInit: RuntimeApi needs { RuntimeApi } {
+    fn init_failed(failure: Failure) fails { aws.Error } {
+        fail refusal(403, "{\"errorType\":\"InvalidStateTransition\"}")
+    }
+
+    ..
+}
+
+test "a failure to start that Lambda could not be told of says so, and one after an invocation was asked for is passed on as it is" {
+    provide { RuntimeApi.Scripted([Invocation.of("r1", "{}")]), RuntimeApi.DeafToInit } {
+        let got = try start({ => .Err(aws.Error { kind: .Config, code: "NoTable", message: "TABLE is not set" }) })
+        assert got is .Err(_)
+        if got is .Err(e) {
+            // Before 2.0.0: `TABLE is not set` alone, and the failed report was dropped.
+            assert e.code == "NoTable" && e.kind == .Config
+            assert std.text.starts_with(e.message, "TABLE is not set; and Lambda was not told that the function could not start: ")
+            assert std.text.contains(e.message, "InvalidStateTransition")
+        }
+        ()
+    }
+    provide { RuntimeApi.Scripted([Invocation.of("r1", "{}")]) } {
+        // The scripted layer says what the live one says once an invocation was asked for.
+        let _ = RuntimeApi.next()?
+        let late = try RuntimeApi.init_failed(Failure { error_message: "late", error_type: "Late", stack_trace: [] })
+        assert late is .Err(_)
+        if late is .Err(e) { assert e.failed_as(aws.lambda_runtime.error.INIT_OVER) }
+        assert Recorded.told().is_empty()
+        ()
+    }
+    provide { RuntimeApi.Scripted([Invocation.of("r1", "{}")]) } {
+        let got = try start({ =>
+            let _ = try RuntimeApi.next()
+            .Err(aws.Error { kind: .Config, code: "Later", message: "failed while it served" })
+        })
+        assert got is .Err(_)
+        if got is .Err(e) { assert e.code == "Later" && e.message == "failed while it served" }
+        assert Recorded.told().is_empty()
+        ()
+    }
+}
+
+test "a failure Lambda is told of has the type it was given, or none, and no stack trace it does not have" {
+    // Before 2.0.0: `"stackTrace":[]` for a failure that has no stack trace to give.
+    assert std.json.encode(Failure.of(aws.Error { kind: .Config, code: "NoTable", message: "TABLE is not set" })) == "{\"errorMessage\":\"config error NoTable: TABLE is not set\",\"errorType\":\"NoTable\"}"
+    assert std.json.encode(Failure { error_message: "m", error_type: "T", stack_trace: ["at a", "at b"] }) == "{\"errorMessage\":\"m\",\"errorType\":\"T\",\"stackTrace\":[\"at a\",\"at b\"]}"
+    // A failure without a type says none: every member of the body is optional.
+    assert std.json.encode(Failure { error_message: "m", error_type: "", stack_trace: [] }) == "{\"errorMessage\":\"m\"}"
+    // The end of a stream is told by the type: without one it is not sent as another's.
+    let untyped = try stream_end_bytes(.Some(Failure { error_message: "cut", error_type: "", stack_trace: [] }))
+    assert untyped is .Err(_)
+    if untyped is .Err(e) { assert e.failed_as(aws.error.INVALID_INPUT) && std.text.contains(e.message, "has no type") }
+}
+
+priv fn registered(body: str) -> Answer {
+    Answer { status: 200, headers: [h("Lambda-Extension-Identifier", "x-1")], body: std.bytes.of_str(body) }
+}
+
+priv fn event_answer(body: str) -> Answer {
+    Answer { status: 200, headers: [h("Lambda-Extension-Event-Identifier", "e-9")], body: std.bytes.of_str(body) }
+}
+
+test "a registration and an event of an extension are what the Extensions API documents, or a failure that names what is missing" {
+    let whole = registration_of(registered("{\"functionName\":\"greeter\",\"functionVersion\":\"7\",\"handler\":\"bootstrap\"}"))?
+    assert whole.extension_id == "x-1" && whole.function_name == "greeter" && whole.function_version == "7" && whole.handler == "bootstrap"
+    // `accountId` is for an extension that asked for it: none is none, and not an empty text.
+    assert whole.account_id is .None
+    assert registration_of(registered("{\"functionName\":\"greeter\",\"functionVersion\":\"7\",\"handler\":\"bootstrap\",\"accountId\":\"123456789012\"}"))?.account_id == .Some("123456789012")
+    // Before 2.0.0 each of these was a registration with empty texts in it.
+    let bad_registrations: Vec<(str, str)> = [
+        ("not JSON", "is no JSON"),
+        ("", "is no JSON"),
+        ("null", "has no `functionName`"),
+        ("{\"functionName\":\"greeter\",\"handler\":\"bootstrap\"}", "has no `functionVersion`"),
+        ("{\"functionName\":\"greeter\",\"functionVersion\":7,\"handler\":\"bootstrap\"}", "the member `functionVersion` of the answer to the registration of the extension is no text"),
+        ("{\"functionName\":\"greeter\",\"functionVersion\":\"7\"}", "has no `handler`"),
+    ]
+    for case in bad_registrations {
+        let got = try registration_of(registered(case.0))
+        assert got is .Err(_)
+        if got is .Err(e) {
+            assert e.failed_as(aws.error.MALFORMED_RESPONSE)
+            assert std.text.contains(e.message, case.1)
+        }
+    }
+
+    let invoke = extension_event_of(event_answer("{\"eventType\":\"INVOKE\",\"deadlineMs\":1581512138111,\"requestId\":\"r-1\",\"invokedFunctionArn\":\"arn:f\",\"tracing\":{\"type\":\"Other\",\"value\":\"abc\"}}"))?
+    assert invoke.is_invoke() && invoke.deadline.ns == 1_581_512_138_111_000_000 && invoke.event_id == .Some("e-9")
+    // A tracing header of another type is handed over with its type: before 2.0.0 it was dropped.
+    assert invoke.trace_id == .Some("abc") && invoke.tracing_type == .Some("Other") && invoke.trace_parent() is .None
+    let shutdown = extension_event_of(event_answer("{\"eventType\":\"SHUTDOWN\",\"shutdownReason\":\"timeout\",\"deadlineMs\":1581512138111}"))?
+    assert shutdown.is_shutdown() && shutdown.shutdown_reason == .Some("timeout") && shutdown.request_id is .None && shutdown.trace_id is .None
+    // Before 2.0.0: a deadline of 1970, ids of no text, and an event of a type nobody knows.
+    let bad_events: Vec<(str, str)> = [
+        ("{\"eventType\":\"INVOKE\",\"requestId\":\"r-1\",\"invokedFunctionArn\":\"arn:f\"}", "has no `deadlineMs`"),
+        ("{\"eventType\":\"INVOKE\",\"deadlineMs\":\"1581512138111\",\"requestId\":\"r-1\",\"invokedFunctionArn\":\"arn:f\"}", "the `deadlineMs` of the next event of the extension is no whole number"),
+        ("{\"eventType\":\"INVOKE\",\"deadlineMs\":1581512138111,\"invokedFunctionArn\":\"arn:f\"}", "has no `requestId`"),
+        ("{\"eventType\":\"INVOKE\",\"deadlineMs\":1581512138111,\"requestId\":\"r-1\"}", "has no `invokedFunctionArn`"),
+        ("{\"eventType\":\"INVOKE\",\"deadlineMs\":1581512138111,\"requestId\":\"r-1\",\"invokedFunctionArn\":\"arn:f\",\"tracing\":{\"type\":\"X-Amzn-Trace-Id\"}}", "the `tracing` of the next event of the extension has no `value`"),
+        ("{\"eventType\":\"SHUTDOWN\",\"deadlineMs\":1581512138111}", "has no `shutdownReason`"),
+        ("{\"eventType\":\"FREEZE\",\"deadlineMs\":1581512138111}", "has the `eventType` `FREEZE`"),
+        ("{\"deadlineMs\":1581512138111}", "has no `eventType`"),
+    ]
+    for case in bad_events {
+        let got = try extension_event_of(event_answer(case.0))
+        assert got is .Err(_)
+        if got is .Err(e) {
+            assert e.failed_as(aws.error.MALFORMED_RESPONSE)
+            assert std.text.contains(e.message, case.1)
+        }
+    }
+}
+
+test "the name of an extension that is not known is a failure, and no empty name" {
+    provide { std.sys.Env.Test } {
+        // A system that does not say what the program was started as, which the
+        // environment of a test is. Before 2.0.0: `""`, which Lambda refuses without
+        // saying why.
+        let unknown = try extension_name()
+        assert unknown is .Err(_)
+        if unknown is .Err(e) { assert e.kind == .Config && e.failed_as(aws.error.INVALID_INPUT) && std.text.contains(e.message, "does not say what the program was started as") }
+        ()
+    }
+    assert extension_name_of(.Some(std.bytes.of_str("/opt/extensions/watcher")))? == "watcher"
+    // Before 2.0.0: a name with U+FFFD in it.
+    let latin: Vec<u8> = std.bytes.of_str("/opt/extensions/caf")
+    latin.push(0xe9)
+    let odd = try extension_name_of(.Some(latin))
+    assert odd is .Err(_)
+    if odd is .Err(e) { assert e.failed_as(aws.error.INVALID_INPUT) && std.text.contains(e.message, "not UTF-8") }
+    let none = try extension_name_of(.Some(std.bytes.of_str("/opt/extensions/")))
+    assert none is .Err(_)
+    if none is .Err(e) { assert e.failed_as(aws.error.INVALID_INPUT) && std.text.contains(e.message, "ends in no file name") }
+}
+
+/// An Extensions API around the one in scope that takes no failure.
+priv layer ExtensionsApi.Deaf: ExtensionsApi needs { ExtensionsApi } {
+    fn init_failed(failure: Failure) fails { aws.Error } {
+        fail refusal(403, "{\"errorType\":\"Extension.Forbidden\"}")
+    }
+
+    ..
+}
+
+test "an extension whose failure Lambda could not be told of says so with the failure" {
+    let registration = Registration { extension_id: "test", function_name: "greeter", function_version: "7", handler: "bootstrap" }
+    provide { ExtensionsApi.Scripted(registration, [ExtensionEvent.invoke("r-1")]), ExtensionsApi.Deaf } {
+        let ended = try start_extension(ExtensionEvents {}, { _said => .Err(aws.Error { kind: .Config, code: "NoBucket", message: "BUCKET is not set" }) })
+        assert ended is .Err(_)
+        if ended is .Err(e) {
+            // Before 2.0.0: `BUCKET is not set` alone (`init_failed(..) ?? ()`).
+            assert e.code == "NoBucket"
+            assert std.text.starts_with(e.message, "BUCKET is not set; and Lambda was not told that the extension failed: ")
+            assert std.text.contains(e.message, "Extension.Forbidden")
+        }
+        ()
+    }
+}
