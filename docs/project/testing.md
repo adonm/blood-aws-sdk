@@ -52,7 +52,8 @@ project that still has the grants of Blood 0.0.26, and one that the end of the b
 `aws.crt.Live` closes the runtime, which Blood 0.0.27 no longer lets a task see. 1.8.1, which
 is 1.8.0 on Blood 0.0.28, has the same 1,764. 2.0.0 has 1,820: the tests of what 1.x made up and 2.0.0
 tells or refuses, and of the runtime, the retries and the events as it has them, many of them in the place
-of a test that held the old behaviour.
+of a test that held the old behaviour. 2.1.0 has 1,838: the tests of the events it adds, and of the
+values it reads otherwise.
 
 With the other checks:
 
@@ -80,7 +81,7 @@ With the other checks:
 | The Homebrew formula | `scripts/check-brew-formula.sh` | New in 1.1.0. The formula `scripts/brew-formula.sh` writes from the sums of a release names each program with its SHA-256, and, where `ruby` is installed, is run against a stand-in for Homebrew that plays each system. Homebrew itself is not run by this check. From 1.4.0 the release workflow runs `brew style` on the formula of a release and of a dry run, and after a release `brew install` from the tap |
 | This site's snippets | `blood test examples` | Every snippet of the guide compiles, and the functions they show do what the pages say |
 | The public surface | `scripts/check-surface.sh` | New in 1.0.0. The public declarations [the compatibility promise covers](/project/compatibility#covered) are those written down in `api/surface.txt`. A declaration that is added, changed or removed fails the check until the file is updated in the same change, so no such change goes unseen. Written in Blood from 1.5.0, in `tools/`: its own tests change a small tree one way after another, and each change has to be put in its class |
-| Clients of earlier generators | `scripts/check-generator-compat.sh` | New in 1.0.0. For each tag in `api/generator-compat.txt`, the generator of that tag writes the clients of 26 services, and they type-check against the runtime of the checkout. The list holds `v1.0.0` and every minor since, up to `v1.6.0`, so the check builds the generators of those seven releases; CI runs it for the commit under test as well |
+| Clients of earlier generators | `scripts/check-generator-compat.sh` | New in 1.0.0. For each tag in `api/generator-compat.txt`, the generator of that tag writes the clients of 26 services, and they type-check against the runtime of the checkout. The list holds every earlier minor of the current major, `v2.0.0` today; CI runs it for the commit under test as well |
 
 Two of those checks cover the
 [pages and the waiters](/guide/pagination-concurrency#pages). `blood test aws` runs the pages and a

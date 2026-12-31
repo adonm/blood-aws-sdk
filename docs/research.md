@@ -136,10 +136,10 @@ libraries give a runtime, not clients.
 
 AWS publishes the model of every service as Smithy JSON in
 [`aws/api-models-aws`](https://github.com/aws/api-models-aws). The snapshot used here (commit
-`8dd9701`, 2026-12-28) holds:
+`001b8a0`, 2026-12-29) holds:
 
-- 458 services, 20,866 operations, 153,583 shapes
-- 4,062 paginated operations, 257 operations with waiters, 1,333 unions, 71 document shapes,
+- 458 services, 20,866 operations, 153,609 shapes
+- 4,062 paginated operations, 257 operations with waiters, 1,335 unions, 71 document shapes,
   41 event stream unions, 26 streaming blobs, 36 operations with HTTP checksums
 - authentication: SigV4 for 456 services, SigV4A for 6, bearer tokens for 5
 
@@ -532,7 +532,7 @@ SigV4 test vectors and the signed examples of the Amazon S3 API reference.
 
 [What is tested](/project/testing) lists the commands. In summary:
 
-- 1,820 unit tests in 2.0.0, where 1.8.1 and 1.8.0 had 1,764, 1.7.1 had 1,762, 1.7.0 had 1,740, 1.6.0 had 1,697, 1.5.0 had 1,614, 1.4.0 had 1,490, 1.3.0 had 1,427, 1.2.0 and 1.1.0 had 1,344, 1.0.0 had 1,220, 0.7.0 had 1,133, 0.6.0 had 1,062 and 0.5.0 had 856: the runtime against a scripted transport, the binding against an in-test
+- 1,838 unit tests in 2.1.0, where 2.0.0 had 1,820, 1.8.1 and 1.8.0 had 1,764, 1.7.1 had 1,762, 1.7.0 had 1,740, 1.6.0 had 1,697, 1.5.0 had 1,614, 1.4.0 had 1,490, 1.3.0 had 1,427, 1.2.0 and 1.1.0 had 1,344, 1.0.0 had 1,220, 0.7.0 had 1,133, 0.6.0 had 1,062 and 0.5.0 had 856: the runtime against a scripted transport, the binding against an in-test
   server, the transfer manager against a fake of the S3 client, the generator, the snippets of the website, and the twelve generated clients against a
   fake `aws.Call` with the requests and responses of the API references, with answers of STS,
   SNS and EC2 recorded in botocore's test suite, and for EventBridgeV2 with answers written
@@ -621,7 +621,7 @@ Thirteen clients are checked in. `scripts/generate.sh --all` generates every ser
 scratch workspace, and `scripts/check-clients.sh` type-checks them. On the model snapshot
 above:
 
-- **All 458 services generate**: 20,866 operations, 75,760 structures and unions, 12,946
+- **All 458 services generate**: 20,866 operations, 75,771 structures and unions, 12,951
   enums and 6,049 error codes, in 2.05 million lines of Blood. Going through all 458 models,
   186 MB of JSON, takes a few seconds.
 - **All 458 type-check**, together with the runtime, split over four jobs in CI. One package
@@ -688,7 +688,7 @@ through a trait of the runtime, `aws.JsonFloat` (`aws/json_float.blood`).
 Known gaps in what is generated, beyond the protocols:
 
 - Up to 0.4.0 a union was a structure of optional members, and nothing checked that exactly one
-  was set. Since 0.5.0 it is an `enum`: today 1,372 unions in 180 services,
+  was set. Since 0.5.0 it is an `enum`: today 1,374 unions in 180 services,
   of which 33 are the events of a stream that is read and 8 of one that is sent. Blood's
   derivers take no enum whose variants carry values, so the generator writes the `impl` of
   each format out, and the generated lines went from 1,675,193 to 1,728,574. In 0.5.0 the count was 1,369 unions in 179 services, and

@@ -47,11 +47,11 @@ A clone at the tag of a release can take the same libraries from the release's a
 this build, with no CMake and no C build. On Windows it is run in Git Bash:
 
 ```sh
-scripts/install-crt.sh --prebuilt --version v2.0.0 --vendor
+scripts/install-crt.sh --prebuilt --version v2.1.0 --vendor
 ```
 
 It checks the archive and unpacks it into `aws/crt/vendor`;
-[`baws crt install --version v2.0.0 --vendor`](/reference/baws#crt) does the same. The archive has
+[`baws crt install --version v2.1.0 --vendor`](/reference/baws#crt) does the same. The archive has
 to be of the libraries the checkout pins, so a clone of the `main` branch that has moved its pins
 builds from source. [In a project of your own](/guide/your-project#crt-archive) says what is
 checked and for which systems there is an archive.
@@ -253,7 +253,7 @@ every generated client in parallel shards, and one final job to require.
 | CRT archives / Install and link | On another machine, the artifact is compared with that SHA-256. Then `scripts/check-prebuilt.sh --install`: the installer refuses what it must, installs the archive under `/usr/local`, and `scripts/check-consumer.sh` links a program outside the workspace against it. Then `scripts/install-crt.sh --prebuilt --vendor` unpacks the archive into the clone, an example is built on it and `scripts/check-real-aws.sh` runs it. On Windows `check-prebuilt.sh` runs without `--install`, and the `--vendor` steps are the whole use of the archive. |
 | CRT archives / Build baws (new in 1.1.0) | For Linux x86-64, Linux arm64 and Windows x86-64: `baws` built as a release carries it, on Linux against musl and twice, the two builds being the same bytes; named by `scripts/package-baws.sh`, handed over as an artifact, and its SHA-256 given. The macOS job above does the same in its own steps |
 | CRT archives / baws runs where nothing was built (new in 1.1.0) | On another machine, without Blood: the artifact is compared with that SHA-256 and `scripts/check-baws-runs.sh` runs it in an empty directory with a bare environment |
-| Clients written by an earlier generator still build (new in 1.0.0) | `scripts/check-generator-compat.sh`, twice. For each release that `api/generator-compat.txt` lists, it builds that release's generator, generates 26 clients with it, type-checks them against the runtime of the checkout, and compares the clients checked in at that release with today's. The list holds `v1.0.0`, `v1.1.0`, `v1.2.0`, `v1.3.0`, `v1.4.0`, `v1.5.0` and `v1.6.0`, so that run checks the generators of those seven releases. The second run does the same for the commit under test, so that a generator is checked before its release is listed |
+| Clients written by an earlier generator still build (new in 1.0.0) | `scripts/check-generator-compat.sh`, twice. For each release that `api/generator-compat.txt` lists, it builds that release's generator, generates 26 clients with it, type-checks them against the runtime of the checkout, and compares the clients checked in at that release with today's. The list holds every earlier minor of the current major, so that run checks the generator of `v2.0.0` today. The second run does the same for the commit under test, so that a generator is checked before its release is listed |
 | C shim under sanitizers | `scripts/check-shim.sh` |
 | Examples against AWS Emulator | `scripts/install-aws-emulator.sh`, then `scripts/integration.sh` |
 | Telemetry workspace (new in 1.4.0) | `scripts/check-telemetry.sh`: [the second workspace](#telemetry-workspace), `telemetry/`, is fetched, checked, linted and tested, and its program is built and run against a stand-in for Amazon SQS and one for an OpenTelemetry collector, and from 1.5.0 against the OpenTelemetry Collector, a pinned `otelcol` fetched from github.com. Then `scripts/check-consumer-telemetry.sh`, as `scripts/check-consumer.sh` is run: a program outside the repository gets `aws.otel` and `aws.metrics` with one `baws add otel metrics`, from a repository made out of the checkout, from the pushed commit, and for a pushed tag by its name |
@@ -279,7 +279,7 @@ Before, such a run stopped at its first job.
 
 | Job | For a tag | In a dry run | What it does |
 |---|---|---|---|
-| The run is for a tag, or is a dry run | runs | runs | For a tag: the ref is a version tag in the form the installers of `baws` take, the version it names is `aws.VERSION` of its commit, that commit is part of the default branch, and the tag has a release. In a dry run: the run was started by hand on a branch, and the version it builds under is `v`, `aws.VERSION` and `-dryrun.N`, as `v2.0.0-dryrun.7` |
+| The run is for a tag, or is a dry run | runs | runs | For a tag: the ref is a version tag in the form the installers of `baws` take, the version it names is `aws.VERSION` of its commit, that commit is part of the default branch, and the tag has a release. In a dry run: the run was started by hand on a branch, and the version it builds under is `v`, `aws.VERSION` and `-dryrun.N`, as `v2.1.0-dryrun.7` |
 | Archives | runs | runs | The four jobs of <SourceLink path=".github/workflows/crt-archives.yml" /> above, for the four systems, macOS included, without any cache: the Blood that builds `baws` is installed afresh. Each `baws` has to say the version of the tag, and in a dry run the version its tag would name |
 | Nothing that is published would be replaced | runs | skipped | Before anything is signed: where the release already carries one of the files, or `SHA256SUMS`, this run has to have built that very file, and the release may carry no archive or `baws` this run did not build. It runs no code of the repository |
 | Sign where the archives and baws were built | runs | skipped | Compares each file with the SHA-256 its build job gave, writes one `SHA256SUMS` for the archives and the programs, and stores a GitHub artifact attestation for each file. It runs no code of the repository |
@@ -333,7 +333,7 @@ and the four programs from an empty cache, as a release does, runs every check o
 1.4.0 it also writes the Homebrew formula from those sums and holds it against `brew style`;
 the formula is an artifact of the run, `brew-formula`, and is pushed nowhere. The
 summary of the job that installs has the sums. The files are artifacts of the run for seven days, under
-the version `v2.0.0-dryrun.N`:
+the version `v2.1.0-dryrun.N`:
 
 ```sh
 gh run download RUN --repo guizmaii-opensource/blood-aws --dir dry-run
@@ -356,11 +356,11 @@ rehearse on a pre-release as well, as every release before 1.3.0 was rehearsed.
 
 **The fallback: a pre-release.** Publish a pre-release from the commit that is to be released.
 The commit has to be on the default branch already: the first job refuses a tag, a rehearsal's
-too, whose commit is not part of it. For 2.0.0:
+too, whose commit is not part of it. For 2.1.0:
 
 ```sh
-gh release create v2.0.0-rc.1 --repo guizmaii-opensource/blood-aws --target COMMIT --prerelease \
-  --title "blood-aws 2.0.0-rc.1 (rehearsal)" --notes "A rehearsal of the release workflow. Not a release."
+gh release create v2.1.0-rc.1 --repo guizmaii-opensource/blood-aws --target COMMIT --prerelease \
+  --title "blood-aws 2.1.0-rc.1 (rehearsal)" --notes "A rehearsal of the release workflow. Not a release."
 gh run watch --repo guizmaii-opensource/blood-aws \
   "$(gh run list --repo guizmaii-opensource/blood-aws --workflow release-crt.yml --limit 1 --json databaseId --jq '.[0].databaseId')"
 ```
@@ -368,23 +368,23 @@ gh run watch --repo guizmaii-opensource/blood-aws \
 Then check, on a machine with `gh` logged in:
 
 ```sh
-gh release view v2.0.0-rc.1 --repo guizmaii-opensource/blood-aws --json assets --jq '.assets[].name'
-scripts/install-crt.sh --prebuilt --version v2.0.0-rc.1 --attestation require
-BAWS_INSTALL_DIR="$PWD/rc-bin" scripts/install-baws.sh --version v2.0.0-rc.1
-rc-bin/baws version        # baws 2.0.0
-scripts/brew-formula.sh v2.0.0-rc.1 > /tmp/baws.rb && ruby -c /tmp/baws.rb
+gh release view v2.1.0-rc.1 --repo guizmaii-opensource/blood-aws --json assets --jq '.assets[].name'
+scripts/install-crt.sh --prebuilt --version v2.1.0-rc.1 --attestation require
+BAWS_INSTALL_DIR="$PWD/rc-bin" scripts/install-baws.sh --version v2.1.0-rc.1
+rc-bin/baws version        # baws 2.1.0
+scripts/brew-formula.sh v2.1.0-rc.1 > /tmp/baws.rb && ruby -c /tmp/baws.rb
 ```
 
 and run the `gh attestation verify` line the installer printed. The list has nine names: four
 archives, four programs and `SHA256SUMS`; eight when the run warned that there is no `baws` for
-Windows. On Windows, [the line for PowerShell](/reference/baws#install) with `v2.0.0-rc.1` in the
+Windows. On Windows, [the line for PowerShell](/reference/baws#install) with `v2.1.0-rc.1` in the
 three places it names the version.
 
 Afterwards delete the pre-release and its tag. The attestations stay, under the name of the
 pre-release's tag, and cannot be deleted by the workflow:
 
 ```sh
-gh release delete v2.0.0-rc.1 --repo guizmaii-opensource/blood-aws --cleanup-tag --yes
+gh release delete v2.1.0-rc.1 --repo guizmaii-opensource/blood-aws --cleanup-tag --yes
 ```
 
 How it is put together:

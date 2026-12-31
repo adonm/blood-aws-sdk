@@ -193,7 +193,7 @@ Amazon Polly and transcribed by Amazon Transcribe (neither action takes a resour
 neither keeps anything), and the calls that list.
 
 The part `services` gets no permission of its own but one call that lists
-(`ec2:ListImagesInRecycleBin`): of the calls of its table, 378 with the models of 28 December 2026, the role may make twelve, and the others
+(`ec2:ListImagesInRecycleBin`): of the calls of its table, 378 with the models of 29 December 2026, the role may make twelve, and the others
 are to be refused by their service.
 
 **The role cannot write IAM**: it creates no

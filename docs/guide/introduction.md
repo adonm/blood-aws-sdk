@@ -59,7 +59,7 @@ once, where the program starts:
   covers and what it cannot. A program on 1.6.0 moves to Blood 0.0.26 with 1.7.0:
   [From 1.6.0 to 1.7.0](/guide/upgrading#to-1-7-0). 2.0.0 is a new major version, and a program on
   1.x changes for it: [From 1.x to 2.0.0](/guide/upgrading#to-2-0-0). Code written for 0.7.0 changes first:
-  [Upgrading from 0.7 to 1.0](/guide/upgrading).
+  [Upgrading from 0.7 to 1.0](/guide/upgrading#to-1-0-0).
 
 ## What the research found
 
@@ -122,7 +122,7 @@ uses AWS's public API models and AWS's open-source C libraries.
 | Call AWS from a project of your own | [Getting started](/guide/getting-started) |
 | Build the library from source, or run its tests | [Working in a clone](/project/contributing#clone) |
 | Move a program from 1.6.0 to 1.7.0 | [From 1.6.0 to 1.7.0](/guide/upgrading#to-1-7-0) |
-| Move code written for 0.7.0 | [Upgrading from 0.7 to 1.0](/guide/upgrading) |
+| Move code written for 0.7.0 | [Upgrading from 0.7 to 1.0](/guide/upgrading#to-1-0-0) |
 | Know what a release may change | [Compatibility](/project/compatibility) |
 | Understand the code above without knowing Blood | [Blood in ten minutes](/guide/blood-concepts) |
 | Know what each layer of `provide` does | [Wiring a program](/guide/wiring) |

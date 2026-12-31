@@ -53,7 +53,7 @@ It does not promise that AWS accepts what the library sends. That is
 
 A timestamp is `std.time.Timestamp`, some functions and generated fields have other names,
 `aws.Call.Retry` is the retry of the AWS SDKs, and clients you generated are generated again.
-[Upgrading from 0.7 to 1.0](/guide/upgrading) lists every change, and the compiler finds most.
+[Upgrading from 0.7 to 1.0](/guide/upgrading#to-1-0-0) lists every change, and the compiler finds most.
 
 ## Which releases get fixes? {#fixes}
 

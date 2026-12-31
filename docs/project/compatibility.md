@@ -20,7 +20,7 @@ Three things limit it, and each has a section of its own:
   [Generated code](#generated).
 - **Only the latest release is maintained**: [Support](#maintained).
 
-Releases before 1.0.0 made no promise. [Upgrading from 0.7 to 1.0](/guide/upgrading) lists what a
+Releases before 1.0.0 made no promise. [Upgrading from 0.7 to 1.0](/guide/upgrading#to-1-0-0) lists what a
 program written for 0.7.0 has to change.
 
 ## What is covered {#covered}
@@ -64,7 +64,7 @@ them the [events of four more sources](/guide/lambda#events-1-6-0), 107 the
 25, [`aws.UploadScript`](/guide/testing#scripted-uploads) and what it keeps 22, and
 `aws.otel.start_decided` one, and changes none of the 1,369 of 1.5.0. 1.7.0 has 1,870, and the
 releases after it in 1.x the same. 2.0.0 is a major, and changes them: 340 lines of the 1,870 are gone or
-written otherwise, and the file has 1,965. That file is the list. A declaration that is
+written otherwise, and the file has 1,965. 2.1.0 adds 102 and changes none of them. That file is the list. A declaration that is
 not in it is not covered, whatever its `pub` says.
 
 ## The three kinds of release {#releases}
@@ -76,7 +76,7 @@ checked-in clients. They are released together, at one commit.
 |---|---|---|
 | **A patch**, 1.0.x | Fix. Carry an update of AWS's models that [only adds](#generated) to the checked-in clients. Follow a new Blood that [asks nothing of a program](#blood) | Compiles unchanged, if it follows [the rules below](#your-side) |
 | **A minor**, 1.x.0 | Add. Carry an update of the models that changes or removes, listed line by line. Follow a new Blood. Change a default that follows the AWS SDKs. Rename a diagnostic error code or a support item | Compiles unchanged, but for the changes its release notes list under the models and under Blood |
-| **A major**, 2.0.0 | Change or remove anything | Follows a page that says how to move, as [Upgrading](/guide/upgrading) does for 1.0.0 and [for 2.0.0](/guide/upgrading#to-2-0-0) |
+| **A major**, 2.0.0 | Change or remove anything | Follows a page that says how to move, as [Upgrading](/guide/upgrading#to-1-0-0) does for 1.0.0 and [for 2.0.0](/guide/upgrading#to-2-0-0) |
 
 So a minor is not free of breaks. It breaks source in two cases and no other: AWS changed a model
 in a way that is no addition, or Blood refused code it took before. Both are listed in the notes
@@ -168,8 +168,7 @@ also runs the comparison on the checked-in clients on every push, in the job of
 [`scripts/check-generator-compat.sh`](/reference/scripts#check-generator-compat): for each release
 listed in <SourceLink path="api/generator-compat.txt" /> it compares the clients checked in at
 that release with those of the commit under test, and fails on a difference that changes or
-removes when the two have the same minor version. The list holds `v1.0.0`, `v1.1.0`, `v1.2.0`, `v1.3.0`, `v1.4.0` and `v1.5.0`, so the clients of every
-later commit are compared with those of each of the six releases. The script's own test of the comparison
+removes when the two have the same minor version. The list holds `v2.0.0`, the one earlier minor of 2.x. The script's own test of the comparison
 runs in CI as well.
 
 A member follows its model: a required member is a plain field, an optional one an `Option`, an
@@ -207,7 +206,7 @@ then on, and it is not generated again when you move to a newer release.
   of any earlier release of that major wrote. You can move the runtime without generating again.
   [`scripts/check-generator-compat.sh`](/reference/scripts#check-generator-compat) checks it in
   CI, for the releases listed in <SourceLink path="api/generator-compat.txt" />. The list holds
-  `v1.0.0` and every minor of 1.x while 1.x is the major, and starts again with 2.0.0: a client
+  every earlier minor of the current major, so `v2.0.0` today. It started again with 2.0.0: a client
   written by a generator of 1.x does not compile against 2.0.0, and is
   [generated again](/guide/upgrading#to-2-0-0).
 - **Generating again can change it.** A later generator reads later models. What it writes can
@@ -294,7 +293,7 @@ These may change in any release:
 ## When Blood moves {#blood}
 
 Each release names one version of Blood, in <SourceLink path="workspace.blood" />, and is built
-and tested with that one. 2.0.0 is written for Blood {{ $facts.blood_version }}. A release is
+and tested with that one. 2.1.0 is written for Blood {{ $facts.blood_version }}. A release is
 promised for the Blood it names and for no other.
 
 <table>
@@ -327,7 +326,7 @@ feature. What it asks is of the project, and for one with telemetry of its manif
 Blood 0.0.28 is the fourth, in 1.8.1, and the first that asked nothing: no line of code
 changed for it, comments aside, and a program changes its pin and its tag.
 [From 1.8.0 to 1.8.1](/guide/upgrading#to-1-8-1). So 1.8.1 is a patch.
-2.0.0 is written for the same Blood: its breaks are the library's own.
+2.0.0 is written for the same Blood: its breaks are the library's own. So is 2.1.0.
 
 Blood is pre-alpha. A new version of it can refuse code the last one took.
 
@@ -530,6 +529,8 @@ bug or for a new Blood that breaks nothing, and a new feature only when a user a
 1.8.0 is such a minor: it follows Blood to 0.0.27 and adds no feature. 1.8.1 is such a patch:
 it follows Blood to 0.0.28, which breaks nothing. 2.0.0 is a major and no feature release: it takes back
 what the library made up, and [breaks programs for it](/guide/upgrading#to-2-0-0). 1.x gets nothing more.
+2.1.0 is a minor release. It adds what four issues asked for and a few settings of the retries, and updates AWS's models, which
+[changes two declarations of the generated client of Amazon Connect](/guide/upgrading#models-2-1-0).
 
 - A fix goes into a new release on top of the latest one. No earlier release gets one, a security
   fix included, and there is no window during which an older line is kept.

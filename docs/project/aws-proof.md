@@ -126,6 +126,9 @@ What these runs do not show of 2.0.0: the renewal of credentials, which is the p
 [an answer that AWS Lambda refuses](/reference/lambda-runtime#refused), one that is too large or
 too late, which no part provokes.
 
+**Nothing of 2.1.0 was run against AWS.** The runs above are of the code of 2.0.0. What 2.1.0 adds and
+changes is tested offline: [From 2.0.0 to 2.1.0](/guide/upgrading#to-2-1-0).
+
 ### What "passed" says {#passed}
 
 A part passes when none of its checks failed. A check that is `skipped` fails nothing, and

@@ -1,11 +1,11 @@
 ---
 title: Roadmap
-description: What 1.0.0 is and what it is not, what 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0 and 1.6.0 add, what 1.7.0 brings, the last planned feature release, with the proof on AWS itself, what the patch release 1.7.1 fixes, 1.8.0 for Blood 0.0.27 and 1.8.1 for Blood 0.0.28, what 2.0.0 breaks and why, what follows them, what each release before held, and what remains - what no run on AWS has covered, and what waits on Blood and on aws-c-http.
+description: What 1.0.0 is and what it is not, what 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.5.0 and 1.6.0 add, what 1.7.0 brings, the last planned feature release, with the proof on AWS itself, what the patch release 1.7.1 fixes, 1.8.0 for Blood 0.0.27 and 1.8.1 for Blood 0.0.28, what 2.0.0 breaks and why, what 2.1.0 adds, what follows them, what each release before held, and what remains - what no run on AWS has covered, and what waits on Blood and on aws-c-http.
 ---
 
 # Roadmap
 
-2.0.0 is the version these pages describe. 1.0.0 was the first that
+2.1.0 is the version these pages describe. 1.0.0 was the first that
 [promises to keep programs compiling](/project/compatibility), 1.1.0 was the first minor
 release under that promise, 1.2.0 is the one that follows Blood to 0.0.25, 1.3.0 adds a
 runtime for AWS Lambda and a test layer for each client, 1.4.0 adds telemetry, more of
@@ -20,7 +20,8 @@ after 1.7.0 and adds nothing. [1.8.0](#released-1-8-0) is the second: a minor re
 follows Blood to 0.0.27, and adds nothing either. [1.8.1](#released-1-8-1) is the third: a
 patch release that follows Blood to 0.0.28, which asks nothing of a program.
 [2.0.0](#released-2-0-0) is a major release: it takes back every value the library made up, and breaks
-programs for it.
+programs for it. [2.1.0](#released-2-1-0) is a minor release: it adds what four
+issues asked for, and updates the models of AWS.
 [What remains](#what-remains) says what separates blood-aws from an SDK you would run in production
 without a second thought. Nothing to come has a date.
 
@@ -42,7 +43,8 @@ without a second thought. Nothing to come has a date.
 | 1.7.1 | A patch release: what a review of the code found after 1.7.0, fixed. An upload after a write that failed, an internal extension of Lambda after `Connection: close`, which `Date` corrects the clock; the role that updated the stack of the proof on AWS removed from its template | Released. No public declaration added, changed or removed, and no program on 1.7.0 has anything to change. Nothing of it was run against AWS: [below](#released-1-7-1) |
 | 1.8.0 | Blood 0.0.27, and nothing else: no feature. A minor release, since a new Blood asks something of a program's source or manifest | Released. No public declaration added, changed or removed. Most programs change the pin of Blood and the tag; one with telemetry changes its manifest and one line. Nothing of it was run against AWS: [below](#released-1-8-0) |
 | 1.8.1 | Blood 0.0.28, and nothing else. A patch release, since this Blood asks nothing of a program's source or manifest | Released. No line of code changed, comments aside, and no public declaration added, changed or removed. A program changes the pin of Blood and the tag. Nothing of it was run against AWS: [below](#released-1-8-1) |
-| 2.0.0 | Nothing made up: a value that is missing or wrong is told to the program or fails by name. A major release | This release. Programs change, and generate their own clients again: [From 1.x to 2.0.0](/guide/upgrading#to-2-0-0), and [below](#released-2-0-0) |
+| 2.0.0 | Nothing made up: a value that is missing or wrong is told to the program or fails by name. A major release | Released. Programs change, and generate their own clients again: [From 1.x to 2.0.0](/guide/upgrading#to-2-0-0), and [below](#released-2-0-0) |
+| 2.1.0 | More of what AWS sends a Lambda function, tumbling windows, retry settings from the environment, and the models of AWS of 29 December 2026. A minor release | This release. A program changes the tag, and an update of the models [changed two declarations of the generated client of Amazon Connect](/guide/upgrading#models-2-1-0). Nothing of it was run against AWS: [From 2.0.0 to 2.1.0](/guide/upgrading#to-2-1-0), and [below](#released-2-1-0) |
 
 The plan has fewer releases than it had. The issues were written when this work was planned as more
 versions, and what was left moved up twice: 0.5.0 was released as one version where four were
@@ -128,6 +130,23 @@ Not in the plan either, because it is done: **ECDSA keys for Amazon CloudFront**
 looked at "if CloudFront's documentation has them". It has them, and
 [1.5.0 signs with a key of ECDSA on P-256](#released-1-5-0), beside RSA:
 [The key](/guide/cloudfront#key).
+
+## 2.1.0 {#released-2-1-0}
+
+A minor release. It adds what four issues asked for and a few settings of the retries. A program on
+2.0.0 has nothing to rewrite.
+
+- **Lambda events**: client certificates of API Gateway
+  (<a :href="$facts.repository + '/issues/31'" target="_blank" rel="noreferrer">#31</a>), the name of an EventBridge replay
+  (<a :href="$facts.repository + '/issues/33'" target="_blank" rel="noreferrer">#33</a>), the data Amazon S3 adds for some operations
+  (<a :href="$facts.repository + '/issues/37'" target="_blank" rel="noreferrer">#37</a>), and tumbling windows
+  (<a :href="$facts.repository + '/issues/39'" target="_blank" rel="noreferrer">#39</a>).
+- **Retries**: the policy of DynamoDB, `AWS_RETRY_MODE` and `AWS_MAX_ATTEMPTS`, each for a program that
+  asks for it.
+- **The models of AWS of 29 December 2026.** Seven models changed. Two declarations of Amazon Connect
+  changed, and none of a checked-in client.
+- **Six things behave differently**: [the list](/guide/upgrading#behaviour-2-1-0).
+- **Nothing of 2.1.0 was run against AWS.** It is tested offline.
 
 ## 2.0.0 {#released-2-0-0}
 
@@ -602,7 +621,7 @@ to come before one.
   refused or accepted by their signature. [What is tested](/project/testing#matrix) has the list,
   and [what the emulator cannot serve](/project/testing#emulator-cannot).
 
-Code written for 0.7.0 needs changes: [Upgrading from 0.7 to 1.0](/guide/upgrading).
+Code written for 0.7.0 needs changes: [Upgrading from 0.7 to 1.0](/guide/upgrading#to-1-0-0).
 
 ### What it is not {#not-in-1-0-0}
 
@@ -639,7 +658,7 @@ call that goes both ways of SageMaker Runtime HTTP/2, came after 0.7.0, with
 
 0.5.0 holds what was planned for four versions. Each part is done, and each leaves something, which
 [Limits](/project/limits) has in full. None of it had met AWS then: [Limits](/project/limits#not-verified) says what has since. The names are those of today: 1.0.0
-[renamed some](/guide/upgrading).
+[renamed some](/guide/upgrading#to-1-0-0).
 
 ### Typed errors, unions and defaults {#typed-errors-unions-and-defaults}
 
@@ -1014,7 +1033,7 @@ the transfer manager does not do.
 
 ## The main risk
 
-Blood itself: pre-alpha, with an FFI and a capability model that may change. 2.0.0 is written for
+Blood itself: pre-alpha, with an FFI and a capability model that may change. 2.1.0 is written for
 Blood {{ $facts.blood_version }}, and [a minor version follows Blood](/project/compatibility#blood)
 when it refuses code it took, with what a program has to change. The split used here
 limits the exposure. The FFI surface is {{ $facts.native_functions }} C functions, the generated

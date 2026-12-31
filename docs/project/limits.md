@@ -24,7 +24,7 @@ AWS. Nor was anything of 1.8.0, which is 1.7.1 on Blood 0.0.27, or of 1.8.1, whi
 on Blood 0.0.28. The code of 2.0.0, which changes how errors, retries, events and answers are read,
 has [passed sixteen of the parts](/project/aws-proof#ran-2-0-0), over three runs of 31 December 2026
 and not in one: every part but `refresh`, so the renewal of credentials was seen with the code of
-1.7.0 alone.
+1.7.0 alone. Nothing of 2.1.0 was run against AWS.
 
 So this page says of each thing one of two: that a part of the proof passed with it on AWS,
 which is named; or that it has met an emulator or a scripted peer alone, and nothing of AWS.
@@ -1336,7 +1336,7 @@ SQS](/project/testing#not-verified). Three things are different there:
   package root`. CI tried it with the CRT installed under the drive's root, and the link was turned
   down; it was not tried again on 0.0.26. So no place the CRT is put makes a program outside a clone link there. A package inside a
   clone of this repository links: the clone has `aws/crt/vendor`.
-  `scripts/install-crt.sh --prebuilt --version v2.0.0 --vendor` fills
+  `scripts/install-crt.sh --prebuilt --version v2.1.0 --vendor` fills
   that directory from the release's archive, in Git Bash, without CMake or a C build. That is the
   one use of the archive on Windows.
 - **The CRT rests on Windows's own TLS and cryptography**, Schannel and BCrypt, in place of s2n-tls
