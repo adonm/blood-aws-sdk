@@ -36,7 +36,8 @@
 > promise, and this is written against 0.0.28. Since 1.7.0 the library has been run against AWS
 > itself, by [a workflow that makes real things in a real account][site-aws-proof]: each of its
 > seventeen parts has passed there, over three runs of 29 December 2026, in one account and one
-> region, and a fourth run had five of them pass again on the code of the release. What no part covers has met AWS Emulator, AWS's own local emulator, or scripted peers alone,
+> region, with the code of 1.7.0, and all but one, `refresh`, over three runs of 31 December 2026
+> with the code of 2.0.0. What no part covers has met AWS Emulator, AWS's own local emulator, or scripted peers alone,
 > and the emulator still stands in for AWS on every push.
 > Linux and macOS, and Windows inside a clone only. [Limits](#limits) has the rest, and
 > [Compatibility][site-compatibility] says what 1.0.0 promises and what it cannot.
@@ -48,8 +49,8 @@ worth having, a patch release for a bug, and a new feature only when a user asks
 a review of the code found after 1.7.0. 1.8.0 is such a minor release: it follows Blood to
 0.0.27 and adds no feature. 1.8.1 is a patch release that follows Blood to 0.0.28, which asks
 nothing of a program. 2.0.0 is a major release: it takes back every value the library made up, and
-[a program on 1.x changes for it][site-upgrading-2-0-0]. What has run against AWS is the code of 1.7.0,
-and nothing of the four after it.
+[a program on 1.x changes for it][site-upgrading-2-0-0]. What has run against AWS is the code of 1.7.0
+and that of 2.0.0, and nothing of the three between them.
 
 ## What it looks like
 
@@ -340,12 +341,14 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   answer is an `Option` and a required member of a request has to be named; an error without a code
   has none; retries have the numbers of the AWS SDK for Java; Lambda events are read strictly, and
   what a function answers is checked by the compiler. A client in your own project is generated
-  again. Blood is 0.0.28, as in 1.8.1: [From 1.x to 2.0.0][site-upgrading-2-0-0].
+  again. Sixteen of the seventeen parts of [the proof on AWS][site-aws-proof] have passed with it.
+  Blood is 0.0.28, as in 1.8.1: [From 1.x to 2.0.0][site-upgrading-2-0-0].
 - **Tested.** 1,820 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,889 endpoint
   tests of AWS's models, 28 fuzz targets for everything that reads what a service sends, the C
   code under sanitizers, and seventeen example programs against AWS Emulator on every push, one of
   them a run under load. And, since 1.7.0, against AWS itself: each of the seventeen parts of
-  [the proof][site-aws-proof] has passed, over three runs, and five of them again in a fourth.
+  [the proof][site-aws-proof] has passed, over three runs with the code of 1.7.0, and all but
+  `refresh` over three with the code of 2.0.0.
 
 ## Quick start
 
@@ -783,8 +786,8 @@ against the real service. What runs with real credentials is [the proof on AWS
 itself][site-aws-proof], new in 1.7.0: a workflow started by hand, and once a week for five of
 its parts where a repository names a role. It makes real things in an account, asks them
 through the library and deletes them. Each of its seventeen parts has passed, in one account
-and one region, over three runs of 29 December 2026 and not in one; a fourth run had five of
-them pass again on the code of the release. That page has each
+and one region, over three runs of 29 December 2026 and not in one, with the code of 1.7.0; all
+but `refresh` have passed with the code of 2.0.0, over three runs of 31 December 2026. That page has each
 part, what it shows, and what the runs found. What no part calls, bearer tokens and endpoint
 discovery among them, has met the emulator or scripted peers alone.
 

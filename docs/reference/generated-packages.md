@@ -256,7 +256,9 @@ In all of them:
   member that has a default in the model, and an idempotency token, is an `Option` though the model
   requires it;
 - in anything a service answers with, every member is an `Option`, lists and maps included, whatever
-  the model requires. A structure that is both sent and answered is one type, and has the members of
+  the model requires. AWS does leave out what its models require: on AWS itself, an answer of Amazon SQS
+  to `SendMessageBatch` in which no entry failed came without its required member `Failed`
+  ([what the proof found](/project/aws-proof#found-2-0-0)). A structure that is both sent and answered is one type, and has the members of
   an answer;
 - the defaults of the model are neither written into a structure nor sent: see
   [Limits](/project/limits#defaults);

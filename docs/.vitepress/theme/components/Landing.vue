@@ -402,7 +402,7 @@ const mapping = [
             <li>
               <b>Run against AWS itself since 1.7.0, in part.</b> A workflow makes real things in a real account and asks
               them through the library: each of its seventeen parts has passed, over three runs, in one account and one
-              region, and five of them again in a fourth run, on the code of the release. What no part calls has met AWS Emulator or scripted peers alone, and on every push it is still
+              region, with the code of 1.7.0, and all but one, <code>refresh</code>, over three more with the code of 2.0.0. What no part calls has met AWS Emulator or scripted peers alone, and on every push it is still
               the emulator that stands in for AWS.
             </li>
             <li><b>Only the latest release gets fixes.</b></li>

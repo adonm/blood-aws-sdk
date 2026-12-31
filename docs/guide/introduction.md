@@ -95,8 +95,8 @@ It is young, and the language under it is early pre-alpha:
   push, and one of them has met a service, Amazon Transcribe, over TLS; the others have met none.
 - It has been run against AWS itself since 1.7.0, and in part: a [workflow](/project/aws-proof)
   makes real things in a real account and asks them through the library. Each of its seventeen
-  parts has passed, over three runs, in one account and one region, and five of them again in a
-  fourth run, on the code of the release. On every push
+  parts has passed, over three runs, in one account and one region, with the code of 1.7.0, and
+  all but one, `refresh`, over three more with the code of 2.0.0. On every push
   AWS Emulator stands in for AWS: the signatures rest on AWS's published test vectors and on the
   emulator, which verifies every request it is sent. What neither the emulator serves nor a
   part of that workflow calls has met scripted peers alone: [Limits](/project/limits#not-verified).

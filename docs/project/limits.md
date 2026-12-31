@@ -21,9 +21,10 @@ pass again on the code of the release:
 what had failed before. Those runs were of the code of 1.7.0. 1.7.1 is a patch release whose
 fixes are tested offline: the proof was not run again, and nothing of 1.7.1 was run against
 AWS. Nor was anything of 1.8.0, which is 1.7.1 on Blood 0.0.27, or of 1.8.1, which is 1.8.0
-on Blood 0.0.28: no program built by Blood 0.0.27 or 0.0.28 has met AWS. And nor was anything of
-2.0.0, which changes how errors, retries, events and answers are read: what the runs showed of
-those they showed of 1.7.0.
+on Blood 0.0.28. The code of 2.0.0, which changes how errors, retries, events and answers are read,
+has [passed sixteen of the parts](/project/aws-proof#ran-2-0-0), over three runs of 31 December 2026
+and not in one: every part but `refresh`, so the renewal of credentials was seen with the code of
+1.7.0 alone.
 
 So this page says of each thing one of two: that a part of the proof passed with it on AWS,
 which is named; or that it has met an emulator or a scripted peer alone, and nothing of AWS.
@@ -93,7 +94,8 @@ neither; Lambda's own Runtime API has never stalled in front of it.
 
 [What the runtime does with an answer Lambda refuses](/reference/lambda-runtime#refused), and with an
 invocation that comes without an event, is new in 2.0.0. It follows AWS's runtime for Rust and AWS's
-documentation, and has met a server of the tests: no run has shown a refusal of AWS Lambda.
+documentation, and has met a server of the tests: no run has shown a refusal of AWS Lambda, and no part
+of the proof provokes one.
 
 [An external extension](/guide/lambda#extensions), new in 1.5.0, has met the same emulator:
 started from `/opt/extensions` beside a function, it registered, was told of two
@@ -1284,7 +1286,8 @@ left:
   DynamoDB throttles, `Simple` made three tries with its pauses, the standard strategy four,
   and every call was held to a retry quota of 10 tokens, which ran out on the run of
   29 December 2026.
-  Those runs were of 1.7.0, with its pauses and costs. No run has seen a service ask for a pause,
+  Those figures are of 1.7.0, with its pauses and costs. The two parts have passed with the code of
+  2.0.0 too, and `load` held the layers to the pauses and costs of 2.0.0. No run has seen a service ask for a pause,
   and what the adaptive layer does against a
   service is a question of that part, which fails nothing.
 - A default that follows the AWS SDKs, such as the number of tries or the size of the quota, may

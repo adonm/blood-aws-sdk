@@ -143,6 +143,8 @@ nobody named. A program could not tell that from what AWS had said. 2.0.0 takes 
 - **Part of it the compiler does not show**: error codes, the pauses of the retries, the names of the
   attributes of a span. [What behaves differently](/guide/upgrading#behaviour-2-0-0) lists it.
 - **Blood, the CRT and AWS's models are those of 1.8.1.**
+- **It was run against AWS.** Sixteen of the seventeen parts of [the proof](/project/aws-proof#ran-2-0-0),
+  all but `refresh`, passed with its code, over three runs of 31 December 2026 and not in one.
 
 [From 1.x to 2.0.0](/guide/upgrading#to-2-0-0) has each change with what to write instead.
 
@@ -919,7 +921,8 @@ when what its first line names comes, or [when a user asks](#after-1-7-0).
 *Done in part in 1.7.0.* Through 1.6.0 no signed request of this library had been accepted by
 AWS. The [proof on AWS itself](/project/aws-proof#ran) changed that for what its parts call:
 each of the seventeen has passed, over three runs of 29 December 2026, in one account and one
-region, and five of them again in a fourth run, on the code of the release. In them AWS answered in each of the seven protocols, and one call went to each of 377
+region, and five of them again in a fourth run, on the code of 1.7.0. All but `refresh` have passed
+with the code of 2.0.0 too, over three runs of 31 December 2026. In the runs of 1.7.0 AWS answered in each of the seven protocols, and one call went to each of 377
 services, most of which took its signature and refused the call, because the caller may not make it.
 See [Limits](/project/limits#not-verified).
 

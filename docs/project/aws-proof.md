@@ -14,8 +14,12 @@ says, thing by thing, what that leaves.
 ## What has run on AWS {#ran}
 
 The workflow has run in an account of the maintainer, in `us-east-1`, from GitHub Actions,
-with a role assumed through OpenID Connect and no stored key. Each of the seventeen parts
-has passed there, over three runs of 29 December 2026, and a fourth run of that day had five
+with a role assumed through OpenID Connect and no stored key. It ran for 1.7.0, on
+29 December 2026, and for [2.0.0](#ran-2-0-0), on 31 December 2026.
+
+### The code of 1.7.0 {#ran-1-7-0}
+
+Each of the seventeen parts has passed there, over three runs of 29 December 2026, and a fourth run of that day had five
 of them pass again, on the commit that carries the version 1.7.0. No run had every part pass:
 
 | Part | Passed on AWS |
@@ -28,15 +32,15 @@ of them pass again, on the commit that carries the version 1.7.0. No run had eve
 Between the runs, what had failed was changed, in the library or in the proof:
 [What the parts found](#found). So the ten parts of the first row passed before those
 changes. Five of them ran once more after all of them, in the last row, and passed; `streams`,
-`cloudfront`, `elasticache`, `rds` and `mrap` have not run since the first. The changes to the library after `66cef68` are the chunks of
+`cloudfront`, `elasticache`, `rds` and `mrap` did not run again for 1.7.0. The changes to the library after `66cef68` are the chunks of
 a streamed upload, the name of a host without an address,
 `baws lambda package --dynamic`, and one of the Lambda runtime (an invocation handed with
 `Connection: close`). The parts `transfer`, `services` and `app` ran with them, and so did
 `lambda`, `events` and `examples` in the last row. After `1fc0161`, 1.7.0 changes pages of this site,
 the version number, and the pin of AWS's models with what is written from it: the catalog of
 `baws add`, the line of each checked-in client that records the commit, and the table of
-the part `services`, which has [one call more](#services). No part has run
-on AWS since the models moved. The last job of each of the four runs found nothing left in the
+the part `services`, which has [one call more](#services). No part ran
+on AWS between that move of the models and the runs of 2.0.0. The last job of each of the four runs found nothing left in the
 account.
 
 **Nothing of 1.7.1 was run against AWS.** 1.7.1 is a patch release, of what a review of the
@@ -53,12 +57,8 @@ comments aside, and it is tested offline.
 **Nor was anything of 1.8.1**, which is 1.8.0 on Blood 0.0.28: no line of code changed for
 it, comments aside, and the proof was not run again with that compiler either.
 
-**Nor has anything of 2.0.0 run there yet.** 2.0.0 changes how the library reads errors, answers and
-events, its retries and its Lambda runtime, so what the table shows of those it shows of 1.7.0. The
-programs of the proof were changed with the library, and type-check.
-
 What those passes showed, with figures of the run of 29 December 2026 in which each part
-passed:
+passed, so of the code of 1.7.0:
 
 - **`app`**: four functions that link the CRT started on AWS Lambda, on x86-64, and called
   AWS as their execution role, packaged as the part packages them:
@@ -101,6 +101,32 @@ passed:
 - **`streams`**: the five checks of Bedrock ran, and passed; none was skipped.
 - **`lambda`**: asked for telemetry over TCP, AWS Lambda took the subscription, and the
   extension read two reports off the stream.
+
+### The code of 2.0.0 {#ran-2-0-0}
+
+2.0.0 changes how the library reads errors, answers and events, its retries and its Lambda
+runtime, and the programs of the proof were changed with it. Sixteen of the seventeen parts have
+passed with its code, over three runs of 31 December 2026. `refresh` was not run, and no run had
+every part pass:
+
+| Part | Passed on AWS |
+|---|---|
+| `lambda`, `events`, `signing`, `examples`, `telemetry` | In <a :href="$facts.repository + '/actions/runs/52897726744'" target="_blank" rel="noreferrer">run 52897726744</a>, of those five, at commit `d289785` |
+| The same five once more, and `credentials`, `streams`, `mrap`, `cloudfront`, `services`, `elasticache`, `transfer`, `memorydb` | In <a :href="$facts.repository + '/actions/runs/52900459850'" target="_blank" rel="noreferrer">run 52900459850</a>, of every part but `refresh`, at commit `d289785`. `load`, `app` and `rds` failed in it |
+| `load`, `app`, `rds` | In <a :href="$facts.repository + '/actions/runs/52907746602'" target="_blank" rel="noreferrer">run 52907746602</a>, of those three, at commit `5323a07` |
+
+`load` and `app` failed for one cause, which was in the programs of the proof and not in the
+library: [what Amazon SQS leaves out of an answer](#found-2-0-0). `rds` failed before it reached the
+library: `AuthorizeSecurityGroupIngress`, which the part asks of Amazon EC2 with the AWS CLI, was
+answered `Unavailable`, "The service is unavailable. Please try again shortly." Between the two
+commits four files changed, all of them programs under `aws-proof/`, so the library is the same in
+the three runs. The last job of each of them found nothing left in the account.
+
+What these runs do not show of 2.0.0: the renewal of credentials, which is the part `refresh`; and
+[an answer that AWS Lambda refuses](/reference/lambda-runtime#refused), one that is too large or
+too late, which no part provokes.
+
+### What "passed" says {#passed}
 
 A part passes when none of its checks failed. A check that is `skipped` fails nothing, and
 says why: the part `streams` passes too where Amazon Bedrock refuses the account, with its
@@ -230,7 +256,7 @@ from documentation alone is under [What the first run may trip over](#assumption
 | `elasticache` | A user, a user group, a serverless cache of Valkey with a public endpoint | [The token](/guide/credentials#elasticache-tokens) signs the user in (`AUTH`, then `PING`), and one that was changed is refused |
 | `rds` | A `db.t4g.micro` of PostgreSQL, a security group for the address of the run | [The token](/guide/credentials#database-tokens) signs a database user in, with `psql` over TLS that is verified, and one that was changed is refused |
 | `transfer` | Three buckets, one of them in a second region and one that keeps versions; a directory bucket; an access point | [`aws.s3transfer`](/guide/s3) with a file of 300 MiB: up in 38 parts, four at once, with a CRC64NVME of the whole object, back in ranges, and the same file by `cmp` and `sha256sum`; every checksum a multipart upload can state, of the whole object and of its parts, as S3 keeps it; the same 300 MiB written as they come with a checksum behind them and read as they arrive, in a process that never holds a third of them; a body of unknown length; an upload whose source breaks and one that is cut off, which leave no part; a stated checksum, a part and a streamed body that are wrong, each refused; `CopyObject` and `UploadPartCopy`; a key of spaces, `+`, `%`, `?`, `#` and three scripts; tags that are not ASCII; SSE-S3 and SSE-KMS; versions listed in pages and deleted with `DeleteObjects`; presigned PUT and GET of 8 MiB sent by `curl`; a directory bucket with one session for five calls; an access point; a bucket in another region through `aws.Call.S3Redirect`; the dual-stack and FIPS endpoints; a download through a proxy that cuts connections, sent again range by range, and a stream that fails where it is cut |
-| `load` | Two tables, three queues, a stream of two shards | Many calls at once, for minutes: 200 tasks that each put an item and read it back at the same moment, every 400 ms for 150 s (some 75,000 round trips, each held against what was put), with the calls a second, the latency of each operation at p50, p90 and p99, the requests the retry layer sent again, the memory of the process thirty seconds in and at the end (32 MiB more fail the check) and its descriptors before and after; `BatchWriteItem` until nothing comes back unprocessed; a table of 1 WCU that DynamoDB throttles, on which the [retry layers](/guide/retries-logging) are counted try by try: three tries and pauses of 250 to 500 ms and 500 to 1,000 ms for `Simple`, four tries that each say which they are in `amz-sdk-request` for the standard strategy, and a quota of 10 tokens that every call is held against, retry by retry, whatever DynamoDB chose to throttle; 5,000 messages through Amazon SQS in batches from 50 tasks, received and deleted by 40, none lost and the duplicates counted; a long poll; a FIFO queue whose eight groups each arrive in order and whose repeated batch is taken once; `PutRecords` at three times what a shard takes, the records that failed put again, and both shards read back; a scope cut off with 150 calls under way, each of which ends as `Cancelled`, after which the same pools serve 200 calls |
+| `load` | Two tables, three queues, a stream of two shards | Many calls at once, for minutes: 200 tasks that each put an item and read it back at the same moment, every 400 ms for 150 s (some 75,000 round trips, each held against what was put), with the calls a second, the latency of each operation at p50, p90 and p99, the requests the retry layer sent again, the memory of the process thirty seconds in and at the end (32 MiB more fail the check) and its descriptors before and after; `BatchWriteItem` until nothing comes back unprocessed; a table of 1 WCU that DynamoDB throttles, on which the [retry layers](/guide/retries-logging) are counted try by try: three tries and pauses of 25 to 50 ms and 50 to 100 ms for `Simple` (250 to 500 ms and 500 to 1,000 ms up to 1.8.1), four tries that each say which they are in `amz-sdk-request` for the standard strategy, and a quota of 10 tokens that every call is held against, retry by retry, whatever DynamoDB chose to throttle; 5,000 messages through Amazon SQS in batches from 50 tasks, received and deleted by 40, none lost and the duplicates counted; a long poll; a FIFO queue whose eight groups each arrive in order and whose repeated batch is taken once; `PutRecords` at three times what a shard takes, the records that failed put again, and both shards read back; a scope cut off with 150 calls under way, each of which ends as `Cancelled`, after which the same pools serve 200 calls |
 | `services` | Nothing | [One call to every service](#services) that has a call which asks for nothing: 377 of the 457 services AWS's models had on the day of the run, each through its generated client, in seven protocols; and where a call goes: 17 regions, the FIPS and dual-stack endpoints, the services with one endpoint for the world |
 | `memorydb` | A cluster of one node, a function inside its VPC | The same for [Amazon MemoryDB](/guide/credentials#memorydb-tokens), whose clusters have no public endpoint: the token is made by the library and tried by a function of Python inside the VPC. The slowest part |
 | `mrap` | A bucket and a Multi-Region Access Point | An object through the access point, which takes Signature Version 4A and nothing else |
@@ -304,7 +330,7 @@ address its endpoint rules give, with a signature the service accepts, and the a
 read in the protocol of the service: restJson1 217, awsJson1_1 88, awsJson1_0 47, awsQuery
 15, rpcv2Cbor 6, restXml 3, ec2Query 1. Since then the pin has moved to the models of 28
 December 2026, which have 458 services, and the table has a 378th call, `ListProfiles` of
-`kiro-admin`, over awsJson1_0: that call has not been made on AWS. The table of what is called is
+`kiro-admin`, over awsJson1_0: that call was first made on AWS in the run of 2.0.0. The table of what is called is
 `aws-proof/services/table.tsv`, written by rule from AWS's models
 (`aws-proof/services/pick.py`): for each service the first operation, by a fixed order,
 that begins with List, Describe or Get and asks for nothing. Of the 80 services without a call, 78 have no
@@ -490,6 +516,17 @@ what AWS answered:
   the class `unreadable`. The operation is served at a data endpoint that `GetDataEndpoint`
   names for a stream. That is the service's doing, and the one line of
   `aws-proof/services/known.tsv`.
+
+The runs of 2.0.0, on 31 December 2026, showed one thing more: {#found-2-0-0}
+
+- **Amazon SQS leaves out a member its model requires.** When no entry failed, the answers of
+  `SendMessageBatch` and `DeleteMessageBatch` do not have the member `Failed`, which the model
+  of SQS marks as required. The client of 2.0.0 hands over `.None`, as
+  [every member of an answer is an `Option`](/reference/generated-packages#types-blood);
+  the programs of the parts `load` and `app` required the member, and failed. They now read its
+  absence as no entry (`entries` of `aws-proof/programs/proof.blood` and of
+  `aws-proof/app/clients.blood`), and both parts have passed since. Nothing of the library
+  changed for it.
 
 Left out, and why: an Application Load Balancer as a source of events, which bills from
 its first minute and takes minutes to come up; a REST API of API Gateway; the examples that
