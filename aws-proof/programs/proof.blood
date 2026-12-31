@@ -20,6 +20,17 @@ pub fn need<T: std.Clone>(value: Option<T>, what: str) -> T fails { aws.Error } 
     }
 }
 
+/// The entries of a batch answer that SQS leaves out when it has none: on AWS itself the
+/// member `Failed` is absent from an answer in which nothing failed, though the model of
+/// SQS marks it required (seen on 31 December 2026). Absent is read here as no entry,
+/// which is what SQS means by it; the client itself hands over the `Option` as it came.
+pub fn entries<T: std.Clone>(value: Option<Vec<T>>) -> Vec<T> {
+    match value {
+        .Some(present) => present.clone(),
+        .None => [],
+    }
+}
+
 /// What a program fails with when it was not started as `usage` says.
 pub fn usage(usage: str) -> aws.Error {
     aws.Error { kind: .Config, code: "Usage", message: "run it as: ${usage}" }

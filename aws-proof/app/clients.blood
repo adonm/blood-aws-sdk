@@ -25,6 +25,17 @@ pub fn need<T: std.Clone>(value: Option<T>, what: str) -> T fails { aws.Error } 
     }
 }
 
+/// The entries of a batch answer that SQS leaves out when it has none: on AWS itself the
+/// member `Failed` is absent from an answer in which nothing failed, though the model of
+/// SQS marks it required (seen on 31 December 2026). Absent is read here as no entry,
+/// which is what SQS means by it; the client itself hands over the `Option` as it came.
+pub fn entries<T: std.Clone>(value: Option<Vec<T>>) -> Vec<T> {
+    match value {
+        .Some(present) => present.clone(),
+        .None => [],
+    }
+}
+
 /// The variable `name` of the environment, which has to be set.
 pub fn setting(name: str) -> str needs { std.sys.Env } fails { aws.Error } {
     let .Some(value) = std.sys.Env.var_non_empty(name) else {

@@ -1233,7 +1233,7 @@ priv fn send_all(queue_url: str, entries: Vec<aws.sqs.SendMessageBatchRequestEnt
         let at = std.sys.Clock.now()
         let answer = timed(SEND_BATCH, at, try aws.sqs.Sqs.send_message_batch(aws.sqs.SendMessageBatchRequest { queue_url: queue_url.clone(), entries: left.clone() }))?
         let taken = proof.need(answer.successful, "Successful")?
-        let failed = proof.need(answer.failed, "Failed")?
+        let failed = proof.entries(answer.failed)
         if taken.len() + failed.len() != left.len() {
             fail proof.unexpected("${left.len()} messages were sent in a batch, and SQS answers for ${taken.len()} taken and ${failed.len()} failed")
         }
@@ -1272,7 +1272,7 @@ priv fn receiver(queue_url: str, until: u64) needs { aws.sqs.Sqs, Meter, Seen, s
         }
         let at = std.sys.Clock.now()
         let deleted = timed(DELETE_BATCH, at, try aws.sqs.Sqs.delete_message_batch(aws.sqs.DeleteMessageBatchRequest { queue_url: queue_url.clone(), entries }))?
-        let failed = proof.need(deleted.failed, "Failed")?
+        let failed = proof.entries(deleted.failed)
         if !failed.is_empty() { Meter.wrong("SQS could not delete ${failed.len()} messages of a batch: ${failed[0].code ?? "no code"}") }
     }
 }
@@ -1386,7 +1386,7 @@ priv fn send_group(queue_url: str, group: u64, from: u64, to: u64) needs { aws.s
     let answer = timed(SEND_BATCH, at, try aws.sqs.Sqs.send_message_batch(aws.sqs.SendMessageBatchRequest { queue_url: queue_url.clone(), entries }))?
     // A batch of a group that was taken in part would have to be sent again in its order:
     // here it fails the check.
-    let failed = proof.need(answer.failed, "Failed")?
+    let failed = proof.entries(answer.failed)
     if !failed.is_empty() { fail proof.unexpected("SQS failed ${failed.len()} messages of a batch of the group ${group}: ${failed[0].code ?? "no code"}") }
 }
 
@@ -1421,7 +1421,7 @@ priv fn fifo_receiver(queue_url: str, total: u64, until: u64) needs { aws.sqs.Sq
         }
         let at = std.sys.Clock.now()
         let deleted = timed(DELETE_BATCH, at, try aws.sqs.Sqs.delete_message_batch(aws.sqs.DeleteMessageBatchRequest { queue_url: queue_url.clone(), entries }))?
-        let failed = proof.need(deleted.failed, "Failed")?
+        let failed = proof.entries(deleted.failed)
         if !failed.is_empty() { Meter.wrong("SQS could not delete ${failed.len()} messages of a batch: ${failed[0].code ?? "no code"}") }
     }
 }

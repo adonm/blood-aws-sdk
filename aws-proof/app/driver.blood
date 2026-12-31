@@ -660,7 +660,7 @@ priv fn fanout(n: Names) needs { aws.sqs.Sqs, std.sys.Stdio } fails { aws.Error 
         }
         if !handles.is_empty() {
             let deleted = aws.sqs.Sqs.delete_message_batch(aws.sqs.DeleteMessageBatchRequest { queue_url: url.clone(), entries: handles })?
-            let failed = proof.app.need(deleted.failed, "Failed")?
+            let failed = proof.app.entries(deleted.failed)
             if !failed.is_empty() { fail proof.app.unexpected("DeleteMessageBatch could not delete ${failed.len()} messages: ${failed[0].code ?? "no code"}") }
         }
     }
@@ -712,7 +712,7 @@ priv fn batch(n: Names) needs { aws.dynamodb.DynamoDb, aws.sqs.Sqs, std.sys.Cloc
     entries.push(aws.sqs.SendMessageBatchRequestEntry { id: "poison", message_body: std.json.encode(proof.app.Work { key: POISON_KEY, mode: "poison" }) })
     let sent = aws.sqs.Sqs.send_message_batch(aws.sqs.SendMessageBatchRequest { queue_url: work_url.clone(), entries })?
     let taken = proof.app.need(sent.successful, "Successful")?
-    let refused = proof.app.need(sent.failed, "Failed")?
+    let refused = proof.app.entries(sent.failed)
     proof.app.say("SendMessageBatch: ${taken.len()} messages sent, ${refused.len()} refused")
     if !refused.is_empty() || taken.len() != BATCH_GOOD + 1 { fail proof.app.unexpected("SendMessageBatch did not take the five messages") }
 
