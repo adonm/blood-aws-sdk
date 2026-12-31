@@ -140,16 +140,12 @@ derive aws.lambda_runtime.events.ActiveMqMessage: Default
 derive aws.lambda_runtime.events.AlbRequestContext: Default
 derive aws.lambda_runtime.events.AlbTargetGroup: Default
 derive aws.lambda_runtime.events.AlbTargetGroupRequest: Default
-derive aws.lambda_runtime.events.AlbTargetGroupResponse: Default
 derive aws.lambda_runtime.events.ApiGatewayIdentity: Default
 derive aws.lambda_runtime.events.ApiGatewayProxyRequest: Default
 derive aws.lambda_runtime.events.ApiGatewayProxyRequestContext: Default
-derive aws.lambda_runtime.events.ApiGatewayProxyResponse: Default
 derive aws.lambda_runtime.events.ApiGatewayV2HttpRequest: Default
-derive aws.lambda_runtime.events.ApiGatewayV2HttpResponse: Default
-derive aws.lambda_runtime.events.BatchItemFailure: Default
+derive aws.lambda_runtime.events.CloudFormationCustomResourceOutcome: Eq
 derive aws.lambda_runtime.events.CloudFormationCustomResourceRequest: Default
-derive aws.lambda_runtime.events.CloudFormationCustomResourceResponse: Default
 derive aws.lambda_runtime.events.CloudWatchLogsData: Default
 derive aws.lambda_runtime.events.CloudWatchLogsEvent: Default
 derive aws.lambda_runtime.events.CloudWatchLogsLogEvent: Default
@@ -203,34 +199,31 @@ derive aws.lambda_runtime.events.DocumentDbNamespace: Default
 derive aws.lambda_runtime.events.DocumentDbRecord: Default
 derive aws.lambda_runtime.events.DocumentDbTruncatedArray: Default
 derive aws.lambda_runtime.events.DocumentDbUpdateDescription: Default
-derive aws.lambda_runtime.events.DynamoDbBatchResponse: Default
 derive aws.lambda_runtime.events.DynamoDbEvent: Default
 derive aws.lambda_runtime.events.DynamoDbIdentity: Default
 derive aws.lambda_runtime.events.DynamoDbRecord: Default
 derive aws.lambda_runtime.events.DynamoDbStreamRecord: Default
 derive aws.lambda_runtime.events.FirehoseEvent: Default
 derive aws.lambda_runtime.events.FirehoseKinesisMetadata: Default
-derive aws.lambda_runtime.events.FirehoseOtfMetadata: Default
+derive aws.lambda_runtime.events.FirehoseOtfOperation: Copy
+derive aws.lambda_runtime.events.FirehoseOtfOperation: Eq
 derive aws.lambda_runtime.events.FirehoseRecord: Default
-derive aws.lambda_runtime.events.FirehoseResponse: Default
 derive aws.lambda_runtime.events.FirehoseResponseMetadata: Default
-derive aws.lambda_runtime.events.FirehoseResponseRecord: Default
+derive aws.lambda_runtime.events.FirehoseResult: Copy
+derive aws.lambda_runtime.events.FirehoseResult: Eq
 derive aws.lambda_runtime.events.HttpDescription: Default
 derive aws.lambda_runtime.events.HttpRequestContext: Default
 derive aws.lambda_runtime.events.IotConnectionMetadata: Default
 derive aws.lambda_runtime.events.IotCustomAuthorizerRequest: Default
-derive aws.lambda_runtime.events.IotCustomAuthorizerResponse: Default
 derive aws.lambda_runtime.events.IotHttpContext: Default
 derive aws.lambda_runtime.events.IotMqttContext: Default
 derive aws.lambda_runtime.events.IotPreProvisioningHookRequest: Default
-derive aws.lambda_runtime.events.IotPreProvisioningHookResponse: Default
 derive aws.lambda_runtime.events.IotProtocolData: Default
 derive aws.lambda_runtime.events.IotTlsContext: Default
 derive aws.lambda_runtime.events.KafkaEvent: Default
 derive aws.lambda_runtime.events.KafkaHeader: Default
 derive aws.lambda_runtime.events.KafkaRecord: Default
 derive aws.lambda_runtime.events.KafkaSchemaMetadata: Default
-derive aws.lambda_runtime.events.KinesisBatchResponse: Default
 derive aws.lambda_runtime.events.KinesisEvent: Default
 derive aws.lambda_runtime.events.KinesisEventRecord: Default
 derive aws.lambda_runtime.events.KinesisRecord: Default
@@ -239,9 +232,9 @@ derive aws.lambda_runtime.events.RabbitMqEvent: Default
 derive aws.lambda_runtime.events.RabbitMqMessage: Default
 derive aws.lambda_runtime.events.S3BatchJob: Default
 derive aws.lambda_runtime.events.S3BatchJobEvent: Default
-derive aws.lambda_runtime.events.S3BatchJobResponse: Default
-derive aws.lambda_runtime.events.S3BatchJobResult: Default
 derive aws.lambda_runtime.events.S3BatchJobTask: Default
+derive aws.lambda_runtime.events.S3BatchResultCode: Copy
+derive aws.lambda_runtime.events.S3BatchResultCode: Eq
 derive aws.lambda_runtime.events.S3Bucket: Default
 derive aws.lambda_runtime.events.S3Entity: Default
 derive aws.lambda_runtime.events.S3Event: Default
@@ -250,7 +243,8 @@ derive aws.lambda_runtime.events.S3Object: Default
 derive aws.lambda_runtime.events.S3RequestParameters: Default
 derive aws.lambda_runtime.events.SecretsManagerRotationEvent: Default
 derive aws.lambda_runtime.events.SesCommonHeaders: Default
-derive aws.lambda_runtime.events.SesDisposition: Default
+derive aws.lambda_runtime.events.SesDispositionValue: Copy
+derive aws.lambda_runtime.events.SesDispositionValue: Eq
 derive aws.lambda_runtime.events.SesEvent: Default
 derive aws.lambda_runtime.events.SesHeader: Default
 derive aws.lambda_runtime.events.SesMail: Default
@@ -263,7 +257,6 @@ derive aws.lambda_runtime.events.SnsEvent: Default
 derive aws.lambda_runtime.events.SnsMessage: Default
 derive aws.lambda_runtime.events.SnsMessageAttribute: Default
 derive aws.lambda_runtime.events.SnsRecord: Default
-derive aws.lambda_runtime.events.SqsBatchResponse: Default
 derive aws.lambda_runtime.events.SqsEvent: Default
 derive aws.lambda_runtime.events.SqsMessage: Default
 derive aws.lambda_runtime.events.SqsMessageAttribute: Default
@@ -286,6 +279,11 @@ enum aws.XRaySampling
 enum aws.cloudfront_signer.Hash
 enum aws.lambda_runtime.TelemetryProtocol
 enum aws.lambda_runtime.TelemetryRefusal
+enum aws.lambda_runtime.events.CloudFormationCustomResourceOutcome
+enum aws.lambda_runtime.events.FirehoseOtfOperation
+enum aws.lambda_runtime.events.FirehoseResult
+enum aws.lambda_runtime.events.S3BatchResultCode
+enum aws.lambda_runtime.events.SesDispositionValue
 enum aws.otlp.Temporality
 enum aws.s3transfer.ObjectChecksum
 enum aws.s3transfer.UploadAnswer
@@ -614,7 +612,7 @@ field aws.lambda_runtime.events.AlbTargetGroupRequest.query_string_parameters: O
 field aws.lambda_runtime.events.AlbTargetGroupRequest.request_context: AlbRequestContext
 field aws.lambda_runtime.events.AlbTargetGroupResponse.body: Option<str> = .None
 field aws.lambda_runtime.events.AlbTargetGroupResponse.headers: Option<Map<str, str>> = .None
-field aws.lambda_runtime.events.AlbTargetGroupResponse.is_base64_encoded: bool = false
+field aws.lambda_runtime.events.AlbTargetGroupResponse.is_base64_encoded: bool
 field aws.lambda_runtime.events.AlbTargetGroupResponse.multi_value_headers: Option<Map<str, Vec<str>>> = .None
 field aws.lambda_runtime.events.AlbTargetGroupResponse.status_code: u16
 field aws.lambda_runtime.events.AlbTargetGroupResponse.status_description: Option<str> = .None
@@ -662,7 +660,7 @@ field aws.lambda_runtime.events.ApiGatewayProxyRequestContext.resource_path: str
 field aws.lambda_runtime.events.ApiGatewayProxyRequestContext.stage: str
 field aws.lambda_runtime.events.ApiGatewayProxyResponse.body: Option<str> = .None
 field aws.lambda_runtime.events.ApiGatewayProxyResponse.headers: Option<Map<str, str>> = .None
-field aws.lambda_runtime.events.ApiGatewayProxyResponse.is_base64_encoded: bool = false
+field aws.lambda_runtime.events.ApiGatewayProxyResponse.is_base64_encoded: Option<bool> = .None
 field aws.lambda_runtime.events.ApiGatewayProxyResponse.multi_value_headers: Option<Map<str, Vec<str>>> = .None
 field aws.lambda_runtime.events.ApiGatewayProxyResponse.status_code: u16
 field aws.lambda_runtime.events.ApiGatewayV2HttpRequest.body: Option<str> = .None
@@ -680,7 +678,7 @@ field aws.lambda_runtime.events.ApiGatewayV2HttpRequest.version: str
 field aws.lambda_runtime.events.ApiGatewayV2HttpResponse.body: Option<str> = .None
 field aws.lambda_runtime.events.ApiGatewayV2HttpResponse.cookies: Option<Vec<str>> = .None
 field aws.lambda_runtime.events.ApiGatewayV2HttpResponse.headers: Option<Map<str, str>> = .None
-field aws.lambda_runtime.events.ApiGatewayV2HttpResponse.is_base64_encoded: bool = false
+field aws.lambda_runtime.events.ApiGatewayV2HttpResponse.is_base64_encoded: Option<bool> = .None
 field aws.lambda_runtime.events.ApiGatewayV2HttpResponse.status_code: u16
 field aws.lambda_runtime.events.BatchItemFailure.item_identifier: str
 field aws.lambda_runtime.events.CloudFormationCustomResourceRequest.logical_resource_id: str = ""
@@ -694,13 +692,12 @@ field aws.lambda_runtime.events.CloudFormationCustomResourceRequest.response_url
 field aws.lambda_runtime.events.CloudFormationCustomResourceRequest.service_token: Option<str> = .None
 field aws.lambda_runtime.events.CloudFormationCustomResourceRequest.stack_id: str = ""
 field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.data: Option<std.json.Value> = .None
-field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.logical_resource_id: str = ""
-field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.no_echo: bool = false
-field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.physical_resource_id: str = ""
-field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.reason: Option<str> = .None
-field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.request_id: str = ""
-field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.stack_id: str = ""
-field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.status: str = ""
+field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.logical_resource_id: str
+field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.no_echo: Option<bool> = .None
+field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.outcome: CloudFormationCustomResourceOutcome
+field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.physical_resource_id: str
+field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.request_id: str
+field aws.lambda_runtime.events.CloudFormationCustomResourceResponse.stack_id: str
 field aws.lambda_runtime.events.CloudWatchLogsData.log_events: Vec<CloudWatchLogsLogEvent> = []
 field aws.lambda_runtime.events.CloudWatchLogsData.log_group: str = ""
 field aws.lambda_runtime.events.CloudWatchLogsData.log_stream: str = ""
@@ -968,20 +965,25 @@ field aws.lambda_runtime.events.FirehoseKinesisMetadata.partition_key: str = ""
 field aws.lambda_runtime.events.FirehoseKinesisMetadata.sequence_number: str = ""
 field aws.lambda_runtime.events.FirehoseKinesisMetadata.shard_id: str = ""
 field aws.lambda_runtime.events.FirehoseKinesisMetadata.subsequence_number: i64 = 0
-field aws.lambda_runtime.events.FirehoseOtfMetadata.destination_database_name: str = ""
-field aws.lambda_runtime.events.FirehoseOtfMetadata.destination_table_name: str = ""
-field aws.lambda_runtime.events.FirehoseOtfMetadata.operation: str = ""
+field aws.lambda_runtime.events.FirehoseMskResponse.records: Vec<FirehoseMskResponseRecord>
+field aws.lambda_runtime.events.FirehoseMskResponseRecord.kafka_record_value: aws.Blob
+field aws.lambda_runtime.events.FirehoseMskResponseRecord.metadata: Option<FirehoseResponseMetadata> = .None
+field aws.lambda_runtime.events.FirehoseMskResponseRecord.record_id: str
+field aws.lambda_runtime.events.FirehoseMskResponseRecord.result: FirehoseResult
+field aws.lambda_runtime.events.FirehoseOtfMetadata.destination_database_name: str
+field aws.lambda_runtime.events.FirehoseOtfMetadata.destination_table_name: str
+field aws.lambda_runtime.events.FirehoseOtfMetadata.operation: Option<FirehoseOtfOperation> = .None
 field aws.lambda_runtime.events.FirehoseRecord.approximate_arrival_timestamp: i64 = 0
 field aws.lambda_runtime.events.FirehoseRecord.data: aws.Blob
 field aws.lambda_runtime.events.FirehoseRecord.kinesis_record_metadata: Option<FirehoseKinesisMetadata> = .None
 field aws.lambda_runtime.events.FirehoseRecord.record_id: str = ""
-field aws.lambda_runtime.events.FirehoseResponse.records: Vec<FirehoseResponseRecord> = []
+field aws.lambda_runtime.events.FirehoseResponse.records: Vec<FirehoseResponseRecord>
 field aws.lambda_runtime.events.FirehoseResponseMetadata.otf_metadata: Option<FirehoseOtfMetadata> = .None
 field aws.lambda_runtime.events.FirehoseResponseMetadata.partition_keys: Option<Map<str, str>> = .None
 field aws.lambda_runtime.events.FirehoseResponseRecord.data: aws.Blob
 field aws.lambda_runtime.events.FirehoseResponseRecord.metadata: Option<FirehoseResponseMetadata> = .None
-field aws.lambda_runtime.events.FirehoseResponseRecord.record_id: str = ""
-field aws.lambda_runtime.events.FirehoseResponseRecord.result: str = ""
+field aws.lambda_runtime.events.FirehoseResponseRecord.record_id: str
+field aws.lambda_runtime.events.FirehoseResponseRecord.result: FirehoseResult
 field aws.lambda_runtime.events.HttpDescription.method: str
 field aws.lambda_runtime.events.HttpDescription.path: str
 field aws.lambda_runtime.events.HttpDescription.protocol: str
@@ -1005,9 +1007,9 @@ field aws.lambda_runtime.events.IotCustomAuthorizerRequest.protocols: Option<Vec
 field aws.lambda_runtime.events.IotCustomAuthorizerRequest.signature_verified: Option<bool> = .None
 field aws.lambda_runtime.events.IotCustomAuthorizerRequest.token: Option<str> = .None
 field aws.lambda_runtime.events.IotCustomAuthorizerResponse.disconnect_after_in_seconds: Option<i64> = .None
-field aws.lambda_runtime.events.IotCustomAuthorizerResponse.is_authenticated: bool = false
-field aws.lambda_runtime.events.IotCustomAuthorizerResponse.policy_documents: Vec<std.json.Value> = []
-field aws.lambda_runtime.events.IotCustomAuthorizerResponse.principal_id: str = ""
+field aws.lambda_runtime.events.IotCustomAuthorizerResponse.is_authenticated: bool
+field aws.lambda_runtime.events.IotCustomAuthorizerResponse.policy_documents: Vec<std.json.Value>
+field aws.lambda_runtime.events.IotCustomAuthorizerResponse.principal_id: str
 field aws.lambda_runtime.events.IotCustomAuthorizerResponse.refresh_after_in_seconds: Option<i64> = .None
 field aws.lambda_runtime.events.IotHttpContext.headers: Option<Map<str, str>> = .None
 field aws.lambda_runtime.events.IotHttpContext.query_string: Option<str> = .None
@@ -1020,7 +1022,7 @@ field aws.lambda_runtime.events.IotPreProvisioningHookRequest.claim_certificate_
 field aws.lambda_runtime.events.IotPreProvisioningHookRequest.client_id: Option<str> = .None
 field aws.lambda_runtime.events.IotPreProvisioningHookRequest.parameters: Option<Map<str, str>> = .None
 field aws.lambda_runtime.events.IotPreProvisioningHookRequest.template_arn: Option<str> = .None
-field aws.lambda_runtime.events.IotPreProvisioningHookResponse.allow_provisioning: bool = false
+field aws.lambda_runtime.events.IotPreProvisioningHookResponse.allow_provisioning: bool
 field aws.lambda_runtime.events.IotPreProvisioningHookResponse.parameter_overrides: Option<Map<str, str>> = .None
 field aws.lambda_runtime.events.IotProtocolData.http: Option<IotHttpContext> = .None
 field aws.lambda_runtime.events.IotProtocolData.mqtt: Option<IotMqttContext> = .None
@@ -1092,9 +1094,9 @@ field aws.lambda_runtime.events.S3BatchJobEvent.tasks: Vec<S3BatchJobTask>
 field aws.lambda_runtime.events.S3BatchJobResponse.invocation_id: str
 field aws.lambda_runtime.events.S3BatchJobResponse.invocation_schema_version: str
 field aws.lambda_runtime.events.S3BatchJobResponse.results: Vec<S3BatchJobResult>
-field aws.lambda_runtime.events.S3BatchJobResponse.treat_missing_keys_as: str
-field aws.lambda_runtime.events.S3BatchJobResult.result_code: str
-field aws.lambda_runtime.events.S3BatchJobResult.result_string: str
+field aws.lambda_runtime.events.S3BatchJobResponse.treat_missing_keys_as: Option<S3BatchResultCode> = .None
+field aws.lambda_runtime.events.S3BatchJobResult.result_code: S3BatchResultCode
+field aws.lambda_runtime.events.S3BatchJobResult.result_string: Option<str> = .None
 field aws.lambda_runtime.events.S3BatchJobResult.task_id: str
 field aws.lambda_runtime.events.S3BatchJobTask.s3_bucket: Option<str> = .None
 field aws.lambda_runtime.events.S3BatchJobTask.s3_bucket_arn: Option<str> = .None
@@ -1139,7 +1141,7 @@ field aws.lambda_runtime.events.SesCommonHeaders.return_path: Option<str> = .Non
 field aws.lambda_runtime.events.SesCommonHeaders.sender: Option<Vec<str>> = .None
 field aws.lambda_runtime.events.SesCommonHeaders.subject: Option<str> = .None
 field aws.lambda_runtime.events.SesCommonHeaders.to: Option<Vec<str>> = .None
-field aws.lambda_runtime.events.SesDisposition.disposition: str = ""
+field aws.lambda_runtime.events.SesDisposition.disposition: SesDispositionValue
 field aws.lambda_runtime.events.SesEvent.records: Vec<SesRecord> = []
 field aws.lambda_runtime.events.SesHeader.name: str = ""
 field aws.lambda_runtime.events.SesHeader.value: str = ""
@@ -1363,7 +1365,7 @@ fn aws.lambda_runtime.TelemetryReceived.is_whole(r: TelemetryReceived) -> bool
 fn aws.lambda_runtime.TelemetrySubscribed.said(s: TelemetrySubscribed) -> Option<str>
 fn aws.lambda_runtime.TelemetryTracing.trace_parent(t: TelemetryTracing) -> Option<aws.TraceParent>
 fn aws.lambda_runtime.endpoint() -> str needs { std.sys.Env } fails { aws.Error }
-fn aws.lambda_runtime.events.CloudFormationCustomResourceRequest.answer(request: CloudFormationCustomResourceRequest, status: str, physical_resource_id: str) -> CloudFormationCustomResourceResponse
+fn aws.lambda_runtime.events.CloudFormationCustomResourceRequest.answer(request: CloudFormationCustomResourceRequest, outcome: CloudFormationCustomResourceOutcome, physical_resource_id: str) -> CloudFormationCustomResourceResponse fails { aws.Error }
 fn aws.lambda_runtime.events.CloudWatchLogsRawData.decode(raw: CloudWatchLogsRawData) -> CloudWatchLogsData fails { aws.Error }
 fn aws.lambda_runtime.events.CloudWatchLogsRawData.decode_within(raw: CloudWatchLogsRawData, max_bytes: u64) -> CloudWatchLogsData fails { aws.Error }
 fn aws.lambda_runtime.events.DocumentDbChange.changed_at(change: DocumentDbChange) -> Option<std.time.Timestamp> fails { aws.Error }
@@ -1504,11 +1506,15 @@ impl std.Json for aws.lambda_runtime.events.DynamoDbStreamRecord
 impl std.Json for aws.lambda_runtime.events.EventBridgeEvent
 impl std.Json for aws.lambda_runtime.events.FirehoseEvent
 impl std.Json for aws.lambda_runtime.events.FirehoseKinesisMetadata
+impl std.Json for aws.lambda_runtime.events.FirehoseMskResponse
+impl std.Json for aws.lambda_runtime.events.FirehoseMskResponseRecord
 impl std.Json for aws.lambda_runtime.events.FirehoseOtfMetadata
+impl std.Json for aws.lambda_runtime.events.FirehoseOtfOperation
 impl std.Json for aws.lambda_runtime.events.FirehoseRecord
 impl std.Json for aws.lambda_runtime.events.FirehoseResponse
 impl std.Json for aws.lambda_runtime.events.FirehoseResponseMetadata
 impl std.Json for aws.lambda_runtime.events.FirehoseResponseRecord
+impl std.Json for aws.lambda_runtime.events.FirehoseResult
 impl std.Json for aws.lambda_runtime.events.HttpDescription
 impl std.Json for aws.lambda_runtime.events.HttpRequestContext
 impl std.Json for aws.lambda_runtime.events.IotConnectionMetadata
@@ -1535,6 +1541,7 @@ impl std.Json for aws.lambda_runtime.events.S3BatchJobEvent
 impl std.Json for aws.lambda_runtime.events.S3BatchJobResponse
 impl std.Json for aws.lambda_runtime.events.S3BatchJobResult
 impl std.Json for aws.lambda_runtime.events.S3BatchJobTask
+impl std.Json for aws.lambda_runtime.events.S3BatchResultCode
 impl std.Json for aws.lambda_runtime.events.S3Bucket
 impl std.Json for aws.lambda_runtime.events.S3Entity
 impl std.Json for aws.lambda_runtime.events.S3Event
@@ -1545,6 +1552,7 @@ impl std.Json for aws.lambda_runtime.events.S3RequestParameters
 impl std.Json for aws.lambda_runtime.events.SecretsManagerRotationEvent
 impl std.Json for aws.lambda_runtime.events.SesCommonHeaders
 impl std.Json for aws.lambda_runtime.events.SesDisposition
+impl std.Json for aws.lambda_runtime.events.SesDispositionValue
 impl std.Json for aws.lambda_runtime.events.SesEvent
 impl std.Json for aws.lambda_runtime.events.SesHeader
 impl std.Json for aws.lambda_runtime.events.SesMail
@@ -1812,6 +1820,8 @@ struct aws.lambda_runtime.events.DynamoDbStreamRecord
 struct aws.lambda_runtime.events.EventBridgeEvent
 struct aws.lambda_runtime.events.FirehoseEvent
 struct aws.lambda_runtime.events.FirehoseKinesisMetadata
+struct aws.lambda_runtime.events.FirehoseMskResponse
+struct aws.lambda_runtime.events.FirehoseMskResponseRecord
 struct aws.lambda_runtime.events.FirehoseOtfMetadata
 struct aws.lambda_runtime.events.FirehoseRecord
 struct aws.lambda_runtime.events.FirehoseResponse
@@ -1933,6 +1943,20 @@ variant aws.lambda_runtime.TelemetryRefusal.QueueFull
 variant aws.lambda_runtime.TelemetryRefusal.StreamFailed
 variant aws.lambda_runtime.TelemetryRefusal.TooLargeForQueue
 variant aws.lambda_runtime.TelemetryRefusal.TooManyStreams
+variant aws.lambda_runtime.events.CloudFormationCustomResourceOutcome.Failed { reason: str }
+variant aws.lambda_runtime.events.CloudFormationCustomResourceOutcome.Success { reason: Option<str> = .None }
+variant aws.lambda_runtime.events.FirehoseOtfOperation.Delete
+variant aws.lambda_runtime.events.FirehoseOtfOperation.Insert
+variant aws.lambda_runtime.events.FirehoseOtfOperation.Update
+variant aws.lambda_runtime.events.FirehoseResult.Dropped
+variant aws.lambda_runtime.events.FirehoseResult.Ok
+variant aws.lambda_runtime.events.FirehoseResult.ProcessingFailed
+variant aws.lambda_runtime.events.S3BatchResultCode.PermanentFailure
+variant aws.lambda_runtime.events.S3BatchResultCode.Succeeded
+variant aws.lambda_runtime.events.S3BatchResultCode.TemporaryFailure
+variant aws.lambda_runtime.events.SesDispositionValue.Continue
+variant aws.lambda_runtime.events.SesDispositionValue.StopRule
+variant aws.lambda_runtime.events.SesDispositionValue.StopRuleSet
 variant aws.otlp.Temporality.Cumulative
 variant aws.otlp.Temporality.Delta
 variant aws.otlp.Temporality.LowMemory

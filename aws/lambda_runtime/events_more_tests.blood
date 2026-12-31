@@ -216,7 +216,11 @@ test "an e-mail Amazon SES received is read, and the answer that stops its rule 
     assert sam.records.len() == 1 && sam.records[0].ses.mail.common_headers.subject == .Some("Test Subject") && sam.records[0].ses.mail.common_headers.from == .Some(["Jane Doe <janedoe@example.com>"])
     assert sam.records[0].ses.receipt.action.action_type == "Lambda" && sam.records[0].ses.receipt.spam_verdict.status == "PASS" && sam.records[0].ses.receipt.dmarc_verdict is .None
 
-    assert std.json.encode(SesDisposition { disposition: "STOP_RULE" }) == "{\"disposition\":\"STOP_RULE\"}"
+    assert std.json.encode(SesDisposition { disposition: .StopRule }) == "{\"disposition\":\"STOP_RULE\"}"
+    assert std.json.encode(SesDisposition { disposition: .StopRuleSet }) == "{\"disposition\":\"STOP_RULE_SET\"}"
+    assert std.json.encode(SesDisposition { disposition: .Continue }) == "{\"disposition\":\"CONTINUE\"}"
+    assert std.json.decode<SesDisposition>("{\"disposition\":\"STOP_RULE_SET\"}")?.disposition == .StopRuleSet
+    refuses<SesDisposition>("{\"disposition\":\"STOP\"}", "`CONTINUE`, `STOP_RULE` or `STOP_RULE_SET` for SesDisposition.disposition")
 }
 
 test "a notification of SNS that came through a queue of SQS is read from the body of the message" {
@@ -275,12 +279,30 @@ test "a request for a custom resource of CloudFormation is read, and its answer 
     assert create.request_type == "Create" && create.service_token is .None && create.physical_resource_id is .None && create.logical_resource_id == "MyTestResource"
     assert std.json.encode(create.resource_properties) == "{\"StackName\":\"my-stack\",\"List\":[\"1\",\"2\",\"3\"]}"
 
-    let done = create.answer("SUCCESS", "my-resource-1")
+    let done = create.answer(.Success {}, "my-resource-1")?
     done.data = .Some(std.json.decode<std.json.Value>("{\"Endpoint\":\"https://example.invalid\"}")?)
-    assert std.json.encode(done) == "{\"Status\":\"SUCCESS\",\"PhysicalResourceId\":\"my-resource-1\",\"StackId\":\"arn:aws:cloudformation:us-east-1:123456789012:stack/my-stack/guid\",\"RequestId\":\"unique id for this create request\",\"LogicalResourceId\":\"MyTestResource\",\"NoEcho\":false,\"Data\":{\"Endpoint\":\"https://example.invalid\"}}"
-    let failed = update.answer("FAILED", update.physical_resource_id ?? "")
-    failed.reason = .Some("the property Key1 cannot change")
+    assert std.json.encode(done) == "{\"Status\":\"SUCCESS\",\"PhysicalResourceId\":\"my-resource-1\",\"StackId\":\"arn:aws:cloudformation:us-east-1:123456789012:stack/my-stack/guid\",\"RequestId\":\"unique id for this create request\",\"LogicalResourceId\":\"MyTestResource\",\"Data\":{\"Endpoint\":\"https://example.invalid\"}}"
+    let failed = update.answer(.Failed("the property Key1 cannot change"), "custom-resource-f4bd5382-3de3-4caf-b7ad-1be06b899647")?
     assert std.json.encode(failed).starts_with("{\"Status\":\"FAILED\",\"Reason\":\"the property Key1 cannot change\",\"PhysicalResourceId\":\"custom-resource-f4bd5382-3de3-4caf-b7ad-1be06b899647\",\"StackId\":")
+
+    // Issue 32: the answer to a `Delete` has neither `NoEcho` nor `Data`, and one that is
+    // given is kept.
+    let gone = delete.answer(.Success {}, "p")?
+    assert std.json.encode(gone) == "{\"Status\":\"SUCCESS\",\"PhysicalResourceId\":\"p\",\"StackId\":${std.json.encode(delete.stack_id)},\"RequestId\":\"ef70561d-d4ba-42a4-801b-33ad88dafc37\",\"LogicalResourceId\":${std.json.encode(delete.logical_resource_id)}}"
+    let least = "{\"Status\":\"SUCCESS\",\"PhysicalResourceId\":\"p\",\"StackId\":\"s\",\"RequestId\":\"r\",\"LogicalResourceId\":\"l\"}"
+    assert std.json.encode(std.json.decode<CloudFormationCustomResourceResponse>(least)?) == least
+    let most = "{\"Status\":\"SUCCESS\",\"Reason\":\"made\",\"PhysicalResourceId\":\"p\",\"StackId\":\"s\",\"RequestId\":\"r\",\"LogicalResourceId\":\"l\",\"NoEcho\":true,\"Data\":{\"k\":\"v\"}}"
+    let kept: CloudFormationCustomResourceResponse = std.json.decode(most)?
+    assert kept.no_echo == .Some(true) && kept.outcome == .Success { reason: .Some("made") } && std.json.encode(kept) == most
+    // A status that is neither of the two, a failure without its reason and a resource without a name are refused.
+    refuses<CloudFormationCustomResourceResponse>("{\"Status\":\"MAYBE\",\"PhysicalResourceId\":\"p\",\"StackId\":\"s\",\"RequestId\":\"r\",\"LogicalResourceId\":\"l\"}", "`SUCCESS` or `FAILED` for CloudFormationCustomResourceResponse.Status")
+    refuses<CloudFormationCustomResourceResponse>("{\"Status\":\"FAILED\",\"PhysicalResourceId\":\"p\",\"StackId\":\"s\",\"RequestId\":\"r\",\"LogicalResourceId\":\"l\"}", "CloudFormationCustomResourceResponse.Reason, which is missing")
+    let empty = try create.answer(.Success {}, "")
+    let nameless = match empty {
+        .Ok(_) => "it was taken",
+        .Err(why) => "${why.code}: ${why.message}",
+    }
+    assert nameless.starts_with("InvalidInput: ") && nameless.contains("physical_resource_id")
 }
 
 test "a batch of Firehose to transform is read, and the answer is written with its data as base64" {
@@ -303,17 +325,18 @@ test "a batch of Firehose to transform is read, and the answer is written with i
     assert std.text.from_utf8_lossy(direct.records[0].data.bytes.view_of()) == "Hello, this is a test 123."
     refuses<FirehoseEvent>("{\"invocationId\":\"invocationIdExample\",\"deliverySteamArn\":\"arn:aws:kinesis:EXAMPLE\",\"region\":\"us-east-1\",\"records\":[{\"recordId\":\"49546986683135544286507457936321625675700192471156785154\",\"approximateArrivalTimestamp\":1495072949453,\"kinesisRecordMetadata\":{\"sequenceNumber\":\"49545115243490985018280067714973144582180062593244200961\",\"subsequenceNumber\":\"123456\",\"partitionKey\":\"partitionKey-03\",\"shardId\":\"shardId-000000000000\",\"approximateArrivalTimestamp\":1495072949453},\"data\":\"SGVsbG8sIHRoaXMgaXMgYSB0ZXN0IDEyMy4=\"}]}", "a whole number for FirehoseKinesisMetadata.subsequenceNumber")
 
-    // aws-lambda-go, kinesis-firehose-response.json
-    let sample: FirehoseResponse = std.json.decode("{\"records\":[{\"data\":\"SGVsbG8gV29ybGQ=\",\"recordId\":\"record1\",\"result\":\"TRANSFORMED_STATE_OK\",\"metadata\":{\"partitionKeys\":{},\"otfMetadata\":{\"destinationTableName\":\"\",\"destinationDatabaseName\":\"\",\"operation\":\"\"}}},{\"data\":\"SGVsbG8gV29ybGQ=\",\"recordId\":\"record2\",\"result\":\"TRANSFORMED_STATE_DROPPED\",\"metadata\":{\"partitionKeys\":{},\"otfMetadata\":{\"destinationTableName\":\"\",\"destinationDatabaseName\":\"\",\"operation\":\"\"}}},{\"data\":\"SGVsbG8gV29ybGQ=\",\"recordId\":\"record3\",\"result\":\"TransformedStateOk\",\"metadata\":{\"partitionKeys\":{\"iamKey1\":\"iamValue1\",\"iamKey2\":\"iamValue2\"},\"otfMetadata\":{\"destinationTableName\":\"table1\",\"destinationDatabaseName\":\"database1\",\"operation\":\"update\"}}}]}")?
-    assert sample.records.len() == 3 && sample.records[2].result == "TransformedStateOk"
+    // aws-lambda-go, kinesis-firehose-response.json, with the results and the operations AWS
+    // documents in the place of the names of constants and the empty texts that are there.
+    let sample: FirehoseResponse = std.json.decode("{\"records\":[{\"data\":\"SGVsbG8gV29ybGQ=\",\"recordId\":\"record1\",\"result\":\"Ok\",\"metadata\":{\"partitionKeys\":{},\"otfMetadata\":{\"destinationTableName\":\"\",\"destinationDatabaseName\":\"\",\"operation\":\"insert\"}}},{\"data\":\"SGVsbG8gV29ybGQ=\",\"recordId\":\"record2\",\"result\":\"Dropped\",\"metadata\":{\"partitionKeys\":{},\"otfMetadata\":{\"destinationTableName\":\"\",\"destinationDatabaseName\":\"\",\"operation\":\"insert\"}}},{\"data\":\"SGVsbG8gV29ybGQ=\",\"recordId\":\"record3\",\"result\":\"ProcessingFailed\",\"metadata\":{\"partitionKeys\":{\"iamKey1\":\"iamValue1\",\"iamKey2\":\"iamValue2\"},\"otfMetadata\":{\"destinationTableName\":\"table1\",\"destinationDatabaseName\":\"database1\",\"operation\":\"update\"}}}]}")?
+    assert sample.records.len() == 3 && sample.records[0].result == .Ok && sample.records[1].result == .Dropped && sample.records[2].result == .ProcessingFailed
     assert std.json.encode(sample.records[2].metadata) == "{\"partitionKeys\":{\"iamKey1\":\"iamValue1\",\"iamKey2\":\"iamValue2\"},\"otfMetadata\":{\"destinationDatabaseName\":\"database1\",\"destinationTableName\":\"table1\",\"operation\":\"update\"}}"
 
     // An answer: one record transformed, one dropped.
     let keys: Map<str, str> = Map.new()
     keys.insert("customer", "c1")
     let answer = FirehoseResponse { records: [
-        FirehoseResponseRecord { record_id: "record1", result: "Ok", data: aws.Blob.from_text("HELLO WORLD\n"), metadata: .Some(FirehoseResponseMetadata { partition_keys: .Some(keys) }) },
-        FirehoseResponseRecord { record_id: "record2", result: "Dropped", data: aws.Blob { bytes: e.records[1].data.bytes.clone() } },
+        FirehoseResponseRecord { record_id: "record1", result: .Ok, data: aws.Blob.from_text("HELLO WORLD\n"), metadata: .Some(FirehoseResponseMetadata { partition_keys: .Some(keys) }) },
+        FirehoseResponseRecord { record_id: "record2", result: .Dropped, data: aws.Blob { bytes: e.records[1].data.bytes.clone() } },
     ] }
     assert std.json.encode(answer) == "{\"records\":[{\"recordId\":\"record1\",\"result\":\"Ok\",\"data\":\"SEVMTE8gV09STEQK\",\"metadata\":{\"partitionKeys\":{\"customer\":\"c1\"}}},{\"recordId\":\"record2\",\"result\":\"Dropped\",\"data\":\"SGVsbG8gV29ybGQ=\"}]}"
 
@@ -323,6 +346,28 @@ test "a batch of Firehose to transform is read, and the answer is written with i
     refuses<FirehoseRecord>("{\"recordId\":\"r4\",\"approximateArrivalTimestamp\":1,\"data\":{\"a\":1}}", "a text for FirehoseRecord.data")
     refuses<FirehoseRecord>("{\"recordId\":\"r5\",\"approximateArrivalTimestamp\":1}", "FirehoseRecord.data, which is missing")
     refuses<FirehoseResponse>("{\"records\":[{\"recordId\":\"r1\",\"result\":\"ProcessingFailed\",\"data\":\"not base64 !\"}]}", "base64 for FirehoseResponseRecord.data")
+}
+
+/// Issue 34: the payload goes under the key of its source, and never as an empty one nobody
+/// gave; the result is one of the three words of AWS.
+test "an answer to Firehose keeps the payload of its source and takes the three results of AWS" {
+    let msk = "{\"records\":[{\"recordId\":\"r\",\"result\":\"Ok\",\"kafkaRecordValue\":\"AQI=\"}]}"
+    let direct = "{\"records\":[{\"recordId\":\"r\",\"result\":\"Ok\",\"data\":\"AQI=\"}]}"
+    let bytes: Vec<u8> = [1, 2]
+    assert std.json.encode(FirehoseMskResponse { records: [FirehoseMskResponseRecord { record_id: "r", result: .Ok, kafka_record_value: aws.Blob { bytes: bytes.clone() } }] }) == msk
+    assert std.json.encode(FirehoseResponse { records: [FirehoseResponseRecord { record_id: "r", result: .Ok, data: aws.Blob { bytes } }] }) == direct
+    assert std.json.encode(std.json.decode<FirehoseMskResponse>(msk)?) == msk && std.json.encode(std.json.decode<FirehoseResponse>(direct)?) == direct
+    refuses<FirehoseResponse>(msk, "FirehoseResponseRecord.data, which is missing")
+    refuses<FirehoseMskResponse>(direct, "FirehoseMskResponseRecord.kafkaRecordValue, which is missing")
+    refuses<FirehoseMskResponse>("{}", "FirehoseMskResponse.records, which is missing")
+    refuses<FirehoseResponse>("{\"records\":[{\"recordId\":\"r\",\"result\":\"Success\",\"data\":\"AQI=\"}]}", "`Ok`, `Dropped` or `ProcessingFailed` for FirehoseResponseRecord.result")
+
+    // The operation on a table is one of three, and is left out when none is given.
+    let row = FirehoseOtfMetadata { destination_database_name: "d", destination_table_name: "t" }
+    assert std.json.encode(row) == "{\"destinationDatabaseName\":\"d\",\"destinationTableName\":\"t\"}"
+    row.operation = .Some(.Delete)
+    assert std.json.encode(row) == "{\"destinationDatabaseName\":\"d\",\"destinationTableName\":\"t\",\"operation\":\"delete\"}"
+    refuses<FirehoseOtfMetadata>("{\"destinationDatabaseName\":\"d\",\"destinationTableName\":\"t\",\"operation\":\"upsert\"}", "`insert`, `update` or `delete` for FirehoseOtfMetadata.operation")
 }
 
 test "a step of a rotation of Secrets Manager is read" {

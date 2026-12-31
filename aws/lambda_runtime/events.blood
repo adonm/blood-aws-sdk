@@ -49,8 +49,11 @@
 /// `samcli/lib/generated_sample_events/events/`).
 ///
 /// A structure that is the answer of a function (`SqsBatchResponse`,
-/// `ApiGatewayProxyResponse`) keeps plain members for what Lambda requires of the answer,
-/// and is read as strictly as an event is.
+/// `ApiGatewayProxyResponse`) has plain members for what AWS requires of the answer, and is
+/// read as strictly as an event is. Since 2.0.0 such a structure has no `std.Default` and
+/// its required members have no default: one that is forgotten does not compile. A member
+/// AWS does not require is an `Option`, and is not written when it is `.None`; a member
+/// AWS has a closed list of values for is an enum.
 namespace aws.lambda_runtime.events
 
 
@@ -142,7 +145,6 @@ pub struct ApiGatewayV2HttpRequest {
 }
 
 /// What a function answers an HTTP API with payload format 2.0, or a function URL.
-@derive(Default)
 pub struct ApiGatewayV2HttpResponse {
     /// The HTTP status: 200.
     /// In the event: `statusCode`.
@@ -151,9 +153,11 @@ pub struct ApiGatewayV2HttpResponse {
     /// Each as a `Set-Cookie` header would hold it.
     pub cookies: Option<Vec<str>> = .None
     pub body: Option<str> = .None
-    /// Whether `body` is base64 of the bytes to send.
+    /// Whether `body` is base64 of the bytes to send. Nothing is left out of the answer, and
+    /// API Gateway or the
+    /// function URL then takes `body` as it is. Before 2.0.0 `false` was written for it.
     /// In the event: `isBase64Encoded`.
-    pub is_base64_encoded: bool = false
+    pub is_base64_encoded: Option<bool> = .None
 }
 
 // ---- Amazon SQS
@@ -209,10 +213,11 @@ pub struct SqsEvent {
 }
 
 /// One message of a batch that was not processed, or one record of a batch of a stream.
-@derive(Default)
 pub struct BatchItemFailure {
     /// The `message_id` of the message; for a record of Kinesis or of DynamoDB Streams, its
-    /// `sequence_number`.
+    /// `sequence_number`. Lambda counts the whole batch as failed when one of them is empty or
+    /// names no record of the batch
+    /// (https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-errorhandling.html).
     /// In the event: `itemIdentifier`.
     pub item_identifier: str
 }
@@ -220,7 +225,6 @@ pub struct BatchItemFailure {
 /// What a function answers a batch with when its event source mapping reports failures by
 /// item (`ReportBatchItemFailures`): the messages to hand over again. An empty list says the
 /// whole batch is done.
-@derive(Default)
 pub struct SqsBatchResponse {
     /// In the event: `batchItemFailures`.
     pub batch_item_failures: Vec<BatchItemFailure>
@@ -660,7 +664,6 @@ pub struct ApiGatewayProxyRequest {
 }
 
 /// What a function answers a REST API with, or an HTTP API with the payload format 1.0.
-@derive(Default)
 pub struct ApiGatewayProxyResponse {
     /// The HTTP status: 200.
     /// In the event: `statusCode`.
@@ -671,9 +674,10 @@ pub struct ApiGatewayProxyResponse {
     /// In the event: `multiValueHeaders`.
     pub multi_value_headers: Option<Map<str, Vec<str>>> = .None
     pub body: Option<str> = .None
-    /// Whether `body` is base64 of the bytes to send.
+    /// Whether `body` is base64 of the bytes to send. Nothing is left out of the answer, and
+    /// API Gateway then takes `body` as it is. Before 2.0.0 `false` was written for it.
     /// In the event: `isBase64Encoded`.
-    pub is_base64_encoded: bool = false
+    pub is_base64_encoded: Option<bool> = .None
 }
 
 // ---- Application Load Balancer, a Lambda function as a target
@@ -726,7 +730,6 @@ pub struct AlbTargetGroupRequest {
 }
 
 /// What a function answers an Application Load Balancer with.
-@derive(Default)
 pub struct AlbTargetGroupResponse {
     /// The HTTP status: 200.
     /// In the event: `statusCode`.
@@ -740,9 +743,11 @@ pub struct AlbTargetGroupResponse {
     /// In the event: `multiValueHeaders`.
     pub multi_value_headers: Option<Map<str, Vec<str>>> = .None
     pub body: Option<str> = .None
-    /// Whether `body` is base64 of the bytes to send.
+    /// Whether `body` is base64 of the bytes to send. It has to be given: the answer "must
+    /// include the Base64 encoding status, status code, and headers"
+    /// (https://docs.aws.amazon.com/elasticloadbalancing/latest/application/lambda-functions.html).
     /// In the event: `isBase64Encoded`.
-    pub is_base64_encoded: bool = false
+    pub is_base64_encoded: bool
 }
 
 // ---- Amazon SNS
@@ -916,7 +921,6 @@ pub struct DynamoDbEvent {
 /// What a function answers a batch of DynamoDB Streams with when its event source mapping
 /// reports failures by item (`ReportBatchItemFailures`): Lambda hands the batch over again
 /// from the first record named. An empty list says the whole batch is done.
-@derive(Default)
 pub struct DynamoDbBatchResponse {
     /// In the event: `batchItemFailures`.
     pub batch_item_failures: Vec<BatchItemFailure>
@@ -985,7 +989,6 @@ pub struct KinesisEvent {
 /// What a function answers a batch of Kinesis with when its event source mapping reports
 /// failures by item (`ReportBatchItemFailures`): Lambda hands the batch over again from the
 /// first record named. An empty list says the whole batch is done.
-@derive(Default)
 pub struct KinesisBatchResponse {
     /// In the event: `batchItemFailures`.
     pub batch_item_failures: Vec<BatchItemFailure>
@@ -1053,31 +1056,40 @@ pub struct S3BatchJobEvent {
     pub tasks: Vec<S3BatchJobTask>
 }
 
+/// What came of a task of a job: the three codes S3 Batch Operations has
+/// (https://docs.aws.amazon.com/AmazonS3/latest/userguide/batch-ops-invoke-lambda.html).
+/// New in 2.0.0, in the place of a text.
+@derive(Copy, Eq)
+pub enum S3BatchResultCode {
+    /// The task is done.
+    Succeeded
+    /// The task failed for now: S3 invokes the function for it again before the job ends.
+    TemporaryFailure
+    /// The task failed for good.
+    PermanentFailure
+}
+
 /// What came of one task.
-@derive(Default)
 pub struct S3BatchJobResult {
     /// The `task_id` of the task.
     /// In the event: `taskId`.
     pub task_id: str
-    /// `Succeeded`; `TemporaryFailure`, after which S3 invokes the function for the task
-    /// again; `PermanentFailure`, after which it does not.
     /// In the event: `resultCode`.
-    pub result_code: str
-    /// What the report of the job says of the task.
+    pub result_code: S3BatchResultCode
+    /// What the report of the job says of the task. Nothing is left out of the answer.
     /// In the event: `resultString`.
-    pub result_string: str
+    pub result_string: Option<str> = .None
 }
 
 /// What a function answers a job of Amazon S3 Batch Operations with.
-@derive(Default)
 pub struct S3BatchJobResponse {
     /// The `invocation_schema_version` of the event.
     /// In the event: `invocationSchemaVersion`.
     pub invocation_schema_version: str
-    /// What a task counts as whose object is not there: `Succeeded`, `TemporaryFailure` or
-    /// `PermanentFailure`.
+    /// What a task of the event counts as that `results` does not name. Nothing is left out
+    /// of the answer, and S3 then takes `TemporaryFailure`.
     /// In the event: `treatMissingKeysAs`.
-    pub treat_missing_keys_as: str
+    pub treat_missing_keys_as: Option<S3BatchResultCode> = .None
     /// The `invocation_id` of the event.
     /// In the event: `invocationId`.
     pub invocation_id: str

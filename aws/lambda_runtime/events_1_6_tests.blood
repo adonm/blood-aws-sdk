@@ -308,7 +308,7 @@ test "the request of a custom authorizer of AWS IoT is read, and its answer writ
     assert answer.policy_documents.len() == 1
     assert std.json.encode(answer) == "{\"isAuthenticated\":true,\"principalId\":\"xxxxxxxx\",\"disconnectAfterInSeconds\":86400,\"refreshAfterInSeconds\":300,\"policyDocuments\":[{\"Version\":\"2012-10-17\",\"Statement\":[{\"Action\":[\"iot:Publish\"],\"Effect\":\"Allow\",\"Resource\":[\"arn:aws:iot:us-east-1:<your_aws_account_id>:topic/customauthtesting\"]}]}]}"
     // An answer that refuses: the two times are left out, and the list of policies is written empty.
-    assert std.json.encode(IotCustomAuthorizerResponse { principal_id: "unknown" }) == "{\"isAuthenticated\":false,\"principalId\":\"unknown\",\"policyDocuments\":[]}"
+    assert std.json.encode(IotCustomAuthorizerResponse { is_authenticated: false, principal_id: "unknown", policy_documents: [] }) == "{\"isAuthenticated\":false,\"principalId\":\"unknown\",\"policyDocuments\":[]}"
 }
 
 test "the request of a pre-provisioning hook of AWS IoT is read, and its answer written" {
@@ -322,7 +322,7 @@ test "the request of a pre-provisioning hook of AWS IoT is read, and its answer 
     let answer: IotPreProvisioningHookResponse = std.json.decode("{\"allowProvisioning\":true,\"parameterOverrides\":{\"Key1\":\"newCustomValue1\",\"Key2\":\"newCustomValue2\"}}")?
     assert answer.allow_provisioning && ((answer.parameter_overrides ?? Map.new()).get("Key1") ?? "") == "newCustomValue1"
     assert std.json.encode(answer) == "{\"allowProvisioning\":true,\"parameterOverrides\":{\"Key1\":\"newCustomValue1\",\"Key2\":\"newCustomValue2\"}}"
-    assert std.json.encode(IotPreProvisioningHookResponse {}) == "{\"allowProvisioning\":false}"
+    assert std.json.encode(IotPreProvisioningHookResponse { allow_provisioning: false }) == "{\"allowProvisioning\":false}"
     // The message of a rule with a Lambda action has the shape its SQL statement gives it: it is read as anything.
     let selected: std.json.Value = std.json.decode("{\"temperature\":21.5,\"topic\":\"sensors/kitchen\"}")?
     assert ((try selected.get("topic")).ok() ?? std.json.Value.Null).as_str() == .Some("sensors/kitchen")

@@ -722,11 +722,22 @@ pub struct SesEvent {
     pub records: Vec<SesRecord> = []
 }
 
+/// What SES does after the function: the three values of
+/// https://docs.aws.amazon.com/ses/latest/dg/receiving-email-action-lambda.html. New in 2.0.0,
+/// in the place of a text.
+@derive(Copy, Eq)
+pub enum SesDispositionValue {
+    /// `CONTINUE`: the next action, and the next rule.
+    Continue
+    /// `STOP_RULE`: no further action of this rule.
+    StopRule
+    /// `STOP_RULE_SET`: no further action, and no further rule.
+    StopRuleSet
+}
+
 /// What a function invoked with `RequestResponse` answers, to say what SES does next.
-@derive(Default)
 pub struct SesDisposition {
-    /// `CONTINUE`, `STOP_RULE` or `STOP_RULE_SET`.
-    pub disposition: str = ""
+    pub disposition: SesDispositionValue
 }
 
 
@@ -780,30 +791,44 @@ pub struct CloudFormationCustomResourceRequest {
     pub old_resource_properties: Option<std.json.Value> = .None
 }
 
+/// What came of a request to a custom resource: the `Status` of the answer, with its `Reason`.
+/// New in 2.0.0, in the place of two members: CloudFormation requires a reason of a failure
+/// (https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/crpg-ref.html), and a
+/// failure without one does not compile.
+@derive(Eq)
+pub enum CloudFormationCustomResourceOutcome {
+    /// `SUCCESS`: `.Success {}`, or with a reason, which may be left out.
+    Success {
+        reason: Option<str> = .None
+    }
+    /// `FAILED`, and why: `.Failed("the bucket is not empty")`.
+    Failed {
+        reason: str
+    }
+}
+
 /// What the function of a custom resource sends to `response_url`.
 /// `CloudFormationCustomResourceRequest.answer` makes one.
-@derive(Default)
 pub struct CloudFormationCustomResourceResponse {
-    /// `SUCCESS` or `FAILED`.
-    /// In the event: `Status`.
-    pub status: str = ""
-    /// Why; CloudFormation requires it with `FAILED`.
-    /// In the event: `Reason`.
-    pub reason: Option<str> = .None
-    /// The name of the resource. One that differs from the name an `Update` was given makes
+    /// In the event: `Status` and `Reason`.
+    pub outcome: CloudFormationCustomResourceOutcome
+    /// The name of the resource, which is not empty. One that differs from the name an `Update` was given makes
     /// CloudFormation delete the old resource.
     /// In the event: `PhysicalResourceId`.
-    pub physical_resource_id: str = ""
+    pub physical_resource_id: str
     /// In the event: `StackId`.
-    pub stack_id: str = ""
+    pub stack_id: str
     /// In the event: `RequestId`.
-    pub request_id: str = ""
+    pub request_id: str
     /// In the event: `LogicalResourceId`.
-    pub logical_resource_id: str = ""
-    /// Whether `Fn::GetAtt` on the resource is masked in what CloudFormation shows.
+    pub logical_resource_id: str
+    /// Whether `Fn::GetAtt` on the resource is masked in what CloudFormation shows. Only for
+    /// the answer to a `Create` or an `Update`. Nothing is left out of the answer, and
+    /// CloudFormation then does not mask; before 2.0.0 `false` was written, for a `Delete` too.
     /// In the event: `NoEcho`.
-    pub no_echo: bool = false
-    /// What `Fn::GetAtt` reads: an object of names and values. A map of anything in
+    pub no_echo: Option<bool> = .None
+    /// What `Fn::GetAtt` reads: an object of names and values. Only for the answer to a
+    /// `Create` or an `Update`. A map of anything in
     /// aws-lambda-go, of texts in aws-lambda-rust-runtime.
     /// In the event: `Data`.
     pub data: Option<std.json.Value> = .None
@@ -866,15 +891,27 @@ pub struct FirehoseEvent {
     pub records: Vec<FirehoseRecord> = []
 }
 
+/// What becomes of a row in a destination of Apache Iceberg tables: the three values of
+/// https://docs.aws.amazon.com/firehose/latest/dev/apache-iceberg-format-input-record-different.html.
+/// New in 2.0.0, in the place of a text.
+@derive(Copy, Eq)
+pub enum FirehoseOtfOperation {
+    /// `insert`
+    Insert
+    /// `update`
+    Update
+    /// `delete`
+    Delete
+}
+
 /// Where a record goes in a destination of Apache Iceberg tables.
-@derive(Default)
 pub struct FirehoseOtfMetadata {
     /// In the event: `destinationDatabaseName`.
-    pub destination_database_name: str = ""
+    pub destination_database_name: str
     /// In the event: `destinationTableName`.
-    pub destination_table_name: str = ""
-    /// `insert`, `update` or `delete`.
-    pub operation: str = ""
+    pub destination_table_name: str
+    /// Nothing is left out of the answer, and Firehose then inserts.
+    pub operation: Option<FirehoseOtfOperation> = .None
 }
 
 /// What the function says of a record beside its data.
@@ -888,14 +925,26 @@ pub struct FirehoseResponseMetadata {
     pub otf_metadata: Option<FirehoseOtfMetadata> = .None
 }
 
-/// What came of one record.
-@derive(Default)
+/// What came of a record: the three values Firehose takes
+/// (https://docs.aws.amazon.com/firehose/latest/dev/data-transformation-status-model.html).
+/// New in 2.0.0, in the place of a text.
+@derive(Copy, Eq)
+pub enum FirehoseResult {
+    /// The record was transformed.
+    Ok
+    /// The function left the record out on purpose.
+    Dropped
+    /// The record could not be transformed.
+    ProcessingFailed
+}
+
+/// What came of one record of a stream that is written to directly or reads an Amazon Kinesis
+/// data stream. For a stream that reads Amazon MSK it is a `FirehoseMskResponseRecord`.
 pub struct FirehoseResponseRecord {
     /// The `record_id` of the record.
     /// In the event: `recordId`.
-    pub record_id: str = ""
-    /// `Ok`, `Dropped` or `ProcessingFailed`.
-    pub result: str = ""
+    pub record_id: str
+    pub result: FirehoseResult
     /// The record as transformed, written as base64; what it was for the two other results.
     /// Read as the `data` of a `FirehoseRecord` is.
     pub data: aws.Blob
@@ -905,10 +954,33 @@ pub struct FirehoseResponseRecord {
 }
 
 /// What a function answers a batch of Amazon Data Firehose with: one result for every record of
-/// the event, or Firehose counts the batch as failed.
-@derive(Default)
+/// the event, or Firehose counts the batch as failed. For a stream that reads Amazon MSK it is
+/// a `FirehoseMskResponse`.
 pub struct FirehoseResponse {
-    pub records: Vec<FirehoseResponseRecord> = []
+    pub records: Vec<FirehoseResponseRecord>
+}
+
+/// New in 2.0.0. What came of one record of a stream that reads Amazon MSK, whose payload AWS
+/// names `kafkaRecordValue` and not `data`
+/// (https://docs.aws.amazon.com/firehose/latest/dev/data-transformation-status-model.html).
+pub struct FirehoseMskResponseRecord {
+    /// The `recordId` of the record.
+    /// In the event: `recordId`.
+    pub record_id: str
+    pub result: FirehoseResult
+    /// The value of the record as transformed, written as base64; what it was for the two other
+    /// results.
+    /// In the event: `kafkaRecordValue`.
+    pub kafka_record_value: aws.Blob
+    /// Left out when it is nothing.
+    pub metadata: Option<FirehoseResponseMetadata> = .None
+}
+
+/// New in 2.0.0. What a function answers a batch of a stream that reads Amazon MSK with: one
+/// result for every record. There is no structure for the event of such a stream here yet:
+/// read it as a `std.json.Value`.
+pub struct FirehoseMskResponse {
+    pub records: Vec<FirehoseMskResponseRecord>
 }
 
 

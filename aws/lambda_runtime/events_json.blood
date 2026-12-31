@@ -327,7 +327,7 @@ impl std.Json for ApiGatewayProxyResponse {
         aws.internal.json_member_opt<Map<str, str>>(mut out, mut at, mut more, "headers", x.headers)
         aws.internal.json_member_opt<Map<str, Vec<str>>>(mut out, mut at, mut more, "multiValueHeaders", x.multi_value_headers)
         aws.internal.json_member_opt<str>(mut out, mut at, mut more, "body", x.body)
-        aws.internal.json_member<bool>(mut out, mut at, mut more, "isBase64Encoded", x.is_base64_encoded)
+        aws.internal.json_member_opt<bool>(mut out, mut at, mut more, "isBase64Encoded", x.is_base64_encoded)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -336,7 +336,11 @@ impl std.Json for ApiGatewayProxyResponse {
     }
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ApiGatewayProxyResponse fails { std.json.Bad } {
-        let out: ApiGatewayProxyResponse = std.Default.default()
+        let status_code: Option<u16> = .None
+        let headers: Option<Map<str, str>> = .None
+        let multi_value_headers: Option<Map<str, Vec<str>>> = .None
+        let body: Option<str> = .None
+        let is_base64_encoded: Option<bool> = .None
         let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
@@ -347,30 +351,34 @@ impl std.Json for ApiGatewayProxyResponse {
             match key {
                 "statusCode" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.status_code = u16_at(bytes, mut at, depth, "ApiGatewayProxyResponse.statusCode")?
+                    status_code = .Some(u16_at(bytes, mut at, depth, "ApiGatewayProxyResponse.statusCode")?)
                 },
                 "headers" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.headers = opt_value_at<Map<str, str>>(bytes, mut at, depth, "ApiGatewayProxyResponse.headers")?
+                    headers = opt_value_at<Map<str, str>>(bytes, mut at, depth, "ApiGatewayProxyResponse.headers")?
                 },
                 "multiValueHeaders" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.multi_value_headers = opt_value_at<Map<str, Vec<str>>>(bytes, mut at, depth, "ApiGatewayProxyResponse.multiValueHeaders")?
+                    multi_value_headers = opt_value_at<Map<str, Vec<str>>>(bytes, mut at, depth, "ApiGatewayProxyResponse.multiValueHeaders")?
                 },
                 "body" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.body = opt_text_at(bytes, mut at, depth, "ApiGatewayProxyResponse.body")?
+                    body = opt_text_at(bytes, mut at, depth, "ApiGatewayProxyResponse.body")?
                 },
                 "isBase64Encoded" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.is_base64_encoded = flag_at(bytes, mut at, depth, "ApiGatewayProxyResponse.isBase64Encoded")?
+                    is_base64_encoded = opt_flag_at(bytes, mut at, depth, "ApiGatewayProxyResponse.isBase64Encoded")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
-        need(seen, 0, open, "ApiGatewayProxyResponse.statusCode")?
-        need(seen, 4, open, "ApiGatewayProxyResponse.isBase64Encoded")?
-        out
+        ApiGatewayProxyResponse {
+            status_code: given(move status_code, open, "ApiGatewayProxyResponse.statusCode")?,
+            headers,
+            multi_value_headers,
+            body,
+            is_base64_encoded,
+        }
     }
 
     fn absent() -> ApiGatewayProxyResponse fails { std.json.Bad } {
@@ -553,7 +561,12 @@ impl std.Json for AlbTargetGroupResponse {
     }
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> AlbTargetGroupResponse fails { std.json.Bad } {
-        let out: AlbTargetGroupResponse = std.Default.default()
+        let status_code: Option<u16> = .None
+        let status_description: Option<str> = .None
+        let headers: Option<Map<str, str>> = .None
+        let multi_value_headers: Option<Map<str, Vec<str>>> = .None
+        let body: Option<str> = .None
+        let is_base64_encoded: Option<bool> = .None
         let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
@@ -564,34 +577,39 @@ impl std.Json for AlbTargetGroupResponse {
             match key {
                 "statusCode" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.status_code = u16_at(bytes, mut at, depth, "AlbTargetGroupResponse.statusCode")?
+                    status_code = .Some(u16_at(bytes, mut at, depth, "AlbTargetGroupResponse.statusCode")?)
                 },
                 "statusDescription" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.status_description = opt_text_at(bytes, mut at, depth, "AlbTargetGroupResponse.statusDescription")?
+                    status_description = opt_text_at(bytes, mut at, depth, "AlbTargetGroupResponse.statusDescription")?
                 },
                 "headers" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.headers = opt_value_at<Map<str, str>>(bytes, mut at, depth, "AlbTargetGroupResponse.headers")?
+                    headers = opt_value_at<Map<str, str>>(bytes, mut at, depth, "AlbTargetGroupResponse.headers")?
                 },
                 "multiValueHeaders" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.multi_value_headers = opt_value_at<Map<str, Vec<str>>>(bytes, mut at, depth, "AlbTargetGroupResponse.multiValueHeaders")?
+                    multi_value_headers = opt_value_at<Map<str, Vec<str>>>(bytes, mut at, depth, "AlbTargetGroupResponse.multiValueHeaders")?
                 },
                 "body" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.body = opt_text_at(bytes, mut at, depth, "AlbTargetGroupResponse.body")?
+                    body = opt_text_at(bytes, mut at, depth, "AlbTargetGroupResponse.body")?
                 },
                 "isBase64Encoded" => {
                     aws.internal.json_once(mut seen, 5, found, key)?
-                    out.is_base64_encoded = flag_at(bytes, mut at, depth, "AlbTargetGroupResponse.isBase64Encoded")?
+                    is_base64_encoded = .Some(flag_at(bytes, mut at, depth, "AlbTargetGroupResponse.isBase64Encoded")?)
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
-        need(seen, 0, open, "AlbTargetGroupResponse.statusCode")?
-        need(seen, 5, open, "AlbTargetGroupResponse.isBase64Encoded")?
-        out
+        AlbTargetGroupResponse {
+            status_code: given(move status_code, open, "AlbTargetGroupResponse.statusCode")?,
+            status_description,
+            headers,
+            multi_value_headers,
+            body,
+            is_base64_encoded: given(move is_base64_encoded, open, "AlbTargetGroupResponse.isBase64Encoded")?,
+        }
     }
 
     fn absent() -> AlbTargetGroupResponse fails { std.json.Bad } {
@@ -1087,7 +1105,7 @@ impl std.Json for DynamoDbBatchResponse {
     }
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> DynamoDbBatchResponse fails { std.json.Bad } {
-        let out: DynamoDbBatchResponse = std.Default.default()
+        let batch_item_failures: Option<Vec<BatchItemFailure>> = .None
         let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
@@ -1098,13 +1116,14 @@ impl std.Json for DynamoDbBatchResponse {
             match key {
                 "batchItemFailures" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.batch_item_failures = value_at<Vec<BatchItemFailure>>(bytes, mut at, depth, "DynamoDbBatchResponse.batchItemFailures")?
+                    batch_item_failures = .Some(value_at<Vec<BatchItemFailure>>(bytes, mut at, depth, "DynamoDbBatchResponse.batchItemFailures")?)
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
-        need(seen, 0, open, "DynamoDbBatchResponse.batchItemFailures")?
-        out
+        DynamoDbBatchResponse {
+            batch_item_failures: given(move batch_item_failures, open, "DynamoDbBatchResponse.batchItemFailures")?,
+        }
     }
 
     fn absent() -> DynamoDbBatchResponse fails { std.json.Bad } {
@@ -1310,7 +1329,7 @@ impl std.Json for KinesisBatchResponse {
     }
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> KinesisBatchResponse fails { std.json.Bad } {
-        let out: KinesisBatchResponse = std.Default.default()
+        let batch_item_failures: Option<Vec<BatchItemFailure>> = .None
         let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
@@ -1321,13 +1340,14 @@ impl std.Json for KinesisBatchResponse {
             match key {
                 "batchItemFailures" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.batch_item_failures = value_at<Vec<BatchItemFailure>>(bytes, mut at, depth, "KinesisBatchResponse.batchItemFailures")?
+                    batch_item_failures = .Some(value_at<Vec<BatchItemFailure>>(bytes, mut at, depth, "KinesisBatchResponse.batchItemFailures")?)
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
-        need(seen, 0, open, "KinesisBatchResponse.batchItemFailures")?
-        out
+        KinesisBatchResponse {
+            batch_item_failures: given(move batch_item_failures, open, "KinesisBatchResponse.batchItemFailures")?,
+        }
     }
 
     fn absent() -> KinesisBatchResponse fails { std.json.Bad } {
@@ -1486,13 +1506,43 @@ impl std.Json for S3BatchJobEvent {
     }
 }
 
+impl std.Json for S3BatchResultCode {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let word: str = match x {
+            .Succeeded => "Succeeded",
+            .TemporaryFailure => "TemporaryFailure",
+            .PermanentFailure => "PermanentFailure",
+        }
+        std.Json.to_json(word, mut out, mut at)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> S3BatchResultCode fails { std.json.Bad } {
+        S3BatchResultCode.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> S3BatchResultCode fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        let word = word_at(bytes, mut at, "`Succeeded`, `TemporaryFailure` or `PermanentFailure`")?
+        match word {
+            "Succeeded" => .Succeeded,
+            "TemporaryFailure" => .TemporaryFailure,
+            "PermanentFailure" => .PermanentFailure,
+            _ => fail unlisted(bytes, start, "`Succeeded`, `TemporaryFailure` or `PermanentFailure`"),
+        }
+    }
+
+    fn absent() -> S3BatchResultCode fails { std.json.Bad } {
+        fail absent_structure("S3BatchResultCode")
+    }
+}
+
 impl std.Json for S3BatchJobResult {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
         let more = false
         std.json.put(mut out, mut at, "{")
         aws.internal.json_member<str>(mut out, mut at, mut more, "taskId", x.task_id)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "resultCode", x.result_code)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "resultString", x.result_string)
+        aws.internal.json_member<S3BatchResultCode>(mut out, mut at, mut more, "resultCode", x.result_code)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "resultString", x.result_string)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -1501,7 +1551,9 @@ impl std.Json for S3BatchJobResult {
     }
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> S3BatchJobResult fails { std.json.Bad } {
-        let out: S3BatchJobResult = std.Default.default()
+        let task_id: Option<str> = .None
+        let result_code: Option<S3BatchResultCode> = .None
+        let result_string: Option<str> = .None
         let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
@@ -1512,23 +1564,24 @@ impl std.Json for S3BatchJobResult {
             match key {
                 "taskId" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.task_id = text_at(bytes, mut at, depth, "S3BatchJobResult.taskId")?
+                    task_id = .Some(text_at(bytes, mut at, depth, "S3BatchJobResult.taskId")?)
                 },
                 "resultCode" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.result_code = text_at(bytes, mut at, depth, "S3BatchJobResult.resultCode")?
+                    result_code = .Some(value_at<S3BatchResultCode>(bytes, mut at, depth, "S3BatchJobResult.resultCode")?)
                 },
                 "resultString" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.result_string = text_at(bytes, mut at, depth, "S3BatchJobResult.resultString")?
+                    result_string = opt_text_at(bytes, mut at, depth, "S3BatchJobResult.resultString")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
-        need(seen, 0, open, "S3BatchJobResult.taskId")?
-        need(seen, 1, open, "S3BatchJobResult.resultCode")?
-        need(seen, 2, open, "S3BatchJobResult.resultString")?
-        out
+        S3BatchJobResult {
+            task_id: given(move task_id, open, "S3BatchJobResult.taskId")?,
+            result_code: given(move result_code, open, "S3BatchJobResult.resultCode")?,
+            result_string,
+        }
     }
 
     fn absent() -> S3BatchJobResult fails { std.json.Bad } {
@@ -1541,7 +1594,7 @@ impl std.Json for S3BatchJobResponse {
         let more = false
         std.json.put(mut out, mut at, "{")
         aws.internal.json_member<str>(mut out, mut at, mut more, "invocationSchemaVersion", x.invocation_schema_version)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "treatMissingKeysAs", x.treat_missing_keys_as)
+        aws.internal.json_member_opt<S3BatchResultCode>(mut out, mut at, mut more, "treatMissingKeysAs", x.treat_missing_keys_as)
         aws.internal.json_member<str>(mut out, mut at, mut more, "invocationId", x.invocation_id)
         aws.internal.json_member<Vec<S3BatchJobResult>>(mut out, mut at, mut more, "results", x.results)
         std.json.put(mut out, mut at, "}")
@@ -1552,7 +1605,10 @@ impl std.Json for S3BatchJobResponse {
     }
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> S3BatchJobResponse fails { std.json.Bad } {
-        let out: S3BatchJobResponse = std.Default.default()
+        let invocation_schema_version: Option<str> = .None
+        let treat_missing_keys_as: Option<S3BatchResultCode> = .None
+        let invocation_id: Option<str> = .None
+        let results: Option<Vec<S3BatchJobResult>> = .None
         let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
@@ -1563,28 +1619,29 @@ impl std.Json for S3BatchJobResponse {
             match key {
                 "invocationSchemaVersion" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.invocation_schema_version = text_at(bytes, mut at, depth, "S3BatchJobResponse.invocationSchemaVersion")?
+                    invocation_schema_version = .Some(text_at(bytes, mut at, depth, "S3BatchJobResponse.invocationSchemaVersion")?)
                 },
                 "treatMissingKeysAs" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.treat_missing_keys_as = text_at(bytes, mut at, depth, "S3BatchJobResponse.treatMissingKeysAs")?
+                    treat_missing_keys_as = opt_value_at<S3BatchResultCode>(bytes, mut at, depth, "S3BatchJobResponse.treatMissingKeysAs")?
                 },
                 "invocationId" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.invocation_id = text_at(bytes, mut at, depth, "S3BatchJobResponse.invocationId")?
+                    invocation_id = .Some(text_at(bytes, mut at, depth, "S3BatchJobResponse.invocationId")?)
                 },
                 "results" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.results = value_at<Vec<S3BatchJobResult>>(bytes, mut at, depth, "S3BatchJobResponse.results")?
+                    results = .Some(value_at<Vec<S3BatchJobResult>>(bytes, mut at, depth, "S3BatchJobResponse.results")?)
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
-        need(seen, 0, open, "S3BatchJobResponse.invocationSchemaVersion")?
-        need(seen, 1, open, "S3BatchJobResponse.treatMissingKeysAs")?
-        need(seen, 2, open, "S3BatchJobResponse.invocationId")?
-        need(seen, 3, open, "S3BatchJobResponse.results")?
-        out
+        S3BatchJobResponse {
+            invocation_schema_version: given(move invocation_schema_version, open, "S3BatchJobResponse.invocationSchemaVersion")?,
+            treat_missing_keys_as,
+            invocation_id: given(move invocation_id, open, "S3BatchJobResponse.invocationId")?,
+            results: given(move results, open, "S3BatchJobResponse.results")?,
+        }
     }
 
     fn absent() -> S3BatchJobResponse fails { std.json.Bad } {
@@ -1859,7 +1916,7 @@ impl std.Json for ApiGatewayV2HttpResponse {
         aws.internal.json_member_opt<Map<str, str>>(mut out, mut at, mut more, "headers", x.headers)
         aws.internal.json_member_opt<Vec<str>>(mut out, mut at, mut more, "cookies", x.cookies)
         aws.internal.json_member_opt<str>(mut out, mut at, mut more, "body", x.body)
-        aws.internal.json_member<bool>(mut out, mut at, mut more, "isBase64Encoded", x.is_base64_encoded)
+        aws.internal.json_member_opt<bool>(mut out, mut at, mut more, "isBase64Encoded", x.is_base64_encoded)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -1868,7 +1925,11 @@ impl std.Json for ApiGatewayV2HttpResponse {
     }
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ApiGatewayV2HttpResponse fails { std.json.Bad } {
-        let out: ApiGatewayV2HttpResponse = std.Default.default()
+        let status_code: Option<u16> = .None
+        let headers: Option<Map<str, str>> = .None
+        let cookies: Option<Vec<str>> = .None
+        let body: Option<str> = .None
+        let is_base64_encoded: Option<bool> = .None
         let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
@@ -1879,30 +1940,34 @@ impl std.Json for ApiGatewayV2HttpResponse {
             match key {
                 "statusCode" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.status_code = u16_at(bytes, mut at, depth, "ApiGatewayV2HttpResponse.statusCode")?
+                    status_code = .Some(u16_at(bytes, mut at, depth, "ApiGatewayV2HttpResponse.statusCode")?)
                 },
                 "headers" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.headers = opt_value_at<Map<str, str>>(bytes, mut at, depth, "ApiGatewayV2HttpResponse.headers")?
+                    headers = opt_value_at<Map<str, str>>(bytes, mut at, depth, "ApiGatewayV2HttpResponse.headers")?
                 },
                 "cookies" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.cookies = opt_value_at<Vec<str>>(bytes, mut at, depth, "ApiGatewayV2HttpResponse.cookies")?
+                    cookies = opt_value_at<Vec<str>>(bytes, mut at, depth, "ApiGatewayV2HttpResponse.cookies")?
                 },
                 "body" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.body = opt_text_at(bytes, mut at, depth, "ApiGatewayV2HttpResponse.body")?
+                    body = opt_text_at(bytes, mut at, depth, "ApiGatewayV2HttpResponse.body")?
                 },
                 "isBase64Encoded" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.is_base64_encoded = flag_at(bytes, mut at, depth, "ApiGatewayV2HttpResponse.isBase64Encoded")?
+                    is_base64_encoded = opt_flag_at(bytes, mut at, depth, "ApiGatewayV2HttpResponse.isBase64Encoded")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
-        need(seen, 0, open, "ApiGatewayV2HttpResponse.statusCode")?
-        need(seen, 4, open, "ApiGatewayV2HttpResponse.isBase64Encoded")?
-        out
+        ApiGatewayV2HttpResponse {
+            status_code: given(move status_code, open, "ApiGatewayV2HttpResponse.statusCode")?,
+            headers,
+            cookies,
+            body,
+            is_base64_encoded,
+        }
     }
 
     fn absent() -> ApiGatewayV2HttpResponse fails { std.json.Bad } {
@@ -2100,7 +2165,7 @@ impl std.Json for BatchItemFailure {
     }
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> BatchItemFailure fails { std.json.Bad } {
-        let out: BatchItemFailure = std.Default.default()
+        let item_identifier: Option<str> = .None
         let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
@@ -2111,13 +2176,14 @@ impl std.Json for BatchItemFailure {
             match key {
                 "itemIdentifier" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.item_identifier = text_at(bytes, mut at, depth, "BatchItemFailure.itemIdentifier")?
+                    item_identifier = .Some(text_at(bytes, mut at, depth, "BatchItemFailure.itemIdentifier")?)
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
-        need(seen, 0, open, "BatchItemFailure.itemIdentifier")?
-        out
+        BatchItemFailure {
+            item_identifier: given(move item_identifier, open, "BatchItemFailure.itemIdentifier")?,
+        }
     }
 
     fn absent() -> BatchItemFailure fails { std.json.Bad } {
@@ -2138,7 +2204,7 @@ impl std.Json for SqsBatchResponse {
     }
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SqsBatchResponse fails { std.json.Bad } {
-        let out: SqsBatchResponse = std.Default.default()
+        let batch_item_failures: Option<Vec<BatchItemFailure>> = .None
         let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
@@ -2149,13 +2215,14 @@ impl std.Json for SqsBatchResponse {
             match key {
                 "batchItemFailures" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.batch_item_failures = value_at<Vec<BatchItemFailure>>(bytes, mut at, depth, "SqsBatchResponse.batchItemFailures")?
+                    batch_item_failures = .Some(value_at<Vec<BatchItemFailure>>(bytes, mut at, depth, "SqsBatchResponse.batchItemFailures")?)
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
-        need(seen, 0, open, "SqsBatchResponse.batchItemFailures")?
-        out
+        SqsBatchResponse {
+            batch_item_failures: given(move batch_item_failures, open, "SqsBatchResponse.batchItemFailures")?,
+        }
     }
 
     fn absent() -> SqsBatchResponse fails { std.json.Bad } {

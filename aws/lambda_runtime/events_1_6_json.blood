@@ -2084,7 +2084,11 @@ impl std.Json for IotCustomAuthorizerResponse {
     }
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> IotCustomAuthorizerResponse fails { std.json.Bad } {
-        let out: IotCustomAuthorizerResponse = std.Default.default()
+        let is_authenticated: Option<bool> = .None
+        let principal_id: Option<str> = .None
+        let disconnect_after_in_seconds: Option<i64> = .None
+        let refresh_after_in_seconds: Option<i64> = .None
+        let policy_documents: Option<Vec<std.json.Value>> = .None
         let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
@@ -2095,31 +2099,34 @@ impl std.Json for IotCustomAuthorizerResponse {
             match key {
                 "isAuthenticated" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.is_authenticated = flag_at(bytes, mut at, depth, "IotCustomAuthorizerResponse.isAuthenticated")?
+                    is_authenticated = .Some(flag_at(bytes, mut at, depth, "IotCustomAuthorizerResponse.isAuthenticated")?)
                 },
                 "principalId" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.principal_id = text_at(bytes, mut at, depth, "IotCustomAuthorizerResponse.principalId")?
+                    principal_id = .Some(text_at(bytes, mut at, depth, "IotCustomAuthorizerResponse.principalId")?)
                 },
                 "disconnectAfterInSeconds" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.disconnect_after_in_seconds = opt_int_at(bytes, mut at, depth, "IotCustomAuthorizerResponse.disconnectAfterInSeconds")?
+                    disconnect_after_in_seconds = opt_int_at(bytes, mut at, depth, "IotCustomAuthorizerResponse.disconnectAfterInSeconds")?
                 },
                 "refreshAfterInSeconds" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.refresh_after_in_seconds = opt_int_at(bytes, mut at, depth, "IotCustomAuthorizerResponse.refreshAfterInSeconds")?
+                    refresh_after_in_seconds = opt_int_at(bytes, mut at, depth, "IotCustomAuthorizerResponse.refreshAfterInSeconds")?
                 },
                 "policyDocuments" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.policy_documents = value_at<Vec<std.json.Value>>(bytes, mut at, depth, "IotCustomAuthorizerResponse.policyDocuments")?
+                    policy_documents = .Some(value_at<Vec<std.json.Value>>(bytes, mut at, depth, "IotCustomAuthorizerResponse.policyDocuments")?)
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
-        need(seen, 0, open, "IotCustomAuthorizerResponse.isAuthenticated")?
-        need(seen, 1, open, "IotCustomAuthorizerResponse.principalId")?
-        need(seen, 4, open, "IotCustomAuthorizerResponse.policyDocuments")?
-        out
+        IotCustomAuthorizerResponse {
+            is_authenticated: given(move is_authenticated, open, "IotCustomAuthorizerResponse.isAuthenticated")?,
+            principal_id: given(move principal_id, open, "IotCustomAuthorizerResponse.principalId")?,
+            disconnect_after_in_seconds,
+            refresh_after_in_seconds,
+            policy_documents: given(move policy_documents, open, "IotCustomAuthorizerResponse.policyDocuments")?,
+        }
     }
 
     fn absent() -> IotCustomAuthorizerResponse fails { std.json.Bad } {
@@ -2202,7 +2209,8 @@ impl std.Json for IotPreProvisioningHookResponse {
     }
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> IotPreProvisioningHookResponse fails { std.json.Bad } {
-        let out: IotPreProvisioningHookResponse = std.Default.default()
+        let allow_provisioning: Option<bool> = .None
+        let parameter_overrides: Option<Map<str, str>> = .None
         let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
@@ -2213,17 +2221,19 @@ impl std.Json for IotPreProvisioningHookResponse {
             match key {
                 "allowProvisioning" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.allow_provisioning = flag_at(bytes, mut at, depth, "IotPreProvisioningHookResponse.allowProvisioning")?
+                    allow_provisioning = .Some(flag_at(bytes, mut at, depth, "IotPreProvisioningHookResponse.allowProvisioning")?)
                 },
                 "parameterOverrides" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.parameter_overrides = opt_value_at<Map<str, str>>(bytes, mut at, depth, "IotPreProvisioningHookResponse.parameterOverrides")?
+                    parameter_overrides = opt_value_at<Map<str, str>>(bytes, mut at, depth, "IotPreProvisioningHookResponse.parameterOverrides")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
-        need(seen, 0, open, "IotPreProvisioningHookResponse.allowProvisioning")?
-        out
+        IotPreProvisioningHookResponse {
+            allow_provisioning: given(move allow_provisioning, open, "IotPreProvisioningHookResponse.allowProvisioning")?,
+            parameter_overrides,
+        }
     }
 
     fn absent() -> IotPreProvisioningHookResponse fails { std.json.Bad } {

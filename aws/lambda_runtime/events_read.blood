@@ -64,6 +64,31 @@ priv fn need(seen: u64, member: u64, open: u64, what: str) fails { std.json.Bad 
     }
 }
 
+/// The member `what` of an answer, which the structure requires, once the object that starts
+/// at `open` is read: refused when the object did not give it. An answer has no
+/// `std.Default` to start from, so what is read is gathered first and the structure made
+/// from it.
+priv fn given<T>(move value: Option<T>, open: u64, what: str) -> T fails { std.json.Bad } {
+    match move value {
+        .Some(v) => v,
+        .None => fail std.json.Bad { at: open, field: .Some(what.clone()), expected: "${what}, which is missing", found: .Missing },
+    }
+}
+
+/// The refusal of the value at `at`, which is none of the words an enum has: `expected`
+/// lists them. `value_at` adds the name of the member.
+priv fn unlisted(bytes: [u8], at: u64, expected: str) -> std.json.Bad {
+    std.json.Bad { at, field: .None, expected: expected.clone(), found: token_at(bytes, at) }
+}
+
+/// The text of a member that is an enum, as it is written; anything but a text is refused.
+priv fn word_at(bytes: [u8], mut at: u64, expected: str) -> str fails { std.json.Bad } {
+    let start = std.json.skip_ws(bytes, at)
+    if start >= bytes.len() || bytes[start] != '"' { fail unlisted(bytes, start, expected) }
+    at = start
+    std.json.get_str(bytes, mut at)?
+}
+
 /// What `std.Json.absent` of a structure of an event fails with: a structure is never
 /// made from nothing.
 priv fn absent_structure(name: str) -> std.json.Bad {

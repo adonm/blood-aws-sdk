@@ -164,15 +164,26 @@ pub fn SqsMessage.sns_message(message: SqsMessage) -> SnsMessage fails { aws.Err
 
 // ---- AWS CloudFormation: the answer to a custom resource
 
-/// The answer to `request` with the status `status` (`SUCCESS` or `FAILED`), for the
-/// resource the function names `physical_resource_id`: the three ids of the request, given
-/// back. `reason`, `no_echo` and `data` are for the caller to set.
-pub fn CloudFormationCustomResourceRequest.answer(request: CloudFormationCustomResourceRequest, status: str, physical_resource_id: str) -> CloudFormationCustomResourceResponse {
-    let out: CloudFormationCustomResourceResponse = std.Default.default()
-    out.status = status.clone()
-    out.physical_resource_id = physical_resource_id.clone()
-    out.stack_id = request.stack_id.clone()
-    out.request_id = request.request_id.clone()
-    out.logical_resource_id = request.logical_resource_id.clone()
-    out
+/// The answer to `request`, for the resource the function names `physical_resource_id`: the
+/// three ids of the request, given back. `no_echo` and `data` are for the caller to set, and
+/// not for a `Delete`, whose answer CloudFormation takes neither in. An empty
+/// `physical_resource_id` fails, as CloudFormation asks for one that is not.
+///
+///     let done = request.answer(.Success {}, "my-resource-1")?
+///     let failed = request.answer(.Failed("the name is taken"), "my-resource-1")?
+pub fn CloudFormationCustomResourceRequest.answer(request: CloudFormationCustomResourceRequest, outcome: CloudFormationCustomResourceOutcome, physical_resource_id: str) -> CloudFormationCustomResourceResponse fails { aws.Error } {
+    if physical_resource_id.is_empty() {
+        fail aws.Error {
+            kind: .Serialization,
+            code: aws.error.INVALID_INPUT,
+            message: "the answer to the ${request.request_type} of ${request.logical_resource_id} has an empty physical_resource_id: CloudFormation requires one that is not empty",
+        }
+    }
+    CloudFormationCustomResourceResponse {
+        outcome: outcome.clone(),
+        physical_resource_id: physical_resource_id.clone(),
+        stack_id: request.stack_id.clone(),
+        request_id: request.request_id.clone(),
+        logical_resource_id: request.logical_resource_id.clone(),
+    }
 }

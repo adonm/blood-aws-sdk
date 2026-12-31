@@ -42,10 +42,11 @@ test "an HTTP API event is read, with what it leaves out and what it sends as nu
 }
 
 test "the answer to an HTTP API is written with what it has" {
-    assert std.json.encode(ApiGatewayV2HttpResponse { status_code: 204 }) == "{\"statusCode\":204,\"isBase64Encoded\":false}"
+    assert std.json.encode(ApiGatewayV2HttpResponse { status_code: 204 }) == "{\"statusCode\":204}"
+    assert std.json.encode(ApiGatewayV2HttpResponse { status_code: 201, is_base64_encoded: .Some(false) }) == "{\"statusCode\":201,\"isBase64Encoded\":false}"
     let headers: Map<str, str> = Map.new()
     headers.insert("content-type", "text/plain")
-    let full = ApiGatewayV2HttpResponse { status_code: 200, headers: .Some(headers), cookies: .Some(["a=b"]), body: .Some("aGk="), is_base64_encoded: true }
+    let full = ApiGatewayV2HttpResponse { status_code: 200, headers: .Some(headers), cookies: .Some(["a=b"]), body: .Some("aGk="), is_base64_encoded: .Some(true) }
     assert std.json.encode(full) == "{\"statusCode\":200,\"headers\":{\"content-type\":\"text/plain\"},\"cookies\":[\"a=b\"],\"body\":\"aGk=\",\"isBase64Encoded\":true}"
 }
 
@@ -178,13 +179,15 @@ test "a REST API event is read, and the one of the console's test with its nulls
 }
 
 test "the answer to a REST API is written with what it has" {
-    assert std.json.encode(ApiGatewayProxyResponse { status_code: 204 }) == "{\"statusCode\":204,\"isBase64Encoded\":false}"
+    assert std.json.encode(ApiGatewayProxyResponse { status_code: 204 }) == "{\"statusCode\":204}"
     let headers: Map<str, str> = Map.new()
     headers.insert("Content-Type", "text/plain")
     let many: Map<str, Vec<str>> = Map.new()
     many.insert("Set-Cookie", ["a=b", "c=d"])
     let full = ApiGatewayProxyResponse { status_code: 200, headers: .Some(headers), multi_value_headers: .Some(many), body: .Some("hi") }
-    assert std.json.encode(full) == "{\"statusCode\":200,\"headers\":{\"Content-Type\":\"text/plain\"},\"multiValueHeaders\":{\"Set-Cookie\":[\"a=b\",\"c=d\"]},\"body\":\"hi\",\"isBase64Encoded\":false}"
+    assert std.json.encode(full) == "{\"statusCode\":200,\"headers\":{\"Content-Type\":\"text/plain\"},\"multiValueHeaders\":{\"Set-Cookie\":[\"a=b\",\"c=d\"]},\"body\":\"hi\"}"
+    let read: ApiGatewayProxyResponse = std.json.decode("{\"statusCode\":200}")?
+    assert read.status_code == 200 && read.is_base64_encoded is .None
 }
 
 test "an event of an Application Load Balancer is read in both of its forms, and answered" {
@@ -212,7 +215,7 @@ test "an event of an Application Load Balancer is read in both of its forms, and
     assert cookies.len() == 2 && cookies[1] == "cookie-name=cookie-value;Expires=May 8, 2019"
     let plain: Map<str, str> = Map.new()
     plain.insert("Content-Type", "text/plain")
-    let written = AlbTargetGroupResponse { status_code: 200, status_description: .Some("200 OK"), headers: .Some(plain), body: .Some("hi") }
+    let written = AlbTargetGroupResponse { status_code: 200, status_description: .Some("200 OK"), headers: .Some(plain), body: .Some("hi"), is_base64_encoded: false }
     assert std.json.encode(written) == "{\"statusCode\":200,\"statusDescription\":\"200 OK\",\"headers\":{\"Content-Type\":\"text/plain\"},\"body\":\"hi\",\"isBase64Encoded\":false}"
 }
 
@@ -318,15 +321,47 @@ test "a job of S3 Batch Operations is read in both of its schema versions, and a
     // as it stands there.
     let sample = "{\"invocationSchemaVersion\":\"1.0\",\"treatMissingKeysAs\":\"PermanentFailure\",\"invocationId\":\"YXNkbGZqYWRmaiBhc2RmdW9hZHNmZGpmaGFzbGtkaGZza2RmaAo\",\"results\":[{\"taskId\":\"dGFza2lkZ29lc2hlcmUK\",\"resultCode\":\"Succeeded\",\"resultString\":\"[\\\"Mary Major\\\", \\\"John Stiles\\\"]\"}]}"
     let answer: S3BatchJobResponse = std.json.decode(sample)?
-    assert answer.treat_missing_keys_as == "PermanentFailure" && answer.results.len() == 1
-    assert answer.results[0].result_code == "Succeeded" && answer.results[0].result_string == "[\"Mary Major\", \"John Stiles\"]"
+    assert answer.treat_missing_keys_as == .Some(.PermanentFailure) && answer.results.len() == 1
+    assert answer.results[0].result_code == .Succeeded && answer.results[0].result_string == .Some("[\"Mary Major\", \"John Stiles\"]")
     let written = S3BatchJobResponse {
         invocation_schema_version: one.invocation_schema_version.clone() ?? "(none)",
-        treat_missing_keys_as: "PermanentFailure",
+        treat_missing_keys_as: .Some(.PermanentFailure),
         invocation_id: one.invocation_id.clone() ?? "(none)",
-        results: [S3BatchJobResult { task_id: task.task_id.clone() ?? "(none)", result_code: "Succeeded", result_string: "[\"Mary Major\", \"John Stiles\"]" }],
+        results: [S3BatchJobResult { task_id: task.task_id.clone() ?? "(none)", result_code: .Succeeded, result_string: .Some("[\"Mary Major\", \"John Stiles\"]") }],
     }
     assert std.json.encode(written) == sample
+}
+
+/// Issue 36: the codes are the three of AWS, in both places, and what the program does not
+/// give is not written.
+test "an answer to S3 Batch Operations takes the three codes of AWS and no other word, and writes nothing that was not given" {
+    let codes: Vec<S3BatchResultCode> = [.Succeeded, .TemporaryFailure, .PermanentFailure]
+    let words: Vec<str> = ["Succeeded", "TemporaryFailure", "PermanentFailure"]
+    for i in 0..codes.len() {
+        let code = codes[i]
+        let bare = S3BatchJobResponse { invocation_schema_version: "1.0", invocation_id: "i", results: [S3BatchJobResult { task_id: "t", result_code: code }] }
+        let wire = "{\"invocationSchemaVersion\":\"1.0\",\"invocationId\":\"i\",\"results\":[{\"taskId\":\"t\",\"resultCode\":\"${words[i]}\"}]}"
+        assert std.json.encode(bare) == wire
+        let back: S3BatchJobResponse = std.json.decode(wire)?
+        assert back.results[0].result_code == code && back.results[0].result_string is .None && back.treat_missing_keys_as is .None
+        let missing: S3BatchJobResponse = std.json.decode("{\"invocationSchemaVersion\":\"1.0\",\"treatMissingKeysAs\":\"${words[i]}\",\"invocationId\":\"i\",\"results\":[]}")?
+        assert missing.treat_missing_keys_as == .Some(code)
+    }
+    refuses<S3BatchJobResponse>("{\"invocationSchemaVersion\":\"1.0\",\"treatMissingKeysAs\":\"Success\",\"invocationId\":\"i\",\"results\":[]}", "`Succeeded`, `TemporaryFailure` or `PermanentFailure` for S3BatchJobResponse.treatMissingKeysAs")
+    refuses<S3BatchJobResponse>("{\"invocationSchemaVersion\":\"1.0\",\"invocationId\":\"i\",\"results\":[{\"taskId\":\"t\",\"resultCode\":\"Success\"}]}", "`Succeeded`, `TemporaryFailure` or `PermanentFailure` for S3BatchJobResult.resultCode")
+    refuses<S3BatchJobResult>("{\"taskId\":\"t\",\"resultCode\":1}", "`Succeeded`, `TemporaryFailure` or `PermanentFailure` for S3BatchJobResult.resultCode")
+}
+
+/// Issues 35 and 38: a status, or the name of a failed record, that is not there is refused
+/// and not read as 0 or as an empty text.
+test "an answer without its status, or a failure that names no record, is refused" {
+    refuses<ApiGatewayV2HttpResponse>("{\"body\":\"x\"}", "ApiGatewayV2HttpResponse.statusCode, which is missing")
+    refuses<ApiGatewayProxyResponse>("{\"body\":\"x\"}", "ApiGatewayProxyResponse.statusCode, which is missing")
+    refuses<AlbTargetGroupResponse>("{\"isBase64Encoded\":false}", "AlbTargetGroupResponse.statusCode, which is missing")
+    refuses<AlbTargetGroupResponse>("{\"statusCode\":200}", "AlbTargetGroupResponse.isBase64Encoded, which is missing")
+    refuses<SqsBatchResponse>("{\"batchItemFailures\":[{}]}", "BatchItemFailure.itemIdentifier, which is missing")
+    refuses<KinesisBatchResponse>("{\"batchItemFailures\":[{\"itemIdentifier\":null}]}", "BatchItemFailure.itemIdentifier, which is `null`")
+    refuses<DynamoDbBatchResponse>("{\"batchItemFailures\":[{}]}", "BatchItemFailure.itemIdentifier, which is missing")
 }
 
 test "a member of an event of 1.4.0 that is null, of another type or not there is refused by its name, unless it is an Option" {

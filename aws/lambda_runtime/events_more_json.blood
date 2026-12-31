@@ -2271,11 +2271,41 @@ impl std.Json for SesEvent {
     }
 }
 
+impl std.Json for SesDispositionValue {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let word: str = match x {
+            .Continue => "CONTINUE",
+            .StopRule => "STOP_RULE",
+            .StopRuleSet => "STOP_RULE_SET",
+        }
+        std.Json.to_json(word, mut out, mut at)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> SesDispositionValue fails { std.json.Bad } {
+        SesDispositionValue.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> SesDispositionValue fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        let word = word_at(bytes, mut at, "`CONTINUE`, `STOP_RULE` or `STOP_RULE_SET`")?
+        match word {
+            "CONTINUE" => .Continue,
+            "STOP_RULE" => .StopRule,
+            "STOP_RULE_SET" => .StopRuleSet,
+            _ => fail unlisted(bytes, start, "`CONTINUE`, `STOP_RULE` or `STOP_RULE_SET`"),
+        }
+    }
+
+    fn absent() -> SesDispositionValue fails { std.json.Bad } {
+        fail absent_structure("SesDispositionValue")
+    }
+}
+
 impl std.Json for SesDisposition {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
         let more = false
         std.json.put(mut out, mut at, "{")
-        aws.internal.json_member<str>(mut out, mut at, mut more, "disposition", x.disposition)
+        aws.internal.json_member<SesDispositionValue>(mut out, mut at, mut more, "disposition", x.disposition)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -2284,7 +2314,7 @@ impl std.Json for SesDisposition {
     }
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SesDisposition fails { std.json.Bad } {
-        let out: SesDisposition = std.Default.default()
+        let disposition: Option<SesDispositionValue> = .None
         let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
@@ -2295,13 +2325,14 @@ impl std.Json for SesDisposition {
             match key {
                 "disposition" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.disposition = text_at(bytes, mut at, depth, "SesDisposition.disposition")?
+                    disposition = .Some(value_at<SesDispositionValue>(bytes, mut at, depth, "SesDisposition.disposition")?)
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
-        need(seen, 0, open, "SesDisposition.disposition")?
-        out
+        SesDisposition {
+            disposition: given(move disposition, open, "SesDisposition.disposition")?,
+        }
     }
 
     fn absent() -> SesDisposition fails { std.json.Bad } {
@@ -2401,13 +2432,21 @@ impl std.Json for CloudFormationCustomResourceResponse {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
         let more = false
         std.json.put(mut out, mut at, "{")
-        aws.internal.json_member<str>(mut out, mut at, mut more, "Status", x.status)
-        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "Reason", x.reason)
+        match x.outcome {
+            .Success { reason } => {
+                aws.internal.json_member<str>(mut out, mut at, mut more, "Status", "SUCCESS")
+                aws.internal.json_member_opt<str>(mut out, mut at, mut more, "Reason", reason)
+            },
+            .Failed { reason } => {
+                aws.internal.json_member<str>(mut out, mut at, mut more, "Status", "FAILED")
+                aws.internal.json_member<str>(mut out, mut at, mut more, "Reason", reason)
+            },
+        }
         aws.internal.json_member<str>(mut out, mut at, mut more, "PhysicalResourceId", x.physical_resource_id)
         aws.internal.json_member<str>(mut out, mut at, mut more, "StackId", x.stack_id)
         aws.internal.json_member<str>(mut out, mut at, mut more, "RequestId", x.request_id)
         aws.internal.json_member<str>(mut out, mut at, mut more, "LogicalResourceId", x.logical_resource_id)
-        aws.internal.json_member<bool>(mut out, mut at, mut more, "NoEcho", x.no_echo)
+        aws.internal.json_member_opt<bool>(mut out, mut at, mut more, "NoEcho", x.no_echo)
         aws.internal.json_member_opt<std.json.Value>(mut out, mut at, mut more, "Data", x.data)
         std.json.put(mut out, mut at, "}")
     }
@@ -2417,7 +2456,14 @@ impl std.Json for CloudFormationCustomResourceResponse {
     }
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> CloudFormationCustomResourceResponse fails { std.json.Bad } {
-        let out: CloudFormationCustomResourceResponse = std.Default.default()
+        let status: Option<str> = .None
+        let reason: Option<str> = .None
+        let physical_resource_id: Option<str> = .None
+        let stack_id: Option<str> = .None
+        let request_id: Option<str> = .None
+        let logical_resource_id: Option<str> = .None
+        let no_echo: Option<bool> = .None
+        let data: Option<std.json.Value> = .None
         let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
@@ -2428,46 +2474,54 @@ impl std.Json for CloudFormationCustomResourceResponse {
             match key {
                 "Status" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.status = text_at(bytes, mut at, depth, "CloudFormationCustomResourceResponse.Status")?
+                    status = .Some(text_at(bytes, mut at, depth, "CloudFormationCustomResourceResponse.Status")?)
                 },
                 "Reason" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.reason = opt_text_at(bytes, mut at, depth, "CloudFormationCustomResourceResponse.Reason")?
+                    reason = opt_text_at(bytes, mut at, depth, "CloudFormationCustomResourceResponse.Reason")?
                 },
                 "PhysicalResourceId" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.physical_resource_id = text_at(bytes, mut at, depth, "CloudFormationCustomResourceResponse.PhysicalResourceId")?
+                    physical_resource_id = .Some(text_at(bytes, mut at, depth, "CloudFormationCustomResourceResponse.PhysicalResourceId")?)
                 },
                 "StackId" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.stack_id = text_at(bytes, mut at, depth, "CloudFormationCustomResourceResponse.StackId")?
+                    stack_id = .Some(text_at(bytes, mut at, depth, "CloudFormationCustomResourceResponse.StackId")?)
                 },
                 "RequestId" => {
                     aws.internal.json_once(mut seen, 4, found, key)?
-                    out.request_id = text_at(bytes, mut at, depth, "CloudFormationCustomResourceResponse.RequestId")?
+                    request_id = .Some(text_at(bytes, mut at, depth, "CloudFormationCustomResourceResponse.RequestId")?)
                 },
                 "LogicalResourceId" => {
                     aws.internal.json_once(mut seen, 5, found, key)?
-                    out.logical_resource_id = text_at(bytes, mut at, depth, "CloudFormationCustomResourceResponse.LogicalResourceId")?
+                    logical_resource_id = .Some(text_at(bytes, mut at, depth, "CloudFormationCustomResourceResponse.LogicalResourceId")?)
                 },
                 "NoEcho" => {
                     aws.internal.json_once(mut seen, 6, found, key)?
-                    out.no_echo = flag_at(bytes, mut at, depth, "CloudFormationCustomResourceResponse.NoEcho")?
+                    no_echo = opt_flag_at(bytes, mut at, depth, "CloudFormationCustomResourceResponse.NoEcho")?
                 },
                 "Data" => {
                     aws.internal.json_once(mut seen, 7, found, key)?
-                    out.data = opt_value_at<std.json.Value>(bytes, mut at, depth, "CloudFormationCustomResourceResponse.Data")?
+                    data = opt_value_at<std.json.Value>(bytes, mut at, depth, "CloudFormationCustomResourceResponse.Data")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
-        need(seen, 0, open, "CloudFormationCustomResourceResponse.Status")?
-        need(seen, 2, open, "CloudFormationCustomResourceResponse.PhysicalResourceId")?
-        need(seen, 3, open, "CloudFormationCustomResourceResponse.StackId")?
-        need(seen, 4, open, "CloudFormationCustomResourceResponse.RequestId")?
-        need(seen, 5, open, "CloudFormationCustomResourceResponse.LogicalResourceId")?
-        need(seen, 6, open, "CloudFormationCustomResourceResponse.NoEcho")?
-        out
+        let word = given(move status, open, "CloudFormationCustomResourceResponse.Status")?
+        let outcome: CloudFormationCustomResourceOutcome = match word {
+            "SUCCESS" => .Success { reason },
+            "FAILED" => .Failed { reason: given(move reason, open, "CloudFormationCustomResourceResponse.Reason")? },
+            _ => fail std.json.Bad { at: open, field: .Some("CloudFormationCustomResourceResponse.Status"), expected: "`SUCCESS` or `FAILED` for CloudFormationCustomResourceResponse.Status", found: .Str },
+        }
+        CloudFormationCustomResourceResponse {
+            outcome,
+            physical_resource_id: given(move physical_resource_id, open, "CloudFormationCustomResourceResponse.PhysicalResourceId")?,
+            stack_id: given(move stack_id, open, "CloudFormationCustomResourceResponse.StackId")?,
+            request_id: given(move request_id, open, "CloudFormationCustomResourceResponse.RequestId")?,
+            logical_resource_id: given(move logical_resource_id, open, "CloudFormationCustomResourceResponse.LogicalResourceId")?,
+            no_echo,
+            data,
+        }
     }
 
     fn absent() -> CloudFormationCustomResourceResponse fails { std.json.Bad } {
@@ -2653,13 +2707,43 @@ impl std.Json for FirehoseEvent {
     }
 }
 
+impl std.Json for FirehoseOtfOperation {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let word: str = match x {
+            .Insert => "insert",
+            .Update => "update",
+            .Delete => "delete",
+        }
+        std.Json.to_json(word, mut out, mut at)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> FirehoseOtfOperation fails { std.json.Bad } {
+        FirehoseOtfOperation.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> FirehoseOtfOperation fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        let word = word_at(bytes, mut at, "`insert`, `update` or `delete`")?
+        match word {
+            "insert" => .Insert,
+            "update" => .Update,
+            "delete" => .Delete,
+            _ => fail unlisted(bytes, start, "`insert`, `update` or `delete`"),
+        }
+    }
+
+    fn absent() -> FirehoseOtfOperation fails { std.json.Bad } {
+        fail absent_structure("FirehoseOtfOperation")
+    }
+}
+
 impl std.Json for FirehoseOtfMetadata {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
         let more = false
         std.json.put(mut out, mut at, "{")
         aws.internal.json_member<str>(mut out, mut at, mut more, "destinationDatabaseName", x.destination_database_name)
         aws.internal.json_member<str>(mut out, mut at, mut more, "destinationTableName", x.destination_table_name)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "operation", x.operation)
+        aws.internal.json_member_opt<FirehoseOtfOperation>(mut out, mut at, mut more, "operation", x.operation)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -2668,7 +2752,9 @@ impl std.Json for FirehoseOtfMetadata {
     }
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> FirehoseOtfMetadata fails { std.json.Bad } {
-        let out: FirehoseOtfMetadata = std.Default.default()
+        let destination_database_name: Option<str> = .None
+        let destination_table_name: Option<str> = .None
+        let operation: Option<FirehoseOtfOperation> = .None
         let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
@@ -2679,23 +2765,24 @@ impl std.Json for FirehoseOtfMetadata {
             match key {
                 "destinationDatabaseName" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.destination_database_name = text_at(bytes, mut at, depth, "FirehoseOtfMetadata.destinationDatabaseName")?
+                    destination_database_name = .Some(text_at(bytes, mut at, depth, "FirehoseOtfMetadata.destinationDatabaseName")?)
                 },
                 "destinationTableName" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.destination_table_name = text_at(bytes, mut at, depth, "FirehoseOtfMetadata.destinationTableName")?
+                    destination_table_name = .Some(text_at(bytes, mut at, depth, "FirehoseOtfMetadata.destinationTableName")?)
                 },
                 "operation" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.operation = text_at(bytes, mut at, depth, "FirehoseOtfMetadata.operation")?
+                    operation = opt_value_at<FirehoseOtfOperation>(bytes, mut at, depth, "FirehoseOtfMetadata.operation")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
-        need(seen, 0, open, "FirehoseOtfMetadata.destinationDatabaseName")?
-        need(seen, 1, open, "FirehoseOtfMetadata.destinationTableName")?
-        need(seen, 2, open, "FirehoseOtfMetadata.operation")?
-        out
+        FirehoseOtfMetadata {
+            destination_database_name: given(move destination_database_name, open, "FirehoseOtfMetadata.destinationDatabaseName")?,
+            destination_table_name: given(move destination_table_name, open, "FirehoseOtfMetadata.destinationTableName")?,
+            operation,
+        }
     }
 
     fn absent() -> FirehoseOtfMetadata fails { std.json.Bad } {
@@ -2744,12 +2831,42 @@ impl std.Json for FirehoseResponseMetadata {
     }
 }
 
+impl std.Json for FirehoseResult {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let word: str = match x {
+            .Ok => "Ok",
+            .Dropped => "Dropped",
+            .ProcessingFailed => "ProcessingFailed",
+        }
+        std.Json.to_json(word, mut out, mut at)
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> FirehoseResult fails { std.json.Bad } {
+        FirehoseResult.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> FirehoseResult fails { std.json.Bad } {
+        let start = std.json.skip_ws(bytes, at)
+        let word = word_at(bytes, mut at, "`Ok`, `Dropped` or `ProcessingFailed`")?
+        match word {
+            "Ok" => .Ok,
+            "Dropped" => .Dropped,
+            "ProcessingFailed" => .ProcessingFailed,
+            _ => fail unlisted(bytes, start, "`Ok`, `Dropped` or `ProcessingFailed`"),
+        }
+    }
+
+    fn absent() -> FirehoseResult fails { std.json.Bad } {
+        fail absent_structure("FirehoseResult")
+    }
+}
+
 impl std.Json for FirehoseResponseRecord {
     fn to_json(x: Self, mut out: [u8], mut at: u64) {
         let more = false
         std.json.put(mut out, mut at, "{")
         aws.internal.json_member<str>(mut out, mut at, mut more, "recordId", x.record_id)
-        aws.internal.json_member<str>(mut out, mut at, mut more, "result", x.result)
+        aws.internal.json_member<FirehoseResult>(mut out, mut at, mut more, "result", x.result)
         aws.internal.json_member<aws.Blob>(mut out, mut at, mut more, "data", x.data)
         aws.internal.json_member_opt<FirehoseResponseMetadata>(mut out, mut at, mut more, "metadata", x.metadata)
         std.json.put(mut out, mut at, "}")
@@ -2760,7 +2877,10 @@ impl std.Json for FirehoseResponseRecord {
     }
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> FirehoseResponseRecord fails { std.json.Bad } {
-        let out: FirehoseResponseRecord = std.Default.default()
+        let record_id: Option<str> = .None
+        let result: Option<FirehoseResult> = .None
+        let data: Option<aws.Blob> = .None
+        let metadata: Option<FirehoseResponseMetadata> = .None
         let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
@@ -2771,27 +2891,29 @@ impl std.Json for FirehoseResponseRecord {
             match key {
                 "recordId" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.record_id = text_at(bytes, mut at, depth, "FirehoseResponseRecord.recordId")?
+                    record_id = .Some(text_at(bytes, mut at, depth, "FirehoseResponseRecord.recordId")?)
                 },
                 "result" => {
                     aws.internal.json_once(mut seen, 1, found, key)?
-                    out.result = text_at(bytes, mut at, depth, "FirehoseResponseRecord.result")?
+                    result = .Some(value_at<FirehoseResult>(bytes, mut at, depth, "FirehoseResponseRecord.result")?)
                 },
                 "data" => {
                     aws.internal.json_once(mut seen, 2, found, key)?
-                    out.data = blob_at(bytes, mut at, depth, "FirehoseResponseRecord.data")?
+                    data = .Some(blob_at(bytes, mut at, depth, "FirehoseResponseRecord.data")?)
                 },
                 "metadata" => {
                     aws.internal.json_once(mut seen, 3, found, key)?
-                    out.metadata = opt_value_at<FirehoseResponseMetadata>(bytes, mut at, depth, "FirehoseResponseRecord.metadata")?
+                    metadata = opt_value_at<FirehoseResponseMetadata>(bytes, mut at, depth, "FirehoseResponseRecord.metadata")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
-        need(seen, 0, open, "FirehoseResponseRecord.recordId")?
-        need(seen, 1, open, "FirehoseResponseRecord.result")?
-        need(seen, 2, open, "FirehoseResponseRecord.data")?
-        out
+        FirehoseResponseRecord {
+            record_id: given(move record_id, open, "FirehoseResponseRecord.recordId")?,
+            result: given(move result, open, "FirehoseResponseRecord.result")?,
+            data: given(move data, open, "FirehoseResponseRecord.data")?,
+            metadata,
+        }
     }
 
     fn absent() -> FirehoseResponseRecord fails { std.json.Bad } {
@@ -2812,7 +2934,7 @@ impl std.Json for FirehoseResponse {
     }
 
     fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> FirehoseResponse fails { std.json.Bad } {
-        let out: FirehoseResponse = std.Default.default()
+        let records: Option<Vec<FirehoseResponseRecord>> = .None
         let open = std.json.skip_ws(bytes, at)
         aws.internal.json_open(bytes, mut at, depth)?
         let first = true
@@ -2823,17 +2945,117 @@ impl std.Json for FirehoseResponse {
             match key {
                 "records" => {
                     aws.internal.json_once(mut seen, 0, found, key)?
-                    out.records = value_at<Vec<FirehoseResponseRecord>>(bytes, mut at, depth, "FirehoseResponse.records")?
+                    records = .Some(value_at<Vec<FirehoseResponseRecord>>(bytes, mut at, depth, "FirehoseResponse.records")?)
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
         }
-        need(seen, 0, open, "FirehoseResponse.records")?
-        out
+        FirehoseResponse {
+            records: given(move records, open, "FirehoseResponse.records")?,
+        }
     }
 
     fn absent() -> FirehoseResponse fails { std.json.Bad } {
         fail absent_structure("FirehoseResponse")
+    }
+}
+
+impl std.Json for FirehoseMskResponseRecord {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "recordId", x.record_id)
+        aws.internal.json_member<FirehoseResult>(mut out, mut at, mut more, "result", x.result)
+        aws.internal.json_member<aws.Blob>(mut out, mut at, mut more, "kafkaRecordValue", x.kafka_record_value)
+        aws.internal.json_member_opt<FirehoseResponseMetadata>(mut out, mut at, mut more, "metadata", x.metadata)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> FirehoseMskResponseRecord fails { std.json.Bad } {
+        FirehoseMskResponseRecord.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> FirehoseMskResponseRecord fails { std.json.Bad } {
+        let record_id: Option<str> = .None
+        let result: Option<FirehoseResult> = .None
+        let kafka_record_value: Option<aws.Blob> = .None
+        let metadata: Option<FirehoseResponseMetadata> = .None
+        let open = std.json.skip_ws(bytes, at)
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        let found: u64 = 0
+        let seen: u64 = 0
+        loop {
+            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            match key {
+                "recordId" => {
+                    aws.internal.json_once(mut seen, 0, found, key)?
+                    record_id = .Some(text_at(bytes, mut at, depth, "FirehoseMskResponseRecord.recordId")?)
+                },
+                "result" => {
+                    aws.internal.json_once(mut seen, 1, found, key)?
+                    result = .Some(value_at<FirehoseResult>(bytes, mut at, depth, "FirehoseMskResponseRecord.result")?)
+                },
+                "kafkaRecordValue" => {
+                    aws.internal.json_once(mut seen, 2, found, key)?
+                    kafka_record_value = .Some(blob_at(bytes, mut at, depth, "FirehoseMskResponseRecord.kafkaRecordValue")?)
+                },
+                "metadata" => {
+                    aws.internal.json_once(mut seen, 3, found, key)?
+                    metadata = opt_value_at<FirehoseResponseMetadata>(bytes, mut at, depth, "FirehoseMskResponseRecord.metadata")?
+                },
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        FirehoseMskResponseRecord {
+            record_id: given(move record_id, open, "FirehoseMskResponseRecord.recordId")?,
+            result: given(move result, open, "FirehoseMskResponseRecord.result")?,
+            kafka_record_value: given(move kafka_record_value, open, "FirehoseMskResponseRecord.kafkaRecordValue")?,
+            metadata,
+        }
+    }
+
+    fn absent() -> FirehoseMskResponseRecord fails { std.json.Bad } {
+        fail absent_structure("FirehoseMskResponseRecord")
+    }
+}
+
+impl std.Json for FirehoseMskResponse {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<Vec<FirehoseMskResponseRecord>>(mut out, mut at, mut more, "records", x.records)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> FirehoseMskResponse fails { std.json.Bad } {
+        FirehoseMskResponse.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> FirehoseMskResponse fails { std.json.Bad } {
+        let records: Option<Vec<FirehoseMskResponseRecord>> = .None
+        let open = std.json.skip_ws(bytes, at)
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        let found: u64 = 0
+        let seen: u64 = 0
+        loop {
+            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            match key {
+                "records" => {
+                    aws.internal.json_once(mut seen, 0, found, key)?
+                    records = .Some(value_at<Vec<FirehoseMskResponseRecord>>(bytes, mut at, depth, "FirehoseMskResponse.records")?)
+                },
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        FirehoseMskResponse {
+            records: given(move records, open, "FirehoseMskResponse.records")?,
+        }
+    }
+
+    fn absent() -> FirehoseMskResponse fails { std.json.Bad } {
+        fail absent_structure("FirehoseMskResponse")
     }
 }
 
