@@ -1,0 +1,787 @@
+/// Pure AWS S3 Tables and Apache Iceberg REST Catalog building blocks.
+///
+/// Reconciles pure request builders and response parsers from `adonm/blood-aws`
+/// (Apache-2.0) with route, namespace, metadata, and Table S3 config helpers from
+/// blood-floci `pkg/s3tables` (Apache-2.0). No state, storage, or network dependencies.
+namespace aws.emulator.s3tables
+
+/// Typed error for S3 Tables / Iceberg REST pure helpers.
+@derive(Eq, Show)
+pub enum S3TablesError {
+    InvalidArn { arn: str, reason: str }
+    InvalidRequest { reason: str }
+    InvalidResponse { message: str }
+}
+
+pub fn S3TablesError.message(e: S3TablesError) -> str {
+    match e {
+        .InvalidArn { arn, reason } => "invalid AWS S3 Tables ARN '$arn': $reason"
+        .InvalidRequest { reason } => "invalid S3 Tables / Iceberg request: $reason"
+        .InvalidResponse { message } => "invalid S3 Tables / Iceberg response: $message"
+    }
+}
+
+// ── Table bucket ARN and endpoint resolution ─────────────────────────────────
+
+/// Parsed Amazon S3 Tables bucket ARN: arn:aws:s3tables:<region>:<account>:bucket/<name>.
+@derive(Eq, Show)
+pub struct S3TableBucketArn {
+    pub raw: str
+    pub partition: str
+    pub aws_region: str
+    pub account_id: str
+    pub bucket_name: str
+}
+
+pub fn S3TableBucketArn.parse(raw: str) -> S3TableBucketArn fails { S3TablesError } {
+    let trimmed = raw.trim()
+    let parts = trimmed.split(":")
+    if parts.len() != 6
+        || parts[0] != "arn"
+        || parts[1].is_empty()
+        || parts[2] != "s3tables"
+        || parts[3].is_empty()
+        || parts[4].is_empty()
+    {
+        fail .InvalidArn {
+            arn: raw.clone()
+            reason: "expected arn:<partition>:s3tables:<region>:<account>:bucket/<name>"
+        }
+    }
+    let res = parts[5]
+    if !res.starts_with("bucket/") || res.len() <= 7 {
+        fail .InvalidArn { arn: raw.clone(), reason: "resource must be bucket/<name>" }
+    }
+    let bname: str = {
+        let v: view str = res[7..]
+        v.to_owned()
+    }
+    S3TableBucketArn {
+        raw: trimmed
+        partition: parts[1].clone()
+        aws_region: parts[3].clone()
+        account_id: parts[4].clone()
+        bucket_name: move bname
+    }
+}
+
+/// Official AWS S3 Tables control-plane host (s3tables.<region>.amazonaws.com).
+pub fn S3TableBucketArn.control_host(a: S3TableBucketArn) -> str {
+    "s3tables.${a.aws_region}.amazonaws.com"
+}
+
+/// Optional endpoint and TLS override for S3 Tables requests (e.g. local emulator / LocalStack).
+@derive(Eq, Show)
+pub struct S3TablesEndpoint {
+    pub endpoint: str = ""
+    pub use_ssl: bool = true
+}
+
+priv fn resolve_s3tables_host_scheme(arn: S3TableBucketArn, ep: S3TablesEndpoint) -> (str, str) {
+    let raw = ep.endpoint.trim()
+    if raw.is_empty() {
+        return (if ep.use_ssl { "https" } else { "http" }, arn.control_host())
+    }
+    let clean = if raw.ends_with("/") {
+        let v: view str = raw[0..(raw.len() - 1)]
+        v.to_owned()
+    } else {
+        raw
+    }
+    if clean.starts_with("https://") {
+        let h: view str = clean[8..]
+        return ("https", h.to_owned())
+    }
+    if clean.starts_with("http://") {
+        let h: view str = clean[7..]
+        return ("http", h.to_owned())
+    }
+    (if ep.use_ssl { "https" } else { "http" }, clean)
+}
+
+// ── Signed request builders ──────────────────────────────────────────────────
+
+/// Build the S3 Tables GetTable request (GET /get-table?name=...&namespace=...&tableBucketARN=...).
+pub fn build_s3tables_get_table_request(
+    arn: S3TableBucketArn,
+    ns_name: str,
+    table_name: str,
+    amz_date: str,
+    creds: aws.emulator.Credentials,
+) -> (str, aws.emulator.SignedHeaders) {
+    build_s3tables_get_table_request_with_endpoint(arn, ns_name, table_name, amz_date, creds, S3TablesEndpoint {})
+}
+
+pub fn build_s3tables_get_table_request_with_endpoint(
+    arn: S3TableBucketArn,
+    ns_name: str,
+    table_name: str,
+    amz_date: str,
+    creds: aws.emulator.Credentials,
+    endpoint: S3TablesEndpoint,
+) -> (str, aws.emulator.SignedHeaders) {
+    let (scheme, host) = resolve_s3tables_host_scheme(arn, endpoint)
+    let enc_arn = aws.emulator.aws_uri_encode(arn.raw, true)
+    let enc_ns = aws.emulator.aws_uri_encode(ns_name, true)
+    let enc_tbl = aws.emulator.aws_uri_encode(table_name, true)
+    let path = "/get-table"
+    let query = "name=$enc_tbl&namespace=$enc_ns&tableBucketARN=$enc_arn"
+    let url = "$scheme://$host$path?$query"
+    let signed = aws.emulator.sign_v4(
+        aws.emulator.SigV4Request {
+            method: "GET"
+            service: "s3tables"
+            aws_region: arn.aws_region.clone()
+            host
+            path
+            query
+            payload_sha256: aws.emulator.EMPTY_PAYLOAD_SHA256
+            amz_date: amz_date.clone()
+        },
+        creds,
+    )
+    (url, signed)
+}
+
+/// Encode the Iceberg REST loadTable path for an S3 Tables bucket, namespace, and table.
+pub fn iceberg_load_table_path(arn: S3TableBucketArn, ns_name: str, table_name: str) -> str {
+    let enc_prefix = aws.emulator.aws_uri_encode(arn.raw, true)
+    let enc_ns = aws.emulator.aws_uri_encode(ns_name, true)
+    let enc_tbl = aws.emulator.aws_uri_encode(table_name, true)
+    "/iceberg/v1/$enc_prefix/namespaces/$enc_ns/tables/$enc_tbl"
+}
+
+/// Build the S3 Tables Iceberg REST Catalog loadTable request.
+pub fn build_s3tables_iceberg_load_table_request(
+    arn: S3TableBucketArn,
+    ns_name: str,
+    table_name: str,
+    amz_date: str,
+    creds: aws.emulator.Credentials,
+) -> (str, aws.emulator.SignedHeaders) {
+    build_s3tables_iceberg_load_table_request_with_endpoint(arn, ns_name, table_name, amz_date, creds, S3TablesEndpoint {})
+}
+
+pub fn build_s3tables_iceberg_load_table_request_with_endpoint(
+    arn: S3TableBucketArn,
+    ns_name: str,
+    table_name: str,
+    amz_date: str,
+    creds: aws.emulator.Credentials,
+    endpoint: S3TablesEndpoint,
+) -> (str, aws.emulator.SignedHeaders) {
+    let (scheme, host) = resolve_s3tables_host_scheme(arn, endpoint)
+    let path = iceberg_load_table_path(arn, ns_name, table_name)
+    let url = "$scheme://$host$path"
+    let signed = aws.emulator.sign_v4(
+        aws.emulator.SigV4Request {
+            method: "GET"
+            service: "s3tables"
+            aws_region: arn.aws_region.clone()
+            host
+            path
+            query: ""
+            payload_sha256: aws.emulator.EMPTY_PAYLOAD_SHA256
+            amz_date: amz_date.clone()
+        },
+        creds,
+    )
+    (url, signed)
+}
+
+/// Build AWS S3 Tables ListNamespaces request (GET /namespaces/{tableBucketARN}).
+pub fn build_s3tables_list_namespaces_request(
+    arn: S3TableBucketArn,
+    amz_date: str,
+    creds: aws.emulator.Credentials,
+    endpoint: S3TablesEndpoint,
+) -> (str, aws.emulator.SignedHeaders) {
+    let (scheme, host) = resolve_s3tables_host_scheme(arn, endpoint)
+    let enc_arn = aws.emulator.aws_uri_encode(arn.raw, true)
+    let path = "/namespaces/$enc_arn"
+    let url = "$scheme://$host$path"
+    let signed = aws.emulator.sign_v4(
+        aws.emulator.SigV4Request {
+            method: "GET"
+            service: "s3tables"
+            aws_region: arn.aws_region.clone()
+            host
+            path
+            query: ""
+            payload_sha256: aws.emulator.EMPTY_PAYLOAD_SHA256
+            amz_date: amz_date.clone()
+        },
+        creds,
+    )
+    (url, signed)
+}
+
+/// Build AWS S3 Tables ListTables request (GET /tables/{tableBucketARN}[?namespace=...]).
+pub fn build_s3tables_list_tables_request(
+    arn: S3TableBucketArn,
+    ns_filter: str,
+    amz_date: str,
+    creds: aws.emulator.Credentials,
+    endpoint: S3TablesEndpoint,
+) -> (str, aws.emulator.SignedHeaders) {
+    let (scheme, host) = resolve_s3tables_host_scheme(arn, endpoint)
+    let enc_arn = aws.emulator.aws_uri_encode(arn.raw, true)
+    let path = "/tables/$enc_arn"
+    let query = if ns_filter.is_empty() { "" } else { "namespace=${aws.emulator.aws_uri_encode(ns_filter, true)}" }
+    let url = if query.is_empty() { "$scheme://$host$path" } else { "$scheme://$host$path?$query" }
+    let signed = aws.emulator.sign_v4(
+        aws.emulator.SigV4Request {
+            method: "GET"
+            service: "s3tables"
+            aws_region: arn.aws_region.clone()
+            host
+            path
+            query
+            payload_sha256: aws.emulator.EMPTY_PAYLOAD_SHA256
+            amz_date: amz_date.clone()
+        },
+        creds,
+    )
+    (url, signed)
+}
+
+// ── JSON response parsers (zero-allocation std.json.Cursor) ──────────────────
+
+/// Resolved Amazon S3 Tables / Iceberg REST table descriptor.
+@derive(Eq, Show)
+pub struct S3TableInfo {
+    pub table_arn: str
+    pub name: str
+    pub namespace_name: str
+    pub metadata_location: str
+    pub warehouse_location: str
+    pub version_token: str
+    pub format: str
+}
+
+/// Summary row returned by AWS S3 Tables ListTables.
+@derive(Eq, Show)
+pub struct S3TableSummary {
+    pub table_arn: str
+    pub name: str
+    pub namespace_name: str
+    pub format: str
+}
+
+/// Parse either an AWS S3 Tables GetTable JSON response (metadataLocation) or an Iceberg REST
+/// LoadTableResponse JSON payload (metadata-location).
+pub fn parse_s3table_info_json(body: [u8]) -> S3TableInfo fails { S3TablesError } {
+    let cur = std.json.Cursor.new(body)
+    let metadata_location = (try cur.opt_str("metadataLocation")).ok() ?? .None
+    let rest_meta_loc = (try cur.opt_str("metadata-location")).ok() ?? .None
+    let final_meta = match move metadata_location {
+        .Some(s) => s
+        .None => match move rest_meta_loc {
+            .Some(s) => s
+            .None => fail .InvalidResponse {
+                message: "S3 Tables response missing 'metadataLocation' or 'metadata-location'"
+            }
+        }
+    }
+    let table_arn = ((try cur.opt_str("tableARN")).ok() ?? .None) ?? ""
+    let name = ((try cur.opt_str("name")).ok() ?? .None) ?? ""
+    let warehouse_location = ((try cur.opt_str("warehouseLocation")).ok() ?? .None) ?? ""
+    let version_token = ((try cur.opt_str("versionToken")).ok() ?? .None) ?? ""
+    let format = ((try cur.opt_str("format")).ok() ?? .None) ?? "ICEBERG"
+    let ns_name = ""
+    let ns_opt: Option<std.json.Cursor> = try { cur.opt_field("namespace")? } catch {
+        std.json.Bad { .. } => .None
+    }
+    if ns_opt is .Some(ns_cur) {
+        let kind_opt: Option<std.json.Kind> = try { .Some(ns_cur.kind()?) } catch {
+            std.json.Bad { .. } => .None
+        }
+        if kind_opt is .Some(.Array) {
+            let mut_ns = ns_cur
+            let first_opt: Option<std.json.Cursor> = try { mut_ns.next_elem()? } catch {
+                std.json.Bad { .. } => .None
+            }
+            if first_opt is .Some(first) {
+                ns_name = (try first.as_str()).ok() ?? ""
+            }
+        } else {
+            ns_name = (try ns_cur.as_str()).ok() ?? ""
+        }
+    }
+    S3TableInfo {
+        table_arn
+        name
+        namespace_name: ns_name
+        metadata_location: final_meta
+        warehouse_location
+        version_token
+        format
+    }
+}
+
+/// Parse AWS S3 Tables ListNamespaces JSON ({"namespaces": [{"namespace": ["analytics"]}]}).
+pub fn parse_s3tables_namespaces_json(body: [u8]) -> Vec<str> {
+    let cur = std.json.Cursor.new(body)
+    let out: Vec<str> = []
+    let arr_opt: Option<std.json.Cursor> = try { cur.opt_field("namespaces")? } catch {
+        std.json.Bad { .. } => .None
+    }
+    let .Some(arr) = arr_opt else { return out }
+    let mut_arr = arr
+    loop {
+        let elem_opt: Option<std.json.Cursor> = try { mut_arr.next_elem()? } catch {
+            std.json.Bad { .. } => .None
+        }
+        let .Some(elem) = elem_opt else { break }
+        let ns_opt: Option<std.json.Cursor> = try { elem.opt_field("namespace")? } catch {
+            std.json.Bad { .. } => .None
+        }
+        if ns_opt is .Some(ns_cur) {
+            let kind_opt: Option<std.json.Kind> = try { .Some(ns_cur.kind()?) } catch {
+                std.json.Bad { .. } => .None
+            }
+            if kind_opt is .Some(.Array) {
+                let mut_ns = ns_cur
+                if (try { mut_ns.next_elem()? } catch { std.json.Bad { .. } => .None }) is .Some(first) {
+                    if (try first.as_str()).ok() is .Some(s) && !s.is_empty() { out.push(s) }
+                }
+            } else if (try ns_cur.as_str()).ok() is .Some(s) && !s.is_empty() {
+                out.push(s)
+            }
+        }
+    }
+    out
+}
+
+/// Parse AWS S3 Tables ListTables JSON.
+pub fn parse_s3tables_list_tables_json(body: [u8]) -> Vec<S3TableSummary> {
+    let cur = std.json.Cursor.new(body)
+    let out: Vec<S3TableSummary> = []
+    let arr_opt: Option<std.json.Cursor> = try { cur.opt_field("tables")? } catch {
+        std.json.Bad { .. } => .None
+    }
+    let .Some(arr) = arr_opt else { return out }
+    let mut_arr = arr
+    loop {
+        let elem_opt: Option<std.json.Cursor> = try { mut_arr.next_elem()? } catch {
+            std.json.Bad { .. } => .None
+        }
+        let .Some(elem) = elem_opt else { break }
+        let name = ((try elem.opt_str("name")).ok() ?? .None) ?? ""
+        let table_arn = ((try elem.opt_str("tableARN")).ok() ?? .None) ?? ""
+        let format = ((try elem.opt_str("format")).ok() ?? .None) ?? "ICEBERG"
+        let ns_name = ""
+        let ns_opt: Option<std.json.Cursor> = try { elem.opt_field("namespace")? } catch {
+            std.json.Bad { .. } => .None
+        }
+        if ns_opt is .Some(ns_cur) {
+            let kind_opt: Option<std.json.Kind> = try { .Some(ns_cur.kind()?) } catch {
+                std.json.Bad { .. } => .None
+            }
+            if kind_opt is .Some(.Array) {
+                let mut_ns = ns_cur
+                if (try { mut_ns.next_elem()? } catch { std.json.Bad { .. } => .None }) is .Some(first) {
+                    ns_name = (try first.as_str()).ok() ?? ""
+                }
+            } else {
+                ns_name = (try ns_cur.as_str()).ok() ?? ""
+            }
+        }
+        if !name.is_empty() {
+            out.push(S3TableSummary { table_arn, name, namespace_name: ns_name, format })
+        }
+    }
+    out
+}
+
+// ── Iceberg REST route parsing and path/namespace validation ─────────────────
+
+/// Iceberg REST operation kind parsed from a path and method.
+@derive(Copy, Eq, Show)
+pub enum IcebergOp {
+    Config,
+    ListNamespaces,
+    CreateNamespace,
+    LoadNamespace,
+    NamespaceExists,
+    DropNamespace,
+    ListTables,
+    CreateTable,
+    LoadTable,
+    UpdateTable,
+    DropTable,
+    TableExists,
+    RenameTable,
+    CommitTransaction,
+    RegisterTable,
+    ReportMetrics,
+}
+
+/// Parsed Iceberg REST route with decoded bucket ARN, namespace, and table.
+@derive(Eq, Show)
+pub struct IcebergRoute {
+    pub op: IcebergOp,
+    pub prefix: str,
+    pub bucket_arn: str,
+    pub namespace_name: str,
+    pub table: str,
+}
+
+/// Strict percent-decoding: rejects malformed %XX sequences with .None.
+pub fn strict_percent_decode(s: str) -> Option<str> {
+    let raw = std.bytes.of_str(s)
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let n = raw.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = raw[i]
+        if b == '%' {
+            if i + 2u64 >= n {
+                return .None
+            }
+            let hi = std.enc.HEX_VALUES[raw[i + 1u64].to_u64()]
+            let lo = std.enc.HEX_VALUES[raw[i + 2u64].to_u64()]
+            if hi == 255u8 || lo == 255u8 {
+                return .None
+            }
+            out.push_byte((hi << 4u8) | lo)
+            i += 3u64
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    let decoded = out.to_str() catch { std.Malformed { .. } => return .None }
+    .Some(decoded)
+}
+
+/// True when an Iceberg namespace is non-empty and single-level (no 0x1F separator).
+pub fn validate_iceberg_namespace(ns: str) -> bool {
+    if ns.trim().is_empty() {
+        return false
+    }
+    for i in 0..ns.len() {
+        if ns.byte(i) == 0x1Fu8 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn valid_bucket_arn(s: str) -> bool {
+    let parts = s.trim().split(":")
+    if parts.len() != 6u64 || parts[0] != "arn" || parts[1].is_empty() || parts[2] != "s3tables" || parts[3].is_empty() || parts[4].is_empty() {
+        return false
+    }
+    parts[5].starts_with("bucket/") && parts[5].len() > 7u64
+}
+
+/// Parses /iceberg/v1/{prefix}/... routes from the emulator's path conventions.
+pub fn parse_iceberg_route(method: aws.emulator.AwsMethod, path: str) -> Option<IcebergRoute> {
+    let raw_segs = aws.emulator.raw_path_segments(path)
+    if raw_segs.len() < 3u64 || raw_segs[0] != "iceberg" || raw_segs[1] != "v1" {
+        return .None
+    }
+    if raw_segs.len() == 3u64 && raw_segs[2] == "config" && (method is .Get) {
+        return .Some(IcebergRoute {
+            op: .Config
+            prefix: ""
+            bucket_arn: ""
+            namespace_name: ""
+            table: ""
+        })
+    }
+    if raw_segs.len() < 4u64 {
+        return .None
+    }
+    let .Some(bucket_arn) = strict_percent_decode(raw_segs[2]) else { return .None }
+    if !valid_bucket_arn(bucket_arn) { return .None }
+    let section = raw_segs[3]
+    let ns_decoded = ""
+    if section == "namespaces" {
+        if raw_segs.len() == 4u64 {
+            if method is .Get {
+                return .Some(IcebergRoute { op: .ListNamespaces, prefix: raw_segs[2].clone(), bucket_arn, namespace_name: "", table: "" })
+            }
+            if method is .Post {
+                return .Some(IcebergRoute { op: .CreateNamespace, prefix: raw_segs[2].clone(), bucket_arn, namespace_name: "", table: "" })
+            }
+            return .None
+        }
+        let .Some(ns_raw_decoded) = strict_percent_decode(raw_segs[4]) else { return .None }
+        if !validate_iceberg_namespace(ns_raw_decoded) {
+            return .None
+        }
+        ns_decoded = ns_raw_decoded
+        if raw_segs.len() == 5u64 {
+            if method is .Get {
+                return .Some(IcebergRoute { op: .LoadNamespace, prefix: raw_segs[2].clone(), bucket_arn, namespace_name: ns_decoded, table: "" })
+            }
+            if method is .Head {
+                return .Some(IcebergRoute { op: .NamespaceExists, prefix: raw_segs[2].clone(), bucket_arn, namespace_name: ns_decoded, table: "" })
+            }
+            if method is .Delete {
+                return .Some(IcebergRoute { op: .DropNamespace, prefix: raw_segs[2].clone(), bucket_arn, namespace_name: ns_decoded, table: "" })
+            }
+            return .None
+        }
+        if raw_segs.len() == 6u64 && raw_segs[5] == "register" && (method is .Post) {
+            return .Some(IcebergRoute { op: .RegisterTable, prefix: raw_segs[2].clone(), bucket_arn, namespace_name: ns_decoded, table: "" })
+        }
+        if raw_segs.len() >= 6u64 && raw_segs[5] == "tables" {
+            if raw_segs.len() == 6u64 {
+                if method is .Get {
+                    return .Some(IcebergRoute { op: .ListTables, prefix: raw_segs[2].clone(), bucket_arn, namespace_name: ns_decoded, table: "" })
+                }
+                if method is .Post {
+                    return .Some(IcebergRoute { op: .CreateTable, prefix: raw_segs[2].clone(), bucket_arn, namespace_name: ns_decoded, table: "" })
+                }
+                return .None
+            }
+            let .Some(tbl_decoded) = strict_percent_decode(raw_segs[6]) else { return .None }
+            if tbl_decoded.is_empty() {
+                return .None
+            }
+            if raw_segs.len() == 7u64 {
+                if method is .Get {
+                    return .Some(IcebergRoute { op: .LoadTable, prefix: raw_segs[2].clone(), bucket_arn, namespace_name: ns_decoded, table: tbl_decoded })
+                }
+                if method is .Head {
+                    return .Some(IcebergRoute { op: .TableExists, prefix: raw_segs[2].clone(), bucket_arn, namespace_name: ns_decoded, table: tbl_decoded })
+                }
+                if method is .Post {
+                    return .Some(IcebergRoute { op: .UpdateTable, prefix: raw_segs[2].clone(), bucket_arn, namespace_name: ns_decoded, table: tbl_decoded })
+                }
+                if method is .Delete {
+                    return .Some(IcebergRoute { op: .DropTable, prefix: raw_segs[2].clone(), bucket_arn, namespace_name: ns_decoded, table: tbl_decoded })
+                }
+                return .None
+            }
+            if raw_segs.len() == 8u64 && raw_segs[7] == "metrics" && (method is .Post) {
+                return .Some(IcebergRoute { op: .ReportMetrics, prefix: raw_segs[2].clone(), bucket_arn, namespace_name: ns_decoded, table: tbl_decoded })
+            }
+        }
+        return .None
+    }
+    if section == "tables" && raw_segs.len() == 5u64 && raw_segs[4] == "rename" && (method is .Post) {
+        return .Some(IcebergRoute { op: .RenameTable, prefix: raw_segs[2].clone(), bucket_arn, namespace_name: "", table: "" })
+    }
+    if section == "transactions" && raw_segs.len() == 5u64 && raw_segs[4] == "commit" && (method is .Post) {
+        return .Some(IcebergRoute { op: .CommitTransaction, prefix: raw_segs[2].clone(), bucket_arn, namespace_name: "", table: "" })
+    }
+    .None
+}
+
+// ── Iceberg metadata and REST response JSON builders ─────────────────────────
+
+priv fn dom_str(s: str) -> std.json.Value {
+    std.json.Value.Str { value: s.clone() }
+}
+
+priv fn dom_i64(v: i64) -> std.json.Value {
+    std.json.Value.from_i64(v)
+}
+
+priv fn dom_empty_object() -> std.json.Value {
+    std.json.object().finish()
+}
+
+priv fn dom_empty_list() -> std.json.Value {
+    std.json.Value.List { items: std.buf.new<std.json.Value>() }
+}
+
+pub const ICEBERG_DEFAULT_FORMAT_VERSION: i64 = 2i64
+
+/// Parse a requested Iceberg format version; absent defaults to 2.
+pub fn parse_iceberg_format_version(raw: Option<str>) -> Option<i64> {
+    let .Some(s) = raw else { return .Some(ICEBERG_DEFAULT_FORMAT_VERSION) }
+    let t = s.trim()
+    if t == "1" { .Some(1i64) }
+    else if t == "2" { .Some(2i64) }
+    else if t == "3" { .Some(3i64) }
+    else { .None }
+}
+
+/// Normalize an Iceberg primitive type name for the given format version.
+pub fn normalize_iceberg_primitive(raw: str, format_version: i64) -> Option<str> {
+    let lower = aws.emulator.ascii_lower(raw.trim())
+    if lower == "boolean" || lower == "int" || lower == "long" || lower == "float"
+        || lower == "double" || lower == "date" || lower == "time" || lower == "timestamp"
+        || lower == "timestamptz" || lower == "string" || lower == "uuid" || lower == "binary"
+    {
+        return .Some(lower)
+    }
+    if format_version >= 3i64
+        && (lower == "timestamp_ns" || lower == "timestamptz_ns" || lower == "variant"
+            || lower == "unknown" || lower == "geometry" || lower == "geography")
+    {
+        return .Some(lower)
+    }
+    if lower.starts_with("decimal(") && lower.ends_with(")") && lower.len() > 9u64 {
+        let inner = lower[8u64..lower.len() - 1u64].clone()
+        let parts = inner.split(",")
+        if parts.len() != 2u64 { return .None }
+        let .Some(precision) = parse_small_uint(parts[0]) else { return .None }
+        let .Some(scale) = parse_small_uint(parts[1]) else { return .None }
+        if precision < 1u64 || precision > 38u64 || scale > precision {
+            return .None
+        }
+        return .Some("decimal($precision, $scale)")
+    }
+    if lower.starts_with("fixed[") && lower.ends_with("]") && lower.len() > 7u64 {
+        let inner = lower[6u64..lower.len() - 1u64].clone()
+        let .Some(length) = parse_small_uint(inner) else { return .None }
+        if length < 1u64 { return .None }
+        return .Some("fixed[$length]")
+    }
+    .None
+}
+
+priv fn parse_small_uint(s: str) -> Option<u64> {
+    let t = s.trim()
+    if t.is_empty() || t.len() > 9u64 || !aws.emulator.is_ascii_digits(t) {
+        return .None
+    }
+    let v = std.num.parse_u64(t) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    .Some(v)
+}
+
+/// Parses the leading version number of .../00003-<uuid>.metadata.json; returns -1 if unmatched.
+pub fn iceberg_metadata_version(meta_location: str) -> i64 {
+    let slash_idx: Option<u64> = .None
+    for i in 0..meta_location.len() {
+        if meta_location.byte(i) == '/' {
+            slash_idx = .Some(i)
+        }
+    }
+    let fname = if slash_idx is .Some(idx) {
+        meta_location[idx + 1u64..meta_location.len()].clone()
+    } else {
+        meta_location.clone()
+    }
+    if !fname.ends_with(".metadata.json") { return -1i64 }
+    let dash = fname.find("-") catch { std.NotFound { .. } => return -1i64 }
+    if dash == 0u64 { return -1i64 }
+    let prefix = fname[0..dash].clone()
+    if !aws.emulator.is_ascii_digits(prefix) { return -1i64 }
+    std.num.parse_i64(prefix) catch {
+        std.Malformed { .. } => -1i64,
+        std.Overflow { .. } => -1i64,
+    }
+}
+
+/// Formats a metadata file version prefix zero-padded to at least 5 digits (00000, 00001, ...).
+pub fn format_metadata_version_prefix(version: i64) -> str {
+    let v = if version < 0i64 { 0i64 } else { version }
+    let raw = "$v"
+    if raw.len() >= 5u64 { return raw }
+    let out = std.bytes.Bytes.with_capacity(5u64)
+    let pad = 5u64 - raw.len()
+    for _ in 0..pad {
+        out.push_byte('0')
+    }
+    out.push_str(raw)
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Build an empty Apache Iceberg v2 table metadata JSON document.
+pub fn iceberg_empty_metadata_json(table_uuid: str, now_ms: i64) -> str {
+    let b = std.json.object()
+    b.push("format-version", dom_i64(ICEBERG_DEFAULT_FORMAT_VERSION))
+    b.push("table-uuid", dom_str(table_uuid))
+    b.push("last-sequence-number", dom_i64(0i64))
+    b.push("last-updated-ms", dom_i64(now_ms))
+    b.push("last-column-id", dom_i64(0i64))
+    b.push("current-schema-id", dom_i64(-1i64))
+    b.push("schemas", dom_empty_list())
+    b.push("default-spec-id", dom_i64(-1i64))
+    b.push("partition-specs", dom_empty_list())
+    b.push("last-partition-id", dom_i64(999i64))
+    b.push("default-sort-order-id", dom_i64(-1i64))
+    b.push("sort-orders", dom_empty_list())
+    b.push("properties", dom_empty_object())
+    b.push("refs", dom_empty_object())
+    b.push("snapshots", dom_empty_list())
+    b.push("snapshot-log", dom_empty_list())
+    b.push("metadata-log", dom_empty_list())
+    b.finish().encode()
+}
+
+/// Build the Iceberg REST table storage config JSON
+/// (client.region, s3.endpoint, s3.path-style-access, credentials, optional session token).
+pub fn build_table_s3_config_json(
+    aws_region: str,
+    access_key_id: str,
+    secret_access_key: str,
+    session_token: Option<str>,
+    s3_endpoint: str,
+    vended: bool,
+) -> str {
+    let b = std.json.object()
+    if s3_endpoint.is_empty() && !vended {
+        return b.finish().encode()
+    }
+    let akid = if access_key_id.is_empty() { "test" } else { access_key_id }
+    b.push("client.region", dom_str(aws_region))
+    if !s3_endpoint.is_empty() {
+        b.push("s3.endpoint", dom_str(s3_endpoint))
+        b.push("s3.path-style-access", dom_str("true"))
+    }
+    b.push("s3.access-key-id", dom_str(akid))
+    b.push("s3.secret-access-key", dom_str(secret_access_key))
+    if session_token is .Some(tok) {
+        b.push("s3.session-token", dom_str(tok))
+    } else if vended {
+        b.push("s3.session-token", dom_str("emulator-s3tables-session-token"))
+    }
+    b.finish().encode()
+}
+
+priv fn write_raw_json_field(mut w: std.json.Writer, key: str, raw_json: str) {
+    w.key(key)
+    w.raw(raw_json) catch {
+        std.json.Bad { .. } => {
+            w.raw("{}") catch { std.json.Bad { .. } => w.null() }
+        }
+    }
+}
+
+/// Build an Iceberg REST LoadTableResponse JSON body
+/// (metadata-location, metadata, config, and optional storage-credentials when vended).
+pub fn build_load_table_response_json(
+    metadata_location: str,
+    metadata_json: str,
+    warehouse_location: str,
+    storage_config_json: str,
+    vended: bool,
+) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("metadata-location", metadata_location)
+    write_raw_json_field(mut w, "metadata", metadata_json)
+    write_raw_json_field(mut w, "config", storage_config_json)
+    if vended {
+        w.key("storage-credentials")
+        w.begin_array()
+        w.begin_object()
+        w.field_str("prefix", warehouse_location)
+        write_raw_json_field(mut w, "config", storage_config_json)
+        w.end_object()
+        w.end_array()
+    }
+    w.end_object()
+    w.finish()
+}
+
+/// Build an Iceberg REST commit-table response JSON body (metadata-location, metadata).
+pub fn build_commit_table_response_json(metadata_location: str, metadata_json: str) -> str {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("metadata-location", metadata_location)
+    write_raw_json_field(mut w, "metadata", metadata_json)
+    w.end_object()
+    w.finish()
+}

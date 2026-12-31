@@ -43,6 +43,16 @@
 > Linux and macOS, and Windows inside a clone only. [Limits](#limits) has the rest, and
 > [Compatibility][site-compatibility] says what 1.0.0 promises and what it cannot.
 
+> [!NOTE]
+> **Integration fork: `adonm/blood-aws-sdk`.** This repository preserves the upstream history,
+> `LICENSE`, and `NOTICE` of [guizmaii-opensource/blood-aws](https://github.com/guizmaii-opensource/blood-aws)
+> (base `84b962b`, 2.1.0) and adds one pure package, `aws.emulator` (`caps: []`): AWS protocol
+> claiming, the 153-service catalog, server dispatch, SigV4 signing/verification, eventstream
+> framing, and S3 Tables / Iceberg REST helpers. It is not a replacement for the separate
+> [adonm/blood-aws](https://github.com/adonm/blood-aws) package pinned by DuckBlood. See
+> [`aws/emulator/README.md`](aws/emulator/README.md) and the
+> [emulator reference](docs/reference/emulator.md).
+
 **1.7.0 is the last feature release that is planned.** After it the library is kept up, not
 grown: a minor release when a new Blood breaks source or when AWS's models bring something
 worth having, a patch release for a bug, and a new feature only when a user asks for one.
@@ -358,6 +368,19 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   them a run under load. And, since 1.7.0, against AWS itself: each of the seventeen parts of
   [the proof][site-aws-proof] has passed, over three runs with the code of 1.7.0, and all but
   `refresh` over three with the code of 2.0.0, and in one with the code of 2.1.0.
+
+## Pure emulator helpers (`aws.emulator`)
+
+The fork adds `aws/emulator`, a pure `caps: []` package of reusable AWS emulator/server
+building blocks with no `floci_*` dependencies: transport-independent request/response types,
+protocol claiming and a 153-service catalog, a `Router` for handler dispatch, SigV4 signing and
+verification (reconciled with adonm/blood-aws), eventstream frame encoding/decoding, and S3
+Tables / Iceberg REST request, route, metadata, and response helpers. See
+[`aws/emulator/README.md`](aws/emulator/README.md) and [docs/reference/emulator.md](docs/reference/emulator.md).
+
+```sh
+blood test aws.emulator
+```
 
 ## Quick start
 

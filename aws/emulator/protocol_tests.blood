@@ -1,0 +1,333 @@
+namespace aws.emulator
+
+priv fn dispatch_ok_handler(_req: AwsRequest) -> AwsResponse {
+    AwsResponse.text(200u16, "handled")
+}
+
+priv fn dispatch_json_handler(_req: AwsRequest) -> AwsResponse {
+    AwsResponse.json(200u16, "{\"ok\":true}")
+}
+
+test "partition account arn and caller context helpers" {
+    assert partition_for_region("us-east-1") == "aws"
+    assert partition_for_region("us-gov-west-1") == "aws-us-gov"
+    assert partition_for_region("cn-north-1") == "aws-cn"
+    assert is_twelve_digits("123456789012")
+    assert !is_twelve_digits("12345678901a")
+    assert !is_twelve_digits("test")
+    assert resolve_account_id("123456789012", "000000000000") == "123456789012"
+    assert resolve_account_id("AKIAIOSFODNN7EXAMPLE", "000000000000") == "000000000000"
+
+    let raw = "arn:aws:dynamodb:us-east-1:000000000000:table/orders"
+    let .Some(parsed) = Arn.parse(raw) else { assert false; return }
+    assert parsed.partition == "aws"
+    assert parsed.service == "dynamodb"
+    assert parsed.aws_region == "us-east-1"
+    assert parsed.account_id == "000000000000"
+    assert parsed.resource == "table/orders"
+    assert parsed.format() == raw
+    assert build_arn("aws", "s3tables", "us-east-1", "123456789012", "bucket/lake")
+        == "arn:aws:s3tables:us-east-1:123456789012:bucket/lake"
+
+    let c = CallerContext.default().with_region("eu-west-1").with_account("123456789012").with_now(1_700_000_000_000i64)
+    assert c.partition == "aws"
+    assert c.aws_region == "eu-west-1"
+    assert c.account_id == "123456789012"
+    assert c.arn == "arn:aws:iam::123456789012:root"
+    assert c.now_epoch_secs() == 1_700_000_000i64
+}
+
+test "query params indexed lists pairs and groups" {
+    let form = "Action=SendMessageBatch&SendMessageBatchRequestEntry.1.Id=m1&SendMessageBatchRequestEntry.1.MessageBody=hello+world&SendMessageBatchRequestEntry.2.Id=m2&SendMessageBatchRequestEntry.2.MessageBody=a%26b&Tags.member.1.Key=env&Tags.member.1.Value=dev&List.member.1=alpha&List.member.2=beta"
+    let qp = QueryParams.parse_form(form)
+    assert qp.get("Action") == .Some("SendMessageBatch")
+    let list = qp.indexed_list("List")
+    assert list.len() == 2u64
+    assert list[0] == "alpha"
+    assert list[1] == "beta"
+    let pairs = qp.indexed_pairs("Tags", "Key", "Value")
+    assert pairs.len() == 1u64
+    assert pairs[0].0 == "env"
+    assert pairs[0].1 == "dev"
+    let groups = qp.indexed_groups("SendMessageBatchRequestEntry")
+    assert groups.len() == 2u64
+    assert groups[0].lookup_str("Id") == .Some("m1")
+    assert groups[0].lookup_str("MessageBody") == .Some("hello world")
+    assert groups[1].lookup_str("MessageBody") == .Some("a&b")
+
+    assert percent_encode_uri("/a b/c~d", false) == "/a%20b/c~d"
+    assert percent_encode_uri("/a b/c~d", true) == "%2Fa%20b%2Fc~d"
+    assert percent_decode_str("a%2Fb%20c+") == "a/b c+"
+    assert percent_decode_form_str("a%2Fb%20c+") == "a/b c "
+    assert trim_trailing_slashes("a/b///") == "a/b"
+    assert QueryParams.parse("a=1&a=2").get_all("a").len() == 2u64
+    assert QueryParams.parse("flag").has("flag")
+    assert QueryParams.parse("n=42").get_u64("n") == .Some(42u64)
+    assert QueryParams.parse("n=-7").get_i64("n") == .Some(-7i64)
+    assert QueryParams.parse("b=true").get_bool("b") == .Some(true)
+}
+
+test "request and response helpers preserve headers, query, and body" {
+    let req = AwsRequest.new(.Post, "/path")
+        .with_query("A=1&B=two")
+        .with_header("Content-Type", "application/x-amz-json-1.0; charset=utf-8")
+        .with_header("X-Amz-Target", "DynamoDB_20120810.PutItem")
+        .with_header("x-custom", "one")
+        .with_header("X-Custom", "two")
+        .with_body_str("{}")
+    assert req.query_params().get("B") == .Some("two")
+    assert req.form_params().get("A") is .None
+    assert QueryParams.parse_form("A=1&Text=hello+world").get("Text") == .Some("hello world")
+    assert req.content_type_base() == "application/x-amz-json-1.0"
+    assert req.x_amz_target() == .Some("DynamoDB_20120810.PutItem")
+    assert req.header("x-custom") == .Some("one")
+    assert req.headers_all("X-CUSTOM").len() == 2u64
+    assert req.headers_with_prefix("x-").len() == 3u64
+    assert req.body_str() == "{}"
+    let map = req.header_map()
+    assert map.get_cloned_str("x-custom") == .Some("one, two")
+
+    let resp = AwsResponse.json_amz10(200u16, "{\"ok\":true}")
+        .with_header("x-custom", "one")
+        .with_header("X-Custom", "two")
+        .with_request_id("req-1")
+    assert resp.status == 200u16
+    assert resp.body_str() == "{\"ok\":true}"
+    assert resp.header("content-type") == .Some("application/x-amz-json-1.0")
+    assert resp.header("x-custom") == .Some("two")
+    assert resp.header("x-amzn-requestid") == .Some("req-1")
+    let cbor = AwsResponse.cbor(200u16, std.bytes.of_str("x"))
+    assert cbor.header("smithy-protocol") == .Some("rpc-v2-cbor")
+}
+
+test "protocol claimer across wire protocols" {
+    let r_cp = AwsRequest.new(.Get, "/_floci/health")
+    let c_cp = claim_protocol(r_cp)
+    assert c_cp.protocol == .ControlPlane
+    assert c_cp.service == "floci"
+
+    let r_ddb = AwsRequest.new(.Post, "/")
+        .with_header("Content-Type", "application/x-amz-json-1.0")
+        .with_header("X-Amz-Target", "DynamoDB_20120810.PutItem")
+    let c_ddb = claim_protocol(r_ddb)
+    assert c_ddb.protocol == .AwsJson10
+    assert c_ddb.service == "dynamodb"
+    assert c_ddb.operation == "PutItem"
+    assert c_ddb.target_prefix == "DynamoDB_20120810"
+
+    let r_kms = AwsRequest.new(.Post, "/")
+        .with_header("Content-Type", "application/x-amz-json-1.1")
+        .with_header("X-Amz-Target", "TrentService.Encrypt")
+    let c_kms = claim_protocol(r_kms)
+    assert c_kms.protocol == .AwsJson11
+    assert c_kms.service == "kms"
+    assert c_kms.operation == "Encrypt"
+
+    let r_cbor = AwsRequest.new(.Post, "/service/GraniteServiceVersion20100801/operation/PutMetricData")
+        .with_header("Smithy-Protocol", "rpc-v2-cbor")
+        .with_header("Content-Type", "application/cbor")
+    let c_cbor = claim_protocol(r_cbor)
+    assert c_cbor.protocol == .RpcV2Cbor
+    assert c_cbor.service == "cloudwatch"
+    assert c_cbor.operation == "PutMetricData"
+
+    let r_rpc_json = AwsRequest.new(.Post, "/service/AmazonSSM/operation/GetParameter")
+        .with_header("Smithy-Protocol", "rpc-v2-json")
+    let c_rpc_json = claim_protocol(r_rpc_json)
+    assert c_rpc_json.protocol == .RpcV2Json
+    assert c_rpc_json.service == "ssm"
+    assert c_rpc_json.operation == "GetParameter"
+
+    let r_sts = AwsRequest.new(.Post, "/")
+        .with_header("Content-Type", "application/x-www-form-urlencoded")
+        .with_body_str("Action=GetCallerIdentity&Version=2011-06-15")
+    let c_sts = claim_protocol(r_sts)
+    assert c_sts.protocol == .AwsQuery
+    assert c_sts.service == "sts"
+    assert c_sts.operation == "GetCallerIdentity"
+
+    let r_sqs = AwsRequest.new(.Post, "/")
+        .with_header("Content-Type", "application/x-www-form-urlencoded")
+        .with_body_str("Action=SendMessage&Version=2012-11-05")
+    let c_sqs = claim_protocol(r_sqs)
+    assert c_sqs.protocol == .AwsQuery
+    assert c_sqs.service == "sqs"
+    assert c_sqs.operation == "SendMessage"
+
+    let r_lam = AwsRequest.new(.Get, "/2015-03-31/functions")
+    let c_lam = claim_protocol(r_lam)
+    assert c_lam.protocol == .Rest
+    assert c_lam.service == "lambda"
+
+    let r_s3 = AwsRequest.new(.Get, "/my-key.txt")
+        .with_header("Host", "my-bucket.s3.localhost.localstack.cloud:4566")
+    let c_s3 = claim_protocol(r_s3)
+    assert c_s3.protocol == .Rest
+    assert c_s3.service == "s3"
+    assert c_s3.s3_vhost_bucket == .Some("my-bucket")
+
+    let r_iceberg = AwsRequest.new(.Get, "/iceberg/v1/config")
+    let c_iceberg = claim_protocol(r_iceberg)
+    assert c_iceberg.protocol == .Rest
+    assert c_iceberg.service == "s3tables"
+
+    let r_ecr = AwsRequest.new(.Get, "/v2/my-repo/tags/list")
+    let c_ecr = claim_protocol(r_ecr)
+    assert c_ecr.protocol == .Rest
+    assert c_ecr.service == "ecr-registry"
+    assert is_ecr_registry_v2_path("/v2/my-repo/manifests/latest")
+    assert !is_ecr_registry_v2_path("/v2/apis")
+
+    assert service_from_target_prefix("AmazonSQS") == "sqs"
+    assert service_from_target_prefix("DynamoDB_20120810") == "dynamodb"
+    assert service_from_rpc_v2_name("Kinesis_20131202") == "kinesis"
+    assert service_from_query("GetCallerIdentity", "2011-06-15", "sts") == "sts"
+    assert service_from_rest_scope("s3tables", "/tables/arn") == .Some("s3tables")
+    assert service_from_rest_scope("lambda", "/2015-03-31/functions") == .Some("lambda")
+
+    assert extract_s3_vhost_bucket("bucket.s3.us-east-1.amazonaws.com") == .Some("bucket")
+    assert extract_s3_vhost_bucket("bucket.s3-website-us-east-1.amazonaws.com") == .Some("bucket")
+    assert extract_s3_vhost_bucket("localhost:4566") is .None
+    assert extract_execute_api_host_id("abc123.execute-api.us-east-1.amazonaws.com") == .Some("abc123")
+}
+
+test "service catalog covers 153 services with metadata" {
+    let catalog = all_services_catalog()
+    assert catalog.len() == SERVICE_CATALOG_COUNT
+    assert SERVICE_CATALOG_COUNT == 153u64
+    assert has_service_key("s3")
+    assert has_service_key("dynamodb")
+    assert has_service_key("s3tables")
+    assert has_service_key("bedrock-runtime")
+    assert !has_service_key("not-a-service")
+    assert tier1_catalog().len() == SERVICE_CATALOG_COUNT
+    let first = catalog[0]
+    assert first.key == "ssm"
+    assert first.protocol == "json"
+    assert first.target_prefix == "AmazonSSM"
+    assert first.signing_name == "ssm"
+    let found_s3 = false
+    for s in catalog {
+        if s.key == "s3" {
+            found_s3 = true
+            assert s.protocol == "rest-xml"
+            assert s.signing_name == "s3"
+        }
+    }
+    assert found_s3
+}
+
+test "xml writer and error serializers across protocols" {
+    let w = XmlWriter.with_decl()
+    w.open_ns("Delete", "http://s3.amazonaws.com/doc/2006-03-01/")
+    w.open("Object")
+    w.elem("Key", "a/b&c<1>.txt")
+    w.elem("VersionId", "v1")
+    w.close("Object")
+    w.elem_bool("Quiet", true)
+    w.elem_u64("Count", 3u64)
+    w.elem_i64("Offset", -2i64)
+    w.close("Delete")
+    let xml_str = w.finish()
+    assert xml_str.contains("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+    assert xml_str.contains("xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"")
+    assert xml_str.contains("<Key>a/b&amp;c&lt;1&gt;.txt</Key>")
+    assert xml_str.contains("<Quiet>true</Quiet><Count>3</Count><Offset>-2</Offset>")
+
+    let qresp = aws_query_response("ListQueues", "http://queue.amazonaws.com/doc/2012-11-05/", "r-1", "<QueueUrl>u</QueueUrl>")
+    assert qresp.status == 200u16
+    assert qresp.header("x-amzn-requestid") == .Some("r-1")
+    assert qresp.body_str().contains("<ListQueuesResponse xmlns=\"http://queue.amazonaws.com/doc/2012-11-05/\">")
+    assert qresp.body_str().contains("<ListQueuesResult><QueueUrl>u</QueueUrl></ListQueuesResult>")
+    assert aws_query_empty_response("DeleteQueue", "http://queue.amazonaws.com/doc/2012-11-05/", "r-2").body_str().contains("<DeleteQueueResponse")
+
+    let err = AwsError.bad_request("AWS.SimpleQueueService.NonExistentQueue", "The specified queue does not exist.")
+    assert err.effective_json_type() == "QueueDoesNotExist"
+    let json_resp = err.to_json_response("application/x-amz-json-1.0", "req-1")
+    assert json_resp.status == 400u16
+    assert json_resp.header("x-amzn-errortype") == .Some("QueueDoesNotExist")
+    assert json_resp.header("x-amzn-requestid") == .Some("req-1")
+    assert json_resp.body_str().contains("\"__type\":\"QueueDoesNotExist\"")
+
+    let rest_resp = err.to_rest_json_response("req-2")
+    assert rest_resp.header("x-amzn-errortype") == .Some("QueueDoesNotExist")
+    assert rest_resp.body_str().contains("\"Type\":\"User\"")
+    let qxml = err.to_query_xml_response("https://sts.amazonaws.com/doc/2011-06-15/", "req-3")
+    assert qxml.body_str().contains("<Code>AWS.SimpleQueueService.NonExistentQueue</Code>")
+    assert qxml.body_str().contains("<Message>The specified queue does not exist.</Message>")
+    let s3xml = err.to_s3_xml_response("/bucket/key", "req-4")
+    assert s3xml.status == 400u16
+    assert s3xml.header("x-amz-request-id") == .Some("req-4")
+    assert s3xml.body_str().contains("<Resource>/bucket/key</Resource>")
+
+    assert AwsError.not_found("NoSuchBucket", "missing").http_status == 404u16
+    assert AwsError.conflict("ConflictException", "dup").http_status == 409u16
+    assert AwsError.access_denied("no").http_status == 403u16
+    assert AwsError.internal("boom").http_status == 500u16
+    assert AwsError.validation("bad").http_status == 400u16
+    assert AwsError.new("X", "y", 418u16).with_json_type("Y").effective_json_type() == "Y"
+    assert AwsError.new("AWS.SimpleQueueService.NonExistentQueue", "m", 400u16).to_json_response("", "r").header("x-amzn-query-error") == .Some("AWS.SimpleQueueService.NonExistentQueue;Sender")
+}
+
+test "router dispatches claimed operations and formats unmatched errors" {
+    let router = Router.new()
+        .on(.AwsJson10, "dynamodb", "PutItem", dispatch_json_handler)
+        .on(.AwsQuery, "sts", "*", dispatch_ok_handler)
+        .any_protocol("s3", "*", dispatch_ok_handler)
+
+    let ddb_req = AwsRequest.new(.Post, "/")
+        .with_header("Content-Type", "application/x-amz-json-1.0")
+        .with_header("X-Amz-Target", "DynamoDB_20120810.PutItem")
+    let ddb = router.dispatch(move ddb_req)
+    assert ddb.matched
+    assert ddb.claim.protocol == .AwsJson10
+    assert ddb.claim.service == "dynamodb"
+    assert ddb.claim.operation == "PutItem"
+    assert ddb.response.status == 200u16
+    assert ddb.response.header("content-type") == .Some("application/json")
+    assert ddb.response.body_str() == "{\"ok\":true}"
+
+    let sts_req = AwsRequest.new(.Post, "/")
+        .with_header("Content-Type", "application/x-www-form-urlencoded")
+        .with_body_str("Action=GetCallerIdentity&Version=2011-06-15")
+    let sts = router.dispatch(move sts_req)
+    assert sts.matched
+    assert sts.response.body_str() == "handled"
+
+    let s3_req = AwsRequest.new(.Get, "/bucket")
+        .with_header("Host", "bucket.s3.localhost:4566")
+    let s3 = router.dispatch(move s3_req)
+    assert s3.matched
+    assert s3.claim.service == "s3"
+    assert s3.claim.s3_vhost_bucket == .Some("bucket")
+    let simple = Router.new().any_protocol("s3", "*", dispatch_ok_handler)
+    assert dispatch_route(simple, AwsRequest.new(.Get, "/other")).body_str() == "handled"
+
+    // Unmatched JSON operation returns a JSON UnknownOperationException with 404.
+    let unmatched_ddb = AwsRequest.new(.Post, "/")
+        .with_header("Content-Type", "application/x-amz-json-1.0")
+        .with_header("X-Amz-Target", "DynamoDB_20120810.Scan")
+        .with_caller(CallerContext.default().with_now(1i64))
+    let miss_ddb = router.dispatch(move unmatched_ddb)
+    assert !miss_ddb.matched
+    assert miss_ddb.claim.operation == "Scan"
+    assert miss_ddb.response.status == 404u16
+    assert miss_ddb.response.body_str().contains("UnknownOperationException")
+
+    // Unmatched S3 request returns S3 XML error.
+    let other_router = Router.new().on(.AwsJson11, "kms", "Encrypt", dispatch_ok_handler)
+    let miss_s3 = other_router.dispatch(AwsRequest.new(.Get, "/bucket/key"))
+    assert !miss_s3.matched
+    assert miss_s3.response.status == 404u16
+    assert miss_s3.response.body_str().contains("<Code>UnknownOperationException</Code>")
+
+    // Unmatched Query operation returns Query XML error.
+    let miss_query = Router.new().dispatch(
+        AwsRequest.new(.Post, "/")
+            .with_header("Content-Type", "application/x-www-form-urlencoded")
+            .with_body_str("Action=GetCallerIdentity&Version=2011-06-15"),
+    )
+    assert !miss_query.matched
+    assert miss_query.response.body_str().contains("<ErrorResponse")
+    assert miss_query.response.body_str().contains("UnknownOperationException")
+}

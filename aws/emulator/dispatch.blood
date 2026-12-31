@@ -1,0 +1,169 @@
+/// Pure server-style dispatch: claim an incoming AWS HTTP request into protocol/service/operation
+/// and route it to a registered pure handler function.
+namespace aws.emulator
+
+/// Human-readable label for a wire protocol family.
+pub fn WireProtocol.label(p: WireProtocol) -> str {
+    match p {
+        .ControlPlane => "control-plane",
+        .RpcV2Cbor => "rpc-v2-cbor",
+        .RpcV2Json => "rpc-v2-json",
+        .AwsJson10 => "aws-json-1.0",
+        .AwsJson11 => "aws-json-1.1",
+        .AwsCborTarget => "aws-cbor-target",
+        .AwsQuery => "aws-query",
+        .Rest => "rest",
+    }
+}
+
+/// One protocol/service/operation route. An empty service or operation matches anything
+/// ("*" has the same meaning and reads more clearly for operation wildcards).
+pub struct Route {
+    pub protocol: Option<WireProtocol>
+    pub service: str
+    pub operation: str
+    pub handler: fn(AwsRequest) -> AwsResponse,
+}
+
+/// Ordered collection of routes: the first matching route wins.
+pub struct Router {
+    pub routes: Vec<Route>,
+}
+
+pub fn Router.new() -> Router {
+    Router { routes: [] }
+}
+
+/// Registers an exact-protocol route.
+pub fn Router.on(
+    move r: Router,
+    protocol: WireProtocol,
+    service: str,
+    operation: str,
+    handler: fn(AwsRequest) -> AwsResponse,
+) -> Router {
+    let out = move r
+    out.routes.push(Route {
+        protocol: .Some(protocol)
+        service: service.clone()
+        operation: operation.clone()
+        handler,
+    })
+    out
+}
+
+/// Registers a route that accepts any claimed wire protocol.
+pub fn Router.any_protocol(
+    move r: Router,
+    service: str,
+    operation: str,
+    handler: fn(AwsRequest) -> AwsResponse,
+) -> Router {
+    let out = move r
+    out.routes.push(Route {
+        protocol: .None
+        service: service.clone()
+        operation: operation.clone()
+        handler,
+    })
+    out
+}
+
+priv fn wildcard(s: str) -> bool {
+    s.is_empty() || s == "*"
+}
+
+priv fn route_matches(route: Route, claim: ProtocolClaim) -> bool {
+    let proto_ok = match route.protocol {
+        .Some(p) => p == claim.protocol,
+        .None => true,
+    }
+    if !proto_ok { return false }
+    let svc_ok = wildcard(route.service) || route.service == claim.service
+    if !svc_ok { return false }
+    wildcard(route.operation) || route.operation == claim.operation
+}
+
+priv fn own_claim(c: ProtocolClaim) -> ProtocolClaim {
+    ProtocolClaim {
+        protocol: c.protocol
+        service: c.service.clone()
+        operation: c.operation.clone()
+        target_prefix: c.target_prefix.clone()
+        s3_vhost_bucket: match c.s3_vhost_bucket {
+            .Some(b) => .Some(b.clone()),
+            .None => .None,
+        },
+    }
+}
+
+/// Result of dispatching one request through a Router.
+@derive(Eq, Show)
+pub struct DispatchResult {
+    pub claim: ProtocolClaim
+    pub matched: bool
+    pub response: AwsResponse,
+}
+
+/// Formats a protocol-appropriate error response for a claim.
+pub fn error_response_for_claim(claim: ProtocolClaim, req_id: str, err: AwsError) -> AwsResponse {
+    match claim.protocol {
+        .AwsJson10 => err.to_json_response("application/x-amz-json-1.0", req_id),
+        .AwsJson11 | .AwsCborTarget => err.to_json_response("application/x-amz-json-1.1", req_id),
+        .RpcV2Cbor => err.to_json_response("application/cbor", req_id),
+        .RpcV2Json => err.to_json_response("application/json", req_id),
+        .AwsQuery => err.to_query_xml_response("https://amazonaws.com/doc/2011-06-15/", req_id),
+        .Rest => {
+            if claim.service == "s3" {
+                err.to_s3_xml_response("", req_id)
+            } else {
+                err.to_rest_json_response(req_id)
+            }
+        },
+        .ControlPlane => AwsResponse.json(err.http_status, "{\"error\":\"${err.code}\"}").with_request_id(req_id),
+    }
+}
+
+priv fn detach_response(r: AwsResponse) -> AwsResponse {
+    let headers: Vec<Header> = []
+    for h in r.headers {
+        headers.push(Header { name: h.name.clone(), value: h.value.clone() })
+    }
+    AwsResponse { status: r.status, headers, body: r.body.clone() }
+}
+
+/// Claims the request, finds the first matching route, and invokes its handler.
+/// When no route matches, returns a protocol-appropriate UnknownOperationException response.
+/// Consumes the request because handlers take an owned AwsRequest.
+pub fn Router.dispatch(r: Router, move req: AwsRequest) -> DispatchResult {
+    let claim = own_claim(claim_protocol(req))
+    let matched_idx: Option<u64> = .None
+    for i in 0..r.routes.len() {
+        if route_matches(r.routes[i], claim) {
+            matched_idx = .Some(i)
+            break
+        }
+    }
+    if matched_idx is .Some(idx) {
+        let run = r.routes[idx].handler
+        let response = detach_response(run(req))
+        return DispatchResult { claim, matched: true, response }
+    }
+    let req_id = if req.caller.request_id.is_empty() { "" } else { req.caller.request_id.clone() }
+    let what = if claim.operation.is_empty() {
+        "${claim.protocol.label()} ${req.method.as_str()} ${req.path}"
+    } else {
+        "${claim.protocol.label()} ${claim.service}.${claim.operation}"
+    }
+    let err = AwsError.new("UnknownOperationException", "no handler registered for $what", 404u16)
+    DispatchResult {
+        claim
+        matched: false
+        response: error_response_for_claim(claim, req_id, err),
+    }
+}
+
+/// Convenience dispatch that ignores the claim and returns only the response.
+pub fn dispatch_route(r: Router, move req: AwsRequest) -> AwsResponse {
+    r.dispatch(req).response
+}

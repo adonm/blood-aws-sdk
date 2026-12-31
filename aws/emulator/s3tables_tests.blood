@@ -1,0 +1,274 @@
+namespace aws.emulator.s3tables
+
+priv fn test_creds() -> aws.emulator.Credentials {
+    aws.emulator.Credentials {
+        access_key_id: "AKIAIOSFODNN7EXAMPLE"
+        secret_access_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+    }
+}
+
+test "s3tables arn parsing default and custom endpoints" {
+    let arn = S3TableBucketArn.parse("arn:aws:s3tables:us-east-1:123456789012:bucket/lake")?
+    assert arn.partition == "aws"
+    assert arn.aws_region == "us-east-1"
+    assert arn.account_id == "123456789012"
+    assert arn.bucket_name == "lake"
+    assert arn.control_host() == "s3tables.us-east-1.amazonaws.com"
+
+    assert (try S3TableBucketArn.parse("not-an-arn")).is_err()
+    assert (try S3TableBucketArn.parse("arn:aws:s3tables:us-east-1:123456789012:table/x")).is_err()
+    assert (try S3TableBucketArn.parse("arn:aws:s3tables:us-east-1:123456789012:bucket/")).is_err()
+    assert S3TablesError.message(.InvalidArn { arn: "x", reason: "bad" }).contains("invalid AWS S3 Tables ARN")
+    assert S3TablesError.message(.InvalidRequest { reason: "bad" }).contains("invalid S3 Tables")
+    assert S3TablesError.message(.InvalidResponse { message: "bad" }).contains("invalid S3 Tables")
+}
+
+test "s3tables signed control-plane and iceberg request builders" {
+    let creds = test_creds()
+    let arn = S3TableBucketArn.parse("arn:aws:s3tables:us-east-1:123456789012:bucket/lake")?
+    let date = "20261223T120000Z"
+
+    let (url, signed) = build_s3tables_get_table_request(arn, "analytics", "events", date, creds)
+    assert url == "https://s3tables.us-east-1.amazonaws.com/get-table?name=events&namespace=analytics&tableBucketARN=arn%3Aaws%3As3tables%3Aus-east-1%3A123456789012%3Abucket%2Flake"
+    assert signed.signed_headers == "host;x-amz-content-sha256;x-amz-date"
+    assert signed.authorization.contains("/us-east-1/s3tables/aws4_request")
+    let get_req = aws.emulator.signed_to_request(
+        "GET",
+        "s3tables.us-east-1.amazonaws.com",
+        "/get-table",
+        "name=events&namespace=analytics&tableBucketARN=arn%3Aaws%3As3tables%3Aus-east-1%3A123456789012%3Abucket%2Flake",
+        signed,
+        [],
+    )
+    assert aws.emulator.verify_header(get_req, creds).ok
+
+    // Local endpoint override with scheme parsing.
+    let (local_url, local_signed) = build_s3tables_get_table_request_with_endpoint(
+        arn,
+        "analytics",
+        "events",
+        date,
+        creds,
+        S3TablesEndpoint { endpoint: "http://localhost:4566/", use_ssl: false },
+    )
+    assert local_url.starts_with("http://localhost:4566/get-table?")
+    assert local_signed.host == "localhost:4566"
+
+    let (ns_url, ns_signed) = build_s3tables_list_namespaces_request(arn, date, creds, S3TablesEndpoint {})
+    assert ns_url == "https://s3tables.us-east-1.amazonaws.com/namespaces/arn%3Aaws%3As3tables%3Aus-east-1%3A123456789012%3Abucket%2Flake"
+    assert ns_signed.signed_headers == "host;x-amz-content-sha256;x-amz-date"
+
+    let (tbl_url, _) = build_s3tables_list_tables_request(arn, "analytics", date, creds, S3TablesEndpoint {})
+    assert tbl_url == "https://s3tables.us-east-1.amazonaws.com/tables/arn%3Aaws%3As3tables%3Aus-east-1%3A123456789012%3Abucket%2Flake?namespace=analytics"
+    let (tbl_url2, _) = build_s3tables_list_tables_request(arn, "", date, creds, S3TablesEndpoint {})
+    assert !tbl_url2.contains("?")
+
+    let expected_path = "/iceberg/v1/arn%3Aaws%3As3tables%3Aus-east-1%3A123456789012%3Abucket%2Flake/namespaces/analytics/tables/events"
+    assert iceberg_load_table_path(arn, "analytics", "events") == expected_path
+    let (ice_url, ice_signed) = build_s3tables_iceberg_load_table_request(arn, "analytics", "events", date, creds)
+    assert ice_url == "https://s3tables.us-east-1.amazonaws.com$expected_path"
+    let ice_req = aws.emulator.signed_to_request(
+        "GET",
+        "s3tables.us-east-1.amazonaws.com",
+        expected_path,
+        "",
+        ice_signed,
+        [],
+    )
+    assert aws.emulator.verify_header(ice_req, creds).ok
+
+    let (ice_local, _) = build_s3tables_iceberg_load_table_request_with_endpoint(
+        arn,
+        "analytics",
+        "events",
+        date,
+        creds,
+        S3TablesEndpoint { endpoint: "http://emulator.local:4566" },
+    )
+    assert ice_local == "http://emulator.local:4566$expected_path"
+}
+
+test "s3tables json parsers read control-plane and iceberg responses" {
+    // AWS S3 Tables GetTable response.
+    let get_table = "{\"tableARN\":\"arn:aws:s3tables:us-east-1:123456789012:bucket/lake/table/analytics/events\",\"name\":\"events\",\"namespace\":[\"analytics\"],\"metadataLocation\":\"s3://lake/analytics/events/metadata/00001-uuid.metadata.json\",\"warehouseLocation\":\"s3://lake/analytics/events\",\"versionToken\":\"v1\",\"format\":\"ICEBERG\"}"
+    let info = parse_s3table_info_json(std.bytes.of_str(get_table))?
+    assert info.table_arn == "arn:aws:s3tables:us-east-1:123456789012:bucket/lake/table/analytics/events"
+    assert info.name == "events"
+    assert info.namespace_name == "analytics"
+    assert info.metadata_location == "s3://lake/analytics/events/metadata/00001-uuid.metadata.json"
+    assert info.warehouse_location == "s3://lake/analytics/events"
+    assert info.version_token == "v1"
+    assert info.format == "ICEBERG"
+
+    // Iceberg REST LoadTableResponse uses kebab-case metadata-location and namespace array.
+    let load_table = "{\"metadata-location\":\"s3://lake/analytics/events/metadata/00002-uuid.metadata.json\",\"metadata\":{\"format-version\":2},\"config\":{},\"namespace\":[\"analytics\"]}"
+    let ice = parse_s3table_info_json(std.bytes.of_str(load_table))?
+    assert ice.metadata_location == "s3://lake/analytics/events/metadata/00002-uuid.metadata.json"
+    assert ice.namespace_name == "analytics"
+    assert ice.format == "ICEBERG"
+    assert (try parse_s3table_info_json(std.bytes.of_str("{\"name\":\"missing\"}"))).is_err()
+
+    // ListNamespaces.
+    let namespaces = parse_s3tables_namespaces_json(std.bytes.of_str("{\"namespaces\":[{\"namespace\":[\"analytics\"]},{\"namespace\":[\"raw\"]},{\"namespace\":\"flat\"},{\"namespace\":[]}]}"))
+    assert namespaces.len() == 3u64
+    assert namespaces[0] == "analytics"
+    assert namespaces[1] == "raw"
+    assert namespaces[2] == "flat"
+
+    // ListTables.
+    let tables = parse_s3tables_list_tables_json(std.bytes.of_str("{\"tables\":[{\"name\":\"events\",\"namespace\":[\"analytics\"],\"tableARN\":\"arn:table\",\"format\":\"ICEBERG\"},{\"name\":\"raw_logs\",\"namespace\":[\"raw\"]},{\"name\":\"\"}]}"))
+    assert tables.len() == 2u64
+    assert tables[0].name == "events"
+    assert tables[0].namespace_name == "analytics"
+    assert tables[0].table_arn == "arn:table"
+    assert tables[0].format == "ICEBERG"
+    assert tables[1].name == "raw_logs"
+    assert tables[1].format == "ICEBERG"
+    assert parse_s3tables_namespaces_json(std.bytes.of_str("{}")).is_empty()
+    assert parse_s3tables_list_tables_json(std.bytes.of_str("not json")).is_empty()
+
+    // Generic JSON helpers.
+    let doc = aws.emulator.parse_json_str("{\"a\":\"x\",\"n\":3,\"b\":true,\"arr\":[1,2],\"map\":{\"k\":\"v\"}}") ?? std.json.object().finish()
+    assert aws.emulator.json_str_or(doc, "a", "") == "x"
+    assert aws.emulator.json_i64(doc, "n") == .Some(3i64)
+    assert aws.emulator.json_bool(doc, "b") == .Some(true)
+    assert aws.emulator.json_list(doc, "arr").len() == 2u64
+    assert aws.emulator.json_str_map(doc, "map").lookup_str("k") == .Some("v")
+    assert aws.emulator.parse_json(std.bytes.of_str("")).is_none()
+}
+
+test "iceberg rest route parsing, percent decoding, and namespace validation" {
+    let arn = "arn:aws:s3tables:us-east-1:123456789012:bucket/lake"
+    let enc = aws.emulator.aws_uri_encode(arn, true)
+    assert strict_percent_decode(enc) == .Some(arn.clone())
+    assert strict_percent_decode("bad%2") is .None
+    assert strict_percent_decode("bad%ZZ") is .None
+    assert validate_iceberg_namespace("analytics")
+    assert !validate_iceberg_namespace("")
+    assert !validate_iceberg_namespace("   ")
+    let bad_ns = aws.emulator.percent_decode_str("a%1Fb")
+    assert !validate_iceberg_namespace(bad_ns)
+
+    let cfg = parse_iceberg_route(.Get, "/iceberg/v1/config")
+    assert cfg is .Some(r) && r.op is .Config
+    let list_ns = parse_iceberg_route(.Get, "/iceberg/v1/$enc/namespaces")
+    assert list_ns is .Some(r) && r.op is .ListNamespaces && r.bucket_arn == arn
+    let create_ns = parse_iceberg_route(.Post, "/iceberg/v1/$enc/namespaces")
+    assert create_ns is .Some(r) && r.op is .CreateNamespace
+    let load_ns = parse_iceberg_route(.Get, "/iceberg/v1/$enc/namespaces/analytics")
+    assert load_ns is .Some(r) && r.op is .LoadNamespace && r.namespace_name == "analytics"
+    let head_ns = parse_iceberg_route(.Head, "/iceberg/v1/$enc/namespaces/analytics")
+    assert head_ns is .Some(r) && r.op is .NamespaceExists
+    let drop_ns = parse_iceberg_route(.Delete, "/iceberg/v1/$enc/namespaces/analytics")
+    assert drop_ns is .Some(r) && r.op is .DropNamespace
+    let list_tbl = parse_iceberg_route(.Get, "/iceberg/v1/$enc/namespaces/analytics/tables")
+    assert list_tbl is .Some(r) && r.op is .ListTables
+    let create_tbl = parse_iceberg_route(.Post, "/iceberg/v1/$enc/namespaces/analytics/tables")
+    assert create_tbl is .Some(r) && r.op is .CreateTable
+    let load_tbl = parse_iceberg_route(.Get, "/iceberg/v1/$enc/namespaces/analytics/tables/events")
+    assert load_tbl is .Some(r) && r.op is .LoadTable && r.namespace_name == "analytics" && r.table == "events"
+    let head_tbl = parse_iceberg_route(.Head, "/iceberg/v1/$enc/namespaces/analytics/tables/events")
+    assert head_tbl is .Some(r) && r.op is .TableExists
+    let update_tbl = parse_iceberg_route(.Post, "/iceberg/v1/$enc/namespaces/analytics/tables/events")
+    assert update_tbl is .Some(r) && r.op is .UpdateTable
+    let drop_tbl = parse_iceberg_route(.Delete, "/iceberg/v1/$enc/namespaces/analytics/tables/events")
+    assert drop_tbl is .Some(r) && r.op is .DropTable
+    let metrics = parse_iceberg_route(.Post, "/iceberg/v1/$enc/namespaces/analytics/tables/events/metrics")
+    assert metrics is .Some(r) && r.op is .ReportMetrics
+    let rename = parse_iceberg_route(.Post, "/iceberg/v1/$enc/tables/rename")
+    assert rename is .Some(r) && r.op is .RenameTable
+    let commit = parse_iceberg_route(.Post, "/iceberg/v1/$enc/transactions/commit")
+    assert commit is .Some(r) && r.op is .CommitTransaction
+    let register = parse_iceberg_route(.Post, "/iceberg/v1/$enc/namespaces/analytics/register")
+    assert register is .Some(r) && r.op is .RegisterTable
+
+    // Encoded namespace and table segments decode.
+    let encoded = parse_iceberg_route(.Get, "/iceberg/v1/$enc/namespaces/my%20ns/tables/t%2Fx")
+    assert encoded is .Some(r) && r.namespace_name == "my ns" && r.table == "t/x"
+
+    // Invalid routes and segments return None.
+    assert parse_iceberg_route(.Get, "/iceberg/v1") is .None
+    assert parse_iceberg_route(.Get, "/iceberg/v1/not-an-arn/namespaces") is .None
+    assert parse_iceberg_route(.Put, "/iceberg/v1/$enc/namespaces") is .None
+    assert parse_iceberg_route(.Get, "/iceberg/v1/$enc/namespaces/a%1Fb") is .None
+    assert parse_iceberg_route(.Get, "/iceberg/v1/$enc/namespaces/analytics/tables") is .Some(_)
+    assert parse_iceberg_route(.Get, "/iceberg/v1/$enc/namespaces/analytics/tables/bad%ZZ") is .None
+    assert parse_iceberg_route(.Get, "/other/$enc/namespaces") is .None
+}
+
+test "iceberg metadata helpers and rest response builders" {
+    assert parse_iceberg_format_version(.None) == .Some(2i64)
+    assert parse_iceberg_format_version(.Some("1")) == .Some(1i64)
+    assert parse_iceberg_format_version(.Some("3")) == .Some(3i64)
+    assert parse_iceberg_format_version(.Some("4")) is .None
+
+    assert normalize_iceberg_primitive("INT", 2i64) == .Some("int")
+    assert normalize_iceberg_primitive("decimal(10, 2)", 2i64) == .Some("decimal(10, 2)")
+    assert normalize_iceberg_primitive("decimal(39, 2)", 2i64) is .None
+    assert normalize_iceberg_primitive("decimal(10, 11)", 2i64) is .None
+    assert normalize_iceberg_primitive("fixed[16]", 2i64) == .Some("fixed[16]")
+    assert normalize_iceberg_primitive("fixed[0]", 2i64) is .None
+    assert normalize_iceberg_primitive("timestamp_ns", 2i64) is .None
+    assert normalize_iceberg_primitive("timestamp_ns", 3i64) == .Some("timestamp_ns")
+    assert normalize_iceberg_primitive("nonsense", 3i64) is .None
+
+    assert iceberg_metadata_version("s3://lake/ns/table/metadata/00003-uuid.metadata.json") == 3i64
+    assert iceberg_metadata_version("00012-uuid.metadata.json") == 12i64
+    assert iceberg_metadata_version("s3://lake/ns/table/metadata/latest.metadata.json") == -1i64
+    assert iceberg_metadata_version("s3://lake/ns/table/metadata/abc-uuid.metadata.json") == -1i64
+    assert format_metadata_version_prefix(0i64) == "00000"
+    assert format_metadata_version_prefix(42i64) == "00042"
+    assert format_metadata_version_prefix(-5i64) == "00000"
+    assert format_metadata_version_prefix(123456i64) == "123456"
+
+    let meta_json = iceberg_empty_metadata_json("11111111-2222-4333-8444-555555555555", 1_700_000_000_000i64)
+    let meta = aws.emulator.parse_json_str(meta_json) ?? std.json.object().finish()
+    assert aws.emulator.json_i64(meta, "format-version") == .Some(2i64)
+    assert aws.emulator.json_str_or(meta, "table-uuid", "") == "11111111-2222-4333-8444-555555555555"
+    assert aws.emulator.json_i64(meta, "last-updated-ms") == .Some(1_700_000_000_000i64)
+    assert aws.emulator.json_i64(meta, "last-partition-id") == .Some(999i64)
+
+    let empty_cfg = build_table_s3_config_json("us-east-1", "AKIA", "secret", .None, "", false)
+    assert empty_cfg == "{}"
+    let cfg_json = build_table_s3_config_json("us-east-1", "AKIA", "secret", .None, "http://localhost:4566", true)
+    let cfg = aws.emulator.parse_json_str(cfg_json) ?? std.json.object().finish()
+    assert aws.emulator.json_str_or(cfg, "client.region", "") == "us-east-1"
+    assert aws.emulator.json_str_or(cfg, "s3.endpoint", "") == "http://localhost:4566"
+    assert aws.emulator.json_str_or(cfg, "s3.path-style-access", "") == "true"
+    assert aws.emulator.json_str_or(cfg, "s3.access-key-id", "") == "AKIA"
+    assert aws.emulator.json_str_or(cfg, "s3.secret-access-key", "") == "secret"
+    assert aws.emulator.json_str_or(cfg, "s3.session-token", "") == "emulator-s3tables-session-token"
+    let tok_cfg = build_table_s3_config_json("us-east-1", "", "secret", .Some("tok"), "", true)
+    let tc = aws.emulator.parse_json_str(tok_cfg) ?? std.json.object().finish()
+    assert aws.emulator.json_str_or(tc, "s3.access-key-id", "") == "test"
+    assert aws.emulator.json_str_or(tc, "s3.session-token", "") == "tok"
+
+    let load_json = build_load_table_response_json(
+        "s3://lake/t/metadata/00001-uuid.metadata.json",
+        meta_json,
+        "s3://lake/t",
+        cfg_json,
+        true,
+    )
+    let load = aws.emulator.parse_json_str(load_json) ?? std.json.object().finish()
+    assert aws.emulator.json_str_or(load, "metadata-location", "") == "s3://lake/t/metadata/00001-uuid.metadata.json"
+    assert (aws.emulator.json_get(load, "metadata") is .Some(_))
+    assert (aws.emulator.json_get(load, "config") is .Some(_))
+    assert aws.emulator.json_list(load, "storage-credentials").len() == 1u64
+    let cred = aws.emulator.json_list(load, "storage-credentials")[0]
+    assert aws.emulator.json_str_or(cred, "prefix", "") == "s3://lake/t"
+    assert (aws.emulator.json_get(cred, "config") is .Some(_))
+
+    let load_no_vended = build_load_table_response_json("s3://lake/t/metadata/00002-uuid.metadata.json", meta_json, "s3://lake/t", "{}", false)
+    let ln = aws.emulator.parse_json_str(load_no_vended) ?? std.json.object().finish()
+    let has_vended = false
+    for pair in aws.emulator.json_entries(ln) {
+        if pair.0 == "storage-credentials" { has_vended = true }
+    }
+    assert !has_vended
+
+    let commit = build_commit_table_response_json("s3://lake/t/metadata/00003-uuid.metadata.json", "{\"format-version\":2}")
+    let cj = aws.emulator.parse_json_str(commit) ?? std.json.object().finish()
+    assert aws.emulator.json_str_or(cj, "metadata-location", "") == "s3://lake/t/metadata/00003-uuid.metadata.json"
+    assert (aws.emulator.json_get(cj, "metadata") is .Some(_))
+}

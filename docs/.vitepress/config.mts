@@ -162,6 +162,7 @@ const reference = [
       { text: 'baws', link: '/reference/baws' },
       { text: 'The Lambda runtime', link: '/reference/lambda-runtime' },
       { text: 'The C shim', link: '/reference/shim' },
+      { text: 'Pure emulator helpers', link: '/reference/emulator' },
     ],
   },
   {

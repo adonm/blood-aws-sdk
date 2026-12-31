@@ -1,0 +1,407 @@
+namespace aws.emulator
+
+priv const TEST_CREDS_ACCESS: str = "AKIAIOSFODNN7EXAMPLE"
+priv const TEST_CREDS_SECRET: str = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+
+priv fn official_creds() -> Credentials {
+    Credentials {
+        access_key_id: TEST_CREDS_ACCESS
+        secret_access_key: TEST_CREDS_SECRET
+    }
+}
+
+test "aws sigv4 matches official amazon s3 getobject test vector" {
+    let creds = official_creds()
+    let req = SigV4Request {
+        method: "GET"
+        service: "s3"
+        aws_region: "us-east-1"
+        host: "examplebucket.s3.amazonaws.com"
+        path: "/test.txt"
+        query: ""
+        payload_sha256: EMPTY_PAYLOAD_SHA256
+        amz_date: "20130524T000000Z"
+        extra_headers: [("Range", "bytes=0-9")]
+    }
+    let signed = sign_v4(req, creds)
+    assert signed.signed_headers == "host;range;x-amz-content-sha256;x-amz-date"
+    assert signed.authorization
+        == "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+    assert signed.x_amz_date == "20130524T000000Z"
+    assert signed.x_amz_content_sha256 == EMPTY_PAYLOAD_SHA256
+    assert signed.x_amz_security_token == ""
+    assert signed.host == "examplebucket.s3.amazonaws.com"
+    assert format_amz_date(1369353600) == "20130524T000000Z"
+
+    // Verify the exact same official request.
+    let incoming = signed_to_request(
+        "GET",
+        "examplebucket.s3.amazonaws.com",
+        "/test.txt",
+        "",
+        signed,
+        [],
+    ).with_header("Range", "bytes=0-9")
+    let verdict = verify_header(incoming, creds)
+    assert verdict.ok
+    assert verdict.mode == "header"
+    assert verdict.service == "s3"
+    assert verdict.aws_region == "us-east-1"
+    assert verify_request(incoming, creds).ok
+    assert verify_sigv4(incoming, creds)
+}
+
+test "sigv4 sha256 uri encoding date formatting query sorting and header deduplication" {
+    assert sha256_hex(b"") == EMPTY_PAYLOAD_SHA256
+    assert aws_uri_encode("/bucket/a b/c~d-e_f.g", false) == "/bucket/a%20b/c~d-e_f.g"
+    assert aws_uri_encode("arn:aws:s3tables:us-east-1:123456789012:bucket/lake", true)
+        == "arn%3Aaws%3As3tables%3Aus-east-1%3A123456789012%3Abucket%2Flake"
+    assert format_amz_date(0) == "19700101T000000Z"
+    assert format_amz_date(1709251199) == "20240229T235959Z"
+
+    let creds = Credentials {
+        access_key_id: TEST_CREDS_ACCESS
+        secret_access_key: TEST_CREDS_SECRET
+        session_token: "sts-tok-1"
+    }
+    let r1 = sign_v4(
+        SigV4Request {
+            method: "GET"
+            service: "s3"
+            aws_region: "us-east-1"
+            host: "example.s3.amazonaws.com"
+            path: "dir/file.parquet"
+            query: "prefix=a/b&list-type=2&delimiter=/"
+            payload_sha256: UNSIGNED_PAYLOAD
+            amz_date: "20261223T120000Z"
+            extra_headers: [
+                ("Host", "ignored-dup"),
+                ("X-Amz-Date", "ignored-dup"),
+                ("X-Amz-Content-Sha256", "ignored-dup"),
+                ("X-Amz-Security-Token", "ignored-dup"),
+                ("X-Custom-B", "2"),
+                ("x-custom-a", "1"),
+            ]
+        },
+        creds,
+    )
+    let r2 = sign_v4(
+        SigV4Request {
+            method: "GET"
+            service: "s3"
+            aws_region: "us-east-1"
+            host: "example.s3.amazonaws.com"
+            path: "/dir/file.parquet"
+            query: "delimiter=/&list-type=2&prefix=a/b"
+            payload_sha256: UNSIGNED_PAYLOAD
+            amz_date: "20261223T120000Z"
+            extra_headers: [("x-custom-a", "1"), ("x-custom-b", "2")]
+        },
+        creds,
+    )
+    assert r1 == r2
+    assert r1.signed_headers == "host;x-amz-content-sha256;x-amz-date;x-amz-security-token;x-custom-a;x-custom-b"
+    assert r1.x_amz_security_token == "sts-tok-1"
+
+    let incoming = signed_to_request(
+        "GET",
+        "example.s3.amazonaws.com",
+        "/dir/file.parquet",
+        "delimiter=%2F&list-type=2&prefix=a%2Fb",
+        r1,
+        [],
+    ).with_header("X-Custom-A", "1").with_header("X-Custom-B", "2")
+    assert verify_header(incoming, creds).ok
+}
+
+test "aws presign_v4 matches official amazon s3 presigned getobject test vector" {
+    let creds = official_creds()
+    let presigned = presign_v4(
+        PresignV4Request {
+            method: "GET"
+            service: "s3"
+            aws_region: "us-east-1"
+            host: "examplebucket.s3.amazonaws.com"
+            path: "/test.txt"
+            amz_date: "20130524T000000Z"
+            expires_secs: 86400
+        },
+        creds,
+    )?
+    let expected_sig = "aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"
+    let expected_url = "https://examplebucket.s3.amazonaws.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&X-Amz-Signature=$expected_sig"
+    assert presigned.signature == expected_sig
+    assert presigned.signed_headers == "host"
+    assert presigned.expires_secs == 86400
+    assert presigned.url == expected_url
+    assert is_lower_hex_64(presigned.signature)
+
+    // Verify the exact official presigned URL.
+    let incoming = AwsRequest.new(.Get, "/test.txt")
+        .with_query(presigned.query)
+        .with_header("Host", "examplebucket.s3.amazonaws.com")
+    let verdict = verify_presigned(incoming, creds)
+    assert verdict.ok
+    assert verdict.mode == "presigned"
+    assert verdict.signature == expected_sig
+    assert verify_request(incoming, creds).ok
+    assert verify_sigv4(incoming, creds)
+}
+
+test "presign_v4 sts token extra headers custom query and expiry validation" {
+    let creds = Credentials {
+        access_key_id: TEST_CREDS_ACCESS
+        secret_access_key: TEST_CREDS_SECRET
+        session_token: "FwoGZXIvYXdzE/token+1="
+    }
+    let p = presign_v4(
+        PresignV4Request {
+            method: "PUT"
+            service: "s3"
+            aws_region: "us-west-2"
+            host: "lake.s3.us-west-2.amazonaws.com"
+            path: "/raw/my file.parquet"
+            query: "versionId=v1&X-Amz-Expires=1&response-content-disposition=attachment"
+            amz_date: "20261223T120000Z"
+            expires_secs: MAX_PRESIGN_EXPIRES_SECS
+            extra_headers: [("Content-Type", "application/octet-stream"), ("Host", "ignored")]
+        },
+        creds,
+    )?
+    assert p.signed_headers == "content-type;host"
+    assert p.expires_secs == 604800
+    assert p.url.starts_with("https://lake.s3.us-west-2.amazonaws.com/raw/my%20file.parquet?")
+    assert !p.url.contains("%2520")
+    assert p.query.contains("X-Amz-Algorithm=AWS4-HMAC-SHA256")
+    assert p.query.contains("X-Amz-Expires=604800")
+    assert p.query.contains("X-Amz-Security-Token=FwoGZXIvYXdzE%2Ftoken%2B1%3D")
+    assert p.query.contains("X-Amz-SignedHeaders=content-type%3Bhost")
+    assert p.query.contains("response-content-disposition=attachment")
+    assert p.query.contains("versionId=v1")
+    assert p.query.ends_with("&X-Amz-Signature=${p.signature}")
+
+    let incoming = AwsRequest.new(.Put, "/raw/my file.parquet")
+        .with_query(p.query)
+        .with_header("Host", "lake.s3.us-west-2.amazonaws.com")
+        .with_header("Content-Type", "application/octet-stream")
+    let verdict = verify_presigned(incoming, creds)
+    assert verdict.ok
+
+    let base_creds = Credentials { access_key_id: TEST_CREDS_ACCESS, secret_access_key: "secret" }
+    let min_ok = presign_v4(
+        PresignV4Request {
+            method: "GET"
+            aws_region: "us-east-1"
+            host: "b.s3.amazonaws.com"
+            path: "/k"
+            amz_date: "20261223T000000Z"
+            expires_secs: 1
+        },
+        base_creds,
+    )?
+    assert min_ok.expires_secs == 1
+
+    assert (try presign_v4(
+        PresignV4Request {
+            method: "GET"
+            aws_region: "us-east-1"
+            host: "b.s3.amazonaws.com"
+            path: "/k"
+            amz_date: "20261223T000000Z"
+            expires_secs: 0
+        },
+        base_creds,
+    )).is_err()
+    assert (try presign_v4(
+        PresignV4Request {
+            method: "GET"
+            aws_region: "us-east-1"
+            host: "b.s3.amazonaws.com"
+            path: "/k"
+            amz_date: "20261223T000000Z"
+            expires_secs: 604801
+        },
+        base_creds,
+    )).is_err()
+    assert (try presign_v4(
+        PresignV4Request {
+            method: "GET"
+            aws_region: "us-east-1"
+            host: "b.s3.amazonaws.com"
+            path: "/k"
+            amz_date: "2026-12-23"
+            expires_secs: 60
+        },
+        base_creds,
+    )).is_err()
+    assert (try presign_v4(
+        PresignV4Request {
+            method: "GET"
+            aws_region: "us-east-1"
+            host: "b.s3.amazonaws.com"
+            path: "/k"
+            amz_date: "20261223T000000Z"
+            expires_secs: 60
+            scheme: "ftp"
+        },
+        base_creds,
+    )).is_err()
+    assert (try presign_v4(
+        PresignV4Request {
+            method: "GET"
+            aws_region: "us-east-1"
+            host: "b.s3.amazonaws.com"
+            path: "/k"
+            amz_date: "20261223T000000Z"
+            expires_secs: 60
+        },
+        Credentials { access_key_id: "", secret_access_key: "secret" },
+    )).is_err()
+    assert SigV4Error.message(.InvalidRequest { reason: "bad expiry" }).contains("invalid AWS request")
+}
+
+test "sigv4 header and presigned parsing and hashing helpers" {
+    let hdr = "AWS4-HMAC-SHA256 Credential=123456789012/20261230/eu-west-1/sqs/aws4_request, SignedHeaders=host;x-amz-date, Signature=abcdef0123456789"
+    let .Some(info) = parse_authorization(hdr) else { assert false; return }
+    assert info.access_key_id == "123456789012"
+    assert info.date == "20261230"
+    assert info.aws_region == "eu-west-1"
+    assert info.service == "sqs"
+    assert info.signed_headers.len() == 2u64
+    assert info.signature == "abcdef0123456789"
+
+    let qp = QueryParams.parse("X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIA1234%2F20261230%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Signature=deadbeef")
+    let .Some(pinfo) = parse_presigned(qp) else { assert false; return }
+    assert pinfo.access_key_id == "AKIA1234"
+    assert pinfo.service == "s3"
+    assert pinfo.signature == "deadbeef"
+
+    let sig = compute_sigv4_signature(TEST_CREDS_SECRET, "20150830", "us-east-1", "iam", "hello")
+    assert sig.len() == 64u64
+    assert md5_hex(b"") == "d41d8cd98f00b204e9800998ecf8427e"
+    assert sha256_hex(b"") == EMPTY_PAYLOAD_SHA256
+    assert sha256_base64(b"") == "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="
+    assert md5_base64(b"") == "1B2M2Y8AsgTpgAmY7PhCfg=="
+    assert crc32_u32(b"123456789") == 0xCBF4_3926u32
+    assert crc32_base64(b"123456789") == "y/Q5Jg=="
+}
+
+test "verify_sigv4 detects tampering of header, path, query, and presigned signature" {
+    let creds = official_creds()
+    let signed = sign_v4(
+        SigV4Request {
+            method: "PUT"
+            service: "s3"
+            aws_region: "us-east-1"
+            host: "bucket.s3.amazonaws.com"
+            path: "/key.txt"
+            query: "partNumber=1"
+            payload: .Some(.Hashed(std.bytes.of_str("hello")))
+            amz_date: "20261223T120000Z"
+            extra_headers: [("Content-Type", "text/plain")]
+        },
+        creds,
+    )
+    let good = signed_to_request(
+        "PUT",
+        "bucket.s3.amazonaws.com",
+        "/key.txt",
+        "partNumber=1",
+        signed,
+        std.bytes.of_str("hello"),
+    ).with_header("Content-Type", "text/plain")
+    assert verify_header(good, creds).ok
+
+    // Wrong secret fails.
+    let bad_creds = Credentials { access_key_id: TEST_CREDS_ACCESS, secret_access_key: "wrong" }
+    assert !verify_header(good, bad_creds).ok
+    // Wrong access key fails.
+    let bad_akid = Credentials { access_key_id: "AKIAWRONG", secret_access_key: TEST_CREDS_SECRET }
+    assert !verify_header(good, bad_akid).ok
+    // Tampered path.
+    let wrong_path = AwsRequest.new(.Put, "/other.txt")
+        .with_query("partNumber=1")
+        .with_header("Host", "bucket.s3.amazonaws.com")
+        .with_header("x-amz-date", "20261223T120000Z")
+        .with_header("x-amz-content-sha256", sha256_hex(std.bytes.of_str("hello")))
+        .with_header("Content-Type", "text/plain")
+        .with_header("Authorization", good.header("authorization") ?? "")
+    assert !verify_header(wrong_path, creds).ok
+    // Tampered payload hash.
+    let wrong_hash = AwsRequest.new(.Put, "/key.txt")
+        .with_query("partNumber=1")
+        .with_header("Host", "bucket.s3.amazonaws.com")
+        .with_header("x-amz-date", "20261223T120000Z")
+        .with_header("x-amz-content-sha256", sha256_hex(std.bytes.of_str("HELLO")))
+        .with_header("Content-Type", "text/plain")
+        .with_header("Authorization", good.header("authorization") ?? "")
+    assert !verify_header(wrong_hash, creds).ok
+    // Missing auth.
+    let bare = AwsRequest.new(.Get, "/")
+    assert verify_request(bare, creds).mode == "none"
+    assert !verify_request(bare, creds).ok
+
+    // Presigned tampering.
+    let p = presign_v4(
+        PresignV4Request {
+            method: "GET"
+            aws_region: "us-east-1"
+            host: "bucket.s3.amazonaws.com"
+            path: "/key.txt"
+            amz_date: "20261223T120000Z"
+            expires_secs: 60
+        },
+        creds,
+    )?
+    let p_req = AwsRequest.new(.Get, "/key.txt")
+        .with_query(p.query)
+        .with_header("Host", "bucket.s3.amazonaws.com")
+    assert verify_presigned(p_req, creds).ok
+    let p_bad_path = AwsRequest.new(.Get, "/other.txt")
+        .with_query(p.query)
+        .with_header("Host", "bucket.s3.amazonaws.com")
+    assert !verify_presigned(p_bad_path, creds).ok
+    let p_bad_query = AwsRequest.new(.Get, "/key.txt")
+        .with_query("${p.query}&extra=1")
+        .with_header("Host", "bucket.s3.amazonaws.com")
+    assert !verify_presigned(p_bad_query, creds).ok
+    let p_bad_sig = AwsRequest.new(.Get, "/key.txt")
+        .with_query("${p.query}x")
+        .with_header("Host", "bucket.s3.amazonaws.com")
+    assert !verify_presigned(p_bad_sig, creds).ok
+}
+
+test "payload hash modes and presign helper properties" {
+    let creds = official_creds()
+    assert PayloadHash.empty().to_header_value() == EMPTY_PAYLOAD_SHA256
+    assert PayloadHash.Unsigned.to_header_value() == UNSIGNED_PAYLOAD
+    assert PayloadHash.Hashed(std.bytes.of_str("abc")).to_header_value()
+        == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert PayloadHash.Prehashed(" deadbeef ").to_header_value() == "deadbeef"
+
+    let p1 = presign_v4(
+        PresignV4Request {
+            method: "GET"
+            aws_region: "us-east-1"
+            host: "b.s3.amazonaws.com"
+            path: "/k"
+            amz_date: "20261223T000000Z"
+            expires_secs: 60
+        },
+        creds,
+    )?
+    let p2 = presign_v4(
+        PresignV4Request {
+            method: "GET"
+            aws_region: "us-east-1"
+            host: "b.s3.amazonaws.com"
+            path: "/k"
+            amz_date: "20261223T000000Z"
+            expires_secs: 60
+        },
+        creds,
+    )?
+    assert p1 == p2
+    assert p1.query.contains("X-Amz-Expires=60")
+    assert p1.url.starts_with("https://b.s3.amazonaws.com/k?")
+}
