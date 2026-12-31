@@ -1,4 +1,4 @@
-/// `std.Json` for the events of 1.3.0 and 1.4.0, written out member by member: each is read
+/// `std.Json` for the events of 1.3.0, 1.4.0 and 2.1.0, written out member by member: each is read
 /// with the readers of `events_read.blood`, which refuse a required member that is left out
 /// or `null`, and a member of another type, by the name of the structure and the member.
 namespace aws.lambda_runtime.events
@@ -21,6 +21,7 @@ impl std.Json for ApiGatewayIdentity {
         aws.internal.json_member_opt<str>(mut out, mut at, mut more, "cognitoAuthenticationType", x.cognito_authentication_type)
         aws.internal.json_member_opt<str>(mut out, mut at, mut more, "cognitoAuthenticationProvider", x.cognito_authentication_provider)
         aws.internal.json_member_opt<str>(mut out, mut at, mut more, "principalOrgId", x.principal_org_id)
+        aws.internal.json_member_opt<ApiGatewayClientCert>(mut out, mut at, mut more, "clientCert", x.client_cert)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -92,6 +93,10 @@ impl std.Json for ApiGatewayIdentity {
                 "principalOrgId" => {
                     aws.internal.json_once(mut seen, 13, found, key)?
                     out.principal_org_id = opt_text_at(bytes, mut at, depth, "ApiGatewayIdentity.principalOrgId")?
+                },
+                "clientCert" => {
+                    aws.internal.json_once(mut seen, 14, found, key)?
+                    out.client_cert = opt_value_at<ApiGatewayClientCert>(bytes, mut at, depth, "ApiGatewayIdentity.clientCert")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
@@ -1731,6 +1736,7 @@ impl std.Json for HttpRequestContext {
         aws.internal.json_member<i64>(mut out, mut at, mut more, "timeEpoch", x.time_epoch)
         aws.internal.json_member<HttpDescription>(mut out, mut at, mut more, "http", x.http)
         aws.internal.json_member_opt<std.json.Value>(mut out, mut at, mut more, "authorizer", x.authorizer)
+        aws.internal.json_member_opt<HttpAuthentication>(mut out, mut at, mut more, "authentication", x.authentication)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -1791,6 +1797,10 @@ impl std.Json for HttpRequestContext {
                 "authorizer" => {
                     aws.internal.json_once(mut seen, 10, found, key)?
                     out.authorizer = opt_value_at<std.json.Value>(bytes, mut at, depth, "HttpRequestContext.authorizer")?
+                },
+                "authentication" => {
+                    aws.internal.json_once(mut seen, 11, found, key)?
+                    out.authentication = opt_value_at<HttpAuthentication>(bytes, mut at, depth, "HttpRequestContext.authentication")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
@@ -2504,5 +2514,681 @@ impl std.Json for S3Event {
 
     fn absent() -> S3Event fails { std.json.Bad } {
         fail absent_structure("S3Event")
+    }
+}
+
+// ---- The structures of 2.1.0. None has a `std.Default`, since each but two has a member it
+// requires: what is read is gathered first, and the structure made from it.
+
+impl std.Json for ApiGatewayClientCertValidity {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "notBefore", x.not_before)
+        aws.internal.json_member<str>(mut out, mut at, mut more, "notAfter", x.not_after)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ApiGatewayClientCertValidity fails { std.json.Bad } {
+        ApiGatewayClientCertValidity.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ApiGatewayClientCertValidity fails { std.json.Bad } {
+        let not_before: Option<str> = .None
+        let not_after: Option<str> = .None
+        let open = std.json.skip_ws(bytes, at)
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        let found: u64 = 0
+        let seen: u64 = 0
+        loop {
+            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            match key {
+                "notBefore" => {
+                    aws.internal.json_once(mut seen, 0, found, key)?
+                    not_before = .Some(text_at(bytes, mut at, depth, "ApiGatewayClientCertValidity.notBefore")?)
+                },
+                "notAfter" => {
+                    aws.internal.json_once(mut seen, 1, found, key)?
+                    not_after = .Some(text_at(bytes, mut at, depth, "ApiGatewayClientCertValidity.notAfter")?)
+                },
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        ApiGatewayClientCertValidity {
+            not_before: given(move not_before, open, "ApiGatewayClientCertValidity.notBefore")?,
+            not_after: given(move not_after, open, "ApiGatewayClientCertValidity.notAfter")?,
+        }
+    }
+
+    fn absent() -> ApiGatewayClientCertValidity fails { std.json.Bad } {
+        fail absent_structure("ApiGatewayClientCertValidity")
+    }
+}
+
+impl std.Json for ApiGatewayClientCert {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "clientCertPem", x.client_cert_pem)
+        aws.internal.json_member<str>(mut out, mut at, mut more, "subjectDN", x.subject_dn)
+        aws.internal.json_member<str>(mut out, mut at, mut more, "issuerDN", x.issuer_dn)
+        aws.internal.json_member<str>(mut out, mut at, mut more, "serialNumber", x.serial_number)
+        aws.internal.json_member<ApiGatewayClientCertValidity>(mut out, mut at, mut more, "validity", x.validity)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> ApiGatewayClientCert fails { std.json.Bad } {
+        ApiGatewayClientCert.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> ApiGatewayClientCert fails { std.json.Bad } {
+        let client_cert_pem: Option<str> = .None
+        let subject_dn: Option<str> = .None
+        let issuer_dn: Option<str> = .None
+        let serial_number: Option<str> = .None
+        let validity: Option<ApiGatewayClientCertValidity> = .None
+        let open = std.json.skip_ws(bytes, at)
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        let found: u64 = 0
+        let seen: u64 = 0
+        loop {
+            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            match key {
+                "clientCertPem" => {
+                    aws.internal.json_once(mut seen, 0, found, key)?
+                    client_cert_pem = .Some(text_at(bytes, mut at, depth, "ApiGatewayClientCert.clientCertPem")?)
+                },
+                "subjectDN" => {
+                    aws.internal.json_once(mut seen, 1, found, key)?
+                    subject_dn = .Some(text_at(bytes, mut at, depth, "ApiGatewayClientCert.subjectDN")?)
+                },
+                "issuerDN" => {
+                    aws.internal.json_once(mut seen, 2, found, key)?
+                    issuer_dn = .Some(text_at(bytes, mut at, depth, "ApiGatewayClientCert.issuerDN")?)
+                },
+                "serialNumber" => {
+                    aws.internal.json_once(mut seen, 3, found, key)?
+                    serial_number = .Some(text_at(bytes, mut at, depth, "ApiGatewayClientCert.serialNumber")?)
+                },
+                "validity" => {
+                    aws.internal.json_once(mut seen, 4, found, key)?
+                    validity = .Some(value_at<ApiGatewayClientCertValidity>(bytes, mut at, depth, "ApiGatewayClientCert.validity")?)
+                },
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        ApiGatewayClientCert {
+            client_cert_pem: given(move client_cert_pem, open, "ApiGatewayClientCert.clientCertPem")?,
+            subject_dn: given(move subject_dn, open, "ApiGatewayClientCert.subjectDN")?,
+            issuer_dn: given(move issuer_dn, open, "ApiGatewayClientCert.issuerDN")?,
+            serial_number: given(move serial_number, open, "ApiGatewayClientCert.serialNumber")?,
+            validity: given(move validity, open, "ApiGatewayClientCert.validity")?,
+        }
+    }
+
+    fn absent() -> ApiGatewayClientCert fails { std.json.Bad } {
+        fail absent_structure("ApiGatewayClientCert")
+    }
+}
+
+impl std.Json for HttpAuthentication {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<ApiGatewayClientCert>(mut out, mut at, mut more, "clientCert", x.client_cert)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> HttpAuthentication fails { std.json.Bad } {
+        HttpAuthentication.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> HttpAuthentication fails { std.json.Bad } {
+        let client_cert: Option<ApiGatewayClientCert> = .None
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        let found: u64 = 0
+        let seen: u64 = 0
+        loop {
+            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            match key {
+                "clientCert" => {
+                    aws.internal.json_once(mut seen, 0, found, key)?
+                    client_cert = opt_value_at<ApiGatewayClientCert>(bytes, mut at, depth, "HttpAuthentication.clientCert")?
+                },
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        HttpAuthentication {
+            client_cert,
+        }
+    }
+
+    fn absent() -> HttpAuthentication fails { std.json.Bad } {
+        fail absent_structure("HttpAuthentication")
+    }
+}
+
+impl std.Json for S3RestoreEventData {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<aws.internal.WireDateTime>(mut out, mut at, mut more, "lifecycleRestorationExpiryTime", aws.internal.Wire.of(x.lifecycle_restoration_expiry_time))
+        aws.internal.json_member<str>(mut out, mut at, mut more, "lifecycleRestoreStorageClass", x.lifecycle_restore_storage_class)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> S3RestoreEventData fails { std.json.Bad } {
+        S3RestoreEventData.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> S3RestoreEventData fails { std.json.Bad } {
+        let lifecycle_restoration_expiry_time: Option<std.time.Timestamp> = .None
+        let lifecycle_restore_storage_class: Option<str> = .None
+        let open = std.json.skip_ws(bytes, at)
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        let found: u64 = 0
+        let seen: u64 = 0
+        loop {
+            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            match key {
+                "lifecycleRestorationExpiryTime" => {
+                    aws.internal.json_once(mut seen, 0, found, key)?
+                    lifecycle_restoration_expiry_time = .Some(instant_at(bytes, mut at, depth, "S3RestoreEventData.lifecycleRestorationExpiryTime")?)
+                },
+                "lifecycleRestoreStorageClass" => {
+                    aws.internal.json_once(mut seen, 1, found, key)?
+                    lifecycle_restore_storage_class = .Some(text_at(bytes, mut at, depth, "S3RestoreEventData.lifecycleRestoreStorageClass")?)
+                },
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        S3RestoreEventData {
+            lifecycle_restoration_expiry_time: given(move lifecycle_restoration_expiry_time, open, "S3RestoreEventData.lifecycleRestorationExpiryTime")?,
+            lifecycle_restore_storage_class: given(move lifecycle_restore_storage_class, open, "S3RestoreEventData.lifecycleRestoreStorageClass")?,
+        }
+    }
+
+    fn absent() -> S3RestoreEventData fails { std.json.Bad } {
+        fail absent_structure("S3RestoreEventData")
+    }
+}
+
+impl std.Json for S3GlacierEventData {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<S3RestoreEventData>(mut out, mut at, mut more, "restoreEventData", x.restore_event_data)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> S3GlacierEventData fails { std.json.Bad } {
+        S3GlacierEventData.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> S3GlacierEventData fails { std.json.Bad } {
+        let restore_event_data: Option<S3RestoreEventData> = .None
+        let open = std.json.skip_ws(bytes, at)
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        let found: u64 = 0
+        let seen: u64 = 0
+        loop {
+            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            match key {
+                "restoreEventData" => {
+                    aws.internal.json_once(mut seen, 0, found, key)?
+                    restore_event_data = .Some(value_at<S3RestoreEventData>(bytes, mut at, depth, "S3GlacierEventData.restoreEventData")?)
+                },
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        S3GlacierEventData {
+            restore_event_data: given(move restore_event_data, open, "S3GlacierEventData.restoreEventData")?,
+        }
+    }
+
+    fn absent() -> S3GlacierEventData fails { std.json.Bad } {
+        fail absent_structure("S3GlacierEventData")
+    }
+}
+
+impl std.Json for S3IntelligentTieringEventData {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "destinationAccessTier", x.destination_access_tier)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> S3IntelligentTieringEventData fails { std.json.Bad } {
+        S3IntelligentTieringEventData.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> S3IntelligentTieringEventData fails { std.json.Bad } {
+        let destination_access_tier: Option<str> = .None
+        let open = std.json.skip_ws(bytes, at)
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        let found: u64 = 0
+        let seen: u64 = 0
+        loop {
+            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            match key {
+                "destinationAccessTier" => {
+                    aws.internal.json_once(mut seen, 0, found, key)?
+                    destination_access_tier = .Some(text_at(bytes, mut at, depth, "S3IntelligentTieringEventData.destinationAccessTier")?)
+                },
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        S3IntelligentTieringEventData {
+            destination_access_tier: given(move destination_access_tier, open, "S3IntelligentTieringEventData.destinationAccessTier")?,
+        }
+    }
+
+    fn absent() -> S3IntelligentTieringEventData fails { std.json.Bad } {
+        fail absent_structure("S3IntelligentTieringEventData")
+    }
+}
+
+impl std.Json for S3TransitionEventData {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<str>(mut out, mut at, mut more, "destinationStorageClass", x.destination_storage_class)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> S3TransitionEventData fails { std.json.Bad } {
+        S3TransitionEventData.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> S3TransitionEventData fails { std.json.Bad } {
+        let destination_storage_class: Option<str> = .None
+        let open = std.json.skip_ws(bytes, at)
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        let found: u64 = 0
+        let seen: u64 = 0
+        loop {
+            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            match key {
+                "destinationStorageClass" => {
+                    aws.internal.json_once(mut seen, 0, found, key)?
+                    destination_storage_class = .Some(text_at(bytes, mut at, depth, "S3TransitionEventData.destinationStorageClass")?)
+                },
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        S3TransitionEventData {
+            destination_storage_class: given(move destination_storage_class, open, "S3TransitionEventData.destinationStorageClass")?,
+        }
+    }
+
+    fn absent() -> S3TransitionEventData fails { std.json.Bad } {
+        fail absent_structure("S3TransitionEventData")
+    }
+}
+
+impl std.Json for S3LifecycleEventData {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<S3TransitionEventData>(mut out, mut at, mut more, "transitionEventData", x.transition_event_data)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> S3LifecycleEventData fails { std.json.Bad } {
+        S3LifecycleEventData.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> S3LifecycleEventData fails { std.json.Bad } {
+        let transition_event_data: Option<S3TransitionEventData> = .None
+        let open = std.json.skip_ws(bytes, at)
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        let found: u64 = 0
+        let seen: u64 = 0
+        loop {
+            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            match key {
+                "transitionEventData" => {
+                    aws.internal.json_once(mut seen, 0, found, key)?
+                    transition_event_data = .Some(value_at<S3TransitionEventData>(bytes, mut at, depth, "S3LifecycleEventData.transitionEventData")?)
+                },
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        S3LifecycleEventData {
+            transition_event_data: given(move transition_event_data, open, "S3LifecycleEventData.transitionEventData")?,
+        }
+    }
+
+    fn absent() -> S3LifecycleEventData fails { std.json.Bad } {
+        fail absent_structure("S3LifecycleEventData")
+    }
+}
+
+impl std.Json for S3ReplicationEventData {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "replicationRuleId", x.replication_rule_id)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "destinationBucket", x.destination_bucket)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "s3Operation", x.s3_operation)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "requestTime", x.request_time)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "failureReason", x.failure_reason)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> S3ReplicationEventData fails { std.json.Bad } {
+        S3ReplicationEventData.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> S3ReplicationEventData fails { std.json.Bad } {
+        let replication_rule_id: Option<str> = .None
+        let destination_bucket: Option<str> = .None
+        let s3_operation: Option<str> = .None
+        let request_time: Option<str> = .None
+        let failure_reason: Option<str> = .None
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        let found: u64 = 0
+        let seen: u64 = 0
+        loop {
+            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            match key {
+                "replicationRuleId" => {
+                    aws.internal.json_once(mut seen, 0, found, key)?
+                    replication_rule_id = opt_text_at(bytes, mut at, depth, "S3ReplicationEventData.replicationRuleId")?
+                },
+                "destinationBucket" => {
+                    aws.internal.json_once(mut seen, 1, found, key)?
+                    destination_bucket = opt_text_at(bytes, mut at, depth, "S3ReplicationEventData.destinationBucket")?
+                },
+                "s3Operation" => {
+                    aws.internal.json_once(mut seen, 2, found, key)?
+                    s3_operation = opt_text_at(bytes, mut at, depth, "S3ReplicationEventData.s3Operation")?
+                },
+                "requestTime" => {
+                    aws.internal.json_once(mut seen, 3, found, key)?
+                    request_time = opt_text_at(bytes, mut at, depth, "S3ReplicationEventData.requestTime")?
+                },
+                "failureReason" => {
+                    aws.internal.json_once(mut seen, 4, found, key)?
+                    failure_reason = opt_text_at(bytes, mut at, depth, "S3ReplicationEventData.failureReason")?
+                },
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        S3ReplicationEventData {
+            replication_rule_id,
+            destination_bucket,
+            s3_operation,
+            request_time,
+            failure_reason,
+        }
+    }
+
+    fn absent() -> S3ReplicationEventData fails { std.json.Bad } {
+        fail absent_structure("S3ReplicationEventData")
+    }
+}
+
+impl std.Json for TimeWindow {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<aws.internal.WireDateTime>(mut out, mut at, mut more, "start", aws.internal.Wire.of(x.start))
+        aws.internal.json_member<aws.internal.WireDateTime>(mut out, mut at, mut more, "end", aws.internal.Wire.of(x.end))
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> TimeWindow fails { std.json.Bad } {
+        TimeWindow.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> TimeWindow fails { std.json.Bad } {
+        let start: Option<std.time.Timestamp> = .None
+        let end: Option<std.time.Timestamp> = .None
+        let open = std.json.skip_ws(bytes, at)
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        let found: u64 = 0
+        let seen: u64 = 0
+        loop {
+            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            match key {
+                "start" => {
+                    aws.internal.json_once(mut seen, 0, found, key)?
+                    start = .Some(instant_at(bytes, mut at, depth, "TimeWindow.start")?)
+                },
+                "end" => {
+                    aws.internal.json_once(mut seen, 1, found, key)?
+                    end = .Some(instant_at(bytes, mut at, depth, "TimeWindow.end")?)
+                },
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        TimeWindow {
+            start: given(move start, open, "TimeWindow.start")?,
+            end: given(move end, open, "TimeWindow.end")?,
+        }
+    }
+
+    fn absent() -> TimeWindow fails { std.json.Bad } {
+        fail absent_structure("TimeWindow")
+    }
+}
+
+impl std.Json for KinesisTimeWindowEvent {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<Vec<KinesisEventRecord>>(mut out, mut at, mut more, "Records", x.records)
+        aws.internal.json_member<TimeWindow>(mut out, mut at, mut more, "window", x.window)
+        aws.internal.json_member<Map<str, std.json.Value>>(mut out, mut at, mut more, "state", x.state)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "shardId", x.shard_id)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "eventSourceARN", x.event_source_arn)
+        aws.internal.json_member<bool>(mut out, mut at, mut more, "isFinalInvokeForWindow", x.is_final_invoke_for_window)
+        aws.internal.json_member<bool>(mut out, mut at, mut more, "isWindowTerminatedEarly", x.is_window_terminated_early)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> KinesisTimeWindowEvent fails { std.json.Bad } {
+        KinesisTimeWindowEvent.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> KinesisTimeWindowEvent fails { std.json.Bad } {
+        let records: Option<Vec<KinesisEventRecord>> = .None
+        let window: Option<TimeWindow> = .None
+        let state: Option<Map<str, std.json.Value>> = .None
+        let shard_id: Option<str> = .None
+        let event_source_arn: Option<str> = .None
+        let is_final_invoke_for_window: Option<bool> = .None
+        let is_window_terminated_early: Option<bool> = .None
+        let open = std.json.skip_ws(bytes, at)
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        let found: u64 = 0
+        let seen: u64 = 0
+        loop {
+            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            match key {
+                "Records" => {
+                    aws.internal.json_once(mut seen, 0, found, key)?
+                    records = .Some(value_at<Vec<KinesisEventRecord>>(bytes, mut at, depth, "KinesisTimeWindowEvent.Records")?)
+                },
+                "window" => {
+                    aws.internal.json_once(mut seen, 1, found, key)?
+                    window = .Some(value_at<TimeWindow>(bytes, mut at, depth, "KinesisTimeWindowEvent.window")?)
+                },
+                "state" => {
+                    aws.internal.json_once(mut seen, 2, found, key)?
+                    state = .Some(value_at<Map<str, std.json.Value>>(bytes, mut at, depth, "KinesisTimeWindowEvent.state")?)
+                },
+                "shardId" => {
+                    aws.internal.json_once(mut seen, 3, found, key)?
+                    shard_id = opt_text_at(bytes, mut at, depth, "KinesisTimeWindowEvent.shardId")?
+                },
+                "eventSourceARN" => {
+                    aws.internal.json_once(mut seen, 4, found, key)?
+                    event_source_arn = opt_text_at(bytes, mut at, depth, "KinesisTimeWindowEvent.eventSourceARN")?
+                },
+                "isFinalInvokeForWindow" => {
+                    aws.internal.json_once(mut seen, 5, found, key)?
+                    is_final_invoke_for_window = .Some(flag_at(bytes, mut at, depth, "KinesisTimeWindowEvent.isFinalInvokeForWindow")?)
+                },
+                "isWindowTerminatedEarly" => {
+                    aws.internal.json_once(mut seen, 6, found, key)?
+                    is_window_terminated_early = .Some(flag_at(bytes, mut at, depth, "KinesisTimeWindowEvent.isWindowTerminatedEarly")?)
+                },
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        KinesisTimeWindowEvent {
+            records: given(move records, open, "KinesisTimeWindowEvent.Records")?,
+            window: given(move window, open, "KinesisTimeWindowEvent.window")?,
+            state: given(move state, open, "KinesisTimeWindowEvent.state")?,
+            shard_id,
+            event_source_arn,
+            is_final_invoke_for_window: given(move is_final_invoke_for_window, open, "KinesisTimeWindowEvent.isFinalInvokeForWindow")?,
+            is_window_terminated_early: given(move is_window_terminated_early, open, "KinesisTimeWindowEvent.isWindowTerminatedEarly")?,
+        }
+    }
+
+    fn absent() -> KinesisTimeWindowEvent fails { std.json.Bad } {
+        fail absent_structure("KinesisTimeWindowEvent")
+    }
+}
+
+impl std.Json for DynamoDbTimeWindowEvent {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<Vec<DynamoDbRecord>>(mut out, mut at, mut more, "Records", x.records)
+        aws.internal.json_member<TimeWindow>(mut out, mut at, mut more, "window", x.window)
+        aws.internal.json_member<Map<str, std.json.Value>>(mut out, mut at, mut more, "state", x.state)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "shardId", x.shard_id)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "eventSourceARN", x.event_source_arn)
+        aws.internal.json_member<bool>(mut out, mut at, mut more, "isFinalInvokeForWindow", x.is_final_invoke_for_window)
+        aws.internal.json_member<bool>(mut out, mut at, mut more, "isWindowTerminatedEarly", x.is_window_terminated_early)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> DynamoDbTimeWindowEvent fails { std.json.Bad } {
+        DynamoDbTimeWindowEvent.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> DynamoDbTimeWindowEvent fails { std.json.Bad } {
+        let records: Option<Vec<DynamoDbRecord>> = .None
+        let window: Option<TimeWindow> = .None
+        let state: Option<Map<str, std.json.Value>> = .None
+        let shard_id: Option<str> = .None
+        let event_source_arn: Option<str> = .None
+        let is_final_invoke_for_window: Option<bool> = .None
+        let is_window_terminated_early: Option<bool> = .None
+        let open = std.json.skip_ws(bytes, at)
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        let found: u64 = 0
+        let seen: u64 = 0
+        loop {
+            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            match key {
+                "Records" => {
+                    aws.internal.json_once(mut seen, 0, found, key)?
+                    records = .Some(value_at<Vec<DynamoDbRecord>>(bytes, mut at, depth, "DynamoDbTimeWindowEvent.Records")?)
+                },
+                "window" => {
+                    aws.internal.json_once(mut seen, 1, found, key)?
+                    window = .Some(value_at<TimeWindow>(bytes, mut at, depth, "DynamoDbTimeWindowEvent.window")?)
+                },
+                "state" => {
+                    aws.internal.json_once(mut seen, 2, found, key)?
+                    state = .Some(value_at<Map<str, std.json.Value>>(bytes, mut at, depth, "DynamoDbTimeWindowEvent.state")?)
+                },
+                "shardId" => {
+                    aws.internal.json_once(mut seen, 3, found, key)?
+                    shard_id = opt_text_at(bytes, mut at, depth, "DynamoDbTimeWindowEvent.shardId")?
+                },
+                "eventSourceARN" => {
+                    aws.internal.json_once(mut seen, 4, found, key)?
+                    event_source_arn = opt_text_at(bytes, mut at, depth, "DynamoDbTimeWindowEvent.eventSourceARN")?
+                },
+                "isFinalInvokeForWindow" => {
+                    aws.internal.json_once(mut seen, 5, found, key)?
+                    is_final_invoke_for_window = .Some(flag_at(bytes, mut at, depth, "DynamoDbTimeWindowEvent.isFinalInvokeForWindow")?)
+                },
+                "isWindowTerminatedEarly" => {
+                    aws.internal.json_once(mut seen, 6, found, key)?
+                    is_window_terminated_early = .Some(flag_at(bytes, mut at, depth, "DynamoDbTimeWindowEvent.isWindowTerminatedEarly")?)
+                },
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        DynamoDbTimeWindowEvent {
+            records: given(move records, open, "DynamoDbTimeWindowEvent.Records")?,
+            window: given(move window, open, "DynamoDbTimeWindowEvent.window")?,
+            state: given(move state, open, "DynamoDbTimeWindowEvent.state")?,
+            shard_id,
+            event_source_arn,
+            is_final_invoke_for_window: given(move is_final_invoke_for_window, open, "DynamoDbTimeWindowEvent.isFinalInvokeForWindow")?,
+            is_window_terminated_early: given(move is_window_terminated_early, open, "DynamoDbTimeWindowEvent.isWindowTerminatedEarly")?,
+        }
+    }
+
+    fn absent() -> DynamoDbTimeWindowEvent fails { std.json.Bad } {
+        fail absent_structure("DynamoDbTimeWindowEvent")
+    }
+}
+
+impl std.Json for TimeWindowEventResponse {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let more = false
+        std.json.put(mut out, mut at, "{")
+        aws.internal.json_member<Map<str, std.json.Value>>(mut out, mut at, mut more, "state", x.state)
+        aws.internal.json_member_opt<Vec<BatchItemFailure>>(mut out, mut at, mut more, "batchItemFailures", x.batch_item_failures)
+        std.json.put(mut out, mut at, "}")
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> TimeWindowEventResponse fails { std.json.Bad } {
+        TimeWindowEventResponse.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> TimeWindowEventResponse fails { std.json.Bad } {
+        let state: Option<Map<str, std.json.Value>> = .None
+        let batch_item_failures: Option<Vec<BatchItemFailure>> = .None
+        let open = std.json.skip_ws(bytes, at)
+        aws.internal.json_open(bytes, mut at, depth)?
+        let first = true
+        let found: u64 = 0
+        let seen: u64 = 0
+        loop {
+            let .Some(key) = aws.internal.json_key_at(bytes, mut at, mut first, mut found)? else { break }
+            match key {
+                "state" => {
+                    aws.internal.json_once(mut seen, 0, found, key)?
+                    state = .Some(value_at<Map<str, std.json.Value>>(bytes, mut at, depth, "TimeWindowEventResponse.state")?)
+                },
+                "batchItemFailures" => {
+                    aws.internal.json_once(mut seen, 1, found, key)?
+                    batch_item_failures = opt_value_at<Vec<BatchItemFailure>>(bytes, mut at, depth, "TimeWindowEventResponse.batchItemFailures")?
+                },
+                _ => aws.internal.json_skip(bytes, mut at, depth)?,
+            }
+        }
+        TimeWindowEventResponse {
+            state: given(move state, open, "TimeWindowEventResponse.state")?,
+            batch_item_failures,
+        }
+    }
+
+    fn absent() -> TimeWindowEventResponse fails { std.json.Bad } {
+        fail absent_structure("TimeWindowEventResponse")
     }
 }

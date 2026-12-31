@@ -615,11 +615,19 @@ field aws.lambda_runtime.events.AlbTargetGroupResponse.is_base64_encoded: bool
 field aws.lambda_runtime.events.AlbTargetGroupResponse.multi_value_headers: Option<Map<str, Vec<str>>> = .None
 field aws.lambda_runtime.events.AlbTargetGroupResponse.status_code: u16
 field aws.lambda_runtime.events.AlbTargetGroupResponse.status_description: Option<str> = .None
+field aws.lambda_runtime.events.ApiGatewayClientCert.client_cert_pem: str
+field aws.lambda_runtime.events.ApiGatewayClientCert.issuer_dn: str
+field aws.lambda_runtime.events.ApiGatewayClientCert.serial_number: str
+field aws.lambda_runtime.events.ApiGatewayClientCert.subject_dn: str
+field aws.lambda_runtime.events.ApiGatewayClientCert.validity: ApiGatewayClientCertValidity
+field aws.lambda_runtime.events.ApiGatewayClientCertValidity.not_after: str
+field aws.lambda_runtime.events.ApiGatewayClientCertValidity.not_before: str
 field aws.lambda_runtime.events.ApiGatewayIdentity.access_key: Option<str> = .None
 field aws.lambda_runtime.events.ApiGatewayIdentity.account_id: Option<str> = .None
 field aws.lambda_runtime.events.ApiGatewayIdentity.api_key: Option<str> = .None
 field aws.lambda_runtime.events.ApiGatewayIdentity.api_key_id: Option<str> = .None
 field aws.lambda_runtime.events.ApiGatewayIdentity.caller: Option<str> = .None
+field aws.lambda_runtime.events.ApiGatewayIdentity.client_cert: Option<ApiGatewayClientCert> = .None
 field aws.lambda_runtime.events.ApiGatewayIdentity.cognito_authentication_provider: Option<str> = .None
 field aws.lambda_runtime.events.ApiGatewayIdentity.cognito_authentication_type: Option<str> = .None
 field aws.lambda_runtime.events.ApiGatewayIdentity.cognito_identity_id: Option<str> = .None
@@ -945,11 +953,19 @@ field aws.lambda_runtime.events.DynamoDbStreamRecord.old_image: Option<Map<str, 
 field aws.lambda_runtime.events.DynamoDbStreamRecord.sequence_number: Option<str> = .None
 field aws.lambda_runtime.events.DynamoDbStreamRecord.size_bytes: i64
 field aws.lambda_runtime.events.DynamoDbStreamRecord.stream_view_type: Option<str> = .None
+field aws.lambda_runtime.events.DynamoDbTimeWindowEvent.event_source_arn: Option<str> = .None
+field aws.lambda_runtime.events.DynamoDbTimeWindowEvent.is_final_invoke_for_window: bool
+field aws.lambda_runtime.events.DynamoDbTimeWindowEvent.is_window_terminated_early: bool
+field aws.lambda_runtime.events.DynamoDbTimeWindowEvent.records: Vec<DynamoDbRecord>
+field aws.lambda_runtime.events.DynamoDbTimeWindowEvent.shard_id: Option<str> = .None
+field aws.lambda_runtime.events.DynamoDbTimeWindowEvent.state: Map<str, std.json.Value>
+field aws.lambda_runtime.events.DynamoDbTimeWindowEvent.window: TimeWindow
 field aws.lambda_runtime.events.EventBridgeEvent.account: str
 field aws.lambda_runtime.events.EventBridgeEvent.aws_region: str
 field aws.lambda_runtime.events.EventBridgeEvent.detail: Option<std.json.Value> = .None
 field aws.lambda_runtime.events.EventBridgeEvent.detail_type: str
 field aws.lambda_runtime.events.EventBridgeEvent.id: str
+field aws.lambda_runtime.events.EventBridgeEvent.replay_name: Option<str> = .None
 field aws.lambda_runtime.events.EventBridgeEvent.resources: Vec<str>
 field aws.lambda_runtime.events.EventBridgeEvent.source: str
 field aws.lambda_runtime.events.EventBridgeEvent.time: std.time.Timestamp = std.time.Timestamp { ns: 0 }
@@ -983,6 +999,7 @@ field aws.lambda_runtime.events.FirehoseResponseRecord.data: aws.Blob
 field aws.lambda_runtime.events.FirehoseResponseRecord.metadata: Option<FirehoseResponseMetadata> = .None
 field aws.lambda_runtime.events.FirehoseResponseRecord.record_id: str
 field aws.lambda_runtime.events.FirehoseResponseRecord.result: FirehoseResult
+field aws.lambda_runtime.events.HttpAuthentication.client_cert: Option<ApiGatewayClientCert> = .None
 field aws.lambda_runtime.events.HttpDescription.method: str
 field aws.lambda_runtime.events.HttpDescription.path: str
 field aws.lambda_runtime.events.HttpDescription.protocol: str
@@ -990,6 +1007,7 @@ field aws.lambda_runtime.events.HttpDescription.source_ip: str
 field aws.lambda_runtime.events.HttpDescription.user_agent: str
 field aws.lambda_runtime.events.HttpRequestContext.account_id: str
 field aws.lambda_runtime.events.HttpRequestContext.api_id: str
+field aws.lambda_runtime.events.HttpRequestContext.authentication: Option<HttpAuthentication> = .None
 field aws.lambda_runtime.events.HttpRequestContext.authorizer: Option<std.json.Value> = .None
 field aws.lambda_runtime.events.HttpRequestContext.domain_name: str
 field aws.lambda_runtime.events.HttpRequestContext.domain_prefix: str
@@ -1063,6 +1081,13 @@ field aws.lambda_runtime.events.KinesisRecord.encryption_type: Option<str> = .No
 field aws.lambda_runtime.events.KinesisRecord.kinesis_schema_version: str
 field aws.lambda_runtime.events.KinesisRecord.partition_key: str
 field aws.lambda_runtime.events.KinesisRecord.sequence_number: str
+field aws.lambda_runtime.events.KinesisTimeWindowEvent.event_source_arn: Option<str> = .None
+field aws.lambda_runtime.events.KinesisTimeWindowEvent.is_final_invoke_for_window: bool
+field aws.lambda_runtime.events.KinesisTimeWindowEvent.is_window_terminated_early: bool
+field aws.lambda_runtime.events.KinesisTimeWindowEvent.records: Vec<KinesisEventRecord>
+field aws.lambda_runtime.events.KinesisTimeWindowEvent.shard_id: Option<str> = .None
+field aws.lambda_runtime.events.KinesisTimeWindowEvent.state: Map<str, std.json.Value>
+field aws.lambda_runtime.events.KinesisTimeWindowEvent.window: TimeWindow
 field aws.lambda_runtime.events.RabbitMqBasicProperties.amqp_type: Option<str> = .None
 field aws.lambda_runtime.events.RabbitMqBasicProperties.app_id: Option<str> = .None
 field aws.lambda_runtime.events.RabbitMqBasicProperties.body_size: Option<i64> = .None
@@ -1110,7 +1135,10 @@ field aws.lambda_runtime.events.S3Entity.configuration_id: str
 field aws.lambda_runtime.events.S3Entity.object: Option<S3Object> = .None
 field aws.lambda_runtime.events.S3Entity.schema_version: str
 field aws.lambda_runtime.events.S3Event.records: Vec<S3Record>
+field aws.lambda_runtime.events.S3GlacierEventData.restore_event_data: S3RestoreEventData
 field aws.lambda_runtime.events.S3Identity.principal_id: str
+field aws.lambda_runtime.events.S3IntelligentTieringEventData.destination_access_tier: str
+field aws.lambda_runtime.events.S3LifecycleEventData.transition_event_data: S3TransitionEventData
 field aws.lambda_runtime.events.S3Object.e_tag: Option<str> = .None
 field aws.lambda_runtime.events.S3Object.key: str
 field aws.lambda_runtime.events.S3Object.sequencer: Option<str> = .None
@@ -1121,11 +1149,23 @@ field aws.lambda_runtime.events.S3Record.event_name: str
 field aws.lambda_runtime.events.S3Record.event_source: Option<str> = .None
 field aws.lambda_runtime.events.S3Record.event_time: std.time.Timestamp = std.time.Timestamp { ns: 0 }
 field aws.lambda_runtime.events.S3Record.event_version: str
+field aws.lambda_runtime.events.S3Record.glacier_event_data: Option<S3GlacierEventData> = .None
+field aws.lambda_runtime.events.S3Record.intelligent_tiering_event_data: Option<S3IntelligentTieringEventData> = .None
+field aws.lambda_runtime.events.S3Record.lifecycle_event_data: Option<S3LifecycleEventData> = .None
+field aws.lambda_runtime.events.S3Record.replication_event_data: Option<S3ReplicationEventData> = .None
 field aws.lambda_runtime.events.S3Record.request_parameters: S3RequestParameters
 field aws.lambda_runtime.events.S3Record.response_elements: Map<str, str>
 field aws.lambda_runtime.events.S3Record.s3: S3Entity
 field aws.lambda_runtime.events.S3Record.user_identity: S3Identity
+field aws.lambda_runtime.events.S3ReplicationEventData.destination_bucket: Option<str> = .None
+field aws.lambda_runtime.events.S3ReplicationEventData.failure_reason: Option<str> = .None
+field aws.lambda_runtime.events.S3ReplicationEventData.replication_rule_id: Option<str> = .None
+field aws.lambda_runtime.events.S3ReplicationEventData.request_time: Option<str> = .None
+field aws.lambda_runtime.events.S3ReplicationEventData.s3_operation: Option<str> = .None
 field aws.lambda_runtime.events.S3RequestParameters.source_ip_address: str
+field aws.lambda_runtime.events.S3RestoreEventData.lifecycle_restoration_expiry_time: std.time.Timestamp
+field aws.lambda_runtime.events.S3RestoreEventData.lifecycle_restore_storage_class: str
+field aws.lambda_runtime.events.S3TransitionEventData.destination_storage_class: str
 field aws.lambda_runtime.events.SecretsManagerRotationEvent.client_request_token: Option<str> = .None
 field aws.lambda_runtime.events.SecretsManagerRotationEvent.rotation_token: Option<str> = .None
 field aws.lambda_runtime.events.SecretsManagerRotationEvent.secret_id: Option<str> = .None
@@ -1212,6 +1252,10 @@ field aws.lambda_runtime.events.SqsMessage.receipt_handle: str
 field aws.lambda_runtime.events.SqsMessageAttribute.binary_value: Option<aws.Blob> = .None
 field aws.lambda_runtime.events.SqsMessageAttribute.data_type: str
 field aws.lambda_runtime.events.SqsMessageAttribute.string_value: Option<str> = .None
+field aws.lambda_runtime.events.TimeWindow.end: std.time.Timestamp
+field aws.lambda_runtime.events.TimeWindow.start: std.time.Timestamp
+field aws.lambda_runtime.events.TimeWindowEventResponse.batch_item_failures: Option<Vec<BatchItemFailure>> = .None
+field aws.lambda_runtime.events.TimeWindowEventResponse.state: Map<str, std.json.Value>
 field aws.metrics.Instruments.attempts: metrics.CounterVec
 field aws.metrics.Instruments.duration: metrics.HistogramVec
 field aws.metrics.Instruments.errors: metrics.CounterVec
@@ -1435,6 +1479,8 @@ impl std.Json for aws.lambda_runtime.events.AlbRequestContext
 impl std.Json for aws.lambda_runtime.events.AlbTargetGroup
 impl std.Json for aws.lambda_runtime.events.AlbTargetGroupRequest
 impl std.Json for aws.lambda_runtime.events.AlbTargetGroupResponse
+impl std.Json for aws.lambda_runtime.events.ApiGatewayClientCert
+impl std.Json for aws.lambda_runtime.events.ApiGatewayClientCertValidity
 impl std.Json for aws.lambda_runtime.events.ApiGatewayIdentity
 impl std.Json for aws.lambda_runtime.events.ApiGatewayProxyRequest
 impl std.Json for aws.lambda_runtime.events.ApiGatewayProxyRequestContext
@@ -1502,6 +1548,7 @@ impl std.Json for aws.lambda_runtime.events.DynamoDbEvent
 impl std.Json for aws.lambda_runtime.events.DynamoDbIdentity
 impl std.Json for aws.lambda_runtime.events.DynamoDbRecord
 impl std.Json for aws.lambda_runtime.events.DynamoDbStreamRecord
+impl std.Json for aws.lambda_runtime.events.DynamoDbTimeWindowEvent
 impl std.Json for aws.lambda_runtime.events.EventBridgeEvent
 impl std.Json for aws.lambda_runtime.events.FirehoseEvent
 impl std.Json for aws.lambda_runtime.events.FirehoseKinesisMetadata
@@ -1514,6 +1561,7 @@ impl std.Json for aws.lambda_runtime.events.FirehoseResponse
 impl std.Json for aws.lambda_runtime.events.FirehoseResponseMetadata
 impl std.Json for aws.lambda_runtime.events.FirehoseResponseRecord
 impl std.Json for aws.lambda_runtime.events.FirehoseResult
+impl std.Json for aws.lambda_runtime.events.HttpAuthentication
 impl std.Json for aws.lambda_runtime.events.HttpDescription
 impl std.Json for aws.lambda_runtime.events.HttpRequestContext
 impl std.Json for aws.lambda_runtime.events.IotConnectionMetadata
@@ -1532,6 +1580,7 @@ impl std.Json for aws.lambda_runtime.events.KinesisBatchResponse
 impl std.Json for aws.lambda_runtime.events.KinesisEvent
 impl std.Json for aws.lambda_runtime.events.KinesisEventRecord
 impl std.Json for aws.lambda_runtime.events.KinesisRecord
+impl std.Json for aws.lambda_runtime.events.KinesisTimeWindowEvent
 impl std.Json for aws.lambda_runtime.events.RabbitMqBasicProperties
 impl std.Json for aws.lambda_runtime.events.RabbitMqEvent
 impl std.Json for aws.lambda_runtime.events.RabbitMqMessage
@@ -1544,10 +1593,16 @@ impl std.Json for aws.lambda_runtime.events.S3BatchResultCode
 impl std.Json for aws.lambda_runtime.events.S3Bucket
 impl std.Json for aws.lambda_runtime.events.S3Entity
 impl std.Json for aws.lambda_runtime.events.S3Event
+impl std.Json for aws.lambda_runtime.events.S3GlacierEventData
 impl std.Json for aws.lambda_runtime.events.S3Identity
+impl std.Json for aws.lambda_runtime.events.S3IntelligentTieringEventData
+impl std.Json for aws.lambda_runtime.events.S3LifecycleEventData
 impl std.Json for aws.lambda_runtime.events.S3Object
 impl std.Json for aws.lambda_runtime.events.S3Record
+impl std.Json for aws.lambda_runtime.events.S3ReplicationEventData
 impl std.Json for aws.lambda_runtime.events.S3RequestParameters
+impl std.Json for aws.lambda_runtime.events.S3RestoreEventData
+impl std.Json for aws.lambda_runtime.events.S3TransitionEventData
 impl std.Json for aws.lambda_runtime.events.SecretsManagerRotationEvent
 impl std.Json for aws.lambda_runtime.events.SesCommonHeaders
 impl std.Json for aws.lambda_runtime.events.SesDisposition
@@ -1568,6 +1623,8 @@ impl std.Json for aws.lambda_runtime.events.SqsBatchResponse
 impl std.Json for aws.lambda_runtime.events.SqsEvent
 impl std.Json for aws.lambda_runtime.events.SqsMessage
 impl std.Json for aws.lambda_runtime.events.SqsMessageAttribute
+impl std.Json for aws.lambda_runtime.events.TimeWindow
+impl std.Json for aws.lambda_runtime.events.TimeWindowEventResponse
 layer aws.Call.Bearer(signing_name: str, token: str): Call needs { Call }
 layer aws.Call.Bearer.WithProvider(signing_name: str): Call needs { Call, TokenProvider }
 layer aws.Call.Discovery(config: Config): Call needs { Call, Signer, std.sys.Clock }
@@ -1749,6 +1806,8 @@ struct aws.lambda_runtime.events.AlbRequestContext
 struct aws.lambda_runtime.events.AlbTargetGroup
 struct aws.lambda_runtime.events.AlbTargetGroupRequest
 struct aws.lambda_runtime.events.AlbTargetGroupResponse
+struct aws.lambda_runtime.events.ApiGatewayClientCert
+struct aws.lambda_runtime.events.ApiGatewayClientCertValidity
 struct aws.lambda_runtime.events.ApiGatewayIdentity
 struct aws.lambda_runtime.events.ApiGatewayProxyRequest
 struct aws.lambda_runtime.events.ApiGatewayProxyRequestContext
@@ -1816,6 +1875,7 @@ struct aws.lambda_runtime.events.DynamoDbEvent
 struct aws.lambda_runtime.events.DynamoDbIdentity
 struct aws.lambda_runtime.events.DynamoDbRecord
 struct aws.lambda_runtime.events.DynamoDbStreamRecord
+struct aws.lambda_runtime.events.DynamoDbTimeWindowEvent
 struct aws.lambda_runtime.events.EventBridgeEvent
 struct aws.lambda_runtime.events.FirehoseEvent
 struct aws.lambda_runtime.events.FirehoseKinesisMetadata
@@ -1826,6 +1886,7 @@ struct aws.lambda_runtime.events.FirehoseRecord
 struct aws.lambda_runtime.events.FirehoseResponse
 struct aws.lambda_runtime.events.FirehoseResponseMetadata
 struct aws.lambda_runtime.events.FirehoseResponseRecord
+struct aws.lambda_runtime.events.HttpAuthentication
 struct aws.lambda_runtime.events.HttpDescription
 struct aws.lambda_runtime.events.HttpRequestContext
 struct aws.lambda_runtime.events.IotConnectionMetadata
@@ -1845,6 +1906,7 @@ struct aws.lambda_runtime.events.KinesisBatchResponse
 struct aws.lambda_runtime.events.KinesisEvent
 struct aws.lambda_runtime.events.KinesisEventRecord
 struct aws.lambda_runtime.events.KinesisRecord
+struct aws.lambda_runtime.events.KinesisTimeWindowEvent
 struct aws.lambda_runtime.events.RabbitMqBasicProperties
 struct aws.lambda_runtime.events.RabbitMqEvent
 struct aws.lambda_runtime.events.RabbitMqMessage
@@ -1856,10 +1918,16 @@ struct aws.lambda_runtime.events.S3BatchJobTask
 struct aws.lambda_runtime.events.S3Bucket
 struct aws.lambda_runtime.events.S3Entity
 struct aws.lambda_runtime.events.S3Event
+struct aws.lambda_runtime.events.S3GlacierEventData
 struct aws.lambda_runtime.events.S3Identity
+struct aws.lambda_runtime.events.S3IntelligentTieringEventData
+struct aws.lambda_runtime.events.S3LifecycleEventData
 struct aws.lambda_runtime.events.S3Object
 struct aws.lambda_runtime.events.S3Record
+struct aws.lambda_runtime.events.S3ReplicationEventData
 struct aws.lambda_runtime.events.S3RequestParameters
+struct aws.lambda_runtime.events.S3RestoreEventData
+struct aws.lambda_runtime.events.S3TransitionEventData
 struct aws.lambda_runtime.events.SecretsManagerRotationEvent
 struct aws.lambda_runtime.events.SesCommonHeaders
 struct aws.lambda_runtime.events.SesDisposition
@@ -1879,6 +1947,8 @@ struct aws.lambda_runtime.events.SqsBatchResponse
 struct aws.lambda_runtime.events.SqsEvent
 struct aws.lambda_runtime.events.SqsMessage
 struct aws.lambda_runtime.events.SqsMessageAttribute
+struct aws.lambda_runtime.events.TimeWindow
+struct aws.lambda_runtime.events.TimeWindowEventResponse
 struct aws.metrics.Instruments
 struct aws.otel.Options
 struct aws.otlp.DeltaState

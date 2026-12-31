@@ -360,7 +360,8 @@ required does not compile. A member the service may do without is an `Option`, a
 is `.None`: `is_base64_encoded` of an answer to API Gateway is one, and that of an answer to an Application
 Load Balancer is required.
 
-An HTTP API of Amazon API Gateway with payload format 2.0, and a Lambda function URL:
+An HTTP API of Amazon API Gateway with payload format 2.0, and a Lambda function URL. *New in 2.1.0*:
+`request_context.authentication`, with the certificate of a client that called with mutual TLS:
 
 <<< @/.vitepress/excerpts/lambda-events-http.blood
 
@@ -368,11 +369,13 @@ Amazon SQS:
 
 <<< @/.vitepress/excerpts/lambda-events-sqs.blood
 
-A notification of Amazon S3:
+A notification of Amazon S3. *New in 2.1.0*: what S3 adds for a restore that ended, for
+S3 Intelligent-Tiering, for a transition by a lifecycle rule and for replication, each in an `Option` of
+the record. A record of any other event has none of the four:
 
 <<< @/.vitepress/excerpts/lambda-events-s3.blood
 
-Amazon EventBridge:
+Amazon EventBridge. *New in 2.1.0*: `replay_name`, for an event that a replay sent again:
 
 <<< @/.vitepress/excerpts/lambda-events-eventbridge.blood
 
@@ -383,7 +386,8 @@ gives the name.
 
 A REST API of Amazon API Gateway (the Lambda proxy integration, payload format 1.0), and an HTTP
 API set to that format. API Gateway says `null` for the headers, parameters, variables and body a
-request has none of, which are `Option`s:
+request has none of, which are `Option`s. *New in 2.1.0*: `identity.client_cert`, the same
+`ApiGatewayClientCert` as in format 2.0:
 
 <<< @/.vitepress/excerpts/lambda-events-rest.blood
 
@@ -403,6 +407,13 @@ Amazon DynamoDB Streams. The attributes of an item are the JSON of DynamoDB (`{"
 Amazon Kinesis Data Streams. `data` is the bytes that were put, read from base64:
 
 <<< @/.vitepress/excerpts/lambda-events-kinesis.blood
+
+*New in 2.1.0.* A batch of either stream whose event source mapping has a tumbling window, and its
+answer, which is one structure for both. The window, the state and the two flags are required, so a batch
+without a window is refused here, and `KinesisEvent` and `DynamoDbEvent` read one with a window as they
+did, without it. [The guide](/guide/lambda#windows) has a function:
+
+<<< @/.vitepress/excerpts/lambda-events-windows.blood
 
 A job of Amazon S3 Batch Operations, in both of its schema versions: `1.0` names the bucket in
 `s3BucketArn`, `2.0` in `s3Bucket`, and gives the job its `userArguments`. *From 2.0.0* the code of a

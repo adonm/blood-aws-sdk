@@ -253,6 +253,7 @@ in `aws.lambda_runtime.events`, after the events AWS documents:
 | Amazon SNS. *New in 1.4.0* | `SnsEvent` | Not read |
 | Amazon DynamoDB Streams. *New in 1.4.0* | `DynamoDbEvent` | `DynamoDbBatchResponse`, where the event source mapping reports failures by item; otherwise anything |
 | Amazon Kinesis Data Streams. *New in 1.4.0* | `KinesisEvent` | `KinesisBatchResponse`, the same way |
+| Either stream with a tumbling window. *New in 2.1.0* | `KinesisTimeWindowEvent`, `DynamoDbTimeWindowEvent` | `TimeWindowEventResponse`: [Tumbling windows](#windows) |
 | A job of Amazon S3 Batch Operations, schema versions 1.0 and 2.0. *New in 1.4.0* | `S3BatchJobEvent` | `S3BatchJobResponse` |
 | A trigger of an Amazon Cognito user pool. *New in 1.5.0* | `CognitoPreSignupEvent`, `CognitoPostConfirmationEvent`, `CognitoPreAuthenticationEvent`, `CognitoPostAuthenticationEvent`, `CognitoPreTokenGenerationEvent`, `CognitoPreTokenGenerationV2Event`, `CognitoCustomMessageEvent` | The event itself, with its `response` set |
 | A subscription filter of Amazon CloudWatch Logs. *New in 1.5.0* | `CloudWatchLogsEvent`; `awslogs.decode()` unpacks its log events | Not read |
@@ -373,6 +374,49 @@ EventBridge Scheduler. No service of AWS has sent one of the others.
 These were held against the samples of AWS's pages, of aws-lambda-go, of
 aws-lambda-rust-runtime and of Powertools for AWS Lambda, which are the tests of the package. No
 service of AWS has sent one to a function written with it.
+
+### What 2.1.0 adds to an event {#events-2-1-0}
+
+*New in 2.1.0.* Each of these is an `Option`, `.None` for an event without it:
+
+- **The certificate of a client.** For an API of Amazon API Gateway with mutual TLS, an HTTP API with
+  payload format 2.0 has it in `request_context.authentication`, under `client_cert`, and a REST API, or
+  an HTTP API with payload format 1.0, in `request_context.identity.client_cert`. It is an
+  `ApiGatewayClientCert` in both. The serial number and the two dates are the texts API Gateway writes.
+- **The name of a replay.** `EventBridgeEvent.replay_name` is there for an event that
+  [a replay](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-archive.html) sent again out of
+  an archive, so that a function can tell it from the first delivery.
+- **What S3 adds for four operations.** `S3Record` has `glacier_event_data` for
+  `ObjectRestore:Completed`, with the time the restored copy goes, `intelligent_tiering_event_data` for
+  `IntelligentTiering`, `lifecycle_event_data` for `LifecycleTransition`, and `replication_event_data`
+  for `Replication:*`, with the reason of a replication that failed.
+
+These were held against the examples of AWS's pages and the samples of Powertools for AWS Lambda, which
+are the tests of the package. No service of AWS has sent one to a function written with it.
+
+### Tumbling windows {#windows}
+
+*New in 2.1.0.* An event source mapping of
+[Kinesis](https://docs.aws.amazon.com/lambda/latest/dg/services-kinesis-windows.html) or of
+[DynamoDB Streams](https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-windows.html) with a
+tumbling window hands the function a state beside the records: what the function answered for the batch
+before, in the same window. Such a function takes a `KinesisTimeWindowEvent` or a
+`DynamoDbTimeWindowEvent`, and answers with a `TimeWindowEventResponse`:
+
+<<< @/../examples/guide.blood#lambda-window{blood}
+
+- **An answer without a state is a failed invocation** for Lambda, so `state` is required, and an answer
+  that forgets it does not compile. It is a JSON object with values of any type, at most 1 MB for a
+  shard.
+- **The last invocation of a window** has `is_final_invoke_for_window`. Lambda drops the state after it.
+  `is_window_terminated_early` says that Lambda ended the window before its time.
+- **`batch_item_failures`** names the records to hand over again, where the mapping reports failures by
+  item, and is left out of the answer where it is `.None`.
+- **`KinesisEvent` and `DynamoDbEvent` are for a mapping without a window.** They read a batch of a
+  window too, and say nothing of it.
+
+No event source mapping with a window has invoked a function written with this package: the events are
+read from the examples of AWS's pages.
 
 ### What an event leaves out {#null}
 

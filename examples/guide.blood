@@ -1072,6 +1072,29 @@ priv fn first_unreadable(event: aws.lambda_runtime.events.KinesisEvent) -> aws.l
 }
 // #endregion lambda-kinesis
 
+// #region lambda-window
+/// A function behind a Kinesis data stream with a tumbling window (new in 2.1.0): it counts the
+/// records of each partition key over the window. What it answers as the state is what it is
+/// given with the next batch, and with the last invocation of the window the counts are final.
+priv fn count_by_key(event: aws.lambda_runtime.events.KinesisTimeWindowEvent) -> aws.lambda_runtime.events.TimeWindowEventResponse needs { std.sys.Stdio } fails { std.json.Bad } {
+    let state = event.state.clone()
+    for record in event.records {
+        let key = record.kinesis.partition_key.clone()
+        // A key that is not in the state yet was not counted yet; one that is no number fails.
+        let count = try state.get(key)
+        let before: i64 = match count {
+            .Ok(number) => std.json.decode<i64>(std.json.encode(number))?,
+            .Err(_) => 0,
+        }
+        state.insert(key, std.json.decode<std.json.Value>("${before + 1}")?)
+    }
+    if event.is_final_invoke_for_window {
+        std.sys.Stdio.eprintln("the counts of the window: ${std.json.encode(state)}")
+    }
+    aws.lambda_runtime.events.TimeWindowEventResponse { state }
+}
+// #endregion lambda-window
+
 // #region lambda-raw
 /// A function whose event is no JSON structure of this library, and whose answer is text:
 /// the handler gets the bytes of the event and gives the bytes of the answer.

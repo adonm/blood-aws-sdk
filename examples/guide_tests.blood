@@ -1620,3 +1620,15 @@ test "a function behind a Kinesis stream names the first record it could not rea
         ()
     }
 }
+
+test "a function with a tumbling window is given the state it answered, and counts on from it" {
+    let window = "\"window\":{\"start\":\"2020-12-09T07:04:00Z\",\"end\":\"2020-12-09T07:06:00Z\"},\"isWindowTerminatedEarly\":false"
+    provide { std.sys.Stdio.Capture } {
+        let first: aws.lambda_runtime.events.KinesisTimeWindowEvent = std.json.decode("{\"Records\":[${record("1", "aGk=")},${record("2", "aGk=")}],${window},\"state\":{},\"isFinalInvokeForWindow\":false}")?
+        let answer = std.json.encode(count_by_key(first)?)
+        assert answer == "{\"state\":{\"1\":2}}"
+        let last: aws.lambda_runtime.events.KinesisTimeWindowEvent = std.json.decode("{\"Records\":[${record("3", "aGk=")}],${window},\"state\":{\"1\":2},\"isFinalInvokeForWindow\":true}")?
+        assert std.json.encode(count_by_key(last)?) == "{\"state\":{\"1\":3}}"
+        ()
+    }
+}

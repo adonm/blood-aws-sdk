@@ -5,7 +5,8 @@ description: What a program on 1.x has to change for 2.0.0, and every change one
 
 # Upgrading
 
-[From 1.x to 2.0.0](#to-2-0-0), the last major version, which changes code. From 0.7.0 to 1.0.0,
+[From 1.x to 2.0.0](#to-2-0-0), the last major version, which changes code, and
+[from 2.0.0 to 2.1.0](#to-2-1-0), which asks for nothing. From 0.7.0 to 1.0.0,
 which is most of this page, [from 1.0.0 to 1.1.0](#to-1-1-0), which asks
 for nothing, [from 1.1.0 to 1.2.0](#to-1-2-0), which asks for a newer Blood, and
 [from 1.2.0 to 1.3.0](#to-1-3-0), which asks for nothing again,
@@ -1675,6 +1676,40 @@ what it is fails as `MalformedEvent`.
 - The sampler of AWS X-Ray gives a quota by the second of the clock, borrows one request a second again
   when a quota has ended, leaves out a rule X-Ray sent in part and names it in `Refreshed.left_out`, and
   [fails where it made up a name](/guide/telemetry#xray-sampling-differs).
+
+## From 2.0.0 to 2.1.0 {#to-2-1-0}
+
+2.1.0 adds members and structures to the events of AWS Lambda, and nothing else. A program on 2.0.0
+compiles against it as it is: <SourceLink path="api/surface.txt" /> gained lines, and none was changed
+or removed. Its Blood is that of 2.0.0, 0.0.28.
+
+1. Write `v2.1.0` where `package.blood` says `v2.0.0`, in the line of every package of blood-aws.
+2. Fetch, and check.
+
+```sh
+blood pkg lock
+blood check
+```
+
+What stays as it was: the clients you generated into your project, which compile as they are, and
+`aws/crt/shim.c` and the pins of the CRT, so an installed CRT of 1.7.0 or later serves a program on 2.1.0.
+
+**Nothing of 2.1.0 was run against AWS.** It is tested offline.
+
+### What behaves differently {#behaviour-2-1-0}
+
+A member that 2.0.0 skipped is now read, and by [the rules of every event](/reference/lambda-runtime#events):
+one of another type, or a certificate without its serial number, fails the invocation as `InvalidEvent`.
+The structures are held against AWS's pages and Powertools for AWS Lambda. An event written by hand for a
+test may differ: one with half a certificate was read by 2.0.0, and is refused now.
+
+### What is new {#new-2-1-0}
+
+- **The certificate of a client of API Gateway**, in both payload formats, **the name of a replay** of
+  EventBridge, and **what S3 adds** to the events of a restore, of S3 Intelligent-Tiering, of a lifecycle
+  transition and of replication: [What 2.1.0 adds to an event](/guide/lambda#events-2-1-0).
+- **Tumbling windows** of Kinesis and of DynamoDB Streams, with the state a function is given and
+  answers: [Tumbling windows](/guide/lambda#windows).
 
 ## From a release before 0.7.0 {#before-0-7}
 

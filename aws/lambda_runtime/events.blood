@@ -15,6 +15,10 @@
 /// From 1.6.0 also, in `events_1_6.blood`: the other triggers of a user pool, Amazon MQ, a
 /// change stream of Amazon DocumentDB and the two events of AWS IoT Core.
 ///
+/// From 2.1.0 also: the certificate of a client of API Gateway, the name of a replay of
+/// EventBridge, what S3 adds to the events of four operations, and the tumbling windows of
+/// Kinesis and of DynamoDB Streams.
+///
 /// How an event is read, since 2.0.0 (`events_read.blood` has the rules, and the readers):
 ///   - A member is either required or an `Option`. A required one that is left out or
 ///     `null` fails the reading, and the failure names the structure and the member
@@ -75,6 +79,48 @@ pub struct HttpDescription {
     pub user_agent: str
 }
 
+/// The certificate a client showed API Gateway, for an API behind a custom domain name with
+/// mutual TLS: `requestContext.authentication.clientCert` of the payload format 2.0, and
+/// `requestContext.identity.clientCert` of the payload format 1.0. New in 2.1.0.
+///
+/// AWS documents each member as present whenever such a client calls
+/// (https://docs.aws.amazon.com/apigateway/latest/developerguide/api-gateway-mapping-template-reference.html),
+/// and Powertools for AWS Lambda requires all of them (TypeScript, `apigw-proxy.ts`; Python,
+/// `apigw.py` and `apigwv2.py`). aws-lambda-rust-runtime takes any text to be missing.
+pub struct ApiGatewayClientCert {
+    /// The certificate itself, in PEM.
+    /// In the event: `clientCertPem`.
+    pub client_cert_pem: str
+    /// Whom the certificate is for: `CN=client.example.com,O=Example`.
+    /// In the event: `subjectDN`.
+    pub subject_dn: str
+    /// Who issued it.
+    /// In the event: `issuerDN`.
+    pub issuer_dn: str
+    /// The serial number, as the text API Gateway writes: `a1:a1:a1`, `01`.
+    /// In the event: `serialNumber`.
+    pub serial_number: str
+    pub validity: ApiGatewayClientCertValidity
+}
+
+/// From when until when a certificate is valid, as API Gateway writes it:
+/// `May 28 12:30:02 2019 GMT`. That is not RFC 3339, so both are texts here, as they are in
+/// Powertools for AWS Lambda. New in 2.1.0.
+pub struct ApiGatewayClientCertValidity {
+    /// In the event: `notBefore`.
+    pub not_before: str
+    /// In the event: `notAfter`.
+    pub not_after: str
+}
+
+/// How the client of an HTTP API was authenticated by its connection: `authentication` of the
+/// `requestContext`. New in 2.1.0.
+pub struct HttpAuthentication {
+    /// The certificate of the client; nothing for an API without mutual TLS.
+    /// In the event: `clientCert`.
+    pub client_cert: Option<ApiGatewayClientCert> = .None
+}
+
 /// What API Gateway says of the request beside the request: `requestContext`.
 @derive(Default)
 pub struct HttpRequestContext {
@@ -105,6 +151,9 @@ pub struct HttpRequestContext {
     /// What the authorizer of the route said, in the form of that authorizer (`jwt`, `lambda`,
     /// `iam`); nothing for a route without one.
     pub authorizer: Option<std.json.Value> = .None
+    /// What the connection of the client proved, which is not what an authorizer said: the
+    /// certificate of mutual TLS. A Lambda function URL sends `null`. New in 2.1.0.
+    pub authentication: Option<HttpAuthentication> = .None
 }
 
 /// The event of an HTTP API of Amazon API Gateway with payload format 2.0, and of a Lambda
@@ -286,6 +335,75 @@ pub struct S3Entity {
     pub object: Option<S3Object> = .None
 }
 
+/// What S3 says of a restore that ended: `restoreEventData`. New in 2.1.0.
+pub struct S3RestoreEventData {
+    /// When the temporary copy of the object goes.
+    /// In the event: `lifecycleRestorationExpiryTime`.
+    pub lifecycle_restoration_expiry_time: std.time.Timestamp
+    /// The storage class the object was restored from. AWS gives no list of the words, so it
+    /// is the text S3 wrote.
+    /// In the event: `lifecycleRestoreStorageClass`.
+    pub lifecycle_restore_storage_class: str
+}
+
+/// What S3 adds to an `ObjectRestore:Completed` event: `glacierEventData`
+/// (https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-content-structure.html).
+/// New in 2.1.0.
+pub struct S3GlacierEventData {
+    /// In the event: `restoreEventData`.
+    pub restore_event_data: S3RestoreEventData
+}
+
+/// What S3 adds to an `IntelligentTiering` event: `intelligentTieringEventData`
+/// (https://docs.aws.amazon.com/AmazonS3/latest/userguide/intelligent-tiering-managing.html).
+/// New in 2.1.0.
+pub struct S3IntelligentTieringEventData {
+    /// The access tier the object moved to: `ARCHIVE_ACCESS`, `DEEP_ARCHIVE_ACCESS`.
+    /// In the event: `destinationAccessTier`.
+    pub destination_access_tier: str
+}
+
+/// Where a lifecycle rule moved an object: `transitionEventData`. New in 2.1.0.
+pub struct S3TransitionEventData {
+    /// The storage class the object moved to: `INTELLIGENT_TIERING`, `GLACIER`.
+    /// In the event: `destinationStorageClass`.
+    pub destination_storage_class: str
+}
+
+/// What S3 adds to a `LifecycleTransition` event: `lifecycleEventData`. New in 2.1.0.
+///
+/// AWS's page of the event names this member and not what is in it: that is after Powertools
+/// for AWS Lambda (TypeScript, `s3.ts`; Python, `s3.py`), which requires both.
+pub struct S3LifecycleEventData {
+    /// In the event: `transitionEventData`.
+    pub transition_event_data: S3TransitionEventData
+}
+
+/// What S3 adds to a `Replication:*` event: `replicationEventData`. New in 2.1.0.
+///
+/// AWS documents it with one example, of a replication that failed
+/// (https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication-metrics-events.html),
+/// and does not say what the other events of replication have: every member is an `Option`, as
+/// it is in both Powertools for AWS Lambda.
+pub struct S3ReplicationEventData {
+    /// In the event: `replicationRuleId`.
+    pub replication_rule_id: Option<str> = .None
+    /// The ARN of the bucket the object was to be replicated to.
+    /// In the event: `destinationBucket`.
+    pub destination_bucket: Option<str> = .None
+    /// `OBJECT_PUT`.
+    /// In the event: `s3Operation`.
+    pub s3_operation: Option<str> = .None
+    /// `2024-09-05T21:03:59.168Z`. AWS does not document its form, and both Powertools keep the
+    /// text, as this does.
+    /// In the event: `requestTime`.
+    pub request_time: Option<str> = .None
+    /// Why the replication failed: `AssumeRoleNotPermitted`, `DstBucketNotFound`. AWS adds to
+    /// its table of the reasons, so it is the text S3 wrote.
+    /// In the event: `failureReason`.
+    pub failure_reason: Option<str> = .None
+}
+
 /// One event of a notification.
 pub struct S3Record {
     pub event_version: str
@@ -302,6 +420,15 @@ pub struct S3Record {
     /// `x-amz-request-id` and `x-amz-id-2` of the request, for AWS Support.
     pub response_elements: Map<str, str>
     pub s3: S3Entity
+    /// For `ObjectRestore:Completed`, and nothing for any other event. New in 2.1.0, as the
+    /// three after it.
+    pub glacier_event_data: Option<S3GlacierEventData> = .None
+    /// For `IntelligentTiering`.
+    pub intelligent_tiering_event_data: Option<S3IntelligentTieringEventData> = .None
+    /// For `LifecycleTransition`.
+    pub lifecycle_event_data: Option<S3LifecycleEventData> = .None
+    /// For the events of replication, `Replication:*`.
+    pub replication_event_data: Option<S3ReplicationEventData> = .None
 }
 
 // Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
@@ -318,6 +445,10 @@ impl std.Json for S3Record {
         aws.internal.json_member<S3RequestParameters>(mut out, mut at, mut more, "requestParameters", x.request_parameters)
         aws.internal.json_member<Map<str, str>>(mut out, mut at, mut more, "responseElements", x.response_elements)
         aws.internal.json_member<S3Entity>(mut out, mut at, mut more, "s3", x.s3)
+        aws.internal.json_member_opt<S3GlacierEventData>(mut out, mut at, mut more, "glacierEventData", x.glacier_event_data)
+        aws.internal.json_member_opt<S3IntelligentTieringEventData>(mut out, mut at, mut more, "intelligentTieringEventData", x.intelligent_tiering_event_data)
+        aws.internal.json_member_opt<S3LifecycleEventData>(mut out, mut at, mut more, "lifecycleEventData", x.lifecycle_event_data)
+        aws.internal.json_member_opt<S3ReplicationEventData>(mut out, mut at, mut more, "replicationEventData", x.replication_event_data)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -370,6 +501,22 @@ impl std.Json for S3Record {
                 "s3" => {
                     aws.internal.json_once(mut seen, 8, found, key)?
                     out.s3 = value_at<S3Entity>(bytes, mut at, depth, "S3Record.s3")?
+                },
+                "glacierEventData" => {
+                    aws.internal.json_once(mut seen, 9, found, key)?
+                    out.glacier_event_data = opt_value_at<S3GlacierEventData>(bytes, mut at, depth, "S3Record.glacierEventData")?
+                },
+                "intelligentTieringEventData" => {
+                    aws.internal.json_once(mut seen, 10, found, key)?
+                    out.intelligent_tiering_event_data = opt_value_at<S3IntelligentTieringEventData>(bytes, mut at, depth, "S3Record.intelligentTieringEventData")?
+                },
+                "lifecycleEventData" => {
+                    aws.internal.json_once(mut seen, 11, found, key)?
+                    out.lifecycle_event_data = opt_value_at<S3LifecycleEventData>(bytes, mut at, depth, "S3Record.lifecycleEventData")?
+                },
+                "replicationEventData" => {
+                    aws.internal.json_once(mut seen, 12, found, key)?
+                    out.replication_event_data = opt_value_at<S3ReplicationEventData>(bytes, mut at, depth, "S3Record.replicationEventData")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
@@ -433,6 +580,12 @@ pub struct EventBridgeEvent {
     pub resources: Vec<str>
     /// The event itself, in the form of its source.
     pub detail: Option<std.json.Value> = .None
+    /// The name of the replay that sent the event again out of an archive; nothing for an event
+    /// that is no replay
+    /// (https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-archive.html).
+    /// New in 2.1.0.
+    /// In the event: `replay-name`.
+    pub replay_name: Option<str> = .None
 }
 
 // Written out, not derived: `std.Json` has no form for a `std.time.Timestamp`.
@@ -449,6 +602,7 @@ impl std.Json for EventBridgeEvent {
         aws.internal.json_member<str>(mut out, mut at, mut more, "region", x.aws_region)
         aws.internal.json_member<Vec<str>>(mut out, mut at, mut more, "resources", x.resources)
         aws.internal.json_member_opt<std.json.Value>(mut out, mut at, mut more, "detail", x.detail)
+        aws.internal.json_member_opt<str>(mut out, mut at, mut more, "replay-name", x.replay_name)
         std.json.put(mut out, mut at, "}")
     }
 
@@ -501,6 +655,10 @@ impl std.Json for EventBridgeEvent {
                 "detail" => {
                     aws.internal.json_once(mut seen, 8, found, key)?
                     out.detail = opt_value_at<std.json.Value>(bytes, mut at, depth, "EventBridgeEvent.detail")?
+                },
+                "replay-name" => {
+                    aws.internal.json_once(mut seen, 9, found, key)?
+                    out.replay_name = opt_text_at(bytes, mut at, depth, "EventBridgeEvent.replay-name")?
                 },
                 _ => aws.internal.json_skip(bytes, mut at, depth)?,
             }
@@ -575,6 +733,9 @@ pub struct ApiGatewayIdentity {
     /// The organization of the caller in AWS Organizations.
     /// In the event: `principalOrgId`.
     pub principal_org_id: Option<str> = .None
+    /// The certificate of the client; nothing for an API without mutual TLS. New in 2.1.0.
+    /// In the event: `clientCert`.
+    pub client_cert: Option<ApiGatewayClientCert> = .None
 }
 
 /// What API Gateway says of the request beside the request: `requestContext` of a REST API.
@@ -992,6 +1153,95 @@ pub struct KinesisEvent {
 pub struct KinesisBatchResponse {
     /// In the event: `batchItemFailures`.
     pub batch_item_failures: Vec<BatchItemFailure>
+}
+
+// ---- Tumbling windows of Amazon Kinesis Data Streams and Amazon DynamoDB Streams
+//
+// New in 2.1.0. An event source mapping with a tumbling window (`TumblingWindowInSeconds`)
+// sends more than the records, and reads a state from the answer:
+//   https://docs.aws.amazon.com/lambda/latest/dg/services-kinesis-windows.html
+//   https://docs.aws.amazon.com/lambda/latest/dg/services-ddb-windows.html
+//
+// Powertools for AWS Lambda has one declaration for a batch with a window and one without
+// (TypeScript, `kinesis.ts` and `dynamodb.ts`; Python, `tumbling_window.py`), and so declares
+// every member of the window as one that may be missing. These structures are for a mapping
+// that has a window. The window, the state and the two flags are required: AWS says that each
+// invocation receives a state, its example function reads the state and both flags without
+// asking whether they are there, and aws-lambda-rust-runtime (`time_window.rs`) requires the
+// window and the flags. It has the values of the state as texts, where AWS's example has
+// numbers and Powertools any JSON: any JSON here.
+
+/// The time a tumbling window covers. New in 2.1.0.
+pub struct TimeWindow {
+    pub start: std.time.Timestamp
+    pub end: std.time.Timestamp
+}
+
+/// A batch of records from an Amazon Kinesis data stream, for an event source mapping with a
+/// tumbling window. It is answered with a `TimeWindowEventResponse`. New in 2.1.0.
+pub struct KinesisTimeWindowEvent {
+    /// In the event: `Records`.
+    pub records: Vec<KinesisEventRecord>
+    /// When the window began and when it ends.
+    pub window: TimeWindow
+    /// What the function answered as the state of the invocation before, in this window: a
+    /// JSON object, its values of any type. Empty for the first.
+    pub state: Map<str, std.json.Value>
+    /// The shard the records are from.
+    /// In the event: `shardId`.
+    /// AWS's example has it and its text does not name it; no declaration requires it.
+    pub shard_id: Option<str> = .None
+    /// The ARN of the stream. As `shard_id`, in no declaration required.
+    /// In the event: `eventSourceARN`.
+    pub event_source_arn: Option<str> = .None
+    /// Whether this is the last invocation of the window: `state` is final, and Lambda drops it
+    /// once the function has answered.
+    /// In the event: `isFinalInvokeForWindow`.
+    pub is_final_invoke_for_window: bool
+    /// Whether Lambda ended the window before its time, as it does for a state of more than
+    /// 1 MB.
+    /// In the event: `isWindowTerminatedEarly`.
+    pub is_window_terminated_early: bool
+}
+
+/// A batch of records from a stream of an Amazon DynamoDB table, for an event source mapping
+/// with a tumbling window. It is answered with a `TimeWindowEventResponse`. New in 2.1.0.
+pub struct DynamoDbTimeWindowEvent {
+    /// In the event: `Records`.
+    pub records: Vec<DynamoDbRecord>
+    /// When the window began and when it ends.
+    pub window: TimeWindow
+    /// What the function answered as the state of the invocation before, in this window: a
+    /// JSON object, its values of any type. Empty for the first.
+    pub state: Map<str, std.json.Value>
+    /// The shard the records are from.
+    /// In the event: `shardId`.
+    /// AWS's example has it and its text does not name it; no declaration requires it.
+    pub shard_id: Option<str> = .None
+    /// The ARN of the stream. As `shard_id`, in no declaration required.
+    /// In the event: `eventSourceARN`.
+    pub event_source_arn: Option<str> = .None
+    /// Whether this is the last invocation of the window: `state` is final, and Lambda drops it
+    /// once the function has answered.
+    /// In the event: `isFinalInvokeForWindow`.
+    pub is_final_invoke_for_window: bool
+    /// Whether Lambda ended the window before its time, as it does for a state of more than
+    /// 1 MB.
+    /// In the event: `isWindowTerminatedEarly`.
+    pub is_window_terminated_early: bool
+}
+
+/// What a function answers a batch of a tumbling window with, for Kinesis and for DynamoDB
+/// Streams alike. New in 2.1.0.
+pub struct TimeWindowEventResponse {
+    /// What the next invocation of the window is given as its `state`, at most 1 MB for a shard.
+    /// Lambda takes an answer without a state for a failed invocation.
+    pub state: Map<str, std.json.Value>
+    /// The records to hand over again, where the event source mapping reports failures by item
+    /// (`ReportBatchItemFailures`). Nothing is left out of the answer, as AWS's example
+    /// function does; an empty list says the whole batch is done.
+    /// In the event: `batchItemFailures`.
+    pub batch_item_failures: Option<Vec<BatchItemFailure>> = .None
 }
 
 // ---- Amazon S3 Batch Operations, a job that invokes the function

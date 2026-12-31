@@ -506,6 +506,9 @@ export const SOURCES = {
     decl('aws/lambda_runtime/events.blood', 'struct', 'ApiGatewayV2HttpRequest'),
     decl('aws/lambda_runtime/events.blood', 'struct', 'HttpRequestContext'),
     decl('aws/lambda_runtime/events.blood', 'struct', 'HttpDescription'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'HttpAuthentication'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'ApiGatewayClientCert'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'ApiGatewayClientCertValidity'),
     decl('aws/lambda_runtime/events.blood', 'struct', 'ApiGatewayV2HttpResponse'),
   ],
   'lambda-events-sqs.blood': [
@@ -523,6 +526,12 @@ export const SOURCES = {
     decl('aws/lambda_runtime/events.blood', 'struct', 'S3Object'),
     decl('aws/lambda_runtime/events.blood', 'struct', 'S3Identity'),
     decl('aws/lambda_runtime/events.blood', 'struct', 'S3RequestParameters'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'S3GlacierEventData'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'S3RestoreEventData'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'S3IntelligentTieringEventData'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'S3LifecycleEventData'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'S3TransitionEventData'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'S3ReplicationEventData'),
   ],
   'lambda-events-eventbridge.blood': [decl('aws/lambda_runtime/events.blood', 'struct', 'EventBridgeEvent')],
   // New in 1.4.0: response streaming, and the events of six more sources.
@@ -568,6 +577,13 @@ export const SOURCES = {
     decl('aws/lambda_runtime/events.blood', 'struct', 'KinesisEventRecord'),
     decl('aws/lambda_runtime/events.blood', 'struct', 'KinesisRecord'),
     decl('aws/lambda_runtime/events.blood', 'struct', 'KinesisBatchResponse'),
+  ],
+  // New in 2.1.0: a batch of a stream with a tumbling window, and its answer.
+  'lambda-events-windows.blood': [
+    decl('aws/lambda_runtime/events.blood', 'struct', 'KinesisTimeWindowEvent'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'DynamoDbTimeWindowEvent'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'TimeWindow'),
+    decl('aws/lambda_runtime/events.blood', 'struct', 'TimeWindowEventResponse'),
   ],
   'lambda-events-s3-batch.blood': [
     decl('aws/lambda_runtime/events.blood', 'struct', 'S3BatchJobEvent'),
