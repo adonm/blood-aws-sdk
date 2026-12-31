@@ -17,7 +17,7 @@ into the next request. The loop can be written by hand, as below, or left to the
 with a new value, `break` ends it.
 
 The names differ from service to service, and the model says which members they are. Amazon S3 answers
-with a flag as well as a token:
+with a flag as well as a token, and a loop can go by either:
 
 <<< @/../examples/guide.blood#s3-list{blood}
 
@@ -47,18 +47,30 @@ against a real account or the emulator, and CI runs it against AWS Emulator.
   variant that gives the items one at a time. The loop over the items of a page is yours.
 - **The size of a page** is a member of the request, where the operation has one:
   `max_results`, `limit`, `max_keys`.
-- **The pages end** with an answer that has no token, with one whose token is empty, and with one
-  that hands back the token it was asked with, which would be the same page for ever.
-- **A false `IsTruncated` ends them too.** Where the structure that holds the token also has a
-  boolean member `IsTruncated`, an answer in which it is false is the last page, whatever token
-  it names. S3 `ListParts` names a marker on every page, the last included, so the token alone
-  would never end its pages. 53 operations have the flag: 39 of IAM, 9 of CloudFront, 3 of
-  Route 53, and S3 `ListObjectsV2` and `ListParts`. An answer that leaves the flag out ends by
-  its token alone. The request is not moved on by such a last page: `pages.input` keeps the
-  token it was asked with.
-- **No other flag is read.** The member has to be called `IsTruncated`, be a boolean, and stand
-  beside the token. KMS says the same in `Truncated` and Data Pipeline in `hasMoreResults`:
-  neither is read, and their pages end by the token alone.
+- **The pages end** with an answer that has no token, and with one whose token is empty.
+- **A token that comes back is an error.** An answer that hands back the token it was asked with
+  would be the same page for ever, and fails as `PageTokenRepeated`. The AWS SDK for Java goes on
+  asking. One operation says that it is done that way, `GetLogEvents` of CloudWatch Logs, and its
+  pages end there.
+- **A flag decides where the AWS SDK for Java goes by one**, and nowhere else. There the token is
+  not enough: S3 `ListParts` names a marker on every page, the last included. An answer in which the
+  flag is not true, or is left out, is the last page, whatever token it names, and `pages.input` keeps
+  the token it was asked with. An answer in which it is true and that names no token, or the token it
+  was asked with, fails as `PageTokenRepeated`. The flags are:
+
+  | Service | Flag | Operations |
+  |---|---|---|
+  | S3 | `IsTruncated` | `ListParts` |
+  | IAM | `IsTruncated` | those Java's table lists, `ListUsers` and `ListRoles` among them |
+  | Route 53 | `IsTruncated` | `ListHealthChecks`, `ListHostedZones` |
+  | KMS | `Truncated` | `ListKeys`, `ListAliases`, `ListGrants` and the others in pages |
+  | Kinesis | `HasMoreStreams` | `ListStreams` |
+  | RDS | `AdditionalDataPending` | `DownloadDBLogFilePortion` |
+  | Data Pipeline | `hasMoreResults` | `DescribeObjects`, `ListPipelines`, `QueryObjects` |
+  | EC2 | `AdditionalRoutesAvailable` | `SearchTransitGatewayRoutes` |
+
+- **Any other flag is not looked at.** S3 `ListObjectsV2` and the listings of CloudFront have an
+  `IsTruncated` too, and end by their token alone.
 - **To stop early, leave the loop.** Nothing is held open, and nothing has to be closed.
 - **A call that fails leaves the value as it was.** The next call asks for the same page again.
   `pages.input` is the request of the next page, and can be kept to go on from later.
@@ -67,10 +79,10 @@ against a real account or the emulator, and CI runs it against AWS Emulator.
 - **The call goes through the service**, so the layers under it apply as they do to any call,
   the retry layer among them, and a [fake of the service](/guide/testing) answers it.
 
-This test follows S3's continuation token through three answers. The second has a token and no
-`IsTruncated`, so the token decides and a third page is asked for. The third says `IsTruncated`
-is false and hands over a token all the same: it is the last, and the fourth answer of the fake
-is never asked for.
+This test follows S3's continuation token through four answers. The second has a token and no
+`IsTruncated`, and the third says `IsTruncated` is false and hands over a token all the same: the
+token decides, and the next page is asked for. The fourth names no token: it is the last, and the
+fifth answer of the fake is never asked for.
 
 ::: details The test
 <<< @/.vitepress/excerpts/test-pages-s3.blood

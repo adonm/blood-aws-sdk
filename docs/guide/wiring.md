@@ -19,7 +19,7 @@ Written innermost first. Each layer may use what the layers before it provide.
 | `aws.crt.Native` | `aws.crt.Native` | | The C functions of the shim. It must stand next to a layer of `aws.crt` |
 | `aws.crt.Live(options)` | `aws.Transport`, `aws.Signer`, `aws.CredentialsProvider` | `Native`, `std.sys.Clock`, `std.sys.Poll` | HTTP over TLS, Signature Version 4 and the default credential chain, all from the AWS Common Runtime |
 | `aws.Call.Live(config)` | `aws.Call` | `aws.Signer`, `aws.Transport`, `std.sys.Random`, `std.sys.Clock` | Sends one call: works out the URL, adds `host` and `user-agent`, signs, sends, and turns an error response into an `aws.Error` |
-| `aws.Call.Retry(policy)` | `aws.Call` | `aws.Call`, `std.sys.Clock`, `std.sys.Random` | Sends a failed call again when its error says a retry can succeed, the way the AWS SDKs do: a pause with full jitter, the pause a service asks for, a retry quota |
+| `aws.Call.Retry(policy)` | `aws.Call` | `aws.Call`, `std.sys.Clock`, `std.sys.Random` | Sends a failed call again when its error says a retry can succeed, the way the AWS SDK for Java does: a pause with full jitter, the pause a service asks for in `x-amz-retry-after`, a retry quota |
 | `aws.Call.Logged` | `aws.Call` | `aws.Call`, `std.Log`, `std.sys.Clock` | Logs every call: service, operation, status, duration |
 | `aws.Call.Bearer(signing_name, token)` | `aws.Call` | `aws.Call` | Gives the calls of one service their [bearer token](/guide/credentials#bearer) |
 | `aws.s3.S3.Live`, `aws.sqs.Sqs.Live`, ... | the client | `aws.Call` | Encodes each operation for the service's protocol and decodes the answer. Written by `@derive(aws.Client)` |
@@ -184,7 +184,7 @@ run. [Testing your code](/guide/testing) shows the layers to swap.
 
 There is Signature Version 4A, which `aws.Signer.SigV4` does not sign: a call to one of the few
 [endpoints that take nothing else](/guide/endpoints#sigv4a) fails as `NoSigV4A` in a stack without
-`aws.crt`. `aws.Signer.SigV4` does sign for a directory bucket.
+`aws.crt`, and one to an endpoint that takes both is signed with `sigv4`. `aws.Signer.SigV4` does sign for a directory bucket.
 
 `presign`, `account_id` and `key_id` of `aws.Signer` each have a body, so a signer
 of your own that only signs requests compiles unchanged: `presign` fails as `NoPresigning`, and

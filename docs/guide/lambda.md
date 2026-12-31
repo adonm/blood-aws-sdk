@@ -70,11 +70,14 @@ The function around it:
 
 `run` serves until the function is to end. For each invocation:
 
-- the event is read as the handler's first type. An event that is not that is reported to Lambda
-  as the failure of the invocation, with the type `InvalidEvent`, and the handler is not asked;
+- the event is read as the handler's first type, once and [as it stands](#null). An event that is
+  not that is reported to Lambda as the failure of the invocation, with the type `InvalidEvent`,
+  and the handler is not asked;
 - a handler that fails is reported the same way, with the code of its `aws.Error` as the type and
   `describe()` as the message, and the function goes on to the next invocation;
 - a handler that answers has its answer sent as JSON.
+
+<!-- 2.0.0: refused answers, to be written -->
 
 An answer Lambda does not take, with a status from 400 to 499 (413 for one that is too large),
 is the failure of that invocation too: it is reported with the type
@@ -95,9 +98,13 @@ What the handler does is done for each invocation.
 
 <!--@include: @/.vitepress/excerpts/lambda-context.md-->
 
+What Lambda did not send is `.None`. The id and the deadline are the two it always sends: an
+invocation without one of them, or without an event, fails `next` by the name of what is missing.
+
 `ctx.remaining()` is the time left before `deadline`, read from the clock.
 `aws.lambda_runtime.Function.from_env()` reads what Lambda says of the function itself, which is
-the same for every invocation:
+the same for every invocation. A variable that is not set is `.None`, and a memory size that is no
+number fails as `InvalidInput`:
 
 <!--@include: @/.vitepress/excerpts/lambda-function.md-->
 
@@ -110,8 +117,12 @@ the message of the failure, and the program ends. The function above reads a var
 <<< @/../examples/lambda_function/function.blood#settings{blood}
 
 Under the emulator, the caller of a function that is started without `GREETING` reads
-`{"errorMessage":"config error NoGreeting: the variable GREETING is not set","errorType":"NoGreeting","stackTrace":[]}`.
-Without `start` the program would end the same way, and Lambda would know only that it ended.
+`{"errorMessage":"config error NoGreeting: the variable GREETING is not set","errorType":"NoGreeting"}`.
+Without `start` the program would end the same way, and Lambda would know only that it ended. When
+Lambda could not be told, the failure `start` passes on says so after its own message.
+
+Lambda takes such a report only before the function asked for its first invocation.
+`RuntimeApi.init_failed` after that sends nothing and fails as `InitOver`.
 
 ### Ending {#ending}
 
@@ -119,8 +130,10 @@ Without `start` the program would end the same way, and Lambda would know only t
 Lambda sends it to a function that has an extension, before it takes the function down. `next`
 then answers that there is no further invocation, in the middle of its wait too, `run` returns,
 and what was provided around it is closed in order. A SIGTERM during an invocation is seen when
-the next one is asked for: the invocation at hand is answered first. With `Live` a SIGTERM ends
-the program on the spot, as it ends any program.
+the next one is asked for: the invocation at hand is answered first, and so is one that Lambda hands
+over together with the signal. With `Live` a SIGTERM ends the program on the spot, as it ends any
+program. Where the system gives no watcher for the signal, `Graceful` fails as `NoSignalWatcher`
+when it is provided, and does not turn into `Live`.
 
 Like `Live`, it keeps one connection to the Runtime API and opens another after an answer
 that says `Connection: close` (*from 1.7.1* also after one of HTTP/1.0 that does not say
@@ -230,8 +243,9 @@ in `aws.lambda_runtime.events`, after the events AWS documents:
 | A change stream of Amazon DocumentDB. *New in 1.6.0* | `DocumentDbEvent` | Not read |
 | AWS IoT Core: a custom authorizer, a pre-provisioning hook. *New in 1.6.0* | `IotCustomAuthorizerRequest`, `IotPreProvisioningHookRequest` | `IotCustomAuthorizerResponse`, `IotPreProvisioningHookResponse` |
 
-A member AWS sends that a structure does not have is skipped, and one that is left out is read as
-empty, so an event that gained a member is still read. The time of an S3 record and of an
+A member AWS sends that a structure does not have is skipped, so an event that gained a member is
+still read. A member AWS may leave out is an `Option`, and any other has to be there:
+[What an event leaves out](#null). The time of an S3 record and of an
 EventBridge event is a `std.time.Timestamp`. The `detail` of an EventBridge event and the
 `authorizer` of an HTTP request are `std.json.Value`: their shape is the sender's.
 [The reference](/reference/lambda-runtime#events) has every field.
@@ -269,7 +283,9 @@ For any other source, and for an event of your own, the event type is a structur
   package talks to the Runtime API and to nothing else. A resource that is never answered holds
   its stack for an hour.
 - **A notification of SNS that came through a queue of SQS** is the body of the SQS message:
-  `message.sns_message()` reads it, for a subscription without raw message delivery.
+  `message.sns_message()` reads it, for a subscription without raw message delivery. A body that is
+  not an object with the `Type` `Notification` fails as `InvalidEvent`: a `SubscriptionConfirmation`
+  is no notification, and neither is a message a program sent to the queue itself.
 - **A Lambda function URL** sends the event of an HTTP API: `ApiGatewayV2HttpRequest`, without a
   route key or a stage. What it says of a caller who signed with IAM is in
   `request_context.authorizer`, under `iam`.
@@ -299,12 +315,12 @@ EventBridge Scheduler. No service of AWS has sent one of the others.
   ActiveMQ (`ActiveMqEvent`) and for RabbitMQ (`RabbitMqEvent`). The messages of RabbitMQ come
   by queue and virtual host: `messages_by_queue` has them under `pizzaQueue::/`. A header of
   RabbitMQ that is a text comes as the list of its bytes, and `properties.header_text("name")`
-  reads it. A function that fails has the whole batch handed over again: [AWS
+  reads it, or fails for a header that is neither a text nor bytes in UTF-8. A function that fails has the whole batch handed over again: [AWS
   documents](https://docs.aws.amazon.com/lambda/latest/dg/with-mq.html) no answer that names single messages.
 - **A change of Amazon DocumentDB keeps its documents as they came.** `full_document`,
   `document_key` and the resume token `id` are `std.json.Value`, in MongoDB's Extended JSON
   (`{"$oid":"63eeb6e7d418cd98afb1c1d7"}`). `change.changed_at()` reads the seconds of
-  `cluster_time`. [AWS's page](https://docs.aws.amazon.com/lambda/latest/dg/with-documentdb.html) shows an insert; the
+  `cluster_time`, and fails where that is not a time. [AWS's page](https://docs.aws.amazon.com/lambda/latest/dg/with-documentdb.html) shows an insert; the
   other kinds of change are read after the declarations and the samples of
   aws-lambda-rust-runtime.
 - **AWS IoT has two events with a shape**: the request of a
@@ -320,49 +336,31 @@ These were held against the samples of AWS's pages, of aws-lambda-go, of
 aws-lambda-rust-runtime and of Powertools for AWS Lambda, which are the tests of the package. No
 service of AWS has sent one to a function written with it.
 
-### `null` in an event {#null}
+### What an event leaves out {#null}
 
-AWS says `null` for what an event has none of: a REST API sends
-`"queryStringParameters": null`, and Amazon SNS `"Subject": null`. AWS's own runtimes do not
-agree on which members may be `null` or missing, so, *from 1.4.0*, no such member makes an event
-one the handler is not given:
+An event is read as it was sent, and nothing is put where it says nothing. For the structures of
+this package:
 
-- The structures added in 1.4.0 read every member that is `null`, left out, or of another type
-  than expected (a number as a text, a text as a number) as the most permissive of
-  aws-lambda-go and aws-lambda-rust-runtime does: [the reference](/reference/lambda-runtime#events)
-  has the rules.
-- The structures of 1.3.0 keep the types of their fields, and a `null` for a plain text or map
-  of theirs is not read by `std.json.decode`. `run` and `run_streaming` read such an event
-  again without the `null` member the reading stopped at, which reads it. The same holds for a
-  structure of yours.
+- **a member that AWS may leave out is an `Option`**, and is `.None` when the event leaves it out or
+  says `null`: a REST API sends `"queryStringParameters": null`, and Amazon SNS `"Subject": null`;
+- **any other member has to be there.** An event that leaves it out, says `null` or has another type
+  there fails its invocation as `InvalidEvent`, and the message names the structure and the member:
+  `KinesisRecord.data, which is missing`. That holds for an `Option` of another type too;
+- **a value is read as the type it has.** No number is made of a text and no text of a number, and
+  no blanks are cut off. A whole number is written in digits: `1.0` and `1.58E12` are refused where
+  the structure has an integer, and an `f64` takes any number;
+- **a member the structure does not have is skipped**, and one that stands twice is refused.
 
-Only the member that could not be read is left out, and what the structure reads a missing
-member as is what it gets: the default of the field, or `InvalidEvent` for a field that has to
-be there. A `null` that a member reads stays where it is. So a handler sees:
+AWS publishes no declaration of its events, so which member is an `Option` was held against
+Powertools for AWS Lambda, in TypeScript and in Python, and then against aws-lambda-rust-runtime.
+A member is required where both Powertools require it, or where they differ and Rust requires it;
+one that any of their samples leaves out or has as `null` is an `Option`.
+[The reference](/reference/lambda-runtime#events) has each structure.
 
-- **the `null`s of a free-form member as they came**: a `std.json.Value` (the `detail` of an
-  EventBridge event, the context of an authorizer), an `Option<T>` and the values of a
-  `Map<str, Option<T>>` keep theirs, whatever other member of the event was `null`;
-- **a `null` in a list as it came**, and refused where the items of the list read none: the
-  place of an item counts;
-- **one member left out in every item of a list**: when `attributes` of one record is a `null`
-  its structure does not read, the `attributes` that are `null` in the other records of that
-  list are left out with it. They are of the same type and would stop the reading next;
-- **a key of a plain map left out** where its value is `null`: `{"a": null}` read as a
-  `Map<str, str>` has no `a`;
-- **no event that names a member twice**: an object with a `null` member and another member of
-  the same name is refused as it was, and never read as if the key stood once.
-
-Each place of `null` costs a reading of the event, and [the reference](/reference/lambda-runtime#loop)
-has the bound.
-
-*From 1.7.1* the same second reading takes a whole number written with a fraction or an
-exponent, `1.0` or `1.58E12`, where a structure of 1.3.0 or one of yours has an integer:
-`requestContext.timeEpoch` of an HTTP API, the `size` of an S3 object. `std.json.decode` refuses
-such a number for an `i64`; `run` reads the event again with the number written plainly. A
-number that is not whole (`1.5`) is refused as before. And an event that still is not read
-after that fails as `InvalidEvent` with what the last reading said, the member by its name,
-where it used to name the `null` that had been dealt with.
+A structure of yours is read by `std.json.decode`, once: a member your event may leave out, or say
+`null` for, is an `Option` in it. Up to 1.8.1 a missing member read as empty, and `run` read an
+event again without the `null` members it had stopped at, and with `1.0` as `1`. Neither is so any
+more.
 
 A function behind a Kinesis stream, which names the record Lambda is to hand the batch over
 again from:
@@ -414,6 +412,7 @@ The function of this page, streaming (`GREETING_MODE=stream`):
   answers 502. So a handler behind a function URL says what went wrong in the answer itself:
   `set_http_head` with a status of its own while nothing is written, and a last line of the body
   after that.
+<!-- 2.0.0: refused answers, to be written -->
 - **A stream Lambda takes no more of is the failure of its invocation.** Lambda may answer a
   stream before it is over, and stop reading: 413 for one that grew too large. The `write` that
   meets it fails with that answer (`RuntimeApiRefused`, the status 413), and so does every
@@ -555,8 +554,36 @@ AWS publishes the emulator of the Runtime API as one program, `aws-lambda-rie`. 
 unzip function.zip -d task
 GREETING=hello aws-lambda-rie --runtime-api-address 127.0.0.1:9001 \
   --runtime-interface-emulator-address 127.0.0.1:8080 "$PWD/task/bootstrap" &
-curl -d '{"rawPath":"/hello","queryStringParameters":{"name":"Ada"}}' \
-  http://127.0.0.1:8080/2015-03-31/functions/function/invocations
+curl -d @event.json http://127.0.0.1:8080/2015-03-31/functions/function/invocations
+```
+
+`event.json` is an event of an HTTP API, whole: one that leaves out a member its structure requires
+is not read.
+
+```json
+{
+  "version": "2.0",
+  "rawPath": "/hello",
+  "rawQueryString": "name=Ada",
+  "queryStringParameters": { "name": "Ada" },
+  "headers": {},
+  "requestContext": {
+    "accountId": "123456789012",
+    "apiId": "api-id",
+    "domainName": "id.execute-api.eu-west-1.amazonaws.com",
+    "domainPrefix": "id",
+    "http": {
+      "method": "GET",
+      "path": "/hello",
+      "protocol": "HTTP/1.1",
+      "sourceIp": "192.0.2.1",
+      "userAgent": "agent"
+    },
+    "requestId": "id",
+    "time": "12/Mar/2020:19:03:58 +0000",
+    "timeEpoch": 1583348638390
+  }
+}
 ```
 
 [`scripts/check-lambda.sh`](/reference/scripts#check-lambda) does this for the function of this
@@ -576,19 +603,23 @@ deadline of each to do its work. `aws.lambda_runtime.ExtensionsApi` is the Lambd
 
 `start_extension` registers, for the events named: `ExtensionEvents {}` is both, and an
 extension that only cleans up asks for `shutdown` alone. Its body is given what Lambda said of
-the function. A body that fails before the first event was asked for is told to Lambda as a
+the function: its name, version and handler, without which the registration fails, and the account
+where Lambda gave one. A body that fails before the first event was asked for is told to Lambda as a
 failure to start (`/extension/init/error`), and one that fails later as a failure of the
 extension (`/extension/exit/error`); either way the failure is passed on, and the program ends
-with it.
+with it. When Lambda could not be told, the failure says so after its own message.
 
-`run_extension` asks for one event after the other and hands each to the handler. Asking for
+`run_extension` asks for one event after the other and hands each to the handler. What an event
+does not have, the id of an invocation in a `SHUTDOWN` for one, is `.None`, and an event that is
+neither an `INVOKE` nor a `SHUTDOWN`, or lacks what AWS documents of it, fails the extension. Asking for
 the next event is how an extension says that it is done with the one before: Lambda does not
 freeze the environment, nor answer the caller of a function that does not stream, before every
 extension has asked. The loop returns after the handler returned from the `SHUTDOWN` event, and
 a failure of the handler ends it.
 
 `extension_name()` is the file name the program was started as, which is the name Lambda knows
-the extension by: an extension registered under another name is refused.
+the extension by: an extension registered under another name is refused. It fails as `InvalidInput`
+where the system does not say the name, or says it in bytes that are not UTF-8.
 
 ```sh
 baws lambda package examples.lambda_extension.main --extension watcher   # extension.zip
@@ -702,9 +733,6 @@ API has been read from Lambda.
   function does after its answer. It hands over no event of the extension, takes no telemetry,
   and runs nothing beside the handler: `ExtensionsApi` and `TelemetryApi` are for an external
   extension, a program of its own.
-- **The invocation id of an answer.** AWS's runtime for Rust reads a
-  `Lambda-Runtime-Invocation-Id` header off an invocation and sends it back with the answer, so
-  that Lambda can refuse an answer that comes too late. This package neither reads nor sends it.
 - **More than one invocation at a time.** One task asks for an invocation and answers it, which
   is how Lambda runs a function of `provided.al2023`.
 - **A second try.** A request to the Runtime API that fails is not sent again. Unless it is an
@@ -714,7 +742,7 @@ API has been read from Lambda.
   `Context.trace_parent()` reads it into a trace context that the calls of the handler can
   carry: [Telemetry, in a Lambda function](/guide/telemetry#lambda). The runtime itself does
   nothing with it: it writes no segment, and `_X_AMZN_TRACE_ID` is not set.
-- **A stack trace** in a failure: `stackTrace` is always empty.
+- **A stack trace** in a failure: none is made, and `stackTrace` is left out of what Lambda is told.
 - **A name in `AWS_LAMBDA_RUNTIME_API`.** The layers read it as a literal address and port,
   `127.0.0.1:9001`, which is what Lambda and its emulator set. A host name (`localhost:9001`)
   is not resolved: the layer fails as `NoRuntimeApi` when it is provided. It matters only to a

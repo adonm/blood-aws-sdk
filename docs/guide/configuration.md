@@ -19,8 +19,8 @@ sets up the transport. Both are plain values given to a layer in `main`.
 ### From the environment
 
 `aws.Config.from_env()` reads the region from `AWS_REGION`, else from `AWS_DEFAULT_REGION`; an
-endpoint to use instead of AWS's from `AWS_ENDPOINT_URL` when that is set; and the two switches from
-`AWS_USE_FIPS_ENDPOINT` and `AWS_USE_DUALSTACK_ENDPOINT`, which are on when the variable says `true`.
+endpoint to use instead of AWS's from `AWS_ENDPOINT_URL` when that is set; and the two [switches](#switches)
+`AWS_USE_FIPS_ENDPOINT` and `AWS_USE_DUALSTACK_ENDPOINT`.
 It also reads `AWS_ACCOUNT_ID_ENDPOINT_MODE` into
 `account_id_endpoint_mode`: `preferred`, `disabled` or `required`, in upper or lower case, and
 `preferred` when the variable is not set. Any other word fails with a `Config` error, code
@@ -36,10 +36,8 @@ It reads seven more: `AWS_ENDPOINT_DISCOVERY_ENABLED` into
 around the word, `auto` when the variable is not set, where any other word fails as
 `InvalidEndpointDiscovery`; `AWS_SIGV4A_SIGNING_REGION_SET` into
 `sigv4a_signing_region_set`, `*` or region names with commas between them, where anything else
-fails as `InvalidRegion`; the switches `AWS_S3_DISABLE_EXPRESS_SESSION_AUTH` and
-`AWS_S3_DISABLE_MULTIREGION_ACCESS_POINTS`, on when the variable says `true`;
-`AWS_S3_USE_ARN_REGION`, which is unset when the variable is not set, on when it says `true` and
-off for any other word; and `AWS_S3_US_EAST_1_REGIONAL_ENDPOINT` and `AWS_STS_REGIONAL_ENDPOINTS`,
+fails as `InvalidRegion`; three more [switches](#switches), `AWS_S3_DISABLE_EXPRESS_SESSION_AUTH`,
+`AWS_S3_DISABLE_MULTIREGION_ACCESS_POINTS` and `AWS_S3_USE_ARN_REGION`; and `AWS_S3_US_EAST_1_REGIONAL_ENDPOINT` and `AWS_STS_REGIONAL_ENDPOINTS`,
 `regional` or `legacy` in lower case, `regional` when the variable is not set, where any other
 word fails as `InvalidRegionalEndpoints`. `s3_accelerate` and `s3_addressing_style` have no
 variable in the AWS SDKs, and are set in the `aws.Config` itself.
@@ -48,6 +46,18 @@ These are the variables of the AWS SDKs. With no region it fails with a `Config`
 `NoRegion`. It sets no `app_id`; to add one, build the value from what it read:
 
 <<< @/../examples/guide.blood#config-env{blood}
+
+#### The switches {#switches}
+
+Five variables are switches: `AWS_USE_FIPS_ENDPOINT`, `AWS_USE_DUALSTACK_ENDPOINT`,
+`AWS_S3_DISABLE_EXPRESS_SESSION_AUTH`, `AWS_S3_DISABLE_MULTIREGION_ACCESS_POINTS` and
+`AWS_S3_USE_ARN_REGION`. Each holds `true` or `false`, in upper or lower case and with or without
+blanks around the word. Anything else, nothing at all included, fails `aws.Config.from_env()` with a
+`Config` error, code `InvalidFlag`, whose message names the variable: `AWS_USE_FIPS_ENDPOINT=1` does
+not leave the program on the endpoints it was not to use. The AWS SDK for Java refuses the same words
+for the first two, and reads a word it does not know as `false` for the three of S3. A switch that is
+not set is off, but for `AWS_S3_USE_ARN_REGION`, which stays unset:
+[The settings of S3](/guide/endpoints#s3-settings) says what that means.
 
 #### The region of a profile {#profile-region}
 
@@ -101,8 +111,9 @@ Two smaller pieces are there for a program that puts the region together itself:
   before anything is sent, with a `Config` error whose code is `NoEndpoint`, and so does a service
   [declared by hand](/guide/endpoints#by-hand) without endpoint rules.
 - **`endpoint_url`** replaces AWS's address for every service of the stack. It is how a program is
-  pointed at an emulator. An S3 bucket then goes in the path, unless `s3_addressing_style` says
-  `.Virtual`, and the request is signed for `region_name`.
+  pointed at an emulator. An S3 bucket goes into the host name there as it does on AWS, unless the
+  URL names an address such as `127.0.0.1`: an emulator reached by a name needs
+  `s3_addressing_style: .Path`. The request is signed for `region_name`.
 - **`account_id_endpoint_mode`** says whether DynamoDB, DynamoDB Streams, EventBridgeV2 and
   Kinesis are called at [the endpoint of the account](/guide/endpoints#account) of the credentials:
   `.Preferred`, the default, `.Disabled` or `.Required`.
@@ -110,7 +121,8 @@ Two smaller pieces are there for a program that puts the region together itself:
   say whether a request is given a checksum of its body that nobody asked for, and whether an
   answer is asked to state one: `.WhenSupported`, the default, or `.WhenRequired`. A store that
   speaks the protocol of Amazon S3 and refuses the headers needs `.WhenRequired` in both. An
-  operation that requires a checksum is sent a CRC32 under both settings.
+  operation that requires a checksum is sent a CRC32 under both settings. An answer that states only
+  a checksum this library does not compute fails as `ChecksumNotVerified`.
   [Checksums](/guide/s3#checksum-settings) has the table.
 - **`endpoint_discovery`** says which calls the layer `aws.Call.Discovery` sends to an
   address their service's `DescribeEndpoints` returns: `.Auto`, the default, those that have
@@ -119,7 +131,8 @@ Two smaller pieces are there for a program that puts the region together itself:
   [Where a model allows it](/guide/endpoints#discovery-settings) has the table.
 - **`sigv4a_signing_region_set`** names the regions a
   [Signature Version 4A](/guide/endpoints#sigv4a) holds in, for the few endpoints that take that
-  signature. Empty, such an endpoint is signed for the regions its rules name.
+  signature. Empty, such an endpoint is signed for the regions its rules name, and a call for which
+  they name none fails as `InvalidRegion`.
 - **`s3_disable_express_session_auth`** signs the calls to a
   [directory bucket](/guide/s3#directory-buckets) with the caller's own credentials.
 - **`s3_accelerate`**, **`s3_addressing_style`**, **`s3_use_arn_region`**,
@@ -218,7 +231,8 @@ SDKs:
 
 See [Retries, logging, your own layer](/guide/retries-logging). Two more retry layers take the
 same policy: [`aws.Call.Retry.Adaptive`](/guide/retries-logging#adaptive) and
-[`aws.Call.Retry.Simple`](/guide/retries-logging#simple). These defaults follow the AWS SDKs, and
+[`aws.Call.Retry.Simple`](/guide/retries-logging#simple). These defaults are those of the AWS SDK
+for Java, and
 [a minor version may change one](/project/compatibility#behaviour) when the SDKs do.
 
 ## Every variable in one place

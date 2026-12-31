@@ -395,7 +395,8 @@ namespace app
 
 priv fn streams() -> u64 needs { app.aws.kinesis.Kinesis } fails { aws.Error } {
     let page = app.aws.kinesis.Kinesis.list_streams(app.aws.kinesis.ListStreamsInput {})?
-    page.stream_names.len()
+    let names = page.stream_names ?? []
+    names.len()
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
@@ -448,6 +449,8 @@ again when the project moves depends on the releases:
   what an earlier generator of the major wrote, which CI checks for the releases a list names:
   [Compatibility](/project/compatibility#generated-yours). Generating again is how the client gets
   the operations and members of newer models, and it can change what the client declares.
+- **From 1.x to 2.0.0: yes.** What a generator of 1.x wrote does not compile against the runtime of
+  2.0.0: [Upgrading](/guide/upgrading#to-2-0-0).
 
 To generate again after
 [moving the tags and running `blood pkg lock`](#moving), run the same command:
@@ -504,7 +507,8 @@ CI runs it on Windows for one service, KMS, in a clone.
 
 The packages of this library are released together, so they move together.
 [Compatibility](/project/compatibility) says what a patch, a minor and a major version may ask of
-your code, and [Upgrading from 0.7 to 1.0](/guide/upgrading) what the move to 1.0.0 asks.
+your code, and [Upgrading](/guide/upgrading) what the move [to 2.0.0](/guide/upgrading#to-2-0-0) and
+the one to 1.0.0 ask.
 
 1. In `package.blood`, write the new tag in the line of every package of this library.
 2. Run `blood pkg lock`, which fetches that tag and writes `package.lock` again.

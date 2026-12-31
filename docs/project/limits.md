@@ -162,22 +162,19 @@ an example, so its test reads the example of the Logs API and one written after 
 
 [The events](/reference/lambda-runtime#events) are written by hand after the declarations and the
 samples of two of AWS's runtimes, of Powertools for AWS Lambda and of the AWS SAM CLI, which do
-not agree with each other on every member. The
-structures added in 1.4.0 read a member that is `null`, missing or of another type; those of
-1.3.0 that derive `std.Json` refuse a `null` for a plain member when they are read with
-`std.json.decode`, and are read by `run` only through further readings, each without the `null`
-member the one before stopped at ([what a handler may observe](/guide/lambda#null)): at most 64
-of them, so an event with more places of `null` its structure does not read is `InvalidEvent`. Each test reads a sample that AWS
+not agree with each other on every member. Which members an event always has follows
+Powertools for AWS Lambda first and the Lambda runtime for Rust second, and a member they do not
+settle is an `Option`. So an event of AWS that lacks a member those libraries require fails as
+`InvalidEvent`, with the name of the member
+([what an event leaves out](/guide/lambda#null)). Each test reads a sample that AWS
 publishes with a runtime or with the SAM CLI. On AWS, in the part `events`, a real event of ten
 sources was read by its structure: Amazon SQS, Amazon SNS, an Amazon S3 notification, DynamoDB
 Streams, Kinesis Data Streams, an EventBridge rule, EventBridge Scheduler, a CloudWatch Logs
 subscription, an HTTP API of API Gateway and a function URL. No event of another source was
 produced by AWS for this project.
 
-A `binaryValue` of an SQS message attribute that is no base64 is refused, and the event with it,
-as `InvalidEvent`: `SqsMessageAttribute.binary_value` is an `aws.Blob`, whose own reading the
-runtime cannot replace for one member, and its type cannot change in 1.x. Known, and not fixed
-in 1.7.1, which does read [a whole number written as `1.0`](/guide/lambda#null).
+Nothing in an event is converted: a member that should be base64 and is not, a number written as a
+text, or an integer written as `1.0` refuses the event with it, as `InvalidEvent`.
 
 [The events of 1.5.0](/guide/lambda#more-events) are read as those of 1.4.0 are, from samples of
 the same places. Three things in them rest on what AWS documents and on no sample of AWS's
@@ -245,7 +242,8 @@ Emulator in CI. The rest has met only peers the tests script, on every push: mos
 The limits of these parts:
 
 - **SigV4A needs the CRT.** Only `aws.crt.Live` and `aws.crt.Live.WithProvider` sign it.
-  `aws.Signer.SigV4` fails such a call as `NoSigV4A`. A stream of events and a presigned URL are
+  `aws.Signer.SigV4` signs with the next way the endpoint offers, and fails as `NoSigV4A` a call to
+  one that offers no other. A stream of events and a presigned URL are
   not signed with it.
 - **Directory buckets need a layer**, `aws.Call.S3Express`, and without it are refused as
   `NoS3ExpressSession`. A presigned URL for one is good for one to five minutes, the life of its
@@ -444,9 +442,9 @@ OpenTelemetry Collector to X-Ray and was read back from it:
   differs from the OpenTelemetry sampler is [on the page of the
   guide](/guide/telemetry#xray-sampling-differs): the first request is recorded, the fixed rate
   is a random draw and not a function of the trace id, a pattern matches without regard to
-  case as in the AWS X-Ray SDKs, and a report that failed goes with the next one, once. As in
-  that sampler, and not as in the AWS X-Ray SDKs, a quota that has ended does not turn back
-  into borrowing.
+  case as in the AWS X-Ray SDKs, a report that failed goes with the next one, once, and a quota
+  that has ended turns back into borrowing, as in the AWS X-Ray SDK for Java. The runs on AWS
+  were of 1.7.0, where it did not.
 - **No sampling boost.** A rule's `SamplingRateBoost`, with which X-Ray raises a rate while
   it sees anomalies
   ([Configuring sampling rules](https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html)),
@@ -502,7 +500,8 @@ missing:
   every operation of CloudFront KeyValueStore, the global endpoints of EventBridge (`PutEvents`
   with an `EndpointId`), the multi-region endpoints of SES and the Multi-Region Access Points of
   S3. `aws.Signer.SigV4`, the signer written in Blood, fails such a call as `NoSigV4A` before
-  anything is sent. Of these, a Multi-Region Access Point of S3 has taken such calls, in the
+  anything is sent. S3 on Outposts offers SigV4A first and `sigv4` after it: `aws.crt` signs it with
+  the first, and `aws.Signer.SigV4` with the second. Of these, a Multi-Region Access Point of S3 has taken such calls, in the
   part `mrap` of [the proof on AWS](/project/aws-proof#ran); the others have met no service.
 - **A session without its layer.** The directory buckets of S3 Express are signed
   with a session that the layer [`aws.Call.S3Express`](/guide/s3#directory-buckets) asks for.
@@ -606,7 +605,9 @@ What writing a body piece by piece does not do:
   says `aws.auth#unsignedPayload`, are signed without the body. For any other service the caller
   gives the SHA-256 of the whole body in `aws.BodyOptions.sha256` before the first byte, which
   means reading the body twice or knowing its hash from elsewhere. Without it the call fails before
-  anything is sent.
+  anything is sent. Over plain HTTP the same holds for Amazon S3 and those operations: a body that
+  is neither signed nor under TLS is refused as `InvalidRequest`, and `sha256` or HTTPS is the way
+  out. The AWS SDK for Java sends it there, signed in chunks or not at all.
 - **Amazon S3 wants the length first.** Without `aws.BodyOptions.length` a body goes out in
   chunks, and S3 wants to know the size of a body before it starts.
 - **An upload is sent once.** [A retry layer](/guide/retries-logging) passes it on and never
@@ -702,8 +703,9 @@ is left of it:
   operation requires a checksum is refused as `InvalidRequest`.
 - **Six algorithms.** CRC32, CRC32C, CRC64NVME, SHA-1, SHA-256 and SHA-512 are computed, in Blood.
   The model of S3 also names MD5, XXHASH64, XXHASH3 and XXHASH128. A request that names one of those
-  fails before it is sent, as `InvalidInput`, and an answer that states only one of those is not
-  checked. The client computes no `Content-MD5` any more: an operation that requires a checksum is
+  fails before it is sent, as `InvalidInput`, and an answer that states only one of those fails as
+  `ChecksumNotVerified`, where the AWS SDK for Java hands the body over unchecked;
+  `response_checksums: .WhenRequired` reads it without a check. The client computes no `Content-MD5` any more: an operation that requires a checksum is
   sent a CRC32, as the AWS SDKs send it, and an MD5 you compute yourself goes in `content_md5`.
 - **The checksum of a multipart object is not checked.** An answer whose checksum ends in `-` and
   the number of its parts states a checksum of the checksums of the parts, not of the body.
@@ -854,8 +856,9 @@ signed; `write_get_object_response_upload`, which is [written the body](/guide/s
 piece by piece, signs without it. No test has sent either to AWS, and AWS Emulator has no Object
 Lambda.
 
-With `aws.Config.endpoint_url` a bucket always goes in the path, the way emulators and most proxies
-want it, where the SDKs would put it in the host name unless told otherwise.
+With `aws.Config.endpoint_url` a bucket goes into the host name, as it does without, unless its name
+cannot be in one or the address is a number, `http://127.0.0.1:4566`. An emulator or a proxy that is
+reached by a name and does not answer under `bucket.its-host` needs `s3_addressing_style: .Path`.
 
 An error S3 sends after answering 200 fails the call. A retry layer counts such an answer as a
 failed try and sends the call again when the code of the error is a retryable one:
@@ -935,7 +938,9 @@ Without the layer, ask for the address and build the client with it:
 
 ```blood
 let found = aws.timestreamwrite.TimestreamWrite.describe_endpoints(aws.timestreamwrite.DescribeEndpointsRequest {})?
-let cell = aws.Config { region_name: "eu-west-1", endpoint_url: "https://${found.endpoints[0].address}" }
+let .Some(endpoints) = found.endpoints else { return }
+let .Some(address) = endpoints[0].address else { return }
+let cell = aws.Config { region_name: "eu-west-1", endpoint_url: "https://${address}" }
 // `aws.Call.Live(cell)` sends every call of the client to that address.
 ```
 
@@ -988,10 +993,15 @@ Both are generated from those marks:
   paginated operations and fourteen waiters. The tests call the pages of seven operations and ten waiters, of DynamoDB, S3,
   IAM and EC2, against a fake `aws.Call`. Every other function is type-checked and nothing more.
 - **A page is a whole answer.** No function gives the items of all pages one at a time.
-- **The token ends the pages, and a false `IsTruncated` beside it.** 53 operations have that
-  flag: 39 of IAM, 9 of CloudFront, 3 of Route 53 and 2 of S3. No other member is read: KMS's
-  `Truncated` and Data Pipeline's `hasMoreResults` are not. A service that says in such a
-  member that there is no more and hands a token over all the same is asked again.
+- **The token ends the pages, and a flag beside it for the operations of a table.** The table is the
+  AWS SDK for Java's: [Pagination](/guide/pagination-concurrency#pages) has it. Any other operation
+  is asked again as long as it hands a token over, whatever else its answer says, as Amazon
+  CloudFront and `ListObjectsV2` of S3 are.
+- **A token that comes back fails the pages**, as `PageTokenRepeated`. The AWS SDK for Java asks for
+  that page for ever.
+- **Some listings have no function**: `ListObjects`, `ListObjectVersions` and `ListMultipartUploads`
+  of S3, `ListResourceRecordSets` of Route 53 and `DescribeStream` of Kinesis go on from more than one
+  member of the answer, or from an item of it, and the model marks no token for them.
 - **The waiters pause as the model says**, 20 seconds at least for DynamoDB `TableExists`.
   `aws.WaitOptions` takes other delays: the examples that call waiters against the emulator
   set them to one to two seconds. Two older examples keep a loop by hand.
@@ -1015,17 +1025,15 @@ Both are generated from those marks:
 ## Dates from 1677 to 2262 {#dates}
 
 A timestamp of a generated client is Blood's own `std.time.Timestamp`: a number of nanoseconds
-since 1970 in an `i64`, which reaches from 1677-09-21T00:12:43Z to 2262-04-11T23:47:16Z. A date
-beyond it, such as the `9999-12-31T23:59:59Z` a service sends for "never", is read as the nearest
-end of the range. Nothing fails, and the date that was sent is not kept.
+since 1970 in an `i64`, which reaches from 1677-09-21T00:12:43Z to 2262-04-11T23:47:16Z. An answer
+with a date beyond it, such as the `9999-12-31T23:59:59Z` a service sends for "never", fails as
+`MalformedResponse`, and the message names the member. Up to 1.8.1 it was read as the nearest end of
+the range, a date no service had sent.
 
-- **`aws.is_far_future(t)` and `aws.is_far_past(t)` tell such a date from a real one.** They say
-  whether `t` is the last or the first instant the type holds. A program that shows a date, or
-  compares one, asks first.
-- **`aws.from_epoch_seconds` does the same** for seconds beyond the range: it gives the nearest
-  end, and does not fail.
-- **A date at an end of the range is sent as that end**, 2262 or 1677, and not as what the service
-  once sent.
+- **The whole answer fails, and not the member alone.** Nothing reads the rest of it.
+- **`aws.from_epoch_seconds` gives the nearest end** for seconds beyond the range, and does not
+  fail. `aws.is_far_future(t)` and `aws.is_far_past(t)` say whether `t` is that end.
+- **A date in an answer is read in any of the three forms**, whichever its member has in the model.
 
 ### What a timestamp costs {#timestamps}
 
@@ -1043,9 +1051,9 @@ Up to 0.7.0 a timestamp was one of four types of the library, `aws.Timestamp`, `
   [anomalyco/blood#7262](https://github.com/anomalyco/blood/issues/7262) asks Blood for what would
   let the deriver do it again.
 - **A required timestamp has no `Default`.** `std.time.Timestamp` has none, so a structure with a
-  timestamp that is not an `Option` cannot `@derive(Default)`. The generator writes
-  `impl std.Default` out for it, and `default()` gives the member the epoch, 1970-01-01. A
-  structure you write by hand gives the field an initializer or does the same.
+  timestamp that is not an `Option` cannot `@derive(Default)`. In a generated client that is a
+  required member of a request, which has no default whatever its type:
+  [Defaults of the models](#defaults).
 - **What is sent has milliseconds, or seconds in an HTTP date.** What is finer is dropped.
 
 ### An HTTP date is in GMT {#http-dates}
@@ -1083,7 +1091,7 @@ or the event as `MalformedEvent`:
 | A message of an event stream | 25,296,912 bytes |
 | The headers of an answer | {{ $size($facts.shim.max_headers_bytes) }} |
 | An answer that is held whole | {{ $size($facts.shim.max_body_bytes) }} |
-| The pause a service asks for with `Retry-After` | 86,400 seconds, and then `max_delay_ms` of the policy |
+| The pause a service asks for with `x-amz-retry-after` | Five seconds more than the pause the retry layer would have made |
 
 An XML body with a `DOCTYPE` or an entity of its own is refused. A length in a CBOR body or an
 event that no input can hold is refused before memory is set aside for it.
@@ -1127,8 +1135,8 @@ What is left:
   member this client does not know: a client generated from a newer model is the way out.
   `Unknown(aws.UnknownMember {})`, a union of which no member is set, is what `Default` gives and
   fails the same way. `member.is_unset()` tells it.
-- **An event this client does not know is passed over.** A stream of events does not hand it over
-  as `Unknown`: [`next`](/guide/streams#what-can-come-down-a-stream) waits for the next event.
+- **An event this client does not know loses its content too.** A stream hands it over as `Unknown`
+  with its name: [`next`](/guide/streams#what-can-come-down-a-stream) keeps nothing of its payload.
 - **An answer that sets several members is refused.** A union has one member set, and an answer
   with more than one fails as `MalformedResponse`, in every protocol. Up to 0.7.0 it was read as
   one of them.
@@ -1144,27 +1152,23 @@ What is left:
 
 ## Defaults of the models {#defaults}
 
-A model may give a member a default value (`smithy.api#default`). For a member that is not required,
-the generator does nothing with it and nothing is lost: the member is an `Option`, and left unset it
-is not sent, so the service applies its default.
+A model may give a member a default value (`smithy.api#default`). The client neither sends it nor
+reads it into an answer, as the AWS SDK for Java does not: such a member is an `Option`, and it is
+`.None` when nobody set it. The service applies its own default to a request.
 
-A required member starts at Blood's zero value, `0`, `false` or `""`, unless the model's default is
-something else. The generator reads that default and writes
-it as the initializer of the field, `pub port: i32 = 3128` for Device Farm's `DeviceProxy`:
-{{ $n($t.required_members_with_default) }} members in {{ $t.services_with_such_defaults }} services,
-of which 23 are string enums, 2 floats, 2 integers, 2 booleans and 1 a long. Such a member has the
-model's default in a structure built with `default()` and in a literal that does not name it, and
-it is sent. A JSON structure whose answer leaves the member out is read with that default too.
+What is not there is not made up either:
 
-What is left: a member of the output of a REST operation itself, or of an error of a REST service,
-which is read from the body one member at a time, is still read as the zero value when the answer
-leaves it out. That is 6 of those members: `status` of DataZone's `CreateDataProductOutput`,
-`CreateDataProductRevisionOutput` and `GetDataProductOutput`, `costScaleFactor` of Deadline Cloud's
-`GetFarmResponse`, and `reason` of the `ValidationException` of `aws.agentregistry` and of
-`aws.agentregistrycontrol`. A timestamp, a blob and a document keep the zero value whatever the
-model says, and so does a number written with an exponent or one its type cannot hold; today's
-models give none of them such a default on a required member, and the generator names in its
-summary line each one it did not write, should a model bring one.
+- **In a request**, a required member without a default in the model has no initial value. A literal
+  that leaves it out does not compile. One set to `""`, `0` or `false` is sent as that.
+- **In an answer**, every member is an `Option`, lists and maps included, whatever the model
+  requires. A required member the service left out is `.None`, and the call does not fail for it. An
+  absent list is told from an empty one.
+- **A structure that is both sent and answered**, as `Tag` of S3 is, has the members of an answer. So
+  the compiler does not say which of them a request needs: a member left unset is not sent, and the
+  service refuses the request.
+
+Up to 1.8.1 a required member started at `""`, `0`, `false`, 1970 or the default of the model, and an
+answer without it was read as that.
 
 ## One error type {#errors}
 
@@ -1273,23 +1277,23 @@ left:
   DynamoDB throttles, `Simple` made three tries with its pauses, the standard strategy four,
   and every call was held to a retry quota of 10 tokens, which ran out on the run of
   29 December 2026.
-  No run has seen a service send `Retry-After`, and what the adaptive layer does against a
+  Those runs were of 1.7.0, with its pauses and costs. No run has seen a service ask for a pause,
+  and what the adaptive layer does against a
   service is a question of that part, which fails nothing.
 - A default that follows the AWS SDKs, such as the number of tries or the size of the quota, may
   change in a minor version when the SDKs change it:
   [Compatibility](/project/compatibility#behaviour).
-- A `Retry-After` of more than 86,400 seconds is read as 86,400, and one that is a date is not
-  read. The pause is never longer than `max_delay_ms`.
-- The numbers of the retry quota and of the backoff are those of `aws-c-io`, read in its source. The
-  constants of the adaptive rate limiter were written from memory of how the SDKs behave and were
-  not checked against the source of an SDK.
+- `Retry-After` is not read. `x-amz-retry-after` is, in milliseconds, and lengthens a pause by five
+  seconds at most.
+- The numbers of the retry quota, of the backoff and of the adaptive rate limiter are those of the
+  AWS SDK for Java v2, read in its source. They have changed there before, and may again.
 - Whether an error is retried comes from tables of statuses and codes in the runtime, and from
   the trait `smithy.api#retryable` of the models, which the generator reads: 276 errors in 125
   services, 81 of them as throttling.
   [What a model marks retryable](/guide/retries-logging#model-marks) has the rules. An
   [error after a 200](/guide/retries-logging#late-errors) is retried by the tables alone.
-- `max_delay_ms` bounds each sleep of the adaptive rate limiter, not how long a try waits for its
-  token in all. That wait has no bound while a service throttles.
+- `max_delay_ms` does not bound how long a try waits for the adaptive rate limiter. That wait has no
+  bound of its own while a service throttles.
 - The quota and the rate limit are kept for each service under one `provide` of the layer. Nothing
   shares them between two `provide`s, and nothing keeps them apart for two regions or two accounts
   of one service.

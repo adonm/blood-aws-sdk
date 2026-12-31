@@ -1,11 +1,12 @@
 ---
 title: Upgrading
-description: Every change a program written for blood-aws 0.7.0 has to make for 1.0.0 - timestamps, renamed functions and fields, the retry layers, error codes, tests - and what behaves differently without a line changing.
+description: What a program on 1.x has to change for 2.0.0, and every change one written for blood-aws 0.7.0 has to make for 1.0.0 - timestamps, renamed functions and fields, the retry layers, error codes, tests - and what behaves differently without a line changing.
 ---
 
 # Upgrading
 
-From 0.7.0 to 1.0.0, which is most of this page, [from 1.0.0 to 1.1.0](#to-1-1-0), which asks
+[From 1.x to 2.0.0](#to-2-0-0), the last major version, which changes code. From 0.7.0 to 1.0.0,
+which is most of this page, [from 1.0.0 to 1.1.0](#to-1-1-0), which asks
 for nothing, [from 1.1.0 to 1.2.0](#to-1-2-0), which asks for a newer Blood, and
 [from 1.2.0 to 1.3.0](#to-1-3-0), which asks for nothing again,
 [from 1.3.0 to 1.4.0](#to-1-4-0), which asks for nothing of the code and has
@@ -84,7 +85,7 @@ let input = Input {
     start: std.time.now(),
 }
 let seconds = aws.epoch_seconds(at)
-if aws.is_far_future(at) { /* the service said "never": 9999-12-31 */ }
+if aws.is_far_future(at) { /* 1.x: the service said "never", 9999-12-31 */ }
 ```
 
 | 0.7.0 | 1.0.0 |
@@ -193,7 +194,7 @@ namespace, `aws.error`, and each says whether it is
 |---|---|
 | `e.code == "Timeout"` | Still works. `e.code == aws.error.TIMEOUT` is the form to write |
 | `e.kind == .Transport && e.code == aws.error.TIMEOUT` | Still works. `e.failed_as(aws.error.TIMEOUT)` is the form to write: true for a failure the client made, never for an error response. `e.is(code)` is for the codes of a service only |
-| `e.is("NotFound")`, and the 16 other names of [an error response without a code](/guide/errors#status-codes) | Still works. `e.is(aws.error.NOT_FOUND)` is the form to write: the 17 names have constants, all stable |
+| `e.is("NotFound")`, and the 16 other names of [an error response without a code](/guide/errors#status-codes) | Still works up to 1.8.1, with a constant for each of the 17 names. [Gone in 2.0.0](#to-2-0-0) |
 | `aws.NO_DISCOVERY` | `aws.error.NO_ENDPOINT_DISCOVERY` |
 | `aws.DISCOVERY_REQUIRED` | `aws.error.ENDPOINT_DISCOVERY_REQUIRED` |
 | `aws.DISCOVERY_FAILED` | `aws.error.ENDPOINT_DISCOVERY_FAILED` |
@@ -382,7 +383,8 @@ in others. A member that is `null` does not count, and neither does `__type`.
 ### A date beyond 2262 {#far-dates}
 
 Unchanged in what is read: a date beyond what the type holds is read as the end of its range.
-New is a way to ask: `aws.is_far_future(t)` and `aws.is_far_past(t)`.
+New is a way to ask: `aws.is_far_future(t)` and `aws.is_far_past(t)`. (Since 2.0.0 such a date
+[fails the call](#behaviour-2-0-0).)
 
 ### The generated code is larger {#size}
 
@@ -1406,6 +1408,167 @@ Nothing in this library. One thing in Blood's own packages, by Blood's notes on 
 its exporters, `otel.http` and `otel.grpc`, send a `User-Agent`,
 `OTel-OTLP-Exporter-blood/0.0.28`, where the program gives none. `aws.otlp.Exporter`, which
 sends the metrics, builds its own request and did not change.
+
+## From 1.x to 2.0.0 {#to-2-0-0}
+
+The library makes nothing up any more: a value that is missing or wrong is told to the program or
+fails by name, and no default, no guess and no silence stands in for it. What it does follows a
+source, the AWS SDK for Java v2 for the calls to AWS, and Powertools for AWS Lambda, then the Lambda
+runtime for Rust, for a function; where it differs from them on purpose, the page of the feature says so.
+
+This is a major version, so it breaks programs. The compiler finds the lines of the first list. The
+second list compiles unchanged and behaves differently: read it.
+
+1. Write `v2.0.0` in `package.blood`, in the line of every package of blood-aws. The Blood is that of
+   1.8.1, 0.0.28; from an earlier release, [move to it first](/guide/your-project#blood-0-0-28).
+2. Generate the clients in your project again, with the `baws` of 2.0.0: what a generator of 1.x
+   wrote does not compile against this runtime.
+3. Fetch, and change what the compiler names.
+
+```sh
+blood pkg lock
+baws add kinesis          # each client of your own
+blood check
+```
+
+`aws/crt/shim.c` and the pins of the CRT did not change: an installed CRT of 1.7.0 or later serves a
+program on 2.0.0.
+
+### What no longer compiles {#compile-2-0-0}
+
+**Generated clients.** [Defaults of the models](/project/limits#defaults) has the rules.
+
+| 1.x | 2.0.0 | What to do |
+|---|---|---|
+| A required member of an answer is a plain value, `""`, 0 or 1970 when the service left it out | Every member of an answer is an `Option`, lists and maps included | Say what happens without it: `let .Some(id) = answer.message_id else { ... }`, or `answer.messages ?? []` |
+| A required member of a request may be left out of a literal, and is then sent as `""` or 0 | It has no initial value | Name it. `""`, 0 and `false` are sent as they are |
+| `X.default()` of a request with a required member | The structure derives no `Default` | Write the literal |
+| `aws.s3.Tag { key: "a", value: "b" }`, a structure that is both sent and answered | `aws.s3.Tag { key: .Some("a"), value: .Some("b") }` | Wrap each member. One that is left out is not sent, and the service refuses it |
+| A union inside an answer, `if block.delta is .Text(t)` | `if block.delta is .Some(.Text(t))` | One pattern more |
+
+Reading an answer:
+
+```blood
+let answer = aws.sqs.Sqs.receive_message(aws.sqs.ReceiveMessageRequest { queue_url: queue.clone() })?
+for message in answer.messages ?? [] {
+    let .Some(body) = message.body else { continue }
+    std.sys.Stdio.eprintln(body)
+}
+```
+
+**Errors.** The 17 constants of `aws.error` that named a status are gone: `NOT_FOUND`, `FORBIDDEN`,
+`CONFLICT`, `PRECONDITION_FAILED`, `NOT_MODIFIED`, `TOO_MANY_REQUESTS`, `SERVICE_UNAVAILABLE` and the
+others, and `UNKNOWN_ERROR`. The members of `error.Modeled` are all `Option`.
+
+| 1.x | 2.0.0 |
+|---|---|
+| `e.is(aws.error.NOT_FOUND)` | `e.kind == .Service && e.status == 404` |
+| The same, after `head_object` | `e.is(aws.s3.error.NO_SUCH_KEY)` |
+
+**Retries.** `aws.RETRY_COST_TRANSPORT` is gone: a retry after a failed connection costs what any other
+does.
+
+**Event streams.** `aws.EventHeader.from_header` and `aws.Payload.from_payload` fail with `aws.Error`.
+Only a program with an `impl` of its own meets that.
+
+**Lambda.**
+
+| 1.x | 2.0.0 |
+|---|---|
+| Members of an event that may be missing are `""`, 0, `false` or empty | They are `Option`: [the events](/reference/lambda-runtime#events) say which |
+| `Context.invoked_function_arn`, `trace_id`, `client_context`, `cognito_identity` and `tenant_id` are texts, empty when not sent | `Option<str>` |
+| `Function.from_env()` and its fields, empty or 0 when not set | It fails for a memory that is no number, so it is `Function.from_env()?`, and every field is an `Option` |
+| `extension_name()` | `extension_name()?` |
+| `ExtensionEvent.request_id`, `invoked_function_arn`, `trace_id` and `shutdown_reason` are texts | `Option<str>`; `event_type` has no default |
+| `Registration {}` in a test | It needs `extension_id`, `function_name`, `function_version` and `handler` |
+| `user_attributes` of the custom message and custom sender requests of Cognito is a `Map<str, str>` | A `Map<str, std.json.Value>` |
+| `DocumentDbChange.changed_at` and `RabbitMqBasicProperties.header_text` | They fail: add `?` |
+
+<!-- telemetry and refused answers: to be added -->
+
+### What behaves differently {#behaviour-2-0-0}
+
+None of these is a compile error.
+
+**Generated clients**
+
+- A default the model gives a member is neither sent nor read into an answer. Name a value you relied on.
+- `find_header`, on a response, passes over a header that is not UTF-8, where it gave a changed text. `aws.header_text` fails
+  for it.
+
+**Errors.** [Errors](/guide/errors) has each.
+
+| | 1.x | 2.0.0 |
+|---|---|---|
+| An error response without a code | `e.code` was a name made from the status, `NotFound`, or `UnknownError` | `e.code` is empty. Ask `e.status`, or `e.has_code()`. A `match` on the texts `"NotFound"` and the others no longer matches: this compiles, and is the one to search for |
+| 404 to `HeadObject` and to `HeadBucket` | `NotFound` | `NoSuchKey` and `NoSuchBucket` |
+| An error document behind a status of 200 | A failure for every restXml service | A failure for Amazon S3 alone |
+| Which errors are `retryable` | A list of this library's | The lists of the AWS SDK for Java: [What is retried](/guide/errors#retryable-errors) |
+
+**Retries and pages.** [Retries and logging](/guide/retries-logging) and
+[Pagination](/guide/pagination-concurrency) have each.
+
+| | 1.x | 2.0.0 |
+|---|---|---|
+| The first pause of `aws.Call.Retry` | Under 500 ms | Under 50 ms, or under a second after a throttling error. `aws.RetryPolicy { base_delay_ms: 500, throttled_base_delay_ms: 500 }` has the old ones |
+| The first pause of `aws.Call.Retry.Simple` | 250 to 500 ms | 25 to 50 ms. `base_delay_ms: 500` has the old ones |
+| What a retry takes of the quota of 500 | 5, or 10 after a failed connection; what is left when that is less | 14, or 5 after a throttling error; no retry when less is left |
+| The pause a service asks for | `Retry-After`, up to `max_delay_ms` | `x-amz-retry-after`, up to five seconds more than the pause that was due |
+| A policy with a zero in it | Read as something else | Fails as `InvalidRetryPolicy`; `quota: 0` still means no quota |
+| No random bytes | The clock stood in | Fails as `NoRandomBytes` |
+| Kinesis `SubscribeToShard` | Sent again | Not sent again |
+| A page token that comes back as it was sent | The pages ended | Fails as `PageTokenRepeated` |
+| A flag that says there is no more | `IsTruncated`, wherever it stands | The flags of [the operations Java pages by one](/guide/pagination-concurrency#pages) |
+
+**Amazon S3 and signing.** [Amazon S3](/guide/s3) and [Where a call goes](/guide/endpoints).
+
+| | 1.x | 2.0.0 |
+|---|---|---|
+| A bucket with an `endpoint_url` | In the path | In the host name, unless the host is an IP address. For an emulator or a proxy that is reached by a name: `s3_addressing_style: .Path` |
+| `put_object_upload` over plain HTTP | Sent unsigned | Refused as `InvalidRequest`: use HTTPS, or give `aws.BodyOptions.sha256` |
+| An answer that states only a checksum this client cannot compute | Handed over unchecked | Fails as `ChecksumNotVerified`. `response_checksums: .WhenRequired` reads it unchecked |
+| S3 on Outposts, through `aws.crt` | Signed with SigV4 | Signed with SigV4A, which its endpoint names first |
+| A SigV4A call with no region from the settings or the endpoint | Signed for `*` | Fails as `InvalidRegion` |
+
+**Configuration switches.** `AWS_USE_FIPS_ENDPOINT`, `AWS_USE_DUALSTACK_ENDPOINT` and
+[the three of Amazon S3](/reference/environment) take `true` or `false`, in any case. Anything else, the
+empty text included, fails `aws.Config.from_env()` as `InvalidFlag`, where it was read as `false`. Unset
+the variable or write `false`. `aws.bearer_token_from_env` reads
+`AWS_BEARER_TOKEN_BEDROCK` and no other: a token of another service is read with `std.sys.Env`.
+
+**Event streams.** An event this client does not know comes out of `next()` as `.Unknown(member)`, with
+its name, where it was passed over. A `match` that ends in `_` takes it. A message that does not say
+what it is fails as `MalformedEvent`.
+
+**Dates and text**
+
+- A date a service sends beyond 1677 or 2262, `9999-12-31` for one, fails the call as
+  `MalformedResponse`, where it was read as the end of the range. A test of `aws.is_far_future` on an
+  answer is never true any more.
+- Bytes that are not UTF-8 in a text payload, the text of an event or credentials fail, where they were
+  replaced.
+
+**Lambda events**
+
+- An event without a member its structure requires, or with one of another type, fails its invocation
+  as `InvalidEvent`, where it was read as empty. An event a test wrote by hand with three members needs
+  the others: the message names the first that is missing.
+- Nothing is converted: no number from a text, no `1.0` for an integer, no text in place of base64.
+- An event type of your own is read once by `std.json.decode`. A member that may be missing or `null`
+  has to be an `Option` in it.
+- `SqsMessage.sns_message()` gives a message only for a body whose `Type` is `Notification`.
+
+**Lambda runtime and extensions**
+
+- `init_failed` after the first invocation was asked for fails as `InitOver`.
+- `Graceful` fails as `NoSignalWatcher` where it cannot watch for the signal, in place of serving
+  without.
+- A failure that has no type sends none, and `stackTrace` is left out when there is none. A type that
+  cannot travel in a header is refused as `InvalidInput`.
+- An invocation that comes without its id, its deadline or its body is refused, and so is an event of
+  an extension of a kind this runtime does not know.
+- The sampler of AWS X-Ray borrows one request a second again when a quota has ended, and
+  [fails where it made up a name](/guide/telemetry#xray-sampling-differs).
 
 ## From a release before 0.7.0 {#before-0-7}
 

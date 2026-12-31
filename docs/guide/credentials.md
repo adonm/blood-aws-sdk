@@ -339,8 +339,9 @@ after `aws.Call.Live`. The test below declares a service by hand the way the gen
 - **Services that take either.** A service that takes a signature or a token, as Amazon Bedrock does
   with its API keys, is signed unless an `aws.Call.Bearer` names it.
 - **Where the token comes from** is the program's business. `aws.bearer_token_from_env("bedrock")`
-  reads `AWS_BEARER_TOKEN_BEDROCK`, the variable the AWS SDKs read: the name the service signs as, in
-  capitals, with `_` for every `-` and space.
+  reads `AWS_BEARER_TOKEN_BEDROCK`, without the blanks around it. Amazon Bedrock is the one service
+  the AWS SDK for Java reads such a variable for, and any other name fails as `NoToken`. So does a
+  variable that is not set, and one that is set and empty.
 - **What is refused.** A call to such a service without a token fails with a `Credentials` error, code
   `NoToken`. A token is only sent over HTTPS: to any other address the call fails with a `Config`
   error, code `InvalidEndpoint`. Nothing is sent in either case.
@@ -381,8 +382,8 @@ provide {
   `credentials_timeout_ms` of [`aws.crt.Options`](/guide/configuration#aws-crt-options) at most.
 - **A provider of your own** is a layer with one operation, `token()`. `aws.TokenProvider.Static`
   serves a fixed one. A provider that has no token fails the call with its own error.
-- **`AWS_BEARER_TOKEN_BEDROCK` is as it was.** `aws.bearer_token_from_env` and `aws.Call.Bearer`
-  are unchanged, and the token of an API key is not renewed by anything.
+- **The token of an API key is not renewed by anything.** That is the one `aws.bearer_token_from_env`
+  reads from `AWS_BEARER_TOKEN_BEDROCK`, for `aws.Call.Bearer`.
 - **The rules of `aws.Call.Bearer` hold**: one layer for each service, and HTTPS only.
 
 The runtime's own test, in the package `aws`, where the names are written without their `aws.`:

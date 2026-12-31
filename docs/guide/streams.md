@@ -74,7 +74,9 @@ and is the `aws.Error` of the call, as ever.
 The body of an answer that states a checksum of it is checked as it is read. Of the generated
 clients that is Amazon S3 `get_object_stream`, `get_object_annotation_stream` and `get_part_stream`,
 which [ask for the checksum](/guide/s3#checksums) unless the request has a `range`. An answer that
-is a range of an object is [not checked](/guide/s3#checksums).
+is a range of an object is [not checked](/guide/s3#checksums). One that states a checksum only under
+an algorithm the client does not compute fails the call as `ChecksumNotVerified`, before a byte of
+the body is handed over.
 
 The bytes are summed as they are handed over. At the end of the body the sum is compared with what
 the answer stated, and the read that would say that the body is over fails instead, as
@@ -127,8 +129,9 @@ function that streams its response:
 An event is the union of the model as the generator writes
 [every union](/guide/calling-services#unions): an `enum` with one variant for each event. So a loop
 over a stream is a `match`, or `if event is .PayloadChunk(chunk)` for one event alone. The `enum` has
-the variant `Unknown` as every union has, and a `match` needs an arm for it, or `_`. A stream does
-not hand it over: an event this client does not know is [passed over](#what-can-come-down-a-stream).
+the variant `Unknown` as every union has, and a `match` needs an arm for it, or `_`. An event this
+client does not know [is handed over as one](#what-can-come-down-a-stream), and `member.name` is its
+name.
 
 The same with a model on Amazon Bedrock, which answers `ConverseStream` a few words at a time:
 
@@ -143,10 +146,12 @@ it against AWS Emulator. [`examples.lambda.main`](/guide/examples#lambda) reads 
 | The service sends | `next()` |
 |---|---|
 | An event of the model | `.Some(event)` |
-| An event this client does not know | Passes over it and waits for the next: AWS adds events to its streams over time |
+| An event this client does not know | `.Some(.Unknown(member))`, with the name of the event in `member.name`: AWS adds events to its streams over time. Its payload is not kept |
 | An error of the model, such as Bedrock's `throttlingException` | Fails with `kind: .Service`, the code of the error (`aws.bedrockruntime.error.THROTTLING_EXCEPTION`) and its message. The stream is over |
-| An error the model does not have | Fails with `kind: .Service` and the code the service gave. The stream is over |
-| An event whose payload cannot be read | Fails as `MalformedEvent`. The events after it can still be asked for |
+| An error the model does not have | Fails with `kind: .Service` and the code the service gave, or [no code](/guide/errors#status-codes) where it gave none. The stream is over |
+| An event whose payload cannot be read, a text that is not UTF-8 among them | Fails as `MalformedEvent`. The events after it can still be asked for |
+| A message that does not say what it is: without `:message-type`, or an event without `:event-type` | Fails as `MalformedEvent`. The messages after it can still be asked for |
+| A message of a type that is not `event`, `exception` or `error` | Fails as `MalformedEvent` and names the type. The messages after it can still be asked for. The AWS SDK for Java drops such a message |
 | Bytes that are no event stream, or a damaged frame | Fails as `MalformedEvent`, and so does every `next` after it |
 | A message longer than 25,296,912 bytes: 24 MiB of payload, 128 KiB of headers and 16 bytes | Fails as `MalformedEvent` from the first twelve bytes of the message, and so does every `next` after it. Up to 0.7.0 the bound was {{ $size(1073741824) }}: see [Limits](/project/limits#streaming) |
 | Nothing more: the body ended as it should | `.None` |
@@ -238,6 +243,9 @@ the body the usual way. What it says of the body instead depends on the service:
 | An operation whose model says `aws.auth#unsignedPayload`, in any service | The same | Not needed |
 | Any other service signed with Signature Version 4 | The SHA-256 of the body, which the service checks the body against | Required: the hash of the whole body, in 64 lowercase hex digits |
 
+The first two rows are for HTTPS. Over plain HTTP, to an `endpoint_url` that starts with `http://`,
+nothing would vouch for a body the signature leaves out, and every signed upload needs its `sha256`.
+
 Without the hash where it is required, the call fails before anything is sent, as a `Config` error
 with the code `InvalidRequest`. The doc comment of each `_upload` function says whether its service
 wants it. A hash that is given is what the signature says, for Amazon S3 as well. A service that
@@ -250,9 +258,9 @@ wants a checksum is given one in a header of the input. A body that is at hand w
 
 An upload to an operation that takes a checksum ends with one, in a
 trailer behind the body (`aws-chunked`), when its payload is not signed and the call goes over
-HTTPS. That is Amazon S3 with its length given. With a `sha256` in the options, and over plain
-HTTP, no checksum is sent, and an upload that names an algorithm or whose operation requires a
-checksum is refused as `InvalidRequest`. Two tasks may not write to such an upload at once: the
+HTTPS. That is Amazon S3 with its length given. With a `sha256` in the options no checksum is sent,
+and an upload that names an algorithm or whose operation requires a checksum is refused as
+`InvalidRequest`. Two tasks may not write to such an upload at once: the
 second fails as `ConcurrentWrite`. [A checksum behind a streamed upload](/guide/s3#trailer-checksums)
 has what is sent.
 
@@ -458,8 +466,9 @@ An event of the answer is read the same way:
 
 A member that is not set sends no header, and a header that did not come leaves its member unset. A
 header can be a boolean, an integer, a string, a blob, a timestamp or an enum. A value of more than
-32,767 bytes fails the send, a timestamp has milliseconds, and a header of the wrong type fails
-that event as `MalformedEvent`. [Limits](/project/limits#streaming) has the rest.
+32,767 bytes fails the send, a timestamp has milliseconds, and a header of the wrong type, or an
+instant that [a `std.time.Timestamp` does not hold](/guide/calling-services#timestamps), fails that
+event as `MalformedEvent`. [Limits](/project/limits#streaming) has the rest.
 
 Nothing of this has run against SageMaker or an emulator. The tests of
 <SourceLink path="aws/event_headers_tests.blood" /> send and read a union written as the generator

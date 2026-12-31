@@ -622,17 +622,16 @@ call that goes both ways of SageMaker Runtime HTTP/2, came after 0.7.0, with
 ### Typed errors, unions and defaults {#typed-errors-unions-and-defaults}
 
 - **[The defaults of the models](/project/limits#defaults).** A required member whose model
-  gives it a default other than the zero value starts at that default:
-  {{ $n($t.required_members_with_default) }} members in {{ $t.services_with_such_defaults }}
-  services. Left: 6 of them are members of the output of a REST operation or of an error of a REST
-  service, and are still read as the zero value when an answer leaves them out.
+  gives it a default other than the zero value started at that default. 2.0.0 took this back: a
+  default of the model is neither sent nor read into an answer.
 - **[NaN and the infinities in a JSON body](/project/limits#floats)**, written and read as
   the strings Smithy names them by.
 - **[Unions](/project/limits#unions).** A union is an `enum` with one variant for each member,
   in the seven protocols and in the streams of events, read and sent:
   {{ $n($t.unions) }} unions in {{ $t.services_with_unions }} services. A member this client does not
   know is read as `Unknown`, with its name, in an `aws.UnknownMember` since 1.0.0. Left: its content is not kept, so it cannot be written
-  back, and an event this client does not know is still passed over. Code that builds or reads a
+  back. An event this client does not know was passed over until 2.0.0, which hands it over as
+  `Unknown` too. Code that builds or reads a
   union changes: see [Upgrading from 0.4.0](/guide/upgrading#unions-0-5).
 - **[The errors of a model](/project/limits#errors), with their members**, in another form than
   planned. Each generated package has an enum of the errors its model names, each variant
@@ -646,11 +645,11 @@ call that goes both ways of SageMaker Runtime HTTP/2, came after 0.7.0, with
 ### Retries, pagination and waiters {#retries-pagination-and-waiters}
 
 - **[The retry strategies of the SDKs](/guide/retries-logging).** The standard one has a pause
-  with full jitter, honours `Retry-After`, and draws on a retry quota of 500 tokens for each
-  service. It was `aws.Call.Retry.Standard` and is `aws.Call.Retry` since 1.0.0.
-  `aws.Call.Retry.Adaptive` adds a limit on the rate of sending to a service that throttles. Left:
-  the constants of the adaptive limiter were written from memory, not checked against the source
-  of an SDK.
+  with full jitter, honours the pause a service asks for, and draws on a retry quota of 500 tokens for
+  each service. It was `aws.Call.Retry.Standard` and is `aws.Call.Retry` since 1.0.0.
+  `aws.Call.Retry.Adaptive` adds a limit on the rate of sending to a service that throttles. Its
+  constants were written from memory until 2.0.0, which takes them, and every other number of the
+  retries, from the source of the AWS SDK for Java v2.
 - **[What a model marks retryable](/guide/retries-logging#model-marks).** The generator
   reads the trait `smithy.api#retryable`: 276 errors in 125 services, 81 of them as throttling.
   An error with such a code is retried whatever its status, and one marked as throttling slows
@@ -718,7 +717,8 @@ was fixed. Among it:
 
 - the pages of an operation whose answer has `IsTruncated` went on past a page that said false.
   S3 `ListParts` names a marker on its last page too, and its pages never ended. They now end
-  there, for 53 operations of IAM, CloudFront, Route 53 and S3;
+  there, for 53 operations of IAM, CloudFront, Route 53 and S3. (Since 2.0.0 the flag decides for
+  [the operations of a table](/guide/pagination-concurrency#pages), the AWS SDK for Java's);
 - the adaptive limiter took a token that was not there, and slept in one piece for a time worked
   out once. It now takes a token only when one is there, and sleeps in slices of at most
   `max_delay_ms`. Each sleep is bounded, the wait in all is not;
@@ -761,7 +761,7 @@ end of this section. None of it had met AWS then, and
   filled in for the ten operations of EC2, RDS, Neptune and DocumentDB that take a presigned URL
   of themselves.
 - **[SigV4A](/guide/endpoints#sigv4a)**, signed by the CRT, for an endpoint that offers nothing
-  else: a Multi-Region Access Point of Amazon S3, a global endpoint of EventBridge and
+  else, and since 2.0.0 for one that offers it first: a Multi-Region Access Point of Amazon S3, a global endpoint of EventBridge and
   CloudFront KeyValueStore. Left: `aws.Signer.SigV4`, the signer in Blood, refuses such a call as
   `NoSigV4A`.
 - **[S3 Express session authentication](/guide/s3#directory-buckets)** for directory buckets: the
@@ -963,10 +963,9 @@ has that check.
 
 *When Blood has one.* `std.Json` has no form for a `std.time.Timestamp`, so the generator writes
 out the JSON of {{ $n($t.time_json_structures) }} structures that it would otherwise derive, and a
-date beyond what the type holds is read as the end of its range.
+date beyond what the type holds fails the answer.
 [anomalyco/blood#7262](https://github.com/anomalyco/blood/issues/7262) asks Blood for an
-implementation of `std.Json`, a form that is said for each field, and a parse that stops at the
-end of the range. [Limits](/project/limits#timestamps) has what it costs until then.
+implementation of `std.Json` and a form that is said for each field, among other things. [Limits](/project/limits#timestamps) has what it costs until then.
 
 ### The rest of the waiting {#the-rest-of-the-waiting}
 
@@ -987,7 +986,7 @@ time.
 
 The "Left" of each item [above](#released-0-5-0) is still left unless it says otherwise: a `fails`
 row for each operation, the content of a union member the client does not know, a function that
-gives the items of all pages, the constants of the adaptive limiter checked against an SDK, what
+gives the items of all pages, what
 the transfer manager does not do.
 
 ## The main risk

@@ -1,6 +1,6 @@
 ---
 title: The Lambda runtime
-description: The package aws.lambda_runtime, declaration by declaration - the RuntimeApi service and its layers, run, run_raw and start, response streaming, what a handler is given, the failure Lambda is told, the event structures and how they read null, the error codes and the environment it reads.
+description: The package aws.lambda_runtime, declaration by declaration - the RuntimeApi service and its layers, run, run_raw and start, response streaming, what a handler is given, the failure Lambda is told, the event structures and how strictly they are read, the error codes and the environment it reads.
 ---
 
 # The Lambda runtime: `aws.lambda_runtime`
@@ -25,17 +25,19 @@ program under, and `RuntimeApi.Graceful` watches for SIGTERM; the package starts
 
 ## The loop {#loop}
 
+<!-- 2.0.0: refused answers, to be written -->
+
 <<< @/.vitepress/excerpts/lambda-functions.blood
 
 | Function | What it does |
 |---|---|
 | `run` | Serves invocations until the function is to end. Each event is read as `E`; the handler's answer is sent as JSON; a handler that fails, and an event that is no `E`, are reported as the failure of that invocation, and the loop goes on. So is an answer Lambda refuses with a status from 400 to 499, as `Function.ResponseSizeTooLarge` for a 413 and `ResponseRefused` otherwise. It fails only when the Runtime API does: a connection that breaks, a status from 500 on, a refusal of anything but an answer |
 | `run_raw` | `run` for a handler that takes the bytes of the event and gives the bytes of the answer |
-| `start` | Runs `body`, which is the whole function: what it sets up, then its `run`. A failure before the first invocation was asked for is told to Lambda as a failure to start. The failure is passed on either way |
+| `start` | Runs `body`, which is the whole function: what it sets up, then its `run`. A failure before the first invocation was asked for is told to Lambda as a failure to start. The failure is passed on either way, and says so after its own message when Lambda could not be told |
 | `endpoint` | Where the Runtime API is: `AWS_LAMBDA_RUNTIME_API`. Fails as `NoRuntimeApi` where it is not set. The layers read it as an address and a port (`127.0.0.1:9001`), which is what Lambda and its emulator set: a name (`localhost:9001`) is not resolved, and fails as `NoRuntimeApi` when the layer is provided |
 | `Context.remaining` | The time left before the deadline of the invocation; nothing once it has passed |
 | `Failure.of` | An `aws.Error` as Lambda is told it: its code as the type, `describe()` as the message |
-| `Function.from_env` | What Lambda says of the function in the environment |
+| `Function.from_env` | What Lambda says of the function in the environment: `.None` for a variable that is not set. A memory size that is no number fails as `InvalidInput` |
 | `Invocation.of` | An invocation with that id and that event, for `RuntimeApi.Scripted` |
 
 *New in 1.7.0:*
@@ -54,50 +56,19 @@ A handler answers with a `Result`: a closure cannot name the failure it fails wi
 `{ event, ctx => try handle(event, ctx) }` is how a function that `fails { aws.Error }` becomes
 one.
 
-*New in 1.4.0.* An event that `run` does not read as `E` as it stands is read again without the
-member the reading stopped at, when that member is a `null`. AWS says `null` for what an event
-has none of, and a structure whose member is a plain text, list or map reads no `null` there.
-`run_streaming` reads its events the same way. Exactly:
-
-- `std.json` says where a reading stopped (`std.json.Bad.at`). When that is the `null` of a
-  member of an object, the member is left out and the event is read again; what the structure
-  reads a missing member as, it then reads the `null` as.
-- With it goes the member of the same name at the same place in the other items of every list
-  the place is in (`Records[*].attributes`), where it is `null` too. The items of a list are
-  of one type, so those would stop the next reading. Nothing else is left out: not the same key
-  at another depth, not another key of the same object, not a member beside the list.
-- So a `null` that a member reads is never taken away: a `std.json.Value` keeps the `null`s it
-  has at every depth, an `Option<T>` is nothing, and the values of a `Map<str, Option<T>>`
-  stay, whatever else in the event was `null`. A `null` in a list stays too, and is refused
-  where the items read none.
-- A `null` value of a plain map (`Map<str, str>`) is a member like another: its key is left
-  out. Each such key is a place of its own.
-- An object that names the member to leave out more than once is not read: taking the `null`
-  away would hide a key that stands twice, which no reading takes.
-- The event is read again for each place that stops a reading, at most 64 times after the
-  first. Each reading copies the event once. An event with more such places is `InvalidEvent`,
-  with what the first reading said.
-- *From 1.7.1*, a whole number that is written with a fraction or an exponent (`1.0`,
-  `1.58E12`) where the structure has an integer stops a reading the same way, and is written
-  plainly (`1`, `1580000000000`) for the next one, with the numbers at the same place in the
-  other items of a list, and each number of a list that is the member. `std.json` reads no
-  such number as an integer, and some senders write a time in milliseconds or a size so:
-  `HttpRequestContext.time_epoch` and `S3Object.size` are such members. Only a number whose
-  value is whole, digit for digit: `1.5` is refused as it was, and so is a number in a text.
-  It counts as a place among the 64.
-- An event that is no `E` once it was read again fails as `InvalidEvent` with what the last
-  reading said, *from 1.7.1*: the member by its name, and a byte that the message says is one
-  of the event as it was read again, which is shorter than the event that came. Until 1.7.0
-  the failure was what the first reading said, the `null` that had been dealt with. An event
-  that stops its first reading at something else fails as before, with the byte of the event.
-
-An event that is read as it stands is not touched.
+An event is read as `E` once, as it stands. One that is not read fails its invocation as
+`InvalidEvent`, and the handler is not asked: the message says what was expected, the member, and the
+byte of the event the reading stopped at. `run_streaming` reads its events the same way.
+[The events](#events) has the rules for the structures of this package. A structure of yours is read
+by `std.json.decode`, where a member that may be `null` or missing is an `Option`.
 
 ## Response streaming {#streaming}
 
 *New in 1.4.0.* An answer the function sends as it makes it.
 
 <<< @/.vitepress/excerpts/lambda-streaming.blood
+
+<!-- 2.0.0: refused answers, to be written -->
 
 | Declaration | What it does |
 |---|---|
@@ -119,6 +90,8 @@ send it: `POST /2018-06-01/runtime/invocation/{id}/response` with
 is one chunk; a stream that failed ends with those two trailers, the second the base64 of
 [the failure](#failure) as JSON. An answer Lambda refuses at the end of the stream with a status
 from 400 to 499 is reported as the failure of its invocation, as `run` does for an answer.
+
+<!-- 2.0.0: refused answers, to be written -->
 
 Lambda may also answer before the stream is over and stop reading, as a server does for a
 request that grew too large (413). The bytes of the next `write` are then not sent, or cannot
@@ -167,7 +140,7 @@ compiles and serves `run`; one that wraps `RuntimeApi` passes them on by ending 
 |---|---|
 | `RuntimeApi.Live(endpoint)` | The Runtime API Lambda runs beside the function. One connection, opened when the layer is provided, which fails where nothing listens. `next` waits without a bound, and so does every other request. A SIGTERM ends the program on the spot |
 | `RuntimeApi.Live.Bounded(endpoint, options)` | *New in 1.4.0.* `Live` that gives up a Runtime API that [stalls](#stall), after 30 seconds with `LiveOptions {}`. It needs `std.sys.Poll` beside `std.sys.Net` |
-| `RuntimeApi.Graceful(endpoint)` | `Live` that watches for SIGTERM: `next` then answers that there is no further invocation, in the middle of its wait too. Where the system gives no watcher for the signal it is `Live`. Like `Live`, it waits without a bound for every request |
+| `RuntimeApi.Graceful(endpoint)` | `Live` that watches for SIGTERM: `next` then answers that there is no further invocation, in the middle of its wait too. An invocation that arrives together with the signal is handed over and answered first. Where the system gives no watcher for the signal the layer fails as `NoSignalWatcher`. Like `Live`, it waits without a bound for every request |
 | `RuntimeApi.Graceful.With(endpoint, options)` | *New in 1.4.0.* `Graceful` that gives up a Runtime API that [stalls](#stall), after 30 seconds with `LiveOptions {}` |
 | `RuntimeApi.Scripted(events)` | A Runtime API in memory, for tests. It hands out `events` in order, then says the function is to end, and keeps what it was told. It also provides `Recorded` |
 
@@ -196,7 +169,8 @@ version `2018-06-01` of the API (`aws.lambda_runtime.API_VERSION`). They read an
 sends an event of more than about 2 KB), and refuse one that has headers of more than 64 KiB or a
 body of more than 32 MiB. The id of an invocation goes into the path of its answer: one that is not made
 of letters, digits, `-` and `_` is refused as `InvalidInput`, and nothing is sent for it. A
-request that fails is not sent again.
+request that fails is not sent again. Where a connection that was closed cannot be opened anew, the
+next request fails with what the opening failed with.
 
 ### A Runtime API that stalls {#stall}
 
@@ -263,20 +237,24 @@ What a failure is, by its code:
 | Failure | Kind | Code |
 |---|---|---|
 | Nothing listens at the endpoint, the connection breaks, Lambda closes it | `Transport` | `aws.error.CONNECTION_ERROR` |
-| An answer that is no HTTP this package reads, or an invocation without an id | `Serialization` | `aws.error.MALFORMED_RESPONSE` |
+| An answer that is no HTTP this package reads, or an invocation without an id, without a deadline or without an event | `Serialization` | `aws.error.MALFORMED_RESPONSE` |
 | A status that is no success | `Service` | `RuntimeApiRefused`, with the status in `aws.Error.status` |
 | The Runtime API takes no byte of what the function says of an invocation, or sends no byte of its answer to it, for as long as [the layer waits](#stall) | `Transport` | `RuntimeApiTimeout` (new in 1.4.0) |
 | The endpoint is no address and port, or `AWS_LAMBDA_RUNTIME_API` is not set | `Config` | `NoRuntimeApi` |
-| An id of an invocation that is no part of a path | `Config` | `aws.error.INVALID_INPUT` |
+| An id of an invocation that is no part of a path, or [a type of a failure](#failure) that is no value of a header | `Config` | `aws.error.INVALID_INPUT` |
+| `init_failed` after the first invocation was asked for: nothing is sent | `Config` | `InitOver` (new in 2.0.0) |
+| `RuntimeApi.Graceful` where the system gives no watcher for SIGTERM | `Config` | `NoSignalWatcher` (new in 2.0.0) |
 
 <<< @/.vitepress/excerpts/lambda-codes.blood
 
-The values of these four are covered by the promise. `InvalidEvent` is also what the caller of
+The values of these six are covered by the promise. `InvalidEvent` is also what the caller of
 the function reads as `errorType`.
 
 ## What a handler is given {#context}
 
-`aws.lambda_runtime.Context`, from the headers of the invocation:
+`aws.lambda_runtime.Context`, from the headers of the invocation. A header Lambda did not send is
+`.None`. The live layers send `invocation_id` back with the answer and with the failure, as Lambda
+asks:
 
 <!--@include: @/.vitepress/excerpts/lambda-context.md-->
 
@@ -289,15 +267,18 @@ the function reads as `errorType`.
 <<< @/.vitepress/excerpts/lambda-failure.blood
 
 It is posted with the content type `application/vnd.aws.lambda.error+json` and the header
-`Lambda-Runtime-Function-Error-Type`, which carries `error_type` without what a header cannot
-hold, or `Unhandled` when nothing is left of it.
+`Lambda-Runtime-Function-Error-Type`, which carries `error_type` as it is. A failure without a type
+is sent without the header and without the member `errorType`, and one without frames without
+`stackTrace`. A type that cannot be the value of a header (visible ASCII, with spaces and tabs inside
+it only) fails the report as `InvalidInput`, and nothing is sent. So does a failure without a type at
+the end of a stream, whose trailer has to name one.
 
 ## For tests {#tests}
 
 <<< @/.vitepress/excerpts/lambda-scripted.blood
 
 `Told.what` is `response`, `error` or `init-error`. A failure to start is recorded only before
-the first invocation was asked for, as the live layers send it only then.
+the first invocation was asked for, and fails as `InitOver` after that, as under the live layers.
 
 *New in 1.4.0.* A streamed answer is told once, when its stream ends, as `stream`: `body` is all
 that was written, the HTTP head and its eight bytes of 0 included, `content_type` the content
@@ -305,23 +286,34 @@ type of the stream, and `failure` the failure of a stream that was cut, as JSON,
 
 ## Events {#events}
 
-In `aws.lambda_runtime.events`. Every structure derives `std.Json` and `Default`, or implements
-them; a member that is left out of an event is read as empty.
+In `aws.lambda_runtime.events`. Every structure is read by the same rules
+(<SourceLink path="aws/lambda_runtime/events_read.blood" />):
 
-AWS publishes no model of these events, and its own runtimes do not declare them alike: a
-member that [aws-lambda-go](https://github.com/aws/aws-lambda-go/tree/main/events) has as a text,
-[aws-lambda-rust-runtime](https://github.com/awslabs/aws-lambda-rust-runtime/tree/main/lambda-events)
-has as a text that may be missing or `null`. How a structure here reads what is not as expected
-depends on when it was added:
-
-| | A member that is `null` | A member of another type |
+| A member of the event | An `Option` of the structure | Any other field |
 |---|---|---|
-| The structures added in 1.4.0, and `S3Record` and `EventBridgeEvent` | Read as empty: `""`, 0, `false`, an empty list or map, nothing for an `Option` | A text that comes as a number or `true` is read as its text; a number that comes as a text or with a fraction is read as the number, and what is no number as 0; a list or a map that is something else is empty; a time of `S3Record` or `EventBridgeEvent` that is none is the start of the Unix epoch |
-| The other structures of 1.3.0, which derive `std.Json` | Read as nothing where the member is an `Option`; refused where it is a plain text, number, list, map or structure. Under `run` and `run_streaming` the event is then [read again without the `null` members that stopped the reading](#loop), which reads it | Refused. *From 1.7.1*, under `run` and `run_streaming`, an integer that comes as a whole number with a fraction or an exponent (`1.0`, `1.58E12`) is [read again as that number](#loop); a blob that is no base64 (`SqsMessageAttribute.binary_value`) is still refused |
+| left out, or `null` | `.None` | refused, by its name: `KinesisRecord.data, which is missing` |
+| of the type of the field | read | read |
+| of another type | refused, by its name | refused, by its name |
 
-The second row cannot change in 1.x without the type of a field or the derived `std.Json`
-changing, which [the promise](/project/compatibility#rules) does not allow. What every structure
-still refuses is what is no JSON, and a member given twice.
+- A text is a JSON text, and nothing is cut off it. A number that comes as a text, a text that comes
+  as a number and a `"true"` are of another type.
+- A whole number is an optional `-` and digits, within what the type holds. `1.0`, `1.5E3` and `1.9`
+  are refused. An `f64` takes any number.
+- An instant is a text in the form of RFC 3339, and a blob a text in base64. One that is not is
+  refused.
+- A member the structure does not have is skipped, and a member given twice is refused.
+
+What is refused fails the invocation as `InvalidEvent` under `run` and `run_streaming`.
+
+AWS publishes no model of these events. Which member is an `Option` was held against the
+declarations of Powertools for AWS Lambda, in
+[TypeScript](https://github.com/aws-powertools/powertools-lambda-typescript/tree/main/packages/parser/src/schemas)
+and in [Python](https://github.com/aws-powertools/powertools-lambda-python/tree/develop/aws_lambda_powertools/utilities/parser/models),
+and then of [aws-lambda-rust-runtime](https://github.com/awslabs/aws-lambda-rust-runtime/tree/main/lambda-events).
+A member is required where both Powertools require it, or where they differ and Rust requires it. One
+that only Rust declares is an `Option`, but for the list or the object an event is made of, and so is
+one that any of their samples leaves out or has as `null`. The structures a function answers with are
+read as strictly, and keep plain fields for what Lambda requires of the answer.
 
 An HTTP API of Amazon API Gateway with payload format 2.0, and a Lambda function URL:
 
@@ -346,7 +338,7 @@ gives the name.
 
 A REST API of Amazon API Gateway (the Lambda proxy integration, payload format 1.0), and an HTTP
 API set to that format. API Gateway says `null` for the headers, parameters, variables and body a
-request has none of:
+request has none of, which are `Option`s:
 
 <<< @/.vitepress/excerpts/lambda-events-rest.blood
 
@@ -376,8 +368,8 @@ A job of Amazon S3 Batch Operations, in both of its schema versions: `1.0` names
 
 ### The events of 1.5.0 {#events-1-5-0}
 
-*New in 1.5.0*, read as the structures of 1.4.0 are (the first row of the table above), and held
-against the same declarations and samples; a comment by a field says where those differ.
+*New in 1.5.0*, read by [the same rules](#events), and held against the same declarations and
+samples; a comment by a field says where those differ.
 [The guide](/guide/lambda#more-events) says what is particular to each.
 
 The triggers of an Amazon Cognito user pool. A trigger is answered with its own event: the
@@ -402,9 +394,9 @@ its bound:
 <<< @/.vitepress/excerpts/lambda-events-logs.blood
 
 Apache Kafka, from Amazon MSK (`eventSource` is `aws:kafka`) and from a self-managed cluster
-(`SelfManagedKafka`). Lambda sends a key and a value as base64. One that is no base64 is read
-as the bytes of the text it came as, so the record, and the batch it is in, still reach the
-handler; a handler that has to tell the two apart reads the event as `std.json.Value`:
+(`SelfManagedKafka`). Lambda sends a key and a value as base64. One that is no base64 fails the
+event, with the whole batch, as `InvalidEvent`; a handler that has to take such a record reads the
+event as `std.json.Value`:
 
 <<< @/.vitepress/excerpts/lambda-events-kafka.blood
 
@@ -418,8 +410,7 @@ function sends it, as JSON, in an HTTP PUT to `response_url`, with an HTTP clien
 <<< @/.vitepress/excerpts/lambda-events-cloudformation.blood
 
 A transformation of Amazon Data Firehose. `data` is the bytes of a record, read from base64
-and written as base64. Data that is no base64 is read as the bytes of the text it came as, as
-for Kafka, so the batch is read and that record can be answered with `ProcessingFailed`:
+and written as base64. Data that is no base64 fails the event as `InvalidEvent`, as for Kafka:
 
 <<< @/.vitepress/excerpts/lambda-events-firehose.blood
 
@@ -428,7 +419,8 @@ A rotation of AWS Secrets Manager:
 <<< @/.vitepress/excerpts/lambda-events-secrets.blood
 
 A notification of Amazon SNS that came through a queue of Amazon SQS, for a subscription
-without raw message delivery. It fails as `InvalidEvent` for a body that is no JSON object:
+without raw message delivery. It fails as `InvalidEvent` for a body that is no JSON object with the
+`Type` `Notification`, and for a notification that lacks a member `SnsMessage` requires:
 
 <<< @/.vitepress/excerpts/lambda-events-sqs-sns.blood
 
@@ -466,10 +458,10 @@ structure:
 
 [Amazon MQ](https://docs.aws.amazon.com/lambda/latest/dg/with-mq.html), for a broker of ActiveMQ and for one of
 RabbitMQ. `data` is the bytes of a message, read from base64 and written as base64; data that is
-no base64 is read as the bytes of the text it came as, as for Kafka. `correlation_id` of an
+no base64 fails the event, as for Kafka. `correlation_id` of an
 ActiveMQ message is read from `correlationId`, as AWS's page writes it, and from
 `correlationID`, as aws-lambda-go does. A header of RabbitMQ is kept as it came, and
-`header_text` reads one as a text. Samples: the two of AWS's page, aws-lambda-go,
+`header_text` reads one as a text, and fails for one that is neither a text nor bytes in UTF-8. Samples: the two of AWS's page, aws-lambda-go,
 aws-lambda-rust-runtime and Powertools for AWS Lambda (Python):
 
 <<< @/.vitepress/excerpts/lambda-events-mq.blood
@@ -524,22 +516,25 @@ that Lambda starts beside a function. [The guide](/guide/lambda#extensions) goes
 as the live layers of `RuntimeApi` do. `name` is the file name of the program in `extensions/`,
 which `extension_name()` gives: an empty one, and one with a `/` or a character a header cannot
 hold, is refused as `aws.error.INVALID_INPUT` before anything is sent. So are a second
-`register`, and a `next` or a failure before `register`. Nothing here is bounded in time: an
+`register`, a `next` or a failure before `register`, and a failure without a type, which Lambda
+requires of an extension. Nothing here is bounded in time: an
 extension waits for its next event for as long as the function is not invoked.
 
 | Failure | Kind | Code |
 |---|---|---|
 | Lambda refuses the registration (403 for a name it does not know, or for events it does not give), or any other request | `Service` | `RuntimeApiRefused`, with the status in `aws.Error.status` |
-| A registration that is answered without an id, or an event that is no JSON or has no `eventType` | `Serialization` | `aws.error.MALFORMED_RESPONSE` |
+| A registration that is answered without an id, or without the name, the version or the handler of the function; an event that is no JSON, whose `eventType` is neither `INVOKE` nor `SHUTDOWN`, or that lacks a member its type has | `Serialization` | `aws.error.MALFORMED_RESPONSE` |
+| `init_failed` after `next` was asked for: nothing is sent | `Config` | `InitOver` (new in 2.0.0) |
 | Nothing listens at the endpoint, or the connection breaks | `Transport` | `aws.error.CONNECTION_ERROR` |
 
-An event is read leniently: `deadlineMs` as a number or as a text, the trace header from
-`tracing.value`, and a member Lambda adds is skipped. `ExtensionEvent.event_type` is `INVOKE` or
-`SHUTDOWN`; `shutdown_reason` is `SPINDOWN`, `TIMEOUT` or `FAILURE`, as AWS documents them.
+An event is read strictly: `deadlineMs` is a number, an `INVOKE` has its `requestId` and its
+`invokedFunctionArn`, and a `SHUTDOWN` its `shutdownReason`. What an event of the other type has is
+`.None`, and so are the trace header (`tracing.value`, with its type in `tracing_type`) and the id
+of the event where Lambda sent none. A member Lambda adds is skipped. `shutdown_reason` is as Lambda
+wrote it: `spindown`, `timeout` or `failure`.
 
-`start_extension` tells Lambda of a failure of its body with both `init_failed` and
-`exit_failed`, and the layer sends the one that applies: the first before `next` was called, the
-second after. `ExtensionsApi.Scripted(registration, events)` answers `register` with
+`start_extension` tells Lambda of a failure of its body with `init_failed` before `next` was
+called, and with `exit_failed` after. `exit_failed` is sent whenever it is called. `ExtensionsApi.Scripted(registration, events)` answers `register` with
 `registration`, hands out `events` in order, then says there is no further event, and records
 what it was told: `Told.what` is `register`, with the events asked for as `body`, `init-error`
 or `exit-error`.

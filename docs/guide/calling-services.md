@@ -29,17 +29,29 @@ The page of each [checked-in client](/services/) lists its operations with both 
 
 ## Required and optional members
 
-A member the model requires is a plain field. Every other member is an `Option` that defaults to
-`.None`, so a request names only what it sets, as the request above does. A response is read the same
-way: what the service did not send is `.None`.
+In a request, a member the model requires is a plain field without a default: a structure literal that
+leaves it out does not compile. Every other member is an `Option` that defaults to `.None`, so a
+request names only what it sets, as the request above does. A required member is sent as it is given,
+`""` and `0` too, and what the service says of an empty one is the service's to say.
+
+In an answer every member is an `Option`, one the model requires as well: what the service did not
+send is `.None`.
 
 <<< @/../examples/guide.blood#call-optional{blood}
 
-::: warning A required member that is missing from an answer
-It decodes as its zero value: an empty text, `0`, `false`. It is not an error. A few required
-members start at the default their model gives and decode as it: see
-[Limits](/project/limits#defaults).
+::: warning A member that is missing from an answer
+It is `.None`, never an empty text, `0`, `false` or an empty list, whatever the model says of it. The
+defaults a model gives are neither read into an answer nor sent with a request. A program that cannot
+go on without a member says so where it reads it: see [Limits](/project/limits#defaults).
 :::
+
+A structure that both travels in requests and comes back in answers is one type, and all its members
+are `Option`s: the `Tag` of Amazon S3, the `Message` of Bedrock, the `AttributeDefinition` of
+DynamoDB. A literal of it writes `.Some`, and a member that is left out is not sent:
+
+```blood
+let tag = aws.s3.Tag { key: .Some("team"), value: .Some("search") }
+```
 
 ## Types
 
@@ -135,15 +147,12 @@ The library adds four functions to the type:
 |---|---|
 | `aws.from_epoch_seconds(seconds)` | The instant of whole seconds since the epoch. Seconds beyond what the type holds give the nearest end |
 | `aws.epoch_seconds(t)` | The whole seconds of `t`, rounded down as the wire formats round, before 1970 too: one nanosecond before the epoch is `-1` |
-| `aws.is_far_future(t)` | Whether `t` is the last instant the type holds, which is what a date beyond it is read as |
+| `aws.is_far_future(t)` | Whether `t` is the last instant the type holds, which is what `aws.from_epoch_seconds` gives for seconds beyond it |
 | `aws.is_far_past(t)` | The same for the first |
 
-A `std.time.Timestamp` reaches from 1677 to 2262. A service that sends `9999-12-31T23:59:59Z` for
-"never" is read as the end of that range, and `aws.is_far_future` tells that from a real date:
-[Limits](/project/limits#dates).
-
-`std.time.Timestamp` has no `Default`. For a structure with a required timestamp the generator
-writes `impl std.Default` out, and `default()` gives such a member the epoch, 1970-01-01.
+A `std.time.Timestamp` reaches from 1677-09-21 to 2262-04-11. An answer with a date beyond that,
+`9999-12-31T23:59:59Z` for "never" as one, fails as `MalformedResponse`, and the message names the
+member: the date is not read as the end of the range. See [Limits](/project/limits#dates).
 
 Up to 0.7.0 a timestamp was one of four types of the library, `aws.Timestamp`, `aws.DateTime`,
 `aws.HttpDate` and `aws.EpochSeconds`. [Upgrading](/guide/upgrading#timestamps) has the lines to

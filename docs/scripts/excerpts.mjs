@@ -220,8 +220,9 @@ export const SOURCES = {
   ],
   'retry-strategy.blood': [
     decl('aws/retry.blood', 'const', 'RETRY_COST'),
-    decl('aws/retry.blood', 'const', 'RETRY_COST_TRANSPORT'),
+    decl('aws/retry.blood', 'const', 'RETRY_COST_THROTTLING'),
     decl('aws/retry.blood', 'const', 'RETRY_PAYBACK'),
+    decl('aws/retry.blood', 'const', 'RETRY_AFTER_MOST_MS'),
     decl('aws/retry.blood', 'fn', 'RetryPolicy.backoff_ms'),
     decl('aws/retry.blood', 'fn', 'RetryPolicy.pause_ms'),
     decl('aws/retry.blood', 'fn', 'RetryPolicy.simple_delay_ms'),
@@ -235,7 +236,7 @@ export const SOURCES = {
   // The pages and the waiters.
   'pages.blood': [decl('aws/pages.blood', 'struct', 'Pages'), decl('aws/pages.blood', 'fn', 'Pages.new')],
   'pages-example.blood': [comment('examples/list.blood'), decl('examples/list.blood', 'fn', 'queue_urls'), decl('examples/list.blood', 'fn', 'table_names')],
-  'test-pages-s3.blood': [test('codegen/generated_pages_tests.blood', 'S3 list_objects_v2 pages follow the continuation token until IsTruncated is false')],
+  'test-pages-s3.blood': [test('codegen/generated_pages_tests.blood', 'S3 list_objects_v2 pages follow the continuation token until an answer names none, whatever IsTruncated says')],
   'test-pages-again.blood': [test('aws/waiter_tests.blood', 'a page that fails can be asked for again, and the pages can be left early')],
   'wait-options.blood': [decl('aws/waiter.blood', 'struct', 'WaitOptions')],
   'waiter.blood': [
@@ -281,7 +282,7 @@ export const SOURCES = {
     decl('aws/credentials.blood', 'layer', 'CredentialsProvider.Static'),
   ],
   'error.blood': [decl('aws/error.blood', 'enum', 'ErrorKind'), decl('aws/error.blood', 'struct', 'Error')],
-  'error-functions.blood': [decl('aws/error.blood', 'fn', 'Error.describe'), decl('aws/error.blood', 'fn', 'Error.is'), decl('aws/error.blood', 'fn', 'Error.failed_as')],
+  'error-functions.blood': [decl('aws/error.blood', 'fn', 'Error.describe'), decl('aws/error.blood', 'fn', 'Error.is'), decl('aws/error.blood', 'fn', 'Error.has_code'), decl('aws/error.blood', 'fn', 'Error.failed_as')],
   'http.blood': [
     decl('aws/http.blood', 'struct', 'Header'),
     decl('aws/http.blood', 'struct', 'HttpRequest'),
@@ -498,6 +499,8 @@ export const SOURCES = {
     decl('aws/lambda_runtime/error_codes.blood', 'const', 'NO_RUNTIME_API'),
     decl('aws/lambda_runtime/error_codes.blood', 'const', 'RUNTIME_API_REFUSED'),
     decl('aws/lambda_runtime/error_codes.blood', 'const', 'RUNTIME_API_TIMEOUT'),
+    decl('aws/lambda_runtime/error_codes.blood', 'const', 'INIT_OVER'),
+    decl('aws/lambda_runtime/error_codes.blood', 'const', 'NO_SIGNAL_WATCHER'),
   ],
   'lambda-events-http.blood': [
     decl('aws/lambda_runtime/events.blood', 'struct', 'ApiGatewayV2HttpRequest'),
@@ -1061,26 +1064,6 @@ function errorCodes() {
   return out.join('\n') + '\n'
 }
 
-/**
- * The codes an error response has when the service sent none: the constants of `aws.error`
- * whose comment says `Service`, with the status each is named after. They are no codes the
- * runtime makes with a literal kind, so `errorCodes` does not find them.
- */
-function errorStatusCodes() {
-  const text = read('aws/error_codes.blood')
-  const out = ['| HTTP status | Code | Constant | Retryable |', '|---|---|---|---|']
-  let rows = 0
-  for (const m of text.matchAll(/^\/\/\/ Stable\. `Service`: ([^\n]*\n(?:\/\/\/[^\n]*\n)*)pub const (\w+): str = "(\w+)"$/gm)) {
-    const doc = m[1].replace(/^\/\/\/ ?/gm, '').replace(/\s+/g, ' ').trim()
-    const status = /^HTTP (\d{3}) without a code/.exec(doc)
-    if (!status && m[3] !== 'UnknownError') throw new Error(`aws/error_codes.blood: the comment of ${m[2]} does not start with "HTTP NNN without a code"`)
-    out.push(`| ${status ? status[1] : 'any other, and an error that ends a stream of events without a code'} | \`${m[3]}\` | \`aws.error.${m[2]}\` | ${/\bRetryable\./.test(doc) ? 'yes' : 'no'} |`)
-    rows++
-  }
-  if (rows === 0) throw new Error('aws/error_codes.blood has no constant whose comment starts with "Stable. `Service`:"')
-  return { table: out.join('\n') + '\n', count: rows }
-}
-
 /** `{ name: text }` for every excerpt and table. */
 export function excerpts() {
   const out = {}
@@ -1092,7 +1075,6 @@ export function excerpts() {
     }
   }
   out['error-codes.md'] = errorCodes()
-  out['error-status-codes.md'] = errorStatusCodes().table
   for (const [name, spec] of Object.entries(QUOTED_TABLES)) {
     try {
       out[name] = quotedTable(spec)

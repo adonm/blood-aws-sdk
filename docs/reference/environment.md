@@ -12,16 +12,16 @@ description: Every environment variable the library, the AWS Common Runtime, the
 | `AWS_REGION` | `aws.Config.from_env()` | The region to call |
 | `AWS_DEFAULT_REGION` | `aws.Config.from_env()` | The region, when `AWS_REGION` is not set. With neither set, `aws.crt.Options.config()` takes the `region` of the profile in the shared config file: [From the environment](/guide/configuration#from-the-environment) |
 | `AWS_ENDPOINT_URL` | `aws.Config.from_env()` | An address that replaces AWS's for every service: see [Where a call goes](/guide/endpoints#settings) |
-| `AWS_USE_FIPS_ENDPOINT` | `aws.Config.from_env()` | `true`, in upper or lower case, to call the FIPS 140 endpoints |
-| `AWS_USE_DUALSTACK_ENDPOINT` | `aws.Config.from_env()` | `true`, in upper or lower case, to call the endpoints that answer over IPv6 as well as IPv4 |
+| `AWS_USE_FIPS_ENDPOINT` | `aws.Config.from_env()` | `true` or `false`, in upper or lower case. `true` calls the FIPS 140 endpoints. Anything else, set and empty included, fails `from_env()` as `InvalidFlag`. |
+| `AWS_USE_DUALSTACK_ENDPOINT` | `aws.Config.from_env()` | `true` or `false`, in upper or lower case. `true` calls the endpoints that answer over IPv6 as well as IPv4. Anything else, set and empty included, fails `from_env()` as `InvalidFlag`. |
 | `AWS_ACCOUNT_ID_ENDPOINT_MODE` | `aws.Config.from_env()` | `preferred`, `disabled` or `required`, in upper or lower case; `preferred` when it is not set. Whether a service with [an endpoint for each account](/guide/endpoints#account) is called there. Any other word fails `from_env()` as `InvalidAccountIdEndpointMode`. |
 | `AWS_REQUEST_CHECKSUM_CALCULATION` | `aws.Config.from_env()` | `when_supported` or `when_required`, in upper or lower case; `when_supported` when it is not set. `when_required` sends no [checksum that nobody asked for](/guide/s3#checksum-settings). Any other word fails `from_env()` as `InvalidChecksumSetting`. |
 | `AWS_RESPONSE_CHECKSUM_VALIDATION` | `aws.Config.from_env()` | `when_supported` or `when_required`, in upper or lower case; `when_supported` when it is not set. `when_required` asks for no checksum of an answer. Any other word fails `from_env()` as `InvalidChecksumSetting`. |
 | `AWS_ENDPOINT_DISCOVERY_ENABLED` | `aws.Config.from_env()` | `true`, `false` or `auto`, in upper or lower case, with or without blanks around the word; `auto` when it is not set. `true` has `aws.Call.Discovery` look up an address for the operations of Amazon DynamoDB that can go to one, and `false` refuses an operation that has nowhere else to go: [Endpoint discovery](/guide/endpoints#discovery-settings). Any other word fails `from_env()` as `InvalidEndpointDiscovery`. |
-| `AWS_SIGV4A_SIGNING_REGION_SET` | `aws.Config.from_env()` | The regions a [Signature Version 4A](/guide/endpoints#sigv4a) holds in: `*`, or region names with commas between them and no spaces. Anything else fails `from_env()` as `InvalidRegion`. |
-| `AWS_S3_DISABLE_EXPRESS_SESSION_AUTH` | `aws.Config.from_env()` | `true`, in upper or lower case, to sign the calls to a [directory bucket](/guide/s3#directory-buckets) with the caller's own credentials. |
-| `AWS_S3_USE_ARN_REGION` | `aws.Config.from_env()` | `true`, in upper or lower case, to follow an S3 ARN of another region there, for S3 and S3 Control both; any other word to refuse such a call. Not set, S3 follows and S3 Control refuses: [The settings of S3](/guide/endpoints#s3-settings). |
-| `AWS_S3_DISABLE_MULTIREGION_ACCESS_POINTS` | `aws.Config.from_env()` | `true`, in upper or lower case, to refuse a call that names a Multi-Region Access Point. |
+| `AWS_SIGV4A_SIGNING_REGION_SET` | `aws.Config.from_env()` | The regions a [Signature Version 4A](/guide/endpoints#sigv4a) holds in: `*`, or region names with commas between them and no spaces. Anything else fails `from_env()` as `InvalidRegion`. Not set, the regions the endpoint names; a call for which it names none fails as `InvalidRegion` too. |
+| `AWS_S3_DISABLE_EXPRESS_SESSION_AUTH` | `aws.Config.from_env()` | `true` or `false`, in upper or lower case. `true` signs the calls to a [directory bucket](/guide/s3#directory-buckets) with the caller's own credentials. Anything else, set and empty included, fails `from_env()` as `InvalidFlag`. |
+| `AWS_S3_USE_ARN_REGION` | `aws.Config.from_env()` | `true` or `false`, in upper or lower case. `true` follows an S3 ARN of another region there, for S3 and S3 Control both, and `false` refuses such a call. Anything else, set and empty included, fails `from_env()` as `InvalidFlag`. Not set, S3 follows and S3 Control refuses: [The settings of S3](/guide/endpoints#s3-settings). |
+| `AWS_S3_DISABLE_MULTIREGION_ACCESS_POINTS` | `aws.Config.from_env()` | `true` or `false`, in upper or lower case. `true` refuses a call that names a Multi-Region Access Point. Anything else, set and empty included, fails `from_env()` as `InvalidFlag`. |
 | `AWS_S3_US_EAST_1_REGIONAL_ENDPOINT` | `aws.Config.from_env()` | `regional` or `legacy`, in lower case; `regional` when it is not set. `legacy` calls `s3.amazonaws.com` under `us-east-1`. Any other word fails `from_env()` as `InvalidRegionalEndpoints`. |
 | `AWS_STS_REGIONAL_ENDPOINTS` | `aws.Config.from_env()` | `regional` or `legacy`, in lower case; `regional` when it is not set. `legacy` calls `sts.amazonaws.com` from the regions that were served there: [STS](/guide/endpoints#sts-settings). Any other word fails `from_env()` as `InvalidRegionalEndpoints`. |
 | `AWS_CA_BUNDLE` | `aws.crt.Options.from_env()` | A PEM bundle that replaces the system's trust store |
@@ -29,7 +29,7 @@ description: Every environment variable the library, the AWS Common Runtime, the
 | `AWS_SECRET_ACCESS_KEY` | `aws.Credentials.from_env()` | The secret key |
 | `AWS_SESSION_TOKEN` | `aws.Credentials.from_env()` | The session token of temporary credentials |
 | `AWS_ACCOUNT_ID` | `aws.Credentials.from_env()` | [The account of the credentials](/guide/credentials#account), twelve digits. |
-| `AWS_BEARER_TOKEN_` and the name a service signs as, such as `AWS_BEARER_TOKEN_BEDROCK` | `aws.bearer_token_from_env(name)` | The [bearer token](/guide/credentials#bearer) of that service. The name is in capitals, with `_` for every `-` and space |
+| `AWS_BEARER_TOKEN_BEDROCK` | `aws.bearer_token_from_env("bedrock")` | The [bearer token](/guide/credentials#bearer) of Amazon Bedrock, without the blanks around it. Set to nothing, it fails as `NoToken`. It is the one variable of its kind: another name than `bedrock` fails as `NoToken` |
 
 Nothing is read behind your back: each variable is read by the function named next to it, and a
 program that builds its `aws.Config` and its `aws.crt.Options` itself reads none of them. In a test,
@@ -81,7 +81,7 @@ program it runs as a function. It sets none.
 | Variable | Read by | Meaning |
 |---|---|---|
 | `AWS_LAMBDA_RUNTIME_API` | `aws.lambda_runtime.endpoint()` | The address and the port of the Runtime API, `127.0.0.1:9001`. A program that Lambda, or its emulator, did not start has none, and `endpoint()` fails as `NoRuntimeApi` |
-| `AWS_LAMBDA_FUNCTION_NAME`, `AWS_LAMBDA_FUNCTION_VERSION`, `AWS_LAMBDA_FUNCTION_MEMORY_SIZE` | `aws.lambda_runtime.Function.from_env()` | The name of the function, its version, and its memory in MB |
+| `AWS_LAMBDA_FUNCTION_NAME`, `AWS_LAMBDA_FUNCTION_VERSION`, `AWS_LAMBDA_FUNCTION_MEMORY_SIZE` | `aws.lambda_runtime.Function.from_env()` | The name of the function, its version, and its memory in MB, which fails as `InvalidInput` when it is no number. Each of the variables `from_env()` reads is `.None` when it is not set |
 | `AWS_LAMBDA_LOG_GROUP_NAME`, `AWS_LAMBDA_LOG_STREAM_NAME` | `Function.from_env()` | Where Lambda sends the log of the function |
 | `AWS_LAMBDA_INITIALIZATION_TYPE` | `Function.from_env()` | How the function was started: `on-demand`, `provisioned-concurrency` or `snap-start` |
 | `AWS_REGION` | `Function.from_env()`, and [the library](#read-by-the-library) | The region the function runs in |

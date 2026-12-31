@@ -1,6 +1,6 @@
 ---
 title: Errors
-description: aws.Error - its kinds, codes, the constants generated from the model, the members of an error read with error.of, the kind of a wait that fails, and what makes an error retryable.
+description: aws.Error - its kinds, codes, the constants generated from the model, the members of an error read with error.of, an answer without a code, the kind of a wait that fails, and what makes an error retryable.
 ---
 
 # Errors
@@ -13,7 +13,8 @@ Every operation of every service fails with one type, `aws.Error`. It is an ordi
 
 ## Matching an error of the service
 
-An error that AWS answered with has the kind `Service` and the service's own code. The generator
+An error that AWS answered with has the kind `Service` and the service's own code, or an empty one
+where [the service sent none](#status-codes). The generator
 writes a constant for each code the model names, in the `error` namespace of the package:
 
 <<< @/../examples/guide.blood#errors-match{blood}
@@ -61,9 +62,9 @@ which holds the structure of the error, and `Unknown`.
   `Error` element in restXml, awsQuery and ec2Query, from the CBOR map in rpcv2Cbor. In restJson1
   an error is read as an output is, so a member that travels in a header is read too:
   `retry_after_seconds` of Lambda's `TooManyRequestsException` is the `Retry-After` header.
-- **Reading never fails.** `of` returns a value, with no `fails`. A body that cannot be read, or
-  that is not what the model describes, gives the variant of the code with no member of the body
-  set.
+- **Reading never fails, and every member is an `Option`.** `of` returns a value, with no `fails`.
+  A member the service did not send is `.None`. A body that cannot be read, or that is not what the
+  model describes, gives the variant of the code with no member of the body set.
 - **The message of the structure is the message of the error.** A service may spell the member
   another way than its model does, `message` for `Message`. A text member of the body that the
   model calls `message` or `errorMessage`, in any case, takes `e.message` when it was not read.
@@ -85,7 +86,7 @@ The kind says which stage failed, and so who has to act:
 | Kind | Meaning |
 |---|---|
 | `Service` | AWS answered, with a status that is not 2xx. `code`, `message`, `status` and `request_id` are the service's |
-| `Transport` | No answer: the connection could not be opened, broke, or ran out of time. Also an answer whose body does not have [the checksum it states](/guide/s3#checksums): `ChecksumMismatch` |
+| `Transport` | No answer: the connection could not be opened, broke, or ran out of time. Also an answer whose body does not have [the checksum it states](/guide/s3#checksums), `ChecksumMismatch`, or states only one that cannot be computed here, `ChecksumNotVerified` |
 | `Credentials` | No credentials were found, or they could not be resolved in time; or a service that takes a bearer token was given none. Also credentials that cannot be written into a header: `InvalidCredentials` |
 | `Signing` | The request could not be signed |
 | `Serialization` | A request could not be written, or an answer was not what the model describes |
@@ -128,18 +129,20 @@ These are all of them, read from the sources when this site is built:
 
 A service can answer with an error status and send no code with it, in a body or in a header. The
 answer to a `HEAD` request is the common case, since it has no body: a missing object of Amazon S3
-answers `head_object` with a bare 404. The error then has the kind `Service`, and its code is the
-name of the HTTP status. Each of these names has a constant in `aws.error`, and all of them are
-stable. They are codes of the kind `Service`, so `e.is` matches them:
+answers `head_object` with a bare 404. The error then has the kind `Service` and an empty
+`code`: no name is made up for it. `e.has_code()` says so, `e.is("")` is false, and `describe()`
+prints `service error without a code (HTTP 404)`. Ask for the status:
 
 ```blood
-if e.is(aws.error.NOT_FOUND) { ... }
+if e.kind == .Service && e.status == 404 { ... }
 ```
 
-<!--@include: @/.vitepress/excerpts/error-status-codes.md-->
+Two answers have a code all the same, the ones the AWS SDK for Java gives one: a 404 to S3's
+`HeadObject` is `NoSuchKey`, and a 404 to `HeadBucket` is `NoSuchBucket`. Any other status of those
+two operations has none.
 
-An error response that carries a code has that code and none of these, whatever its status. Up to
-0.7.0 the names were the same texts without constants, so `e.is("NotFound")` still matches.
+Up to 1.8.1 such an error had a code named after its status, `NotFound` for one, with a constant in
+`aws.error`. Those names and constants are gone: [Upgrading](/guide/upgrading#to-2-0-0) has the list.
 
 Up to 0.7.0 the codes were texts written where they were made, and a few had constants in `aws`
 and in `aws.rules`. Two codes have another value in 1.0.0: `CrtFailure` is `TransportFailed`, and
@@ -151,6 +154,18 @@ Some of them, in more words:
 - `ChecksumMismatch`: the body of an answer does not have the checksum the answer states. The
   message names the algorithm, the checksum that was found and the one that was stated. `status` is
   that of the answer, 200 for one, when the answer came whole, and `request_id` is the answer's.
+- `ChecksumNotVerified`: the answer states a checksum, and none that this library computes: an MD5
+  or one of the XXHASH family alone. The AWS SDK for Java hands such an answer over unchecked. See
+  [Checksums](/guide/s3#checksums).
+- `InvalidFlag`: one of the five switches of the environment, `AWS_USE_FIPS_ENDPOINT` for one,
+  holds something other than `true` or `false`. `aws.Config.from_env()` fails with it, and the
+  message names the variable. See [Configuration](/guide/configuration#switches).
+- `InvalidRetryPolicy`: a number of tries or a delay of an `aws.RetryPolicy` is 0. The first call
+  fails with it, and the message names the field.
+- `NoRandomBytes`: the system gave no random bytes for an idempotency token, or for the pause or the
+  invocation id of a retry layer. Nothing else is taken in their place.
+- `PageTokenRepeated`: an answer names the token its page was asked with, or says that there is more
+  and names no token. See [Pages from the model](/guide/pagination-concurrency#pages).
 - `NoPresigning`: the `aws.Call` or the `aws.Signer` in scope [presigns nothing](/guide/s3#presigned).
 - `InvalidRequest`, from `aws.Call.presign`: the request is marked as one whose body comes
   afterwards or as one of HTTP/2, and such a request is not presigned.
@@ -162,8 +177,8 @@ Some of them, in more words:
   operation has no discovered endpoint, or one that is not `https://` and a host name. No other
   call is sent anywhere but where its rules say. Only `aws.Call.Discovery` makes such an address.
   See [Endpoint discovery](/guide/endpoints#discovery).
-- `NoSigV4A`: the endpoint of the call takes Signature Version 4A alone, and the signer in the
-  stack signs Signature Version 4 alone, as `aws.Signer.SigV4` does. The layers of `aws.crt` sign
+- `NoSigV4A`: every signature the endpoint of the call takes is one of Signature Version 4A, and
+  the signer in the stack signs Signature Version 4 alone, as `aws.Signer.SigV4` does. The layers of `aws.crt` sign
   both. See [How an endpoint is signed](/guide/endpoints#sigv4a).
 - `NoS3ExpressSession`: the call goes to a directory bucket, whose calls are signed with a
   session, and no `aws.Call.S3Express` is in the stack. The message names the layer and the setting
@@ -184,12 +199,16 @@ Some of them, in more words:
 - `InvalidRequest`, from an upload: the upload names a checksum algorithm, or goes to an
   operation that requires a checksum, and no trailer can carry the checksum: the call goes over
   plain HTTP, or its options give a SHA-256, or it carries a token in place of a signature. Nothing
-  is sent. The message says to state the checksum in the input or to send the body whole.
+  is sent. The message says to state the checksum in the input or to send the body whole. Also an
+  upload over plain HTTP whose bytes no signature would cover, checksum or not: see
+  [Uploads](/guide/s3#upload-streamed).
 - `InvalidRegionalEndpoints`: `AWS_S3_US_EAST_1_REGIONAL_ENDPOINT` or
   `AWS_STS_REGIONAL_ENDPOINTS` holds a word that is neither `regional` nor `legacy`.
   `aws.Config.from_env()` fails with it, and the message names the variable.
 - `InvalidRegion`: also `AWS_SIGV4A_SIGNING_REGION_SET` or `sigv4a_signing_region_set` that is
-  not `*` or region names with commas between them, and a `source_region` of a
+  not `*` or region names with commas between them, a call to be signed with Signature Version 4A
+  for which [neither the settings nor the endpoint name a region](/guide/endpoints#sigv4a), and a
+  `source_region` of a
   [copy from another region](/guide/calling-services#presigned-copies) that is not a region name.
 - `NotProvided`: an operation of a generated service was called on a layer that does not give it.
   The message names the operation. A layer that stands in for a service in a test gives the
@@ -207,11 +226,14 @@ Some of them, in more words:
   `CrtStartFailed`.
 - `NoToken`: also what `aws.crt.Live` answers as an `aws.TokenProvider` when the IAM Identity
   Center session of the profile has no token that holds: the message says to run `aws sso login`.
-  See [A token that is asked for](/guide/credentials#token-provider).
+  See [A token that is asked for](/guide/credentials#token-provider). And
+  [`AWS_BEARER_TOKEN_BEDROCK`](/guide/credentials#bearer) set to nothing or to blanks, or read
+  for a service that has no such variable.
 - `NoCredentials`: also a profile whose IAM Identity Center or `aws login` session gives no
   credentials. See [what you see when a session has ended](/guide/credentials#sso).
 - `UnsupportedAuth`: no longer what a Multi-Region Access Point or a directory bucket fails
-  with. It is a way of signing this client does not know, a stream of events or a presigned URL
+  with. It is a way of signing this client does not know, wherever it stands among those an endpoint
+  takes, a stream of events or a presigned URL
   for an endpoint that is not signed with `sigv4`, and a copy from another region whose endpoint
   is not signed with `sigv4`.
 - `NoEndpointDiscovery` and `EndpointDiscoveryFailed`: see
@@ -249,13 +271,13 @@ the service's protocol writes it:
   `__type` or `code` of the body, without its namespace: `com.amazonaws.sqs#QueueDoesNotExist` is
   `QueueDoesNotExist`. The message is the body's `message`, `Message` or `errorMessage`.
 - **XML protocols** (restXml, awsQuery, ec2Query): the `Code` and `Message` of the `Error` element.
-  A body that is not XML, as the page of a proxy is, is the message itself under a code that names
-  the status: its first 4096 bytes since 1.7.1, with `... (cut: the first 4096 of N bytes)` after
+  A body that is not XML, as the page of a proxy is, is the message itself, and the code is empty:
+  its first 4096 bytes since 1.7.1, with `... (cut: the first 4096 of N bytes)` after
   them where it is longer.
 - **rpcv2Cbor**: the `__type` of the CBOR body, without its namespace, and its `message`. The header
   and the `code` member that name an error in the JSON protocols are not read here.
-- **A response with no body to read**, as the answer to a `HEAD` request is: a code that names the
-  status. 404 is `NotFound`, 403 is `Forbidden`, 412 is `PreconditionFailed`.
+- **A response that names no code**, as the answer to a `HEAD` request does: an empty code, whatever
+  the protocol. [An error response without a code](#status-codes) has the two exceptions of S3.
 
 The request id is the `x-amzn-requestid` or `x-amz-request-id` header, or the `RequestId` of an XML
 error document. Quote it when you ask AWS about a failed call.
@@ -264,11 +286,13 @@ error document. Quote it when you ask AWS about a failed call.
 
 `retryable` says whether sending the same request again can succeed. It is `true` for:
 
-- throttling: status 429, and the codes services use for it, such as `ThrottlingException`,
-  `TooManyRequestsException`, `ProvisionedThroughputExceededException`, `RequestLimitExceeded` and
-  `SlowDown`;
-- failures of the service itself: status 500, 502, 503 and 504, and codes such as `InternalFailure`,
-  `ServiceUnavailable` and `RequestTimeout`;
+- throttling: status 429, and the codes the AWS SDK for Java takes for it, such as
+  `ThrottlingException`, `TooManyRequestsException`, `ProvisionedThroughputExceededException`,
+  `RequestLimitExceeded`, `LimitExceededException` and `SlowDown`;
+- failures of the service itself: status 500, 502, 503 and 504, and the codes `InternalError`,
+  `RequestTimeout`, `RequestTimeoutException` and `PriorRequestNotComplete`;
+- credentials that ran out: `ExpiredToken` and `ExpiredTokenException`, except from a service whose
+  model declares the code as an error of its own, as STS does;
 - failures of the transport: `Timeout` and `ConnectionError`. A call that was ended from outside, by
   a `with_timeout` around it or by the cancellation of its task, fails as `Cancelled`, which is not
   retryable. Neither is one that was made when its scope was cancelled already, and was not sent.
@@ -278,7 +302,7 @@ error document. Quote it when you ask AWS about a failed call.
 
 It is also `true` for an error the model of the service marks as one another try can
 get past (`smithy.api#retryable`), whatever its status, and since 1.7.1 for
-`IDPCommunicationError` of AWS STS, which the AWS SDKs retry without a mark: see
+`IDPCommunicationError` of AWS STS, which the AWS SDK for Java retries without a mark: see
 [What a model marks retryable](/guide/retries-logging#model-marks).
 
 `ChecksumMismatch` is retryable when the answer came whole. `aws.Call.Live` checks such an answer
@@ -298,14 +322,16 @@ An answer that is [read as it arrives](/guide/streams) can fail after its call h
 failure is then that of the read, `next()` or `read()`, and it is an `aws.Error` like any other:
 
 - A service that ends a stream of events with an error fails the `next()` that meets it, with
-  `kind: .Service` and the code of the error. `status` is `0`, because the response began as a
+  `kind: .Service` and the code of the error, empty where the message names none. `status` is `0`, because the response began as a
   success, and `request_id` is that of the response. Its
   `body` is the payload of the message that carried the error, and
   [`error.of`](#members) reads the members of the error from it.
 - A connection that breaks inside a body fails the read as `ConnectionError`, and a wait for more
   that runs out as `Timeout`, after which [the read can be asked again](/guide/streams#waiting).
   Both carry the `request_id` of the response, and no status.
-- An event that cannot be read fails as `MalformedEvent`, a `Serialization` error.
+- An event that cannot be read fails as `MalformedEvent`, a `Serialization` error, and so does a
+  message that does not say what it is. An event the client does not know is
+  [handed over](/guide/streams#events) and no failure.
 - A body whose answer stated a checksum fails at its end as `ChecksumMismatch`, a `Transport`
   error with `retryable: false`, when the bytes that were handed over do not have it.
   The `next()` that would have answered `.None` fails, and fails again each time it is asked.

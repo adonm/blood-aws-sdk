@@ -63,8 +63,13 @@ Which derives a structure needs depends on the protocol, because the protocol de
 | awsQuery, ec2Query | `aws.Query` | `aws.Xml` | `@aws.Query(...)` and `@aws.Xml(...)` |
 | rpcv2Cbor | `aws.Cbor` | `aws.Cbor` | `@aws.Cbor(name: "...")` |
 
-All of them also derive `Default`, and give optional members the default `.None`, so that a request
-names only what it sets.
+Optional members have the default `.None`, so that a request names only what it sets. A structure whose
+members all have a default can derive `Default` as well. Leave a required member of a request
+without one, as the generator does: the compiler then refuses a request that does not name it.
+
+What an answer leaves out is for you to say. A member that is an `Option` is `.None` then. With a
+plain field, `std.Json` takes the default of the field and fails as `MalformedResponse` where it has
+none.
 
 In a JSON service, as above, a member is renamed to its name in the model, and `omit_empty: true`
 keeps an unset member out of the request.

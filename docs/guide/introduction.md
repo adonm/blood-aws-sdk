@@ -57,7 +57,8 @@ once, where the program starts:
 - **A promise, from 1.0.0 on**: a program written against one release keeps compiling with the
   later ones of the same major version. [Compatibility](/project/compatibility) says what that
   covers and what it cannot. A program on 1.6.0 moves to Blood 0.0.26 with 1.7.0:
-  [From 1.6.0 to 1.7.0](/guide/upgrading#to-1-7-0). Code written for 0.7.0 changes first:
+  [From 1.6.0 to 1.7.0](/guide/upgrading#to-1-7-0). 2.0.0 is a new major version, and a program on
+  1.x changes for it: [From 1.x to 2.0.0](/guide/upgrading#to-2-0-0). Code written for 0.7.0 changes first:
   [Upgrading from 0.7 to 1.0](/guide/upgrading).
 
 ## What the research found

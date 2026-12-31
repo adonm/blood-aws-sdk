@@ -61,7 +61,7 @@ This is the client the runtime's tests declare for it:
 
 <!--@include: @/.vitepress/excerpts/keys-api.md-->
 
-`retryable`, `throttling`, `discovery` and `discovered` may all be left out:
+`retryable`, `throttling`, `token_errors`, `discovery` and `discovered` may all be left out:
 [What a model marks retryable](/guide/retries-logging#model-marks).
 
 `discoverable` lists the operations that
@@ -104,7 +104,7 @@ model says in `aws.protocols#httpChecksum`, and each names headers:
   `aws.Config.response_checksums` says `.WhenRequired`.
 - `checksum_answers` lists the algorithms an answer can state, with a space between them. The body
   of an answer is checked against the first of them that the answer has a header for and the client
-  computes.
+  computes. An answer with a header for others alone fails as `ChecksumNotVerified`.
 
 The generator writes `checksum` and `checksum_algorithm` on an `_upload` function too,
 and the checksum travels in a trailer.

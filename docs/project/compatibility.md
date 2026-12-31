@@ -74,7 +74,7 @@ checked-in clients. They are released together, at one commit.
 |---|---|---|
 | **A patch**, 1.0.x | Fix. Carry an update of AWS's models that [only adds](#generated) to the checked-in clients. Follow a new Blood that [asks nothing of a program](#blood) | Compiles unchanged, if it follows [the rules below](#your-side) |
 | **A minor**, 1.x.0 | Add. Carry an update of the models that changes or removes, listed line by line. Follow a new Blood. Change a default that follows the AWS SDKs. Rename a diagnostic error code or a support item | Compiles unchanged, but for the changes its release notes list under the models and under Blood |
-| **A major**, 2.0.0 | Change or remove anything | Follows a page that says how to move, as [Upgrading](/guide/upgrading) does for 1.0.0 |
+| **A major**, 2.0.0 | Change or remove anything | Follows a page that says how to move, as [Upgrading](/guide/upgrading) does for 1.0.0 and [for 2.0.0](/guide/upgrading#to-2-0-0) |
 
 So a minor is not free of breaks. It breaks source in two cases and no other: AWS changed a model
 in a way that is no addition, or Blood refused code it took before. Both are listed in the notes
@@ -205,8 +205,9 @@ then on, and it is not generated again when you move to a newer release.
   of any earlier release of that major wrote. You can move the runtime without generating again.
   [`scripts/check-generator-compat.sh`](/reference/scripts#check-generator-compat) checks it in
   CI, for the releases listed in <SourceLink path="api/generator-compat.txt" />. The list holds
-  `v1.0.0`, the first release of the major, `v1.1.0`, `v1.2.0`, `v1.3.0`, `v1.4.0`, `v1.5.0` and `v1.6.0`: code written by the generator of 0.7.0
-  or earlier is not kept compiling.
+  `v1.0.0` and every minor of 1.x while 1.x is the major, and starts again with 2.0.0: a client
+  written by a generator of 1.x does not compile against 2.0.0, and is
+  [generated again](/guide/upgrading#to-2-0-0).
 - **Generating again can change it.** A later generator reads later models. What it writes can
   differ in the ways a minor allows for a checked-in client, whatever the kind of the release.
   `--models-commit` generates from the models you had.
@@ -236,16 +237,15 @@ Every operation fails with `aws.Error` and nothing else. Its fields and the vari
 `aws.ErrorKind` are covered. The codes of the errors the library makes itself are the constants of
 `aws.error`, and each says in its doc comment which promise it has:
 
-| Promise | Meaning | In 1.0.0 |
+| Promise | Meaning | In 2.0.0 |
 |---|---|---|
-| **Stable** | A program may react to it. For the whole of a major version the code keeps its value and its meaning, and the failure it names keeps this code | 32 codes. 15 that the client makes: `Timeout`, `ConnectionError`, `Cancelled`, `ResponseTooLarge`, `ChecksumMismatch`, `NoCredentials`, `NoToken`, `CredentialsChanged`, `NoRegion`, `StreamEnded`, `UploadCut`, `WaiterTimeout`, `WaiterFailed`, `Offline`, `NotProvided`. And the 17 names of [an error response without a code](/guide/errors#status-codes), `NotFound`, `Forbidden`, `PreconditionFailed` and the others, which have the kind `Service` |
-| **Diagnostic** | It tells a person what went wrong, and a test what it provoked. A minor may rename it, split it or make the failure another code | The 47 others |
+| **Stable** | A program may react to it. For the whole of a major version the code keeps its value and its meaning, and the failure it names keeps this code | 16 codes: `Timeout`, `ConnectionError`, `Cancelled`, `ResponseTooLarge`, `ChecksumMismatch`, `ChecksumNotVerified`, `NoCredentials`, `NoToken`, `CredentialsChanged`, `NoRegion`, `StreamEnded`, `UploadCut`, `WaiterTimeout`, `WaiterFailed`, `Offline`, `NotProvided`. The 17 names 1.x gave [an error response without a code](/guide/errors#status-codes), `NotFound` and the others, are gone: such an error has no code |
+| **Diagnostic** | It tells a person what went wrong, and a test what it provoked. A minor may rename it, split it or make the failure another code | The 50 others |
 
 A new code may appear in a minor. [Errors](/guide/errors#codes-made-on-this-side) lists every
 code with its promise.
 
-`e.failed_as(code)` matches a code the client made, and `e.is(code)` a code of a service, the 17
-names included.
+`e.failed_as(code)` matches a code the client made, and `e.is(code)` a code of a service.
 
 The codes of an error a service answers with are the service's own, and come from its model.
 `aws.Error.message` and what `describe()` prints are for people: their text is not covered.
@@ -257,7 +257,7 @@ observe is not.
 
 **A default that follows the AWS SDKs may change in a minor**, when the SDKs change it, with a line
 in the release notes. That is what makes it the SDKs' default. Today these are the defaults of
-`aws.RetryPolicy` (three tries, 500 ms, 20 seconds, a quota of 500), which checksum is computed
+`aws.RetryPolicy` (three tries, 50 ms, a second after a throttling error, 20 seconds, a quota of 500), which checksum is computed
 when none is named, when an answer is checked against a checksum, and the settings that
 `aws.Config.from_env` reads the way the SDKs read them. A program that needs one of them to stay
 names the value.
@@ -286,8 +286,8 @@ These may change in any release:
 - what a reader does with an answer no service is meant to send, where no page says it. What
   the pages do say is covered: [a JSON member given twice](/project/limits#json-twice) and a union
   with more than one member set are refused, by every reader;
-- how a date beyond what a timestamp holds is sent back. It is read as the end of the range, and
-  `aws.is_far_future` and `aws.is_far_past` tell it: those two functions are covered.
+- which text a date in an answer may have beside the form of its member. That a date beyond what a
+  timestamp holds [is refused](/project/limits#dates) is covered.
 
 ## When Blood moves {#blood}
 
@@ -601,7 +601,8 @@ That is what one maintainer can keep.
   a run: [A Lambda function](/guide/lambda). The promise
   does not say that Lambda takes the archive, starts the program or reads its answers as the
   emulator does. The event structures follow the events AWS documents: a member AWS adds is
-  added in a minor release, with a default, and one AWS stops sending stays, and is read as empty.
+  added in a minor release, with a default. One AWS stops sending stays: it is `.None` where it is an
+  `Option`, and an event without it is refused where it is required.
 - **The line a generated client records its generator in**, new in 1.1.0: the
   `// Generator: aws.codegen ...` comment in [`service.blood`](/reference/generated-packages).
   Neither its presence nor its format is covered. It is a comment: no program compiles

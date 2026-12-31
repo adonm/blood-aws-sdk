@@ -149,8 +149,9 @@ Such a test of an S3 `put_object` or `get_object` sees the
 [checksum headers](/guide/s3#checksums) the real `aws.Call.Live` adds: `x-amz-sdk-checksum-algorithm`
 and `x-amz-checksum-crc32`, or `x-amz-checksum-mode`. A fake `aws.Call` sees none of them, since it
 stands where `aws.Call.Live` would add them. And an answer a fake transport gives with an
-`x-amz-checksum-` header is checked against its body, by `aws.Call.Live`: an answer a fake
-`aws.Call` gives whole is not checked.
+`x-amz-checksum-` header is checked against its body, by `aws.Call.Live`, or fails as
+`ChecksumNotVerified` where the client does not compute that checksum: an answer a fake `aws.Call`
+gives whole is not checked.
 
 ## Code that reads a stream {#streams}
 
@@ -408,6 +409,11 @@ What the script sets is all a program of yours needs to reach an emulator you st
 region, `AWS_ENDPOINT_URL`, `AWS_CA_BUNDLE` for the certificate the emulator publishes, and
 `AWS_SHARED_CREDENTIALS_FILE` and `AWS_CONFIG_FILE` for the keys the emulator makes. See
 [Scripts](/reference/scripts#integration).
+
+The script names the emulator by its number, `https://127.0.0.1:` and a port, and S3's rules put the
+bucket in the path there. An address with a name, `https://localhost:4566` for one, gets
+`bucket.localhost`: a program that calls S3 at such an address says
+[`s3_addressing_style: .Path`](/guide/endpoints#s3-settings).
 
 A test that passes against the emulator has met the emulator. [What is tested](/project/testing#emulator)
 says what it stands in for, and what it cannot serve.

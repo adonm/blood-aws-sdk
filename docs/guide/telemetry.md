@@ -620,7 +620,8 @@ rules from a stand-in on every push, over HTTP, signed. On AWS, in the part `tel
 [proof on AWS](/project/aws-proof#ran), which passed, it fetched the rules of an account from
 X-Ray, decided by one of them, and X-Ray took its report twice. X-Ray assigns a quota when it
 chooses to, and assigned none in the first run. On the run of 29 December 2026 it assigned the
-rule of the run one after the second report, and the rule no longer borrowed. That quotas are
+rule of the run one after the second report, and the rule no longer borrowed. Those runs were of
+1.7.0, whose rules did not go back to borrowing once a quota had ended. That quotas are
 read as X-Ray means them is not claimed from that
 ([Not verified](/project/limits#telemetry)).
 
@@ -670,7 +671,7 @@ and
 | What a rule matches on | The name and the type of the service, the host, the HTTP method, the path of the URL, the ARN of the resource, and attributes, each against a pattern | [Sampling rule options](https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html#xray-console-sampling-options), and the fields of [`SamplingRule`](https://docs.aws.amazon.com/xray/latest/api/API_SamplingRule.html) |
 | Patterns | `*` is any run of characters, an empty one too; `?` is one character; anything else is itself. Upper and lower case do not differ: `get` matches `GET` | "String values can use wildcards to match a single character (?) or zero or more characters (*)" ([same page](https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html#xray-console-sampling-options)). AWS's page does not say whether case counts; the AWS X-Ray SDKs match without regard to it, [below](#xray-sampling-differs) |
 | The reservoir, before a quota | A rule with a reservoir records the first request of each second, and its fixed rate decides for the others | "borrow one trace per second from the reservoir until X-Ray assigns a quota. Before receiving a quota, record the first request each second, and apply the fixed rate to decide whether to record additional requests" ([API page](https://docs.aws.amazon.com/xray/latest/devguide/xray-api-sampling.html)) |
-| The quota | So many requests a second, until the time the quota holds to. Then the reservoir gives nothing, and the fixed rate decides alone, until the next quota: a rule that had a quota does not go back to borrowing | "ReservoirQuota", "ReservoirQuotaTTL" of [`SamplingTargetDocument`](https://docs.aws.amazon.com/xray/latest/api/API_SamplingTargetDocument.html) |
+| The quota | So many requests a second, until the time the quota holds to. Then the rule borrows one request a second again, until the next quota. A target that has a time and no quota, or a quota and no time, changes the one it has | "ReservoirQuota", "ReservoirQuotaTTL" of [`SamplingTargetDocument`](https://docs.aws.amazon.com/xray/latest/api/API_SamplingTargetDocument.html). The borrowing after a quota is the AWS X-Ray SDK for Java's (`CentralizedRule`) |
 | The report | Every 10 seconds, or the interval X-Ray names: for each rule, how many requests matched, how many were recorded, and how many of those were borrowed | [`GetSamplingTargets`](https://docs.aws.amazon.com/xray/latest/api/API_GetSamplingTargets.html), [`SamplingStatisticsDocument`](https://docs.aws.amazon.com/xray/latest/api/API_SamplingStatisticsDocument.html): "Results are for the last 10 seconds unless the service has been assigned a longer reporting interval" |
 | When the rules are fetched again | Every 5 minutes, and at once when an answer to a report says a rule changed since (`LastRuleModification`) | "If the sampling rule configuration changed since the service last retrieved it, the service should call GetSamplingRules" ([`GetSamplingTargets`](https://docs.aws.amazon.com/xray/latest/api/API_GetSamplingTargets.html)). The 5 minutes are the OpenTelemetry sampler's |
 | The default | The first request of each second, and 5% of the others: before the rules were fetched, when they cannot be, an hour after they last were, and for a request no rule matches | "By default, the SDK records the first request each second, and five percent of any additional requests" ([Configuring sampling rules](https://docs.aws.amazon.com/xray/latest/devguide/xray-console-sampling.html)). The hour is the OpenTelemetry sampler's |
@@ -682,7 +683,7 @@ at the commit of that link). Its tests of matching, of the reservoir, of the ord
 targets are in <SourceLink path="aws/xray_sampler/rules_tests.blood" />, each under the name
 of the file and the test it was taken from, with the numbers of the original.
 
-<a id="xray-sampling-differs"></a>It differs from that sampler in five things:
+<a id="xray-sampling-differs"></a>It differs from that sampler in seven things:
 
 - **The first request is recorded.** A reservoir that is borrowed from, and the one of the
   default, start with their second saved up, so a program records the first request it
@@ -705,17 +706,19 @@ of the file and the test it was taken from, with the numbers of the original.
   too, they are dropped, so a report never holds more than the decisions of two intervals,
   however long X-Ray cannot be reached. A rule that changed starts over and one that did not
   keeps its reservoir, as in that sampler.
+- **A quota that has ended turns back into borrowing.** After `ReservoirQuotaTTL`, and until X-Ray
+  assigns the next quota, the reservoir gives one request a second, as in the AWS X-Ray SDK for
+  Java. In the OpenTelemetry samplers, and here up to 1.8.1, it gives nothing then.
+- **A rule X-Ray sent in part is left out.** A rule without its priority, its fixed rate, the size
+  of its reservoir or one of its six patterns decides nothing: no value is made up for it.
 - **No sampling boost.** A rule's `SamplingRateBoost`, which has X-Ray raise the rate of a
   rule while it sees anomalies, is read and not acted on: the sampler reports no boost
   statistics and takes no boost from the targets.
 
-And in one thing it is as both OpenTelemetry samplers are, and not as the AWS X-Ray SDKs:
-**a quota that has ended does not turn back into borrowing.** After `ReservoirQuotaTTL`, and
-until X-Ray assigns the next quota, the reservoir of the rule gives nothing and its fixed
-rate decides alone. The AWS X-Ray SDK for Java borrows one request a second again in that
-time (`CentralizedRule`). With a report every ten seconds the gap is short unless X-Ray
-cannot be reached; then a rule with a fixed rate of 0 records nothing until, an hour after
-the last fetch, the default takes over.
+Two things fail that went unsaid up to 1.8.1. The sampler reports to X-Ray under a random name: where
+the system gives no random bytes for one, it fails as `InvalidInput`, and `client_id` of its options
+takes a name of yours. And an account whose rules take more than 100 pages fails the fetch, where
+the rules of the first hundred stood for all of them.
 
 `Sampler.refresh` says in `wait_ms` when something is due again, and never less than a
 second: a loop that sleeps what it is told does not spin, whatever state the sampler is in.

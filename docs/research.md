@@ -246,7 +246,7 @@ of an output from the response, and `aws.HttpValue` says how a value is written 
 query string or a header.
 
 ```blood
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct DeleteScheduleInput {
     @aws.Http(label: "Name")
     pub name: str
@@ -373,14 +373,16 @@ evaluates them:
   prefix for the same reason.
 - **An endpoint the client cannot sign for is refused.** The rules offer ways of signing in
   their order of preference. Since 0.6.0 the client knows `sigv4`, `sigv4a` and
-  `sigv4-s3express`. It takes `sigv4` where an endpoint offers it, the CRT signs SigV4A, and a
-  layer, `aws.Call.S3Express`, asks for the session of a directory bucket. A way of signing of
+  `sigv4-s3express`. It took `sigv4` wherever an endpoint offered it until 2.0.0, which goes by
+  the order of the rules and passes over SigV4A only for a signer that has none. The CRT signs
+  SigV4A, and a layer, `aws.Call.S3Express`, asks for the session of a directory bucket. A way of signing of
   another name fails the call with `UnsupportedAuth` before anything is sent. Up to 0.5.0 that
   was what a Multi-Region Access Point and a directory bucket failed with.
 
-Two choices differ from the SDKs. With `endpoint_url` an S3 bucket always goes in the path,
-because an emulator or a proxy seldom answers under `bucket.its-host`; the SDKs would need
-`forcePathStyle` for that. (Since 0.6.0 `s3_addressing_style: .Virtual` puts it in the host name.) And up to 0.4.0 the rules never got the account of the credentials
+Two choices differed from the SDKs. Up to 1.8.1 an S3 bucket went in the path with `endpoint_url`,
+because an emulator or a proxy seldom answers under `bucket.its-host`; the SDKs need
+`forcePathStyle` for that. Since 2.0.0 it goes in the host name here too, and
+`s3_addressing_style: .Path` puts it in the path. And up to 0.4.0 the rules never got the account of the credentials
 or an account endpoint mode, so DynamoDB and EventBridgeV2 stayed on their regional endpoints.
 Since 0.5.0 they get both, and a call to DynamoDB, DynamoDB Streams,
 EventBridgeV2 or Kinesis goes to the endpoint of the account when the credentials name one:
@@ -697,10 +699,9 @@ Known gaps in what is generated, beyond the protocols:
 - 4,227 structures in 352 services are a JSON body with a timestamp. Since 1.0.0 a timestamp is
   `std.time.Timestamp`, for which `std.Json` has no form, so the generator writes the `impl` of
   each out, and the generated lines went from 1,883,709 in 0.7.0 to 2,083,785, most of it for this.
-- A required member missing from a response decodes as its zero value, not as an error.
-  Since 0.5.0 it decodes as the model's default where the model
-  gives one that is not the zero value, except as a member of a REST output itself or of a
-  REST error.
+- A required member missing from a response is `.None` since 2.0.0, where every member of an answer
+  is an `Option`. Before, it decoded as its zero value, and from 0.5.0 as the model's default where
+  the model gives one, which a program could not tell from what the service sent.
 
 ## What Blood made easy, and what it made hard
 
@@ -1124,8 +1125,9 @@ arrive. What remains, in rough order of value:
    standard and adaptive retry strategies with retry quotas were on this
    list. Since 0.5.0 they are layers
    written in Blood, `Call.Retry` (`Call.Retry.Standard` up to 0.7.0) and `Call.Retry.Adaptive`, with the numbers of
-   `aws-c-io` for the quota and the backoff. The constants of the adaptive rate limiter were
-   written from memory, not checked against the source of an SDK, and nothing of it had met
+   `aws-c-io` for the quota and the backoff until 2.0.0, and since then with those of the AWS SDK
+   for Java v2, for the adaptive rate limiter too, whose constants had been
+   written from memory. Nothing of it had met
    AWS until 1.7.0, when the part `load` of the proof on AWS held `Simple`, the standard strategy
    and the quota to their numbers on a table DynamoDB throttles; of the adaptive strategy it
    records what it did and holds it to nothing.

@@ -122,7 +122,8 @@ For a CBOR service, where `target_prefix` is the name the path of every operatio
 with `smithy.api#retryable`, and `throttling` those of them it marks as throttling. A service
 whose model marks none has neither key.
 [What a model marks retryable](/guide/retries-logging#model-marks) says what the runtime does
-with them.
+with them. `token_errors`, new in 2.0.0, lists which of `ExpiredToken` and `ExpiredTokenException`
+the model declares as errors of its own, as that of STS does: those are not retried for their code.
 
 ### Operations that answer as they arrive {#streams}
 
@@ -249,17 +250,20 @@ value:
 
 In all of them:
 
-- a member the model requires is a plain field, and any other member an `Option` that defaults to
-  `.None`;
-- a required member whose model gives it a default other than
-  the zero value has that default as its initializer, `pub port: i32 = 3128`. A literal may leave it
-  out: see [Limits](/project/limits#defaults);
+- in a structure that is only sent, a member the model requires is a plain field without an initial
+  value, and any other member an `Option` that defaults to `.None`. A structure with such a required
+  member does not derive `Default`, and a literal that leaves the member out does not compile. A
+  member that has a default in the model, and an idempotency token, is an `Option` though the model
+  requires it;
+- in anything a service answers with, every member is an `Option`, lists and maps included, whatever
+  the model requires. A structure that is both sent and answered is one type, and has the members of
+  an answer;
+- the defaults of the model are neither written into a structure nor sent: see
+  [Limits](/project/limits#defaults);
 - a list is a `Vec`, a map a `Map<str, V>`;
 - a timestamp is a `std.time.Timestamp`, whatever form it travels in. Where that form is not the
   one its place gives, the attribute of the member says it, `time: "date-time"`. A structure of a
-  JSON body with a timestamp has its [`impl std.Json` written out](#wide-json). A structure
-  whose timestamp is required has its `impl std.Default` written out as well, with the epoch for
-  that member, since the type has no `Default` to derive from. New
+  JSON body with a timestamp has its [`impl std.Json` written out](#wide-json). New
   in 1.0.0: see [Limits](/project/limits#timestamps);
 - a union is an `enum`: see [Unions](#unions);
 - a member that would make a structure hold itself is behind `aws.Boxed<T>`, and so is the value of
@@ -306,9 +310,9 @@ What reads one is written out under the `enum`, an `impl` of
 
 <<< @/.vitepress/excerpts/generated-event-union.blood
 
-`from_event` is given the name the message carries and its payload, and answers `.None` for a name it
-does not know, which `aws.Events` passes over: an event this client does not know is not handed over
-as `Unknown`. A member that is a blob or a text is the payload as it is; a structure is read from it
+`from_event` is given the name the message carries and its payload. For a name it does not know it
+answers the variant `Unknown` with that name, which `aws.Events` hands over like any other event. A
+member that is a blob or a text is the payload as it is; a structure is read from it
 in the protocol of the service. A member that the model marks as a header of the message is read
 from the headers: see [Events with header members](/guide/streams#event-headers).
 
@@ -393,7 +397,8 @@ calls the function of the runtime that reads a structure in the protocol of the 
 | restXml, awsQuery, ec2Query | `aws.internal.error_xml` | The children of the `Error` element, wherever the protocol puts it |
 | rpcv2Cbor | `aws.internal.error_cbor` | The CBOR map the body is |
 
-None of them fails: what cannot be read gives the structure of `Default`. Where the structure has a
+None of them fails: every member of such a structure is an `Option`, and what cannot be read is
+`.None`. Where the structure has a
 message, the arm then sets it from `e.message` if it was not read, because a service may spell the
 member another way than its model does. An error without a message has an arm of one line.
 
@@ -432,7 +437,9 @@ only where the model has such an operation. These are two of the seven functions
 
 A function calls its operation through the service, with the request `aws.Pages` holds. It then
 hands the token of the answer to `aws.internal.last_page`, which puts it into the request and says
-whether the page was the last. The comment names the two members in the words of the model. Which
+whether the page was the last, or fails as `PageTokenRepeated` for the token the page was asked with.
+For the operations [the AWS SDK for Java pages by a flag](/guide/pagination-concurrency#pages), the
+flag of the answer is looked at first. The comment names the two members in the words of the model. Which
 members they are comes from the trait of the operation, or else from that of the service. A token
 that is no string, as the key of `Scan` is, goes to `aws.internal.last_page_of`, which tells two
 tokens apart by their JSON.
@@ -462,7 +469,9 @@ down the part of an answer the paths of those waiters name, as a value JMESPath 
 in, under the names of the model: `Table.TableStatus` here, and not the rest of the table. The
 generator follows each path through the shapes of the model to find those members.
 
-An acceptor that goes by an error names the code as `aws.Error.code` holds it. For an awsQuery
+An acceptor that goes by the status of the answer (`aws.Acceptor.status`) is written for the waiters
+of Amazon S3, whose `HeadBucket` and `HeadObject` answer a failure without a code. An acceptor that
+goes by an error names the code as `aws.Error.code` holds it. For an awsQuery
 service that is the code of the error's `awsQueryError` trait where it has one.
 
 The generator does not write a waiter it cannot serve, and says so in its summary line: a path

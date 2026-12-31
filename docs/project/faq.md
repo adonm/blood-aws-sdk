@@ -163,7 +163,9 @@ It is a sound rule, and it costs two lines in `main`.
 ## How do I point it at an emulator?
 
 Set `AWS_ENDPOINT_URL`, and `AWS_CA_BUNDLE` if the emulator has its own certificate, and use
-`aws.Config.from_env()` and `aws.crt.Options.from_env()`. `scripts/integration.sh` does exactly that
+`aws.Config.from_env()` and `aws.crt.Options.from_env()`. An emulator of Amazon S3 that is reached by
+a name, and not by an address such as `127.0.0.1`, also needs `s3_addressing_style: .Path` in the
+`aws.Config`: a bucket goes into the host name otherwise. `scripts/integration.sh` does exactly that
 for AWS Emulator. See [Testing your code](/guide/testing#against-aws-emulator).
 
 ## Does it reach IAM, Route 53 and the other global services?

@@ -106,7 +106,7 @@ fn ask(request: aws.bedrockruntime.ConverseStreamRequest) needs { aws.bedrockrun
     loop {
         let .Some(event) = answer.next()? else { break }
         if event is .ContentBlockDelta(block) {
-            if block.delta is .Text(piece) {
+            if block.delta is .Some(.Text(piece)) {
                 std.sys.Stdio.write_out(piece) ?? ()
             }
         }
@@ -181,13 +181,13 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   generated package tells which error of the model it is, with its members: 6,049 errors in
   456 services. A union of a model is an `enum`.
 - **Retries like the SDKs'.** `aws.Call.Retry` is the standard retry strategy of the AWS SDKs:
-  full jitter, `Retry-After`, a retry quota. `aws.Call.Retry.Adaptive` adds a rate limit for a
+  full jitter, the pause a service asks for, a retry quota, with the numbers of the AWS SDK for Java. `aws.Call.Retry.Adaptive` adds a rate limit for a
   service that throttles, and `aws.Call.Retry.Simple` is a retry with nothing shared between
   calls. An error a model marks retryable is retried, and so is one Amazon S3 sends after a
   200.
 - **Flexible checksums and presigned URLs for Amazon S3.** A request whose body is at hand
   carries a CRC32, or the checksum of the algorithm it names, and an answer that states a
-  checksum is checked. `aws.s3.presign` has a function for each of 114 operations.
+  checksum is checked, or refused when the client cannot compute it. `aws.s3.presign` has a function for each of 114 operations.
 - **AWS's C runtime underneath.** HTTP, TLS, Signature Version 4 and the default credential
   chain are the AWS Common Runtime, the code under most official AWS SDKs. The whole boundary
   is one C file, with 39 functions for Blood to call.
@@ -202,7 +202,7 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
   stack, the ways S3 addresses a bucket, the endpoints of an account for DynamoDB and three
   other services.
 - **The rest of S3 and of signing.** Signature Version 4A through the CRT, for S3
-  Multi-Region Access Points and the few other endpoints that take nothing else. S3 directory
+  Multi-Region Access Points and the few other endpoints that ask for it. S3 directory
   buckets, with a layer that asks for their sessions. A checksum in a trailer behind a body
   that is written piece by piece to S3. A transfer manager for S3, `aws.s3transfer`. A layer
   that follows an S3 bucket to the region it is in, `aws.Call.S3Redirect`. The presigned URL
@@ -650,7 +650,7 @@ shows what changed in the API. Or declare the operations you need by hand, as
 Each protocol is one module of the runtime, and the generated code only says where things go:
 
 ```blood
-@derive(aws.RestInput, Default)
+@derive(aws.RestInput)
 pub struct DeleteScheduleInput {
     @aws.Http(label: "Name")                        // a segment of the path
     pub name: str
@@ -715,14 +715,15 @@ language in pure Blood. The answer is the URL and what to sign for:
 | S3, an access point ARN in `us-west-2` as the bucket | `name-123456789012.s3-accesspoint.us-west-2.amazonaws.com` | `us-west-2` |
 | S3 Control, account `123456789012` | `123456789012.s3-control.eu-west-1.amazonaws.com` | `eu-west-1` |
 | Kinesis `PutRecord` with a stream ARN | `123456789012.data-kinesis.eu-west-1.amazonaws.com` | `eu-west-1` |
-| Anything, with `endpoint_url` | that URL, an S3 bucket in its path | the client's region |
+| Anything, with `endpoint_url` | that URL, an S3 bucket in its host name, or in its path when the host is an IP address or `s3_addressing_style` is `.Path` | the client's region |
 
 The regional pattern `https://{service}.{region}.amazonaws.com` is wrong for 103 of the 458
 services in some partition, and for 96 of them in the commercial one, so this is what makes
 IAM, Route 53, CloudFront, WAF and the newer `api.aws` services reachable without an override.
 `aws.Config.from_env` reads `AWS_USE_FIPS_ENDPOINT` and `AWS_USE_DUALSTACK_ENDPOINT` next to
 the region and `AWS_ENDPOINT_URL`, and `AWS_ACCOUNT_ID_ENDPOINT_MODE`,
-`AWS_REQUEST_CHECKSUM_CALCULATION` and `AWS_RESPONSE_CHECKSUM_VALIDATION`.
+`AWS_REQUEST_CHECKSUM_CALCULATION` and `AWS_RESPONSE_CHECKSUM_VALIDATION`. A switch among them is
+`true` or `false`, and anything else is refused.
 
 A call to DynamoDB, DynamoDB Streams, EventBridgeV2 or Kinesis goes to the endpoint of the
 account of the credentials, `{account}.ddb.{region}.amazonaws.com` for DynamoDB, when the
@@ -806,8 +807,8 @@ discovery among them, has met the emulator or scripted peers alone.
   trailer, for S3 over HTTPS. It is never retried. Amazon S3 wants its length first; a service that signs the
   body, as Glacier and Lambda do, wants its SHA-256 first.
 - **SigV4A needs the CRT.** The layers of `aws.crt` sign SigV4A, for S3
-  Multi-Region Access Points and the few other endpoints that take nothing else. The signer
-  written in Blood refuses such a call. A bearer token is one you bring, or one read from an
+  Multi-Region Access Points and the few other endpoints that ask for it. The signer
+  written in Blood refuses a call that takes nothing else. A bearer token is one you bring, or one read from an
   IAM Identity Center session.
 - **Presigned URLs for Amazon S3 only.** `aws.s3.presign` has a function for
   each of 114 operations, and `aws.Call.presign` takes a request written by hand. The
@@ -822,7 +823,8 @@ discovery among them, has met the emulator or scripted peers alone.
   directory and reports no progress.
   A request
   whose body is at hand carries a CRC32, or the checksum of the algorithm it names, and an
-  answer that states a checksum is checked against its body. That puts new headers on
+  answer that states a checksum is checked against its body, or refused when it states only one the
+  client cannot compute. That puts new headers on
   `PutObject`, `UploadPart` and `GetObject` by default: a store that speaks S3's protocol and
   refuses them needs `request_checksums: .WhenRequired` and
   `response_checksums: .WhenRequired` in `aws.Config`. An operation that requires a checksum
@@ -836,8 +838,8 @@ discovery among them, has met the emulator or scripted peers alone.
   AWS Emulator one throttled call of Lambda is sent three times, and on AWS Lambda, in the
   proof, the same. The part `load` of the proof held `Simple`, the standard strategy and a
   retry quota to their tries and their pauses on a table DynamoDB throttles; of the adaptive
-  strategy it records what it did and holds it to nothing. The
-  constants of the adaptive rate limiter were written from memory of how the SDKs behave. A
+  strategy it records what it did and holds it to nothing. That was 1.7.0, and the pauses and the
+  costs have changed since, to those of the AWS SDK for Java. A
   default that follows the AWS SDKs may change in a minor version.
 - **The endpoints of an account and endpoint discovery have met no service in a check**, AWS or
   emulator: no part of the proof on AWS looks at either. Timestream needs the layer `aws.Call.Discovery`, and without it its 32 discovered
@@ -856,8 +858,8 @@ discovery among them, has met the emulator or scripted peers alone.
   without its content. End a `match` on a union or an enum of the library with `_`: a patch
   release may add a variant.
 - **Dates from 1677 to 2262.** A timestamp is a `std.time.Timestamp`. A date beyond it, the
-  `9999-12-31` a service sends for "never", is read as the end of the range, and
-  `aws.is_far_future` tells it from a real date.
+  `9999-12-31` a service sends for "never", fails the call as `MalformedResponse`, with the name of
+  the member.
 - **Not fuzzed: the C side.** The readers written in Blood are fuzzed. The shim and the CRT
   under it are not: that needs a harness in C.
 - **One error type.** Every operation fails with one `aws.Error`, and no signature says which
