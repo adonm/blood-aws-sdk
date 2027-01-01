@@ -565,7 +565,7 @@ whole or not at all: one that is longer than `max_backoff`, which was cut to it 
 is no number of seconds, which was passed over, fail the export with what the collector said. Both are
 this library's own choice. A collector that took the request and
 rejected some of its points says so in its answer, which is `Exported.rejected`, the number as the
-collector sent it (an `i64`), and `Exported.message`. A program that ends with points rejected has not
+collector sent it (an `i64`; from 2.1.0 a negative number fails the export), and `Exported.message`. A program that ends with points rejected has not
 sent its metrics whole, and an answer that cannot be read as one fails.
 
 ### Deltas {#otlp-deltas}

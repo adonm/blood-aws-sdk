@@ -519,9 +519,10 @@ blood check
 ```
 
 That is for a release written for the Blood the project is on already. Where the release moves
-to another Blood as well, as 1.8.1, 1.8.0 and 1.7.0 do, the second step is `blood pkg update`, once the new
+to another Blood as well, as 2.1.0, 1.8.1, 1.8.0 and 1.7.0 do, the second step is `blood pkg update`, once the new
 Blood is installed and pinned: Blood's own packages, where a project has some, then move to the
-tag of the new compiler. [Moving your project to Blood 0.0.28](#blood-0-0-28) has those lines for 1.8.1,
+tag of the new compiler. [Moving your project to Blood 0.0.29](#blood-0-0-29) has those lines for 2.1.0,
+[to Blood 0.0.28](#blood-0-0-28) those of 1.8.1,
 [to Blood 0.0.27](#blood-0-0-27) those of 1.8.0, and [to Blood 0.0.26](#blood-0-0-26) those of 1.7.0.
 
 The first step is needed either way: nothing else moves the tags. That was tried on Blood 0.0.25,
@@ -547,11 +548,35 @@ install the CRT of the new release: `baws crt install --version` or
 `scripts/install-crt.sh` again from a clone of the release: the first builds only what is no longer
 up to date.
 
+## Moving your project to Blood 0.0.29 {#blood-0-0-29}
+
+The library is written for Blood 0.0.29 from `v2.1.0`. Install Blood 0.0.29, write `v2.1.0` in the lines of
+`package.blood` that name this library, and run:
+
+```sh
+blood toolchain use 0.0.29
+blood pkg update
+blood check
+```
+
+The first line is required. Blood 0.0.29 refuses a project that is pinned to an older Blood:
+
+```text
+blood: ./package.blood pins Blood 0.0.28, which is older than the minimum allowed checkout pin 0.0.29
+```
+
+The grants in the workspace of the telemetry packages did not change for it. A project that depends on
+Blood's `crypto.awslc` itself adds `caps: [.Random]` to that dependency. Your code changes only if it
+uses a part of Blood that 0.0.29 changed: [What Blood 0.0.29 changes](/guide/upgrading#blood-2-1-0) lists
+those that a program with this library can meet. Blood's own list is in the toolchain, in
+`share/migrations/UPGRADE.md`. `blood rewrite --to 0.0.29 --from 0.0.28` shows what Blood's migration rules
+find in your code, and changes nothing without `--apply`.
+
 ## Moving your project to Blood 0.0.28 {#blood-0-0-28}
 
-The library is written for Blood 0.0.28 from `v1.8.1`, and no line of its code changed for
+`v1.8.1` was the first release written for Blood 0.0.28, and no line of the library's code changed for
 it: 1.8.1 is that move and nothing else, [From 1.8.0 to 1.8.1](/guide/upgrading#to-1-8-1).
-`v2.0.0` and `v2.1.0` are written for the same Blood, and 2.0.0 changes what a program has to say:
+`v2.0.0` is written for the same Blood, and changes what a program has to say:
 [From 1.x to 2.0.0](/guide/upgrading#to-2-0-0). With Blood 0.0.28 installed, and `v1.8.1` written
 in the lines of `package.blood` that name this library:
 
@@ -743,7 +768,7 @@ sends that name.
 ## Moving your project to Blood 0.0.26 {#blood-0-0-26}
 
 `v1.7.1` is written for Blood 0.0.26, as `v1.7.0` was, the first release that is; `v1.8.0` is
-written for [Blood 0.0.27](#blood-0-0-27), and `v1.8.1`, `v2.0.0` and `v2.1.0` for [Blood 0.0.28](#blood-0-0-28). A project on
+written for [Blood 0.0.27](#blood-0-0-27), `v1.8.1` and `v2.0.0` for [Blood 0.0.28](#blood-0-0-28), and `v2.1.0` for [Blood 0.0.29](#blood-0-0-29). A project on
 `v1.6.0` moves to both at once: [From 1.6.0 to 1.7.0](/guide/upgrading#to-1-7-0) has the steps,
 and [from 1.7.0 to 1.7.1](/guide/upgrading#to-1-7-1) there is nothing to change. With Blood 0.0.26 installed, and
 `v1.7.1` written in the lines of `package.blood` that name this library:
@@ -845,8 +870,8 @@ project is not read any more and can be deleted.
 - **Only the checked-in clients can be named.** The clients of the other services are not
   published. [One command](#any-service) generates any of them into your project, and
   no fork is needed.
-- **A release is written against one Blood.** `v2.1.0` is written against Blood 0.0.28, and
-  pins it, as `v2.0.0` and `v1.8.1` do. `v1.8.0` was written against Blood 0.0.27. `v1.7.1` and `v1.7.0` were written against Blood 0.0.26. `v1.6.0`, `v1.5.0`, `v1.4.0`, `v1.3.0` and `v1.2.0` were written against Blood 0.0.25. `v1.1.0` was written against Blood 0.0.23, as `v1.0.0`, `v0.7.0`, `v0.6.0`, `v0.5.0` and `v0.4.0` were. `v0.3.0` and `v0.2.0` were written against Blood
+- **A release is written against one Blood.** `v2.1.0` is written against Blood 0.0.29, and
+  pins it. `v2.0.0` and `v1.8.1` were written against Blood 0.0.28. `v1.8.0` was written against Blood 0.0.27. `v1.7.1` and `v1.7.0` were written against Blood 0.0.26. `v1.6.0`, `v1.5.0`, `v1.4.0`, `v1.3.0` and `v1.2.0` were written against Blood 0.0.25. `v1.1.0` was written against Blood 0.0.23, as `v1.0.0`, `v0.7.0`, `v0.6.0`, `v0.5.0` and `v0.4.0` were. `v0.3.0` and `v0.2.0` were written against Blood
   0.0.22. Blood 0.0.23 takes both as they are in a project of your own: with `v0.3.0` a program was
   checked, built and run there, and with `v0.2.0` it was checked. A clone of either tag pins 0.0.22,
   and Blood 0.0.23 refuses a pin older than itself until `BLOOD_TOOLCHAIN=0.0.22` names an installed

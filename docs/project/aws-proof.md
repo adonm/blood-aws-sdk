@@ -129,7 +129,12 @@ too late, which no part provokes.
 ### The code of 2.1.0 {#ran-2-1-0}
 
 Sixteen of the seventeen parts passed with the code of 2.1.0, in one run of 31 December 2026. `refresh`
-was not run. Unlike for 2.0.0, every part passed at a single commit:
+was not run. Unlike for 2.0.0, every part passed at a single commit.
+
+**This run was built with Blood 0.0.28.** 2.1.0 moved to Blood 0.0.29 after it, and the proof was not run
+again. The move changed `aws.otlp`, which handles one more kind of attribute value, and no code of the
+runtime, of the binding or of a generated client.
+
 
 | Part | Passed on AWS |
 |---|---|
@@ -139,6 +144,7 @@ The last job of the run found nothing left in the account.
 
 This run does not test:
 
+- the library built with Blood 0.0.29;
 - the renewal of credentials, which is the part `refresh`;
 - [a response that AWS Lambda refuses](/reference/lambda-runtime#refused), which no part tests;
 - [what 2.1.0 adds](/guide/upgrading#new-2-1-0). No program of the proof uses the new event fields, a

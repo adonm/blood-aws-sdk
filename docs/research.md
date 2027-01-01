@@ -24,10 +24,10 @@ Short answers:
 
 Everything below was checked against Blood 0.0.19, which the first release was written against,
 and the sources named in [Sources](#sources). The project moved to Blood 0.0.22 after that, and
-then to 0.0.23, to 0.0.25, to 0.0.26, to 0.0.27 and to 0.0.28: what [the first move](#what-blood-0-0-22-changed),
+then to 0.0.23, to 0.0.25, to 0.0.26, to 0.0.27, to 0.0.28 and to 0.0.29: what [the first move](#what-blood-0-0-22-changed),
 [the second](#what-blood-0-0-23-changed), [the third](#what-blood-0-0-25-changed),
-[the fourth](#what-blood-0-0-26-changed), [the fifth](#what-blood-0-0-27-changed) and
-[the sixth](#what-blood-0-0-28-changed) changed is one short section each.
+[the fourth](#what-blood-0-0-26-changed), [the fifth](#what-blood-0-0-27-changed),
+[the sixth](#what-blood-0-0-28-changed) and [the seventh](#what-blood-0-0-29-changed) changed is one short section each.
 
 ## Blood, as far as this project needs it
 
@@ -1047,6 +1047,23 @@ neither as a `.Path` dependency nor as a member. Not tried again here: whether e
 458 clients of AWS's models type-checks, which CI does on every push, how long a check and
 the tests take, and anything about Windows or macOS.
 
+### What Blood 0.0.29 changed {#what-blood-0-0-29-changed}
+
+The move from 0.0.28 to 0.0.29 changed no source of the runtime, of the binding or of a generated
+client. It changed the pin, the sums CI holds Blood's archives against, `telemetry/package.lock`, the
+version `baws` names, and two files of `telemetry/`.
+
+- **An attribute can be an array of mixed values.** `otel.AttrValue` has a new variant, `AnyArray`.
+  `aws.otlp` matches every variant, so it did not compile until it had an arm for this one, in protobuf
+  and in JSON.
+- **A registry of metrics takes its prefix from a structure.** `metrics.Registry.with_prefix` is gone, and
+  `metrics.Registry.with_config` takes a `metrics.Registry.Config`. Only a test of `aws.metrics` used it.
+- **An older pin is refused.** Blood 0.0.29 does not run in a project that is pinned to an earlier Blood,
+  where 0.0.28 took a pin from 0.0.26 on. `blood toolchain use 0.0.29` moves the pin.
+
+What the pages say Blood 0.0.28 does, in [Limits](/project/limits) and elsewhere, was not tried again on
+0.0.29.
+
 ## What is left
 
 Done since the first version of this document: restJson1, restXml with S3, awsQuery and
@@ -1158,7 +1175,7 @@ them.
 
 ## Sources
 
-- Blood: <https://github.com/anomalyco/blood> at tags `v0.0.19`, `v0.0.22`, `v0.0.23`, `v0.0.24`, `v0.0.25`, `v0.0.26`, `v0.0.27` and `v0.0.28` (README, `docs/`, `std/`,
+- Blood: <https://github.com/anomalyco/blood> at tags `v0.0.19`, `v0.0.22`, `v0.0.23`, `v0.0.24`, `v0.0.25`, `v0.0.26`, `v0.0.27`, `v0.0.28` and `v0.0.29` (README, `docs/`, `std/`,
   `pkg/`, and the toolchain's bundled language reference; `docs/guide/packages.md` and the
   fetcher in `compiler/drive/pkg_git/` for how packages are published and fetched)
 - zio-aws: <https://github.com/zio/zio-aws> (README, `docs/wrappers.md`, `docs/aspects.md`,
