@@ -17,7 +17,7 @@
   <a href="https://github.com/guizmaii-opensource/blood-aws/actions/workflows/ci.yml"><img src="https://github.com/guizmaii-opensource/blood-aws/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/guizmaii-opensource/blood-aws/actions/workflows/website.yml"><img src="https://github.com/guizmaii-opensource/blood-aws/actions/workflows/website.yml/badge.svg?branch=main" alt="Website"></a>
   <a href="https://github.com/guizmaii-opensource/blood-aws/releases/latest"><img src="https://img.shields.io/github/v/release/guizmaii-opensource/blood-aws?color=dc1f3a" alt="Latest release"></a>
-  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.28-dc1f3a" alt="Blood 0.0.28"></a>
+  <a href="https://github.com/anomalyco/blood"><img src="https://img.shields.io/badge/Blood-0.0.29-dc1f3a" alt="Blood 0.0.29"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache_2.0-blue" alt="License: Apache 2.0"></a>
 </p>
 
@@ -33,11 +33,12 @@
 
 > [!WARNING]
 > **On a pre-alpha language, and run against AWS itself in part.** Blood makes no compatibility
-> promise, and this is written against 0.0.28. Since 1.7.0 the library has been run against AWS
+> promise, and this is written against 0.0.29. Since 1.7.0 the library has been run against AWS
 > itself, by [a workflow that makes real things in a real account][site-aws-proof]: each of its
 > seventeen parts has passed there, over three runs of 29 December 2026, in one account and one
 > region, with the code of 1.7.0, and all but one, `refresh`, over three runs of 31 December 2026
-> with the code of 2.0.0. The same sixteen passed in one run of that day with the code of 2.1.0.
+> with the code of 2.0.0. The same sixteen passed in one run of that day with the code of 2.1.0,
+> built with Blood 0.0.28, before 2.1.0 moved to 0.0.29.
 > What no part covers has met AWS Emulator, AWS's own local emulator, or scripted peers alone,
 > and the emulator still stands in for AWS on every push.
 > Linux and macOS, and Windows inside a clone only. [Limits](#limits) has the rest, and
@@ -60,8 +61,8 @@ worth having, a patch release for a bug, and a new feature only when a user asks
 a review of the code found after 1.7.0. 1.8.0 is such a minor release: it follows Blood to
 0.0.27 and adds no feature. 1.8.1 is a patch release that follows Blood to 0.0.28, which asks
 nothing of a program. 2.0.0 is a major release: it takes back every value the library made up, and
-[a program on 1.x changes for it][site-upgrading-2-0-0]. 2.1.0 is a minor release that adds what four issues asked
-for and [updates the models of AWS][site-upgrading-2-1-0]. What has run against AWS is the code of
+[a program on 1.x changes for it][site-upgrading-2-0-0]. 2.1.0 is a minor release that follows
+Blood to 0.0.29, adds what four issues asked for and [updates the models of AWS][site-upgrading-2-1-0]. What has run against AWS is the code of
 1.7.0, 2.0.0 and 2.1.0, and nothing of the three releases between 1.7.0 and 2.0.0.
 
 ## What it looks like
@@ -358,9 +359,11 @@ fn copy(from: str, to: str, key: str) needs { aws.s3.S3, aws.Call } fails { aws.
 - **New in 2.1.0: more of what AWS sends a Lambda function.** Client certificates of API Gateway, the
   name of an EventBridge replay, the data Amazon S3 adds for some operations, and tumbling windows of
   Kinesis and DynamoDB Streams. A program can also take its retry settings from `AWS_RETRY_MODE` and
-  `AWS_MAX_ATTEMPTS`. The models of AWS are those of 29 December 2026. A program on 2.0.0 compiles
-  unchanged, and six things behave differently. Sixteen of the seventeen parts of
-  [the proof on AWS][site-aws-proof] passed with it, but none of them tests what it adds:
+  `AWS_MAX_ATTEMPTS`. The models of AWS are those of 29 December 2026. Blood is 0.0.29: a
+  program changes the pin of Blood and its tag, `blood toolchain use 0.0.29`, then `blood pkg update`,
+  and its code only where it uses something Blood 0.0.29 changed. Seven things behave differently.
+  Sixteen of the seventeen parts of [the proof on AWS][site-aws-proof] passed with its code, built with
+  Blood 0.0.28, but none of them tests what it adds:
   [From 2.0.0 to 2.1.0][site-upgrading-2-1-0].
 - **Tested.** 1,838 tests, AWS's SigV4 test vectors, Smithy's protocol tests, the 14,889 endpoint
   tests of AWS's models, 28 fuzz targets for everything that reads what a service sends, the C
@@ -389,9 +392,9 @@ glibc) or macOS 15 (arm64), `curl`, and Clang 16 or newer. [`baws`][site-baws] i
 command-line tool, written in Blood.
 
 ```sh
-# 1. Blood 0.0.28
+# 1. Blood 0.0.29
 curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
-sh install.sh --version 0.0.28
+sh install.sh --version 0.0.29
 export PATH="$HOME/.blood/bin:$PATH"
 
 # 2. baws: the bootstrap of the release, into ~/.local/bin
@@ -403,7 +406,7 @@ curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/guizmaii
 baws crt install --version v2.1.0
 
 # 4. A project: the runtime, the binding to the CRT, and one line for each service
-blood new app && cd app && blood toolchain use 0.0.28
+blood new app && cd app && blood toolchain use 0.0.29
 REPO=github:guizmaii-opensource/blood-aws@v2.1.0
 blood pkg add $REPO --path aws     --caps Clock,Env,Random
 blood pkg add $REPO --path aws/crt --name aws.crt --caps Clock,Env,Random --allow-ffi
@@ -599,7 +602,8 @@ commit, builds them with one patch to aws-c-http, and is tested with that build 
 <!-- crt-releases:start (written by docs/scripts/crt-history.mjs --write, from docs/data/crt-history.json) -->
 | blood-aws | Blood | AWS Common Runtime |
 |---|---|---|
-| 2.1.0, 2.0.0, 1.8.1 | 0.0.28 | [aws-lc v5.19.0](https://github.com/aws/aws-lc/releases/tag/v5.19.0), [s2n-tls v1.7.17](https://github.com/aws/s2n-tls/releases/tag/v1.7.17), [aws-c-common v1.0.8](https://github.com/awslabs/aws-c-common/releases/tag/v1.0.8), [aws-c-cal v1.0.0](https://github.com/awslabs/aws-c-cal/releases/tag/v1.0.0), [aws-c-io v1.1.5](https://github.com/awslabs/aws-c-io/releases/tag/v1.1.5), [aws-c-compression v1.0.0](https://github.com/awslabs/aws-c-compression/releases/tag/v1.0.0), [aws-c-http v1.3.3](https://github.com/awslabs/aws-c-http/releases/tag/v1.3.3) + [one patch](aws/crt/patches/aws-c-http/shutdown-without-a-stream.patch), [aws-c-sdkutils v1.0.1](https://github.com/awslabs/aws-c-sdkutils/releases/tag/v1.0.1), [aws-c-auth v1.2.1](https://github.com/awslabs/aws-c-auth/releases/tag/v1.2.1). |
+| 2.1.0 | 0.0.29 | [aws-lc v5.19.0](https://github.com/aws/aws-lc/releases/tag/v5.19.0), [s2n-tls v1.7.17](https://github.com/aws/s2n-tls/releases/tag/v1.7.17), [aws-c-common v1.0.8](https://github.com/awslabs/aws-c-common/releases/tag/v1.0.8), [aws-c-cal v1.0.0](https://github.com/awslabs/aws-c-cal/releases/tag/v1.0.0), [aws-c-io v1.1.5](https://github.com/awslabs/aws-c-io/releases/tag/v1.1.5), [aws-c-compression v1.0.0](https://github.com/awslabs/aws-c-compression/releases/tag/v1.0.0), [aws-c-http v1.3.3](https://github.com/awslabs/aws-c-http/releases/tag/v1.3.3) + [one patch](aws/crt/patches/aws-c-http/shutdown-without-a-stream.patch), [aws-c-sdkutils v1.0.1](https://github.com/awslabs/aws-c-sdkutils/releases/tag/v1.0.1), [aws-c-auth v1.2.1](https://github.com/awslabs/aws-c-auth/releases/tag/v1.2.1). |
+| 2.0.0, 1.8.1 | 0.0.28 | The same CRT. |
 | 1.8.0 | 0.0.27 | The same CRT. |
 | 1.7.1, 1.7.0 | 0.0.26 | The same CRT. |
 | 1.6.0, 1.5.0, 1.4.0, 1.3.0, 1.2.0 | 0.0.25 | [aws-lc v5.19.0](https://github.com/aws/aws-lc/releases/tag/v5.19.0), [s2n-tls v1.7.16](https://github.com/aws/s2n-tls/releases/tag/v1.7.16), [aws-c-common v1.0.8](https://github.com/awslabs/aws-c-common/releases/tag/v1.0.8), [aws-c-cal v1.0.0](https://github.com/awslabs/aws-c-cal/releases/tag/v1.0.0), [aws-c-io v1.1.5](https://github.com/awslabs/aws-c-io/releases/tag/v1.1.5), [aws-c-compression v1.0.0](https://github.com/awslabs/aws-c-compression/releases/tag/v1.0.0), [aws-c-http v1.3.2](https://github.com/awslabs/aws-c-http/releases/tag/v1.3.2) + [one patch](aws/crt/patches/aws-c-http/shutdown-without-a-stream.patch), [aws-c-sdkutils v1.0.1](https://github.com/awslabs/aws-c-sdkutils/releases/tag/v1.0.1), [aws-c-auth v1.2.1](https://github.com/awslabs/aws-c-auth/releases/tag/v1.2.1). |

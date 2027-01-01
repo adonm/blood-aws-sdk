@@ -326,7 +326,11 @@ feature. What it asks is of the project, and for one with telemetry of its manif
 Blood 0.0.28 is the fourth, in 1.8.1, and the first that asked nothing: no line of code
 changed for it, comments aside, and a program changes its pin and its tag.
 [From 1.8.0 to 1.8.1](/guide/upgrading#to-1-8-1). So 1.8.1 is a patch.
-2.0.0 is written for the same Blood: its breaks are the library's own. So is 2.1.0.
+2.0.0 is written for the same Blood: its breaks are the library's own.
+
+Blood 0.0.29 is the fifth, in 2.1.0. No declaration of the library changed for it. Blood changed some of its
+own packages, so a program that uses `metrics` or `otel` directly can need a change:
+[What Blood 0.0.29 changes](/guide/upgrading#blood-2-1-0).
 
 Blood is pre-alpha. A new version of it can refuse code the last one took.
 
@@ -529,7 +533,7 @@ bug or for a new Blood that breaks nothing, and a new feature only when a user a
 1.8.0 is such a minor: it follows Blood to 0.0.27 and adds no feature. 1.8.1 is such a patch:
 it follows Blood to 0.0.28, which breaks nothing. 2.0.0 is a major and no feature release: it takes back
 what the library made up, and [breaks programs for it](/guide/upgrading#to-2-0-0). 1.x gets nothing more.
-2.1.0 is a minor release. It adds what four issues asked for and a few settings of the retries, and updates AWS's models, which
+2.1.0 is a minor release. It follows Blood to 0.0.29, adds what four issues asked for and a few settings of the retries, and updates AWS's models, which
 [changes two declarations of the generated client of Amazon Connect](/guide/upgrading#models-2-1-0).
 
 - A fix goes into a new release on top of the latest one. No earlier release gets one, a security

@@ -63,11 +63,15 @@ priv fn timed_out(what: str, outcome: Result<(), aws.Error>, polls: u64) needs {
     }
 }
 
-/// Fails unless a wait for something that takes a moment made `polls` calls, two at least.
-priv fn looked_again(what: str, polls: u64) needs { std.sys.Stdio } fails { aws.Error } {
+/// Says how many calls a wait that succeeded made, and fails if it made none. How many it
+/// takes is the emulator's doing: AWS Emulator 1.0.1523 answered CREATING for a table just
+/// made and the waiter looked three times, and 1.0.1530 answers ACTIVE at the first look.
+/// That a waiter looks again is shown by the waits that run out of time, below: each has to
+/// make two calls at least.
+priv fn looked(what: str, polls: u64) needs { std.sys.Stdio } fails { aws.Error } {
     examples.say("${what}: ${polls} calls")
-    if polls < 2 {
-        fail examples.unexpected("${what}: answered at the first look, so the waiter was not seen to look again")
+    if polls < 1 {
+        fail examples.unexpected("${what}: the wait ended without a call")
     }
 }
 
@@ -82,7 +86,7 @@ priv fn tables_run() needs { aws.dynamodb.DynamoDb, examples.Tries, std.sys.Cloc
     // look comes right after `CreateTable`: so the wait for the first table looks again.
     let before = examples.Tries.count()
     aws.dynamodb.waiters.table_exists(aws.dynamodb.DescribeTableInput { table_name: table(1) }, soon())?
-    looked_again("DynamoDB TableExists for a table just made", examples.Tries.count() - before)?
+    looked("DynamoDB TableExists for a table just made", examples.Tries.count() - before)?
     aws.dynamodb.waiters.table_exists(aws.dynamodb.DescribeTableInput { table_name: table(2) }, soon())?
     examples.say("DynamoDB: the waiter TableExists saw both tables ACTIVE")
 
@@ -141,7 +145,7 @@ priv fn tables() needs { aws.dynamodb.DynamoDb, examples.Tries, std.sys.Clock, s
             let before = examples.Tries.count()
             aws.dynamodb.waiters.table_not_exists(aws.dynamodb.DescribeTableInput { table_name: table(n) }, soon())?
             // A table is DELETING for a moment as well.
-            looked_again("DynamoDB TableNotExists for a table just deleted", examples.Tries.count() - before)?
+            looked("DynamoDB TableNotExists for a table just deleted", examples.Tries.count() - before)?
         }
     }
     examples.finish(outcome, gone, "the tables, and the waiter TableNotExists saw them go")?

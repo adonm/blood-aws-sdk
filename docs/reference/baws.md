@@ -269,7 +269,7 @@ does, in this order:
   not say where its package comes from, and refuses `tls` as a dependency of a project that
   grants on the way from `http` to it. `baws add otel` and `baws add otlp` stop with status 2
   before Blood is asked, name each such grant with what to do about it, and change nothing.
-  The message says the rest too: `blood toolchain use 0.0.28`, the same command again, which
+  The message says the rest too: `blood toolchain use 0.0.29`, the same command again, which
   adds `tls` first, and the layer of `tls.Tls` the program gets beside `http.ClientFetch`.
   [Moving your project to Blood 0.0.27](/guide/your-project#blood-0-0-27-telemetry) has it
   in full.

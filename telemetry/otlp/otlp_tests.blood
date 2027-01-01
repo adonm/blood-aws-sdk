@@ -522,15 +522,14 @@ test "the answer of a collector is read in protobuf and in JSON" {
     // "`null` is valid for any field and leaves the field unset" (json.md:77 of the guide
     // of Protocol Buffers).
     assert decode_response("{\"partialSuccess\":{\"rejectedDataPoints\":null,\"errorMessage\":null}}", .Json)? == Exported {}
-    // The count is an `int64`, and is handed over as the collector said it. Before 2.0.0 a
-    // count below 0 was 0, in both encodings.
-    assert decode_response("{\"partialSuccess\":{\"rejectedDataPoints\":\"-3\"}}", .Json)? == Exported { rejected: -3 }
-    assert decode_response("{\"partialSuccess\":{\"rejectedDataPoints\":-4}}", .Json)? == Exported { rejected: -4 }
+    // A count below 0 is refused in both encodings, from 2.1.0. In 2.0.0 it was handed over.
+    assert (try decode_response("{\"partialSuccess\":{\"rejectedDataPoints\":\"-3\"}}", .Json)) is .Err(otel.Error.Encode { detail }) && detail == "rejectedDataPoints in the answer of the collector is below 0"
+    assert (try decode_response("{\"partialSuccess\":{\"rejectedDataPoints\":-4}}", .Json)) is .Err(otel.Error.Encode { .. })
     let below = proto.Writer.new()
     let part = below.begin_message(1)
     below.int64(1, -5)
     below.end_message(1, part)
-    assert decode_response(below.finish().view_of(), .Protobuf)? == Exported { rejected: -5 }
+    assert (try decode_response(below.finish().view_of(), .Protobuf)) is .Err(_)
     // What is no whole number, and a message that is no string, fail. Before 2.0.0 such a
     // message was passed over as if the collector had said nothing.
     assert (try decode_response("{\"partialSuccess\":{\"rejectedDataPoints\":1.5}}", .Json)) is .Err(otel.Error.Encode { .. })

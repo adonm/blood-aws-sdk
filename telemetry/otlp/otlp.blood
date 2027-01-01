@@ -325,6 +325,15 @@ priv fn proto_any(mut w: proto.Writer, value: otel.AttrValue) {
             }
             w.end_message(5, list)
         },
+        .AnyArray(items) => {
+            let list = w.begin_message(5)
+            for i in 0..items.len() {
+                let item = w.begin_message(1)
+                proto_any(mut w, items[i].clone())
+                w.end_message(1, item)
+            }
+            w.end_message(5, list)
+        },
     }
 }
 
@@ -550,6 +559,14 @@ priv fn json_any(mut out: std.bytes.Bytes, value: otel.AttrValue) {
             }
             out.push_str("]}}")
         },
+        .AnyArray(items) => {
+            out.push_str("{\"arrayValue\":{\"values\":[")
+            for i in 0..items.len() {
+                if i > 0 { out.push_str(",") }
+                json_any(mut out, items[i].clone())
+            }
+            out.push_str("]}}")
+        },
     }
 }
 
@@ -730,7 +747,8 @@ pub struct Exported {
     /// The data points the collector said it did not take, in an answer that is a success
     /// otherwise (`partial_success.rejected_data_points`), as the collector said it: the
     /// member is an `int64` (`opentelemetry/proto/collector/metrics/v1/metrics_service.proto`),
-    /// and from 2.0.0 a number below 0 is handed over as it is. Before, it was 0.
+    /// and it is never below 0: from 2.1.0 an answer with such a count fails, in protobuf
+    /// (Blood's decoder, from 0.0.29) and in JSON. In 2.0.0 it was handed over as it was.
     pub rejected: i64 = 0
     /// What the collector said about it, or a warning it gave with nothing rejected.
     pub message: str = ""
@@ -779,6 +797,9 @@ pub fn decode_response(body: [u8], protocol: otel.http.Protocol) -> Exported fai
             fail otel.Error.Encode { detail: "rejectedDataPoints in the answer of the collector is no whole number of 64 bits" }
         }
     }
+    // A count below 0 is no count of data points. Blood's decoder refuses one in protobuf from
+    // 0.0.29, and from 2.1.0 the JSON answer is refused likewise, so that both encodings agree.
+    if out.rejected < 0 { fail otel.Error.Encode { detail: "rejectedDataPoints in the answer of the collector is below 0" } }
     if partial.get("errorMessage") is .Some(message) {
         if message.as_str() is .Some(text) {
             out.message = text
