@@ -173,15 +173,7 @@ pub fn md5_base64(data: [u8]) -> str {
 
 /// IEEE 802.3 CRC32 checksum.
 pub fn crc32_u32(data: [u8]) -> u32 {
-    let crc: u32 = 0xFFFF_FFFFu32
-    for i in 0..data.len() {
-        crc = crc ^ data[i].to_u32()
-        for _ in 0..8u64 {
-            let mask: u32 = if (crc & 1u32) != 0u32 { 0xEDB8_8320u32 } else { 0u32 }
-            crc = (crc >> 1u32) ^ mask
-        }
-    }
-    crc ^ 0xFFFF_FFFFu32
+    std.hash.crc32(data)
 }
 
 /// Standard base64 big-endian 4-byte CRC32 digest (AWS S3 ChecksumCRC32 wire format).
@@ -199,11 +191,10 @@ pub fn crc32_base64(data: [u8]) -> str {
 /// RFC 3986 / AWS SigV4 percent-encoding (encode_slash = false for URI paths,
 /// true for query parameters and S3 Tables ARNs).
 pub fn aws_uri_encode(s: str, encode_slash: bool) -> str {
-    let out = ""
     if encode_slash {
-        std.enc.push_percent(mut out, s, .Component)
-        return out
+        return std.enc.percent_encode(s, .Component)
     }
+    let out = ""
     let b: [u8] = s
     let seg_start: u64 = 0
     for i in 0..b.len() {
@@ -223,27 +214,8 @@ pub fn aws_uri_encode(s: str, encode_slash: bool) -> str {
 
 /// Format Unix epoch seconds into AWS SigV4 YYYYMMDDTHHMMSSZ UTC timestamp.
 pub fn format_amz_date(unix_secs: u64) -> str {
-    let days = (unix_secs / 86400).to_i64()
-    let rem = unix_secs % 86400
-    let hh = rem / 3600
-    let mm = (rem % 3600) / 60
-    let ss = rem % 60
-    let z = days + 719468
-    let era = if z >= 0 { z / 146097 } else { (z - 146096) / 146097 }
-    let doe = z - era * 146097
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-    let y = yoe + era * 400
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
-    let mp = (5 * doy + 2) / 153
-    let d = doy - (153 * mp + 2) / 5 + 1
-    let m = if mp < 10 { mp + 3 } else { mp - 9 }
-    let yr = if m <= 2 { y + 1 } else { y }
-    let ms = if m < 10 { "0$m" } else { "$m" }
-    let ds = if d < 10 { "0$d" } else { "$d" }
-    let hs = if hh < 10 { "0$hh" } else { "$hh" }
-    let mins = if mm < 10 { "0$mm" } else { "$mm" }
-    let secs = if ss < 10 { "0$ss" } else { "$ss" }
-    "$yr$ms${ds}T$hs$mins${secs}Z"
+    let ts = std.time.Timestamp { ns: unix_secs.to_i64() * 1_000_000_000 }
+    std.time.format_civil(std.time.utc(ts), "%Y%m%dT%H%M%SZ")
 }
 
 // ── Query, header, and URI canonicalization ──────────────────────────────────
@@ -878,10 +850,5 @@ pub fn signed_to_request(method: str, host: str, path: str, query: str, signed: 
 
 /// Returns true for 64 lowercase hex characters.
 pub fn is_lower_hex_64(s: str) -> bool {
-    if s.len() != 64u64 { return false }
-    for i in 0..s.len() {
-        let c = s.byte(i)
-        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
-    }
-    true
+    s.len() == 64u64 && std.enc.is_lower_hex(s)
 }

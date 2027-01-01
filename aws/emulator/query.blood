@@ -18,92 +18,21 @@ pub fn QueryParams.empty() -> QueryParams {
 
 /// Decodes percent-encoded URI component (`%XX`), preserving invalid sequences literally.
 pub fn percent_decode_str(s: str) -> str {
-    let n = s.len()
-    if n == 0u64 {
-        return ""
-    }
-    provide { std.mem.Arena } {
-        let buf = std.slice.new<u8>(n, 0u8)
-        let i: u64 = 0u64
-        let out_len: u64 = 0u64
-        while i < n {
-            let b = s.byte(i)
-            if b == '%' && i + 2u64 < n {
-                let hi = std.enc.HEX_VALUES[s.byte(i + 1u64).to_u64()]
-                let lo = std.enc.HEX_VALUES[s.byte(i + 2u64).to_u64()]
-                if hi != 255u8 && lo != 255u8 {
-                    buf[out_len] = (hi << 4u8) | lo
-                    out_len += 1u64
-                    i += 3u64
-                    continue
-                }
-            }
-            buf[out_len] = b
-            out_len += 1u64
-            i += 1u64
-        }
-        std.text.from_utf8_slice(buf[0u64..out_len]) catch { std.Malformed { .. } => s.clone() }
-    }
+    let out = ""
+    std.enc.push_percent_decode_lossy(mut out, s)
+    out
 }
 
 /// Decodes `application/x-www-form-urlencoded` text (`+` -> space and `%XX`).
 pub fn percent_decode_form_str(s: str) -> str {
-    let n = s.len()
-    if n == 0u64 {
-        return ""
-    }
-    provide { std.mem.Arena } {
-        let buf = std.slice.new<u8>(n, 0u8)
-        let i: u64 = 0u64
-        let out_len: u64 = 0u64
-        while i < n {
-            let b = s.byte(i)
-            if b == '+' {
-                buf[out_len] = ' '
-                out_len += 1u64
-                i += 1u64
-            } else if b == '%' && i + 2u64 < n {
-                let hi = std.enc.HEX_VALUES[s.byte(i + 1u64).to_u64()]
-                let lo = std.enc.HEX_VALUES[s.byte(i + 2u64).to_u64()]
-                if hi != 255u8 && lo != 255u8 {
-                    buf[out_len] = (hi << 4u8) | lo
-                    out_len += 1u64
-                    i += 3u64
-                    continue
-                }
-                buf[out_len] = b
-                out_len += 1u64
-                i += 1u64
-            } else {
-                buf[out_len] = b
-                out_len += 1u64
-                i += 1u64
-            }
-        }
-        std.text.from_utf8_slice(buf[0u64..out_len]) catch { std.Malformed { .. } => s.clone() }
-    }
+    let out = ""
+    std.enc.push_percent_decode_form_lossy(mut out, s)
+    out
 }
 
 /// AWS SigV4 / S3 URI percent-encoding (RFC 3986 unreserved: A-Z a-z 0-9 - _ . ~).
 pub fn percent_encode_uri(s: str, encode_slash: bool) -> str {
-    let raw = std.bytes.of_str(s)
-    let out = std.bytes.Bytes.with_capacity(raw.len())
-    for i in 0..raw.len() {
-        let b = raw[i]
-        let unreserved = (b >= 'A' && b <= 'Z')
-            || (b >= 'a' && b <= 'z')
-            || (b >= '0' && b <= '9')
-            || b == '-' || b == '_' || b == '.' || b == '~'
-            || (!encode_slash && b == '/')
-        if unreserved {
-            out.push_byte(b)
-        } else {
-            out.push_byte('%')
-            out.push_byte(std.enc.hex_digit_in((b >> 4u8).to_u64(), .Upper))
-            out.push_byte(std.enc.hex_digit_in((b & 0x0Fu8).to_u64(), .Upper))
-        }
-    }
-    std.bytes.Bytes.into_str_lossy(move out)
+    aws_uri_encode(s, encode_slash)
 }
 
 priv fn parse_pairs(raw: str, form_mode: bool) -> QueryParams {
